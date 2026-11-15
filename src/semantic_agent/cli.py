@@ -9,6 +9,7 @@ Commands defined here::
     semantic-agent --version
     semantic-agent init                  create a starter manifest
     semantic-agent status                check the manifest and list its contents
+    semantic-agent inspect NAME          list the classes and properties of an ontology
     semantic-agent endpoint up [NAME]    start endpoints and load the ontologies
     semantic-agent endpoint down [NAME]  stop endpoints
     semantic-agent endpoint status [NAME]
@@ -33,6 +34,8 @@ from semantic_agent.endpoints import (
     EndpointStatus,
     driver_for,
 )
+from semantic_agent.ontology import Expression, OntologyError, load_ontology, rdf_version_of
+from semantic_agent.ontology.records import short_name
 from semantic_agent.workspace import ManifestError, Workspace, create_manifest, ontology_graph
 
 # The main application. Commands are attached to it with `@app.command()`.
@@ -215,6 +218,98 @@ def status(workspace: WorkspaceDir = Path(".")) -> None:
         _fail(f"{missing_files} ontology file(s) not found")
 
 
+@app.command()
+def inspect(
+    name: Annotated[str, typer.Argument(help="Name of an ontology declared in the manifest.")],
+    workspace: WorkspaceDir = Path("."),
+) -> None:
+    """Read one ontology and list the classes and properties found in it.
+
+    This reads the file directly; the endpoint does not need to be running.
+    """
+
+    ws = _load_workspace(workspace)
+
+    # The name must be one of the ontologies in the manifest.
+    if name not in ws.config.ontologies:
+        declared = ", ".join(sorted(ws.config.ontologies))
+        if not declared:
+            declared = "none"
+        _fail(f"no ontology named '{name}' in {ws.manifest} (declared: {declared})")
+
+    try:
+        ontology = load_ontology(ws.ontology_source(name))
+    except OntologyError as error:
+        _fail(str(error))
+
+    # A short summary first. The fingerprint is long, so show its first 12 characters.
+    typer.echo(
+        f"{name}: {len(ontology.classes)} classes, {len(ontology.properties)} properties, "
+        f"{len(ontology.individuals)} individuals"
+    )
+    typer.echo(f"Ontology IRI: {ontology.iri or '(none)'}")
+    typer.echo(f"Fingerprint: {ontology.content_hash[:12]}")
+    if ontology.imports:
+        typer.echo("Imports (listed only, not loaded): " + ", ".join(ontology.imports))
+
+    # Each class: one line with its name and IRI, then one indented line for
+    # every further fact we know about it. `_print_detail` prints nothing
+    # when there is nothing to say.
+    typer.echo("Classes:")
+    for record in ontology.classes.values():
+        flag = "  [deprecated]" if record.deprecated else ""
+        typer.echo(f"  {record.label()}  <{record.iri}>{flag}")
+        _print_detail("parents", _names(record.parents))
+        _print_detail("subclass of", _texts(record.superclass_expressions))
+        _print_detail("equivalent to", _texts(record.equivalent_to))
+        _print_detail("disjoint with", _names(record.disjoint_with))
+        for key in record.keys:
+            _print_detail("key", _names(key))
+
+    # Each property: its name, its kind and characteristics, then the details.
+    typer.echo("Properties:")
+    for prop in ontology.properties.values():
+        words = ", ".join([prop.kind, *prop.characteristics])
+        flag = "  [deprecated]" if prop.deprecated else ""
+        typer.echo(f"  {prop.label()} ({words})  <{prop.iri}>{flag}")
+        _print_detail("parents", _names(prop.parents))
+        _print_detail("domain", _names(prop.domains) + _texts(prop.domain_expressions))
+        _print_detail("range", _names(prop.ranges) + _texts(prop.range_expressions))
+        _print_detail("inverse of", _names(prop.inverse_of))
+        _print_detail("equivalent to", _names(prop.equivalent_to))
+        _print_detail("disjoint with", _names(prop.disjoint_with))
+        for chain in prop.chains:
+            # "o" is the usual sign for "followed by" in a property chain.
+            _print_detail("chain", [" o ".join(_names(chain))])
+
+    typer.echo("Individuals:")
+    for individual in ontology.individuals.values():
+        typer.echo(f"  {individual.label()}  <{individual.iri}>")
+        _print_detail("types", _names(individual.types))
+
+
+def _names(iris: tuple[str, ...]) -> list[str]:
+    """Shorten each IRI to its last part, e.g. ".../people#Person" to "Person"."""
+
+    return [short_name(iri) for iri in iris]
+
+
+def _texts(expressions: tuple[Expression, ...]) -> list[str]:
+    """Turn each formula into readable text, e.g. "reviews some Paper"."""
+
+    return [expression.text() for expression in expressions]
+
+
+def _print_detail(title: str, items: list[str]) -> None:
+    """Print one indented detail line, e.g. "      parents: Person, Agent".
+
+    Nothing is printed when ``items`` is empty.
+    """
+
+    if items:
+        typer.echo(f"      {title}: " + ", ".join(items))
+
+
 # ---------------------------------------------------------------------------
 # "semantic-agent endpoint ..." commands
 # ---------------------------------------------------------------------------
@@ -243,13 +338,24 @@ def endpoint_up(name: EndpointName = None, workspace: WorkspaceDir = Path(".")) 
     if missing:
         _fail("ontology file(s) not found: " + ", ".join(missing))
 
+    # The server only understands RDF formats. A file in an OWL-only format
+    # (OWL/XML, functional or Manchester syntax) is converted to RDF first;
+    # the converted copy is kept in the workspace's state folder. For a file
+    # that is already RDF, `rdf_version_of` returns the file itself.
+    rdf_file_of = {}  # ontology name -> path of an RDF file to upload
+    for ontology, source in source_of.items():
+        try:
+            rdf_file_of[ontology] = rdf_version_of(source, ws.state_dir / "converted")
+        except OntologyError as error:
+            _fail(str(error))
+
     # Start each endpoint, then load each ontology into its own graph.
     for driver in drivers:
         try:
             _print_status(driver.start())
-            for ontology, source in source_of.items():
+            for ontology, rdf_file in rdf_file_of.items():
                 graph = ontology_graph(ontology)
-                triples = driver.load(graph, source)
+                triples = driver.load(graph, rdf_file)
                 typer.echo(f"  loaded {ontology}: {triples} triples in <{graph}>")
         except EndpointError as error:
             _fail(str(error))
