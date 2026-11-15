@@ -1,0 +1,507 @@
+"""Read an ontology file and turn it into records.
+
+An ontology file is, in the end, a list of *triples*. A triple is one small
+statement with three parts: subject, predicate, object. For example::
+
+    ex:Author   rdf:type          owl:Class     "Author is a class"
+    ex:Author   rdfs:subClassOf   ex:Person     "every Author is a Person"
+    ex:Author   rdfs:label        "Author"@en   "its English name is Author"
+
+The steps, all inside ``load_ontology``:
+
+1. Read the file and compute its fingerprint.
+2. If the file is in an OWL-only format, convert it to RDF first
+   (see ``formats.py``). Then let the rdflib library read it into a
+   ``Graph``, which is simply the collection of all its triples.
+3. Ask the graph simple questions, such as "which subjects have the type
+   owl:Class?", and store the answers in the records of ``records.py``.
+
+What is read, for OWL 1 and OWL 2 alike:
+
+* classes: labels, definition, parents, superclass formulas, equivalent
+  classes, disjoint classes, keys, deprecation
+* properties: kind, labels, definition, parents, domain, range,
+  characteristics (functional, transitive, ...), inverses, equivalent and
+  disjoint properties, property chains, deprecation
+* individuals: labels and the classes they belong to
+* the ontology's own IRI, version IRI and list of imports
+
+Not done: imported ontologies are listed but not loaded, and statements
+between individuals (who knows whom) stay in the endpoint only.
+
+RDFS and SKOS vocabularies are read the same way; they simply use fewer of
+these features.
+"""
+
+import hashlib
+import tempfile
+from pathlib import Path
+
+from rdflib import OWL, RDF, RDFS, SKOS, Graph, Literal, URIRef
+from rdflib.term import Node
+
+from semantic_agent.ontology.expressions import read_expression
+from semantic_agent.ontology.formats import OntologyError, rdf_version_of
+from semantic_agent.ontology.records import (
+    ClassRecord,
+    Expression,
+    IndividualRecord,
+    Label,
+    Ontology,
+    PropertyRecord,
+)
+
+# The types that mark something as a class.
+# owl:DeprecatedClass is the OWL 1 way of marking an outdated class.
+# SKOS concepts are not classes in the strict sense, but vocabularies written
+# in SKOS use them the way an ontology uses classes, so we treat them alike.
+_CLASS_TYPES = [OWL.Class, RDFS.Class, OWL.DeprecatedClass, SKOS.Concept]
+
+# The types that mark something as a property, and the kind we record for each.
+# The order matters: the precise types come first, so that a vaguer type found
+# later never replaces a precise kind.
+_PROPERTY_TYPES = [
+    (OWL.ObjectProperty, "object"),
+    (OWL.DatatypeProperty, "data"),
+    (OWL.AnnotationProperty, "annotation"),
+    # These characteristics only exist for object properties.
+    (OWL.InverseFunctionalProperty, "object"),
+    (OWL.TransitiveProperty, "object"),
+    (OWL.SymmetricProperty, "object"),
+    (OWL.AsymmetricProperty, "object"),
+    (OWL.ReflexiveProperty, "object"),
+    (OWL.IrreflexiveProperty, "object"),
+    # These do not tell us whether the property links things or values.
+    (OWL.FunctionalProperty, "unknown"),
+    (OWL.DeprecatedProperty, "unknown"),
+    (RDF.Property, "unknown"),
+]
+
+# Property characteristics: the type in the file, and the word we record.
+_CHARACTERISTICS = [
+    (OWL.FunctionalProperty, "functional"),
+    (OWL.InverseFunctionalProperty, "inverse functional"),
+    (OWL.TransitiveProperty, "transitive"),
+    (OWL.SymmetricProperty, "symmetric"),
+    (OWL.AsymmetricProperty, "asymmetric"),
+    (OWL.ReflexiveProperty, "reflexive"),
+    (OWL.IrreflexiveProperty, "irreflexive"),
+]
+
+# "Who is disjoint with whom": an IRI mapped to the set of IRIs it is disjoint with.
+DisjointTable = dict[str, set[str]]
+
+
+def load_ontology(source: Path) -> Ontology:
+    """Read the ontology file ``source`` and return its records.
+
+    Raises:
+        OntologyError: if the file is missing, cannot be converted, or is not
+            a valid ontology file.
+    """
+
+    # Step 1: read the file's bytes and compute its fingerprint.
+    try:
+        content = source.read_bytes()
+    except OSError as error:
+        msg = f"cannot read {source}: {error.strerror or error}"
+        raise OntologyError(msg) from error
+    content_hash = hashlib.sha256(content).hexdigest()
+
+    # Step 2: get the triples.
+    # A file in an OWL-only format is first converted to RDF. The converted
+    # copy goes into a temporary folder that is deleted again when the "with"
+    # block ends; by then all triples are in memory.
+    graph = Graph()
+    with tempfile.TemporaryDirectory() as temporary_folder:
+        rdf_file = rdf_version_of(source, Path(temporary_folder))
+        try:
+            # rdflib works out the RDF format (Turtle, RDF/XML, ...) from the file ending.
+            graph.parse(rdf_file)
+        except Exception as error:
+            # rdflib raises many different error types depending on the format,
+            # so we catch them all and report one clear message.
+            msg = f"cannot parse {source}: {error}"
+            raise OntologyError(msg) from error
+
+    # Step 3: facts that are stated once for a whole group of classes or
+    # properties. We collect them first, so that each record can look up its part.
+    disjoint_classes = _collect_disjoint_classes(graph)
+    disjoint_properties = _collect_disjoint_properties(graph)
+
+    # Step 4: the classes.
+    classes = {}
+    for class_type in _CLASS_TYPES:
+        # "Give me every subject that has this type."
+        for subject in graph.subjects(RDF.type, class_type):
+            # Only things with an IRI get a record of their own. Nameless
+            # formulas are read as part of the class that mentions them.
+            if isinstance(subject, URIRef):
+                classes[str(subject)] = _read_class(graph, subject, disjoint_classes)
+
+    # Step 5: the properties.
+    properties = {}
+    for property_type, kind in _PROPERTY_TYPES:
+        for subject in graph.subjects(RDF.type, property_type):
+            if isinstance(subject, URIRef) and str(subject) not in properties:
+                properties[str(subject)] = _read_property(graph, subject, kind, disjoint_properties)
+
+    # Step 6: the individuals.
+    individuals = _read_individuals(graph, classes, properties)
+
+    # Step 7: what the ontology says about itself.
+    ontology_iri, version_iri, imports = _read_header(graph)
+
+    # Sort by IRI so that the result is always in the same order.
+    return Ontology(
+        content_hash=content_hash,
+        classes=dict(sorted(classes.items())),
+        properties=dict(sorted(properties.items())),
+        individuals=dict(sorted(individuals.items())),
+        iri=ontology_iri,
+        version_iri=version_iri,
+        imports=imports,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Reading one class, one property, the individuals, the header
+# ---------------------------------------------------------------------------
+
+
+def _read_class(graph: Graph, subject: URIRef, disjoint: DisjointTable) -> ClassRecord:
+    """Build the record for the class ``subject``."""
+
+    # Superclasses. A named superclass is a "parent"; a nameless one is a
+    # formula such as "reviews some Paper".
+    parents = []
+    superclass_expressions = []
+    for superclass in graph.objects(subject, RDFS.subClassOf):
+        if isinstance(superclass, URIRef):
+            parents.append(str(superclass))
+        else:
+            superclass_expressions.append(read_expression(graph, superclass))
+
+    # A SKOS concept names its parent with skos:broader instead.
+    parents += _iris(graph, subject, SKOS.broader)
+
+    # Equivalent classes: "this class is exactly the same as ...".
+    equivalents = []
+    for other in graph.objects(subject, OWL.equivalentClass):
+        equivalents.append(read_expression(graph, other))
+    # The statement works in both directions, so also look for
+    # "<other class> equivalentClass <this class>".
+    for other in graph.subjects(OWL.equivalentClass, subject):
+        if isinstance(other, URIRef):
+            equivalents.append(Expression(kind="named", iri=str(other)))
+    # OWL 2 "disjoint union": the class is exactly the union of the listed
+    # classes. (That they are also disjoint is recorded in `disjoint`.)
+    for members in graph.objects(subject, OWL.disjointUnionOf):
+        operands = [Expression(kind="named", iri=iri) for iri in _named_members(graph, members)]
+        equivalents.append(Expression(kind="or", operands=tuple(operands)))
+
+    # Keys (OWL 2): each key is a list of properties.
+    keys = []
+    for key_list in graph.objects(subject, OWL.hasKey):
+        keys.append(tuple(_named_members(graph, key_list)))
+
+    return ClassRecord(
+        iri=str(subject),
+        labels=_labels(graph, subject),
+        definition=_definition(graph, subject),
+        deprecated=_is_deprecated(graph, subject),
+        parents=tuple(sorted(set(parents))),  # set() removes duplicates
+        superclass_expressions=_sorted_expressions(superclass_expressions),
+        equivalent_to=_sorted_expressions(equivalents),
+        disjoint_with=tuple(sorted(disjoint.get(str(subject), set()))),
+        keys=tuple(sorted(keys)),
+    )
+
+
+def _read_property(
+    graph: Graph, subject: URIRef, kind: str, disjoint: DisjointTable
+) -> PropertyRecord:
+    """Build the record for the property ``subject``."""
+
+    # Domain and range. Named ones are kept as IRIs, formulas as expressions.
+    domains, domain_expressions = _named_and_unnamed(graph, subject, RDFS.domain)
+    ranges, range_expressions = _named_and_unnamed(graph, subject, RDFS.range)
+
+    # Characteristics are written as extra types, e.g.
+    # "ex:partOf rdf:type owl:TransitiveProperty".
+    characteristics = []
+    for characteristic_type, word in _CHARACTERISTICS:
+        if (subject, RDF.type, characteristic_type) in graph:
+            characteristics.append(word)
+
+    # Inverse and equivalent properties work in both directions, so we look
+    # for the statement with this property on either side.
+    inverse_of = _iris(graph, subject, OWL.inverseOf) + _subjects(graph, OWL.inverseOf, subject)
+    equivalent_to = _iris(graph, subject, OWL.equivalentProperty) + _subjects(
+        graph, OWL.equivalentProperty, subject
+    )
+
+    # Property chains (OWL 2): each chain is a list of properties.
+    chains = []
+    for chain_list in graph.objects(subject, OWL.propertyChainAxiom):
+        chain = _named_members(graph, chain_list)
+        if chain:
+            chains.append(tuple(chain))
+
+    return PropertyRecord(
+        iri=str(subject),
+        kind=kind,
+        labels=_labels(graph, subject),
+        definition=_definition(graph, subject),
+        deprecated=_is_deprecated(graph, subject),
+        parents=tuple(sorted(_iris(graph, subject, RDFS.subPropertyOf))),
+        domains=tuple(sorted(domains)),
+        ranges=tuple(sorted(ranges)),
+        domain_expressions=_sorted_expressions(domain_expressions),
+        range_expressions=_sorted_expressions(range_expressions),
+        characteristics=tuple(characteristics),
+        inverse_of=tuple(sorted(set(inverse_of))),
+        equivalent_to=tuple(sorted(set(equivalent_to))),
+        disjoint_with=tuple(sorted(disjoint.get(str(subject), set()))),
+        chains=tuple(sorted(chains)),
+    )
+
+
+def _read_individuals(
+    graph: Graph, classes: dict[str, ClassRecord], properties: dict[str, PropertyRecord]
+) -> dict[str, IndividualRecord]:
+    """Find the individuals: named things that belong to a class."""
+
+    # Collect the candidates. OWL 2 marks individuals with owl:NamedIndividual.
+    # OWL 1 has no such mark, so we also take everything whose type is one of
+    # the ontology's own classes.
+    found = set()
+    for subject in graph.subjects(RDF.type, OWL.NamedIndividual):
+        found.add(subject)
+    for class_iri in classes:
+        for subject in graph.subjects(RDF.type, URIRef(class_iri)):
+            found.add(subject)
+
+    individuals = {}
+    for subject in found:
+        if not isinstance(subject, URIRef):
+            continue  # a nameless individual: nothing to identify it by
+        iri = str(subject)
+        if iri in classes or iri in properties:
+            continue  # it is a class or property, not an individual
+
+        # Its types, leaving out the owl:NamedIndividual mark itself.
+        types = []
+        for type_iri in _iris(graph, subject, RDF.type):
+            if type_iri != str(OWL.NamedIndividual):
+                types.append(type_iri)
+
+        individuals[iri] = IndividualRecord(
+            iri=iri, labels=_labels(graph, subject), types=tuple(sorted(types))
+        )
+    return individuals
+
+
+def _read_header(graph: Graph) -> tuple[str | None, str | None, tuple[str, ...]]:
+    """Return the ontology's own IRI, its version IRI and its imports.
+
+    An ontology file describes itself with a node of type owl:Ontology.
+    """
+
+    for node in graph.subjects(RDF.type, OWL.Ontology):
+        if not isinstance(node, URIRef):
+            continue  # an ontology without an IRI of its own
+
+        version = graph.value(node, OWL.versionIRI)
+        version_iri = str(version) if isinstance(version, URIRef) else None
+        imports = tuple(sorted(_iris(graph, node, OWL.imports)))
+        return str(node), version_iri, imports
+
+    return None, None, ()
+
+
+# ---------------------------------------------------------------------------
+# Disjointness
+# ---------------------------------------------------------------------------
+#
+# "A and B are disjoint" means nothing can be both an A and a B. OWL has three
+# ways to say it:
+#
+#   1. one statement per pair:     ex:A owl:disjointWith ex:B
+#   2. one group (OWL 2):          [ rdf:type owl:AllDisjointClasses ;
+#                                    owl:members ( ex:A ex:B ex:C ) ]
+#   3. a disjoint union (OWL 2):   ex:Parent owl:disjointUnionOf ( ex:A ex:B )
+#
+# Whichever way is used, we end up with the same table.
+
+
+def _collect_disjoint_classes(graph: Graph) -> DisjointTable:
+    """Return, for every class, the set of classes it is disjoint with."""
+
+    table: DisjointTable = {}
+    _add_disjoint_pairs(graph, table, OWL.disjointWith)
+    _add_disjoint_groups(graph, table, OWL.AllDisjointClasses)
+    for _parent, members in graph.subject_objects(OWL.disjointUnionOf):
+        _mark_all_disjoint(table, _named_members(graph, members))
+    return table
+
+
+def _collect_disjoint_properties(graph: Graph) -> DisjointTable:
+    """Return, for every property, the set of properties it is disjoint with."""
+
+    table: DisjointTable = {}
+    _add_disjoint_pairs(graph, table, OWL.propertyDisjointWith)
+    _add_disjoint_groups(graph, table, OWL.AllDisjointProperties)
+    return table
+
+
+def _add_disjoint_pairs(graph: Graph, table: DisjointTable, predicate: URIRef) -> None:
+    """Add every "A <predicate> B" statement to the table."""
+
+    for first, second in graph.subject_objects(predicate):
+        if isinstance(first, URIRef) and isinstance(second, URIRef):
+            _mark_all_disjoint(table, [str(first), str(second)])
+
+
+def _add_disjoint_groups(graph: Graph, table: DisjointTable, group_type: URIRef) -> None:
+    """Add every group of the given type (e.g. owl:AllDisjointClasses) to the table."""
+
+    for group in graph.subjects(RDF.type, group_type):
+        members = graph.value(group, OWL.members)
+        if members is not None:
+            _mark_all_disjoint(table, _named_members(graph, members))
+
+
+def _mark_all_disjoint(table: DisjointTable, iris: list[str]) -> None:
+    """Record that every IRI in the list is disjoint with every other one."""
+
+    for iri in iris:
+        for other in iris:
+            if other != iri:
+                # setdefault: get the set for `iri`, creating an empty one first if needed.
+                table.setdefault(iri, set()).add(other)
+
+
+# ---------------------------------------------------------------------------
+# Small helpers for asking the graph questions
+# ---------------------------------------------------------------------------
+
+
+def _iris(graph: Graph, subject: Node, predicate: URIRef) -> list[str]:
+    """Return the IRIs that ``subject`` points to through ``predicate``.
+
+    Example: with predicate rdfs:subClassOf this returns the named superclasses.
+    Values that are not IRIs (nameless formulas, plain text) are left out.
+    """
+
+    result = []
+    for value in graph.objects(subject, predicate):
+        if isinstance(value, URIRef):
+            result.append(str(value))
+    return result
+
+
+def _subjects(graph: Graph, predicate: URIRef, target: Node) -> list[str]:
+    """Return the IRIs of everything that points to ``target`` through ``predicate``.
+
+    This is ``_iris`` read in the other direction.
+    """
+
+    result = []
+    for subject in graph.subjects(predicate, target):
+        if isinstance(subject, URIRef):
+            result.append(str(subject))
+    return result
+
+
+def _named_members(graph: Graph, list_node: Node) -> list[str]:
+    """Return the IRIs in an RDF list, leaving out members that have no IRI.
+
+    RDF has its own way of writing lists (a chain of rdf:first / rdf:rest
+    triples). ``graph.items`` walks that chain and gives us the members.
+    """
+
+    result = []
+    for member in graph.items(list_node):
+        if isinstance(member, URIRef):
+            result.append(str(member))
+    return result
+
+
+def _named_and_unnamed(
+    graph: Graph, subject: URIRef, predicate: URIRef
+) -> tuple[list[str], list[Expression]]:
+    """Split the values of ``predicate`` into named ones (IRIs) and formulas."""
+
+    named = []
+    unnamed = []
+    for value in graph.objects(subject, predicate):
+        if isinstance(value, URIRef):
+            named.append(str(value))
+        else:
+            unnamed.append(read_expression(graph, value))
+    return named, unnamed
+
+
+def _sorted_expressions(expressions: list[Expression]) -> tuple[Expression, ...]:
+    """Remove duplicates and sort by readable text, so the order is always the same."""
+
+    unique = set(expressions)
+    return tuple(sorted(unique, key=lambda expression: expression.text()))
+
+
+def _labels(graph: Graph, subject: URIRef) -> tuple[Label, ...]:
+    """Return all names of ``subject``, in every language."""
+
+    found = set()
+    # Ontologies use rdfs:label; SKOS vocabularies use skos:prefLabel.
+    for predicate in (RDFS.label, SKOS.prefLabel):
+        for value in graph.objects(subject, predicate):
+            # A Literal is a piece of text (or a number), possibly with a language.
+            if isinstance(value, Literal):
+                language = value.language or ""  # None becomes ""
+                found.add(Label(text=str(value), language=language))
+
+    # Sort by language, then text, so that the order is always the same.
+    return tuple(sorted(found, key=lambda label: (label.language, label.text)))
+
+
+def _definition(graph: Graph, subject: URIRef) -> str | None:
+    """Return the explanatory text of ``subject``, or None if there is none.
+
+    We look at skos:definition first and rdfs:comment second. If there are
+    several texts we prefer an English one or one without a language.
+    """
+
+    for predicate in (SKOS.definition, RDFS.comment):
+        texts = []
+        for value in graph.objects(subject, predicate):
+            if isinstance(value, Literal):
+                texts.append(value)
+        if not texts:
+            continue  # nothing under this predicate; try the next one
+
+        # Put English and language-less texts first, then order alphabetically,
+        # so that the choice is always the same.
+        texts.sort(key=lambda text: (text.language not in ("en", None), str(text)))
+        return str(texts[0])
+
+    return None
+
+
+def _is_deprecated(graph: Graph, subject: URIRef) -> bool:
+    """Return True if the ontology marks ``subject`` as no longer in use.
+
+    OWL 2 writes ``owl:deprecated true``. OWL 1 gives the thing the type
+    owl:DeprecatedClass or owl:DeprecatedProperty instead.
+    """
+
+    for value in graph.objects(subject, OWL.deprecated):
+        if str(value).lower() == "true":
+            return True
+
+    for old_type in (OWL.DeprecatedClass, OWL.DeprecatedProperty):
+        if (subject, RDF.type, old_type) in graph:
+            return True
+
+    return False
