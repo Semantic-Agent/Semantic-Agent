@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 
 class EndpointError(Exception):
@@ -40,4 +43,15 @@ class EndpointDriver(Protocol):
 
     def status(self) -> EndpointStatus:
         """Report whether the server is running, without changing it."""
+        ...
+
+    def load(self, graph_iri: str, source: Path) -> int:
+        """Replace the contents of the named graph ``graph_iri`` with the triples in ``source``.
+
+        Returns:
+            The number of triples in the graph after loading.
+
+        Raises:
+            EndpointError: if the endpoint is not running or the file cannot be loaded.
+        """
         ...

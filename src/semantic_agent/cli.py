@@ -14,7 +14,7 @@ from semantic_agent.endpoints import (
     EndpointStatus,
     driver_for,
 )
-from semantic_agent.workspace import ManifestError, Workspace, create_manifest
+from semantic_agent.workspace import ManifestError, Workspace, create_manifest, ontology_graph
 
 app = typer.Typer(
     name="semantic-agent",
@@ -141,11 +141,26 @@ def _report(state: EndpointStatus) -> None:
 
 @endpoint_app.command("up")
 def endpoint_up(name: EndpointName = None, workspace: WorkspaceDir = Path(".")) -> None:
-    """Start managed endpoints and wait until they answer queries."""
+    """Start managed endpoints and load every declared ontology into them.
 
-    for driver in _drivers(_load_workspace(workspace), name):
+    Each ontology goes into its own named graph, replacing what a previous run
+    loaded there.
+    """
+
+    ws = _load_workspace(workspace)
+    drivers = _drivers(ws, name)
+    sources = {each: ws.ontology_source(each) for each in sorted(ws.config.ontologies)}
+    missing = [str(source) for source in sources.values() if not source.is_file()]
+    if missing:
+        raise _fail("ontology file(s) not found: " + ", ".join(missing))
+
+    for driver in drivers:
         try:
             _report(driver.start())
+            for ontology, source in sources.items():
+                graph = ontology_graph(ontology)
+                triples = driver.load(graph, source)
+                typer.echo(f"  loaded {ontology}: {triples} triples in <{graph}>")
         except EndpointError as exc:
             raise _fail(str(exc)) from exc
 

@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import json
+import re
 import shutil
 import socket
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
@@ -22,6 +25,20 @@ if TYPE_CHECKING:
 _BINARY_NAME = "oxigraph"
 _READY_QUERY = "/query?query=ASK%20%7B%7D"
 _POLL_INTERVAL_S = 0.1
+_REQUEST_TIMEOUT_S = 300.0
+
+_MEDIA_TYPES = {
+    ".jsonld": "application/ld+json",
+    ".nt": "application/n-triples",
+    ".owl": "application/rdf+xml",
+    ".rdf": "application/rdf+xml",
+    ".ttl": "text/turtle",
+    ".xml": "application/rdf+xml",
+}
+"""RDF serialisation assumed for each file extension."""
+
+_IRI_FORBIDDEN = re.compile(r'[\s<>"{}|\\^`]')
+"""Characters that may not appear in an IRI, and would break out of ``<...>`` in SPARQL."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -122,6 +139,88 @@ class OxigraphDriver:
             sparql_url=self.sparql_url,
             pid=pid,
         )
+
+    def load(self, graph_iri: str, source: Path) -> int:
+        """Replace the contents of ``graph_iri`` with the triples in ``source``.
+
+        Loading the same file again leaves the graph unchanged, and other
+        graphs are never touched.
+
+        Returns:
+            The number of triples in the graph after loading.
+
+        Raises:
+            EndpointError: if the endpoint is not running, the file type is
+                not supported, or the server cannot read or parse the file.
+        """
+
+        if _IRI_FORBIDDEN.search(graph_iri):
+            msg = f"not a valid graph IRI: {graph_iri!r}"
+            raise ValueError(msg)
+        media_type = _MEDIA_TYPES.get(source.suffix.lower())
+        if media_type is None:
+            supported = ", ".join(sorted(_MEDIA_TYPES))
+            msg = f"cannot load {source}: unsupported file type (supported: {supported})"
+            raise EndpointError(msg)
+        if self._process().pid() is None:
+            msg = (
+                f"endpoint '{self.name}' is not running; start it with 'semantic-agent endpoint up'"
+            )
+            raise EndpointError(msg)
+
+        try:
+            with source.open("rb") as body:
+                self._send(
+                    urllib.request.Request(
+                        f"{self.config.url}/store?graph={urllib.parse.quote(graph_iri, safe='')}",
+                        data=body,
+                        method="PUT",
+                        headers={
+                            "Content-Type": media_type,
+                            "Content-Length": str(source.stat().st_size),
+                        },
+                    ),
+                    action=f"could not load {source}",
+                )
+        except OSError as exc:
+            msg = f"cannot read {source}: {exc.strerror or exc}"
+            raise EndpointError(msg) from exc
+        return self._count_triples(graph_iri)
+
+    def _count_triples(self, graph_iri: str) -> int:
+        query = f"SELECT (COUNT(*) AS ?n) WHERE {{ GRAPH <{graph_iri}> {{ ?s ?p ?o }} }}"
+        body = self._send(
+            urllib.request.Request(
+                self.sparql_url,
+                data=query.encode(),
+                method="POST",
+                headers={
+                    "Content-Type": "application/sparql-query",
+                    "Accept": "application/sparql-results+json",
+                },
+            ),
+            action=f"could not count the triples in <{graph_iri}>",
+        )
+        return int(json.loads(body)["results"]["bindings"][0]["n"]["value"])
+
+    def _send(self, request: urllib.request.Request, *, action: str) -> bytes:
+        """Send ``request`` and return the response body.
+
+        Raises:
+            EndpointError: prefixed with ``action``, carrying the server's own
+                explanation when it rejects the request.
+        """
+
+        try:
+            with urllib.request.urlopen(request, timeout=_REQUEST_TIMEOUT_S) as response:
+                return bytes(response.read())
+        except urllib.error.HTTPError as exc:
+            detail = exc.read().decode(errors="replace").strip() or exc.reason
+            msg = f"endpoint '{self.name}' {action}: {detail}"
+            raise EndpointError(msg) from exc
+        except urllib.error.URLError as exc:
+            msg = f"endpoint '{self.name}' {action}: {exc.reason}"
+            raise EndpointError(msg) from exc
 
     def _process(self) -> ManagedProcess:
         return ManagedProcess(

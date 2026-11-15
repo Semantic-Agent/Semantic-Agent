@@ -146,6 +146,12 @@ class Workspace:
         return self.root / self.config.ontologies[name].source
 
 
+def ontology_graph(name: str) -> str:
+    """Return the IRI of the named graph that holds the ontology called ``name``."""
+
+    return f"urn:semantic-agent:ontology:{name}"
+
+
 def create_manifest(root: Path, *, force: bool = False) -> Path:
     """Write a starter manifest into ``root``, creating the directory if needed.
 
