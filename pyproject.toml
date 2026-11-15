@@ -45,7 +45,8 @@ skip_covered = true
 [tool.mypy]
 python_version = "3.12"
 strict = true
-files = ["src", "tests"]
+# Anchored to this file so that mypy works from any directory inside the project.
+files = ["$MYPY_CONFIG_FILE_DIR/src", "$MYPY_CONFIG_FILE_DIR/tests"]
 plugins = ["pydantic.mypy"]
 
 [tool.ruff]
