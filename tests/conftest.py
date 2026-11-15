@@ -1,3 +1,16 @@
+"""Shared test helpers ("fixtures") for all test files.
+
+pytest reads this file automatically; its name must be ``conftest.py``.
+
+A *fixture* is a function that prepares something a test needs. A test asks
+for a fixture simply by having a parameter with the fixture's name. For
+example, a test written as ``def test_x(free_port): ...`` receives the value
+returned by the ``free_port`` function below.
+
+pytest also provides fixtures of its own. The one used most here is
+``tmp_path``: a fresh, empty temporary folder, different for every test.
+"""
+
 import socket
 from collections.abc import Iterator
 from pathlib import Path
@@ -11,8 +24,14 @@ from semantic_agent.workspace import MANAGED_HOST, MANIFEST_NAME, Workspace
 
 @pytest.fixture
 def free_port() -> int:
-    """A loopback port that nothing is listening on right now."""
+    """A port number that no program is using right now.
 
+    Tests must not use the default port 7878: a real endpoint might be
+    running there on the developer's machine.
+    """
+
+    # Asking for port 0 makes the operating system pick any free port.
+    # We read which one it picked, then close the socket to free it again.
     with socket.socket() as probe:
         probe.bind((MANAGED_HOST, 0))
         port: int = probe.getsockname()[1]
@@ -21,17 +40,22 @@ def free_port() -> int:
 
 @pytest.fixture
 def endpoint_workspace(tmp_path: Path, free_port: int) -> Workspace:
-    """A workspace declaring one managed endpoint, ``main``, on a free port."""
+    """A temporary workspace with one endpoint, called "main", on a free port."""
 
-    (tmp_path / MANIFEST_NAME).write_text(
-        f'[endpoints.main]\nkind = "managed"\nport = {free_port}\n', encoding="utf-8"
-    )
+    manifest_text = f'[endpoints.main]\nkind = "managed"\nport = {free_port}\n'
+    (tmp_path / MANIFEST_NAME).write_text(manifest_text, encoding="utf-8")
     return Workspace.load(tmp_path)
 
 
 @pytest.fixture
 def driver(endpoint_workspace: Workspace) -> Iterator[EndpointDriver]:
-    """Driver for the ``main`` endpoint; the server is stopped after the test."""
+    """The driver for the "main" endpoint. The server is not started yet.
+
+    A fixture that uses ``yield`` has two halves: the part before ``yield``
+    runs before the test, the part after it runs when the test has finished,
+    even if the test failed. Here the second half stops the server, so no
+    test can leave a server running.
+    """
 
     endpoint_driver = driver_for(endpoint_workspace, "main")
     yield endpoint_driver
@@ -40,7 +64,11 @@ def driver(endpoint_workspace: Workspace) -> Iterator[EndpointDriver]:
 
 @pytest.fixture
 def oxigraph_installed() -> None:
-    """Skip the requesting test when the Oxigraph program is not installed."""
+    """Skip the test if the Oxigraph program is not installed.
 
-    if oxigraph_module._find_binary() is None:
+    Tests that start a real server ask for this fixture. On a machine without
+    Oxigraph they are reported as "skipped" instead of failing.
+    """
+
+    if oxigraph_module._find_program() is None:
         pytest.skip("the oxigraph program is not installed")

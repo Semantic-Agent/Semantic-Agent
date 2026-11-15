@@ -1,3 +1,11 @@
+"""Tests for the top-level commands: --version, --help, init and status.
+
+These tests run the command line inside Python, without opening a terminal.
+``runner.invoke(app, ["status", "--workspace", "x"])`` does the same as typing
+``semantic-agent status --workspace x``. The returned ``result`` holds what
+the command printed (``result.output``) and its exit code (``result.exit_code``).
+"""
+
 from importlib.metadata import version
 from pathlib import Path
 

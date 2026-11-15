@@ -1,3 +1,10 @@
+"""Tests for loading ontology files into an endpoint's named graphs.
+
+Most tests here start a real Oxigraph server (through the ``running``
+fixture below) and load two tiny ontologies written out in this file.
+The fixtures ``driver`` and ``endpoint_workspace`` come from ``conftest.py``.
+"""
+
 from pathlib import Path
 
 import pytest
@@ -9,6 +16,8 @@ from semantic_agent.workspace import MANIFEST_NAME, Workspace, ontology_graph
 
 runner = CliRunner()
 
+# Two tiny ontologies, in two different file formats. The comment after each
+# says how many triples (statements) it contains; the tests check that number.
 PEOPLE_TTL = """\
 @prefix owl: <http://www.w3.org/2002/07/owl#> .
 @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
@@ -28,6 +37,8 @@ PAPERS_RDFXML = """\
 
 
 def write(path: Path, text: str) -> Path:
+    """Create the file ``path`` (and its folder) containing ``text``; return the path."""
+
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")
     return path

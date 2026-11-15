@@ -1,4 +1,30 @@
-"""Managed endpoint backed by an Oxigraph server process."""
+"""The Oxigraph driver: runs an Oxigraph server as the workspace's endpoint.
+
+Oxigraph is a small, fast SPARQL database. It comes as a single program,
+``oxigraph``, which is installed together with Semantic Agent (it is listed
+as a dependency in pyproject.toml).
+
+This driver starts that program in the background like this::
+
+    oxigraph serve --location <data folder> --bind 127.0.0.1:<port>
+
+and then talks to it over HTTP, the same way a web browser talks to a web
+site. The server offers two addresses that we use:
+
+* ``/query``  answers SPARQL queries.
+* ``/store``  uploads or replaces a whole graph (the standard
+  "SPARQL Graph Store Protocol").
+
+Everything that belongs to one endpoint lives in one folder inside the
+workspace, ``.semantic-agent/endpoints/<name>/``::
+
+    store/        Oxigraph's database files
+    server.pid    the process id of the running server
+    server.log    what the server printed
+
+The methods of ``OxigraphDriver`` are the four actions required by
+``EndpointDriver`` in ``driver.py``: start, stop, status and load.
+"""
 
 from __future__ import annotations
 
@@ -13,21 +39,32 @@ import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, ClassVar
+from typing import TYPE_CHECKING
 
 from semantic_agent.endpoints.driver import EndpointError, EndpointStatus
 from semantic_agent.endpoints.process import ManagedProcess
 from semantic_agent.workspace import MANAGED_HOST
 
+# Only needed by the type checker, not when the program runs.
 if TYPE_CHECKING:
     from semantic_agent.workspace import ManagedEndpointConfig
 
-_BINARY_NAME = "oxigraph"
-_READY_QUERY = "/query?query=ASK%20%7B%7D"
-_POLL_INTERVAL_S = 0.1
+ENGINE = "oxigraph"
+
+# File name of the server program.
+_PROGRAM_NAME = "oxigraph"
+
+# While waiting for the server to start, check this often (in seconds).
+_CHECK_EVERY_S = 0.1
+
+# How long one upload or query may take before we give up (in seconds).
+# Loading a large ontology can take a while, so this is generous.
 _REQUEST_TIMEOUT_S = 300.0
 
-_MEDIA_TYPES = {
+# Which RDF format we assume for each file ending. The server needs to be
+# told the format (the "media type") of a file we upload.
+# Note: ".owl" is assumed to be RDF/XML, the most common case.
+_MEDIA_TYPE_FOR_SUFFIX = {
     ".jsonld": "application/ld+json",
     ".nt": "application/n-triples",
     ".owl": "application/rdf+xml",
@@ -35,76 +72,98 @@ _MEDIA_TYPES = {
     ".ttl": "text/turtle",
     ".xml": "application/rdf+xml",
 }
-"""RDF serialisation assumed for each file extension."""
 
-_IRI_FORBIDDEN = re.compile(r'[\s<>"{}|\\^`]')
-"""Characters that may not appear in an IRI, and would break out of ``<...>`` in SPARQL."""
+# Characters that are not allowed inside an IRI: spaces and < > " { } | \ ^ `
+# We check graph IRIs against this before putting them into a SPARQL query,
+# because a ">" inside the IRI would end the <...> early and let the rest of
+# the text be read as SPARQL commands.
+_NOT_ALLOWED_IN_IRI = re.compile(r'[\s<>"{}|\\^`]')
 
 
-@dataclass(frozen=True, slots=True)
+# `frozen=True` makes the object read-only after it is created.
+@dataclass(frozen=True)
 class OxigraphDriver:
-    """Runs ``oxigraph serve`` as a detached process with an on-disk store.
+    """Carries out start, stop, status and load for one Oxigraph endpoint."""
 
-    Attributes:
-        name: Endpoint name from the workspace manifest.
-        config: The endpoint's manifest entry.
-        state_dir: Directory owned by this endpoint; holds its store, pid file and log.
-    """
+    name: str  # the endpoint's name in the manifest, e.g. "workspace"
+    config: ManagedEndpointConfig  # its settings from the manifest (the port)
+    state_dir: Path  # the endpoint's own folder (see the top of this file)
 
-    engine: ClassVar[str] = "oxigraph"
-
-    name: str
-    config: ManagedEndpointConfig
-    state_dir: Path
+    # ----- where things are -------------------------------------------------
 
     @property
     def store_dir(self) -> Path:
-        """Directory in which Oxigraph persists its data."""
+        """Folder in which Oxigraph keeps its database files."""
 
         return self.state_dir / "store"
 
     @property
     def log_file(self) -> Path:
-        """File receiving the server's output."""
+        """File that receives everything the server prints."""
 
         return self.state_dir / "server.log"
 
     @property
     def sparql_url(self) -> str:
-        """URL of the SPARQL query service."""
+        """Address for SPARQL queries, e.g. ``http://127.0.0.1:7878/query``."""
 
         return f"{self.config.url}/query"
+
+    def _process(self) -> ManagedProcess:
+        """Return the helper that starts, finds and stops the server process.
+
+        The marker is the full path of our data folder. It appears on the
+        server's command line (after ``--location``), and on no other
+        program's, which is how we recognise our server later. See
+        ``process.py`` for the full explanation.
+        """
+
+        return ManagedProcess(
+            pid_file=self.state_dir / "server.pid",
+            log_file=self.log_file,
+            marker=str(self.store_dir.resolve()),  # resolve() gives the full, absolute path
+        )
+
+    # ----- the four actions -------------------------------------------------
 
     def start(self, *, timeout_s: float = 15.0) -> EndpointStatus:
         """Start the server and return once it answers queries.
 
         Raises:
-            EndpointError: if Oxigraph is not installed, the port is taken, or
-                the server does not become ready within ``timeout_s``.
+            EndpointError: if Oxigraph is not installed, the port is already
+                used by another program, or the server is not ready within
+                ``timeout_s`` seconds.
         """
 
         process = self._process()
-        if process.pid() is not None:
+
+        # Step 1: if our server is already running, there is nothing to do.
+        if process.running_pid() is not None:
             return self.status()
 
-        binary = _find_binary()
-        if binary is None:
+        # Step 2: find the oxigraph program.
+        program = _find_program()
+        if program is None:
             msg = (
                 "the 'oxigraph' program was not found; "
                 "install it with 'uv sync' (or 'pip install oxigraph')"
             )
             raise EndpointError(msg)
-        if _port_is_taken(self.config.port):
+
+        # Step 3: make sure nothing else is using our port. If we skipped this
+        # check, the server would fail to start with a less helpful message.
+        if _port_is_in_use(self.config.port):
             msg = (
                 f"port {self.config.port} is already in use by another program; "
                 f"change 'port' for endpoint '{self.name}' in the workspace manifest"
             )
             raise EndpointError(msg)
 
+        # Step 4: start the server in the background.
         self.store_dir.mkdir(parents=True, exist_ok=True)
-        process.spawn(
+        process.start(
             [
-                binary,
+                program,
                 "serve",
                 "--location",
                 self.store_dir.resolve(),
@@ -112,160 +171,217 @@ class OxigraphDriver:
                 f"{MANAGED_HOST}:{self.config.port}",
             ]
         )
-        if not self._wait_until_ready(process, timeout_s):
-            still_running = process.pid() is not None
-            process.terminate()
-            reason = f"did not answer within {timeout_s:g}s" if still_running else "exited"
-            msg = f"endpoint '{self.name}' {reason} during start-up; see {self.log_file}"
-            if tail := process.log_tail():
-                msg = f"{msg}\n{tail}"
-            raise EndpointError(msg)
-        return self.status()
+
+        # Step 5: the server needs a moment before it can answer. Wait for it.
+        if self._wait_until_ready(process, timeout_s):
+            return self.status()
+
+        # Step 6: it did not become ready. Work out why, clean up, and report.
+        if process.running_pid() is None:
+            reason = "exited"  # the program stopped by itself, e.g. a broken data folder
+        else:
+            reason = f"did not answer within {timeout_s:g}s"
+            process.stop()
+
+        msg = f"endpoint '{self.name}' {reason} during start-up; see {self.log_file}"
+        log_lines = process.last_log_lines()
+        if log_lines:
+            # Add the server's own last words; they usually name the cause.
+            msg = f"{msg}\n{log_lines}"
+        raise EndpointError(msg)
 
     def stop(self) -> EndpointStatus:
-        """Stop the server; its store stays on disk for the next start."""
+        """Stop the server. The database files stay on disk for the next start."""
 
-        self._process().terminate()
+        self._process().stop()
         return self.status()
 
     def status(self) -> EndpointStatus:
-        """Report whether the server is running, without changing it."""
+        """Say whether the server is running. Changes nothing."""
 
-        pid = self._process().pid()
+        pid = self._process().running_pid()
         return EndpointStatus(
             name=self.name,
-            engine=self.engine,
+            engine=ENGINE,
             running=pid is not None,
             sparql_url=self.sparql_url,
             pid=pid,
         )
 
     def load(self, graph_iri: str, source: Path) -> int:
-        """Replace the contents of ``graph_iri`` with the triples in ``source``.
+        """Put the contents of the file ``source`` into the graph ``graph_iri``.
 
-        Loading the same file again leaves the graph unchanged, and other
-        graphs are never touched.
+        Whatever was in that graph before is replaced. Other graphs are not
+        touched.
 
         Returns:
-            The number of triples in the graph after loading.
+            How many triples the graph contains after loading.
 
         Raises:
             EndpointError: if the endpoint is not running, the file type is
-                not supported, or the server cannot read or parse the file.
+                not supported, or the server cannot read the file.
+            ValueError: if ``graph_iri`` is not a valid IRI.
         """
 
-        if _IRI_FORBIDDEN.search(graph_iri):
+        # Check 1: the graph IRI must be safe to put into a URL and a query.
+        if _NOT_ALLOWED_IN_IRI.search(graph_iri):
             msg = f"not a valid graph IRI: {graph_iri!r}"
             raise ValueError(msg)
-        media_type = _MEDIA_TYPES.get(source.suffix.lower())
+
+        # Check 2: we must know the format of the file from its ending.
+        media_type = _MEDIA_TYPE_FOR_SUFFIX.get(source.suffix.lower())
         if media_type is None:
-            supported = ", ".join(sorted(_MEDIA_TYPES))
+            supported = ", ".join(sorted(_MEDIA_TYPE_FOR_SUFFIX))
             msg = f"cannot load {source}: unsupported file type (supported: {supported})"
             raise EndpointError(msg)
-        if self._process().pid() is None:
+
+        # Check 3: the server must be running.
+        if self._process().running_pid() is None:
             msg = (
                 f"endpoint '{self.name}' is not running; start it with 'semantic-agent endpoint up'"
             )
             raise EndpointError(msg)
 
+        # Build the upload address. The graph IRI travels inside the address as
+        # "?graph=...". Characters such as ":" have a special meaning in an
+        # address, so `quote` replaces them with safe codes (":" becomes "%3A").
+        upload_url = f"{self.config.url}/store?graph={urllib.parse.quote(graph_iri, safe='')}"
+
+        # Upload the file. The HTTP method "PUT" means "replace what is there
+        # with this". (The method "POST" would add to the graph instead.)
         try:
-            with source.open("rb") as body:
-                self._send(
-                    urllib.request.Request(
-                        f"{self.config.url}/store?graph={urllib.parse.quote(graph_iri, safe='')}",
-                        data=body,
-                        method="PUT",
-                        headers={
-                            "Content-Type": media_type,
-                            "Content-Length": str(source.stat().st_size),
-                        },
-                    ),
-                    action=f"could not load {source}",
+            with source.open("rb") as file:  # "rb" = read the raw bytes
+                request = urllib.request.Request(
+                    upload_url,
+                    data=file,  # the file is sent piece by piece, not read into memory first
+                    method="PUT",
+                    headers={
+                        "Content-Type": media_type,  # the format of what we send
+                        "Content-Length": str(source.stat().st_size),  # its size in bytes
+                    },
                 )
-        except OSError as exc:
-            msg = f"cannot read {source}: {exc.strerror or exc}"
-            raise EndpointError(msg) from exc
+                self._send(request, problem=f"could not load {source}")
+        except OSError as error:
+            # The file could not be opened or read (missing, no permission, ...).
+            msg = f"cannot read {source}: {error.strerror or error}"
+            raise EndpointError(msg) from error
+
+        # Finally, ask the server how many triples the graph now holds.
         return self._count_triples(graph_iri)
 
-    def _count_triples(self, graph_iri: str) -> int:
-        query = f"SELECT (COUNT(*) AS ?n) WHERE {{ GRAPH <{graph_iri}> {{ ?s ?p ?o }} }}"
-        body = self._send(
-            urllib.request.Request(
-                self.sparql_url,
-                data=query.encode(),
-                method="POST",
-                headers={
-                    "Content-Type": "application/sparql-query",
-                    "Accept": "application/sparql-results+json",
-                },
-            ),
-            action=f"could not count the triples in <{graph_iri}>",
-        )
-        return int(json.loads(body)["results"]["bindings"][0]["n"]["value"])
+    # ----- helpers that talk to the server ------------------------------------
 
-    def _send(self, request: urllib.request.Request, *, action: str) -> bytes:
-        """Send ``request`` and return the response body.
+    def _count_triples(self, graph_iri: str) -> int:
+        """Ask the server how many triples are in the graph ``graph_iri``."""
+
+        # In an f-string, {{ and }} produce a single { and } in the result.
+        query = f"SELECT (COUNT(*) AS ?n) WHERE {{ GRAPH <{graph_iri}> {{ ?s ?p ?o }} }}"
+
+        request = urllib.request.Request(
+            self.sparql_url,
+            data=query.encode(),  # text must be turned into bytes before sending
+            method="POST",
+            headers={
+                "Content-Type": "application/sparql-query",  # we are sending a SPARQL query
+                "Accept": "application/sparql-results+json",  # please answer in JSON
+            },
+        )
+        answer = self._send(request, problem=f"could not count the triples in <{graph_iri}>")
+
+        # The JSON answer looks like this:
+        #   {"results": {"bindings": [ {"n": {"value": "5", ...}} ]}}
+        # One row, with one column "n", holding the count as text.
+        first_row = json.loads(answer)["results"]["bindings"][0]
+        return int(first_row["n"]["value"])
+
+    def _send(self, request: urllib.request.Request, *, problem: str) -> bytes:
+        """Send one HTTP request to the server and return the server's answer.
+
+        ``problem`` is the start of the error message to use if it fails,
+        for example ``"could not load people.ttl"``.
 
         Raises:
-            EndpointError: prefixed with ``action``, carrying the server's own
-                explanation when it rejects the request.
+            EndpointError: if the server refuses the request or cannot be reached.
         """
 
         try:
             with urllib.request.urlopen(request, timeout=_REQUEST_TIMEOUT_S) as response:
                 return bytes(response.read())
-        except urllib.error.HTTPError as exc:
-            detail = exc.read().decode(errors="replace").strip() or exc.reason
-            msg = f"endpoint '{self.name}' {action}: {detail}"
-            raise EndpointError(msg) from exc
-        except urllib.error.URLError as exc:
-            msg = f"endpoint '{self.name}' {action}: {exc.reason}"
-            raise EndpointError(msg) from exc
-
-    def _process(self) -> ManagedProcess:
-        return ManagedProcess(
-            pid_file=self.state_dir / "server.pid",
-            log_file=self.log_file,
-            marker=str(self.store_dir.resolve()),
-        )
+        except urllib.error.HTTPError as error:
+            # The server answered, but with an error (for example: the file
+            # is not valid Turtle). Its answer contains the explanation.
+            explanation = error.read().decode(errors="replace").strip()
+            if not explanation:
+                explanation = str(error.reason)
+            msg = f"endpoint '{self.name}' {problem}: {explanation}"
+            raise EndpointError(msg) from error
+        except urllib.error.URLError as error:
+            # We could not reach the server at all.
+            msg = f"endpoint '{self.name}' {problem}: {error.reason}"
+            raise EndpointError(msg) from error
 
     def _wait_until_ready(self, process: ManagedProcess, timeout_s: float) -> bool:
-        deadline = time.monotonic() + timeout_s
-        while time.monotonic() < deadline:
-            if process.pid() is None:
-                return False
-            if _answers(self.config.url + _READY_QUERY):
+        """Wait until the server answers a query. Return False if it never does."""
+
+        # "ASK {}" is the smallest possible SPARQL query. %20, %7B and %7D are
+        # the address-safe codes for a space, "{" and "}".
+        test_url = f"{self.sparql_url}?query=ASK%20%7B%7D"
+
+        # time.monotonic() is a clock that only goes forward, which makes it
+        # the right clock for measuring how long we have waited.
+        give_up_at = time.monotonic() + timeout_s
+
+        while time.monotonic() < give_up_at:
+            if process.running_pid() is None:
+                return False  # the server program has exited; no point in waiting
+            if _answers(test_url):
                 return True
-            time.sleep(_POLL_INTERVAL_S)
+            time.sleep(_CHECK_EVERY_S)
         return False
 
 
-def _find_binary() -> Path | None:
-    """Locate the Oxigraph program: beside the running interpreter first, then on ``PATH``.
-
-    The ``oxigraph`` package installs the program into the environment's
-    script directory, which is not on ``PATH`` when the environment is used
-    without being activated.
-    """
-
-    beside_interpreter = Path(sys.executable).parent / _BINARY_NAME
-    if beside_interpreter.is_file():
-        return beside_interpreter
-    found = shutil.which(_BINARY_NAME)
-    return Path(found) if found else None
+# ---------------------------------------------------------------------------
+# Small helper functions
+# ---------------------------------------------------------------------------
 
 
-def _port_is_taken(port: int) -> bool:
+def _find_program() -> Path | None:
+    """Find the ``oxigraph`` program on this computer, or return None."""
+
+    # First look in the same folder as the Python that is running us.
+    # Installing the `oxigraph` package puts the program there. We look here
+    # ourselves because this folder is not always on the PATH (the list of
+    # folders the system searches for programs).
+    next_to_python = Path(sys.executable).parent / _PROGRAM_NAME
+    if next_to_python.is_file():
+        return next_to_python
+
+    # Otherwise search the PATH, as typing "oxigraph" in a terminal would.
+    found = shutil.which(_PROGRAM_NAME)
+    if found is None:
+        return None
+    return Path(found)
+
+
+def _port_is_in_use(port: int) -> bool:
+    """Return True if some program is already listening on ``port``."""
+
+    # Try to connect. If the connection succeeds, somebody is listening.
     try:
-        with socket.create_connection((MANAGED_HOST, port), timeout=0.5):
-            return True
+        connection = socket.create_connection((MANAGED_HOST, port), timeout=0.5)
     except OSError:
-        return False
+        return False  # connection refused: the port is free
+    connection.close()
+    return True
 
 
 def _answers(url: str) -> bool:
+    """Return True if ``url`` can be fetched successfully right now."""
+
     try:
         with urllib.request.urlopen(url, timeout=1.0) as response:
+            # 200 is the HTTP code for "OK".
             return bool(response.status == 200)
-    except (urllib.error.URLError, OSError):
+    except OSError:
+        # Not reachable yet. (All of urllib's errors are kinds of OSError.)
         return False

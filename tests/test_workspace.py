@@ -1,3 +1,8 @@
+"""Tests for reading, checking and creating the workspace manifest.
+
+``tmp_path`` is a pytest fixture: a fresh, empty temporary folder for each test.
+"""
+
 from pathlib import Path
 
 import pytest
@@ -12,6 +17,8 @@ from semantic_agent.workspace import (
 
 
 def write_manifest(root: Path, text: str) -> None:
+    """Write ``text`` as the manifest of the workspace folder ``root``."""
+
     (root / MANIFEST_NAME).write_text(text, encoding="utf-8")
 
 
@@ -74,6 +81,9 @@ def test_malformed_toml_is_reported_as_a_manifest_error(tmp_path: Path) -> None:
         Workspace.load(tmp_path)
 
 
+# `parametrize` runs the test below once for every entry in the list. Each entry
+# gives a broken manifest (`text`), the location we expect the error message to
+# name (`expected`), and a short label (`id`) that pytest shows in its report.
 @pytest.mark.parametrize(
     ("text", "expected"),
     [

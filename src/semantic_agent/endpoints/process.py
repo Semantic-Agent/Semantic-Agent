@@ -1,16 +1,35 @@
-"""Detached local server processes, tracked by a pid file.
+"""Start a server program in the background, find it again later, and stop it.
 
-A managed server has to outlive the command that starts it, so a later
-command can only find it again through a pid recorded on disk. Pids are reused
-by the operating system, so a recorded pid is trusted only while the process
-behind it still carries the expected marker on its command line.
+The problem this file solves
+----------------------------
+``semantic-agent endpoint up`` starts a database server and then *exits*, but
+the server must keep running. Minutes later, ``semantic-agent endpoint down``
+is a brand-new program that has to find that same server and stop it.
 
-POSIX only: relies on ``posix_spawn``, signals and ``ps``.
+How we find the server again
+----------------------------
+Every running program has a number, its "process id" (pid). When we start
+the server we write its pid into a small text file, the "pid file". Later
+commands read the number back from that file.
+
+Why the pid alone is not enough
+-------------------------------
+The operating system re-uses pids. If our server stopped (a crash, a reboot)
+and the pid file was left behind, the same number may now belong to a
+completely different program, perhaps your editor. Stopping "pid 1234"
+blindly could kill the wrong program.
+
+So before trusting a pid we look at the command line of the process that has
+it. Our server was started with the path of its own data folder on its
+command line, and no other program has that. We call this text the
+"marker". The server counts as running only if a process with the recorded
+pid exists AND its command line contains the marker.
+
+This file works on Linux and macOS. It does not work on Windows.
 """
 
 from __future__ import annotations
 
-import contextlib
 import os
 import signal
 import subprocess
@@ -19,141 +38,238 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+# Imports under TYPE_CHECKING are only used by the type checker (mypy), not
+# when the program runs. `Sequence` means "a list or a tuple".
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-_POLL_INTERVAL_S = 0.05
+# While waiting for the server to stop, check this often (in seconds).
+_CHECK_EVERY_S = 0.05
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True)
 class ManagedProcess:
-    """One detached server process identified by a pid file and a command-line marker.
+    """One background server, known by its pid file and its marker."""
 
-    Attributes:
-        pid_file: Where the pid of the running server is recorded.
-        log_file: Receives the server's standard output and error.
-        marker: Text unique to this server's command line (for example its
-            data directory), used to tell it apart from an unrelated process
-            that has since been given the same pid.
-    """
+    pid_file: Path  # small text file holding the server's pid
+    log_file: Path  # everything the server prints goes into this file
+    marker: str  # text found only on our server's command line (see top of file)
 
-    pid_file: Path
-    log_file: Path
-    marker: str
+    def running_pid(self) -> int | None:
+        """Return the pid of our server if it is running, otherwise ``None``."""
 
-    def pid(self) -> int | None:
-        """Return the pid of the running server, or ``None`` if it is not running.
-
-        A pid file left behind by a server that has exited is removed.
-        """
-
+        # Step 1: read the pid from the pid file.
         try:
-            pid = int(self.pid_file.read_text(encoding="ascii").strip())
-        except (FileNotFoundError, ValueError):
-            return None
-        if _is_alive(pid) and self.marker in _command_line(pid):
+            text = self.pid_file.read_text(encoding="ascii")
+            pid = int(text.strip())
+        except FileNotFoundError:
+            return None  # no pid file: the server was never started, or was stopped
+        except ValueError:
+            return None  # the file does not contain a number: treat as not running
+
+        # Step 2: is the process with this pid really our server?
+        if self.marker in _command_line(pid):
             return pid
-        self.pid_file.unlink(missing_ok=True)
+
+        # Step 3: it is not. Either the server has exited, or the pid now
+        # belongs to another program. In both cases the pid file is out of
+        # date, so remove it. We never touch the other program.
+        _collect_if_our_child(pid)
+        self.pid_file.unlink(missing_ok=True)  # missing_ok: no error if already gone
         return None
 
-    def spawn(self, command: Sequence[str | Path]) -> int:
-        """Start ``command`` in its own session, logging to ``log_file``, and record its pid."""
+    def start(self, command: Sequence[str | Path]) -> int:
+        """Run ``command`` in the background, write the pid file, return the pid.
 
+        ``command`` is the program followed by its arguments, for example
+        ``["/usr/bin/oxigraph", "serve", "--bind", "127.0.0.1:7878"]``.
+        """
+
+        # Make sure the folders for our two files exist.
         self.pid_file.parent.mkdir(parents=True, exist_ok=True)
         self.log_file.parent.mkdir(parents=True, exist_ok=True)
+
+        # The operating system wants every part of the command as text.
         arguments = [str(part) for part in command]
+
+        # Every program has three standard "streams", numbered 0, 1 and 2:
+        #   0 = input (normally the keyboard)
+        #   1 = normal output (normally the screen)
+        #   2 = error output (normally the screen)
+        # A background server must not use our keyboard and screen, so we tell
+        # the operating system how to connect them instead:
+        no_input = (os.POSIX_SPAWN_OPEN, 0, os.devnull, os.O_RDONLY, 0)
+        output_to_log_file = (
+            os.POSIX_SPAWN_OPEN,
+            1,
+            str(self.log_file),
+            # open for writing, create the file if missing, empty it first
+            os.O_WRONLY | os.O_CREAT | os.O_TRUNC,
+            0o644,  # file permissions: owner may read and write, others may read
+        )
+        errors_to_same_place_as_output = (os.POSIX_SPAWN_DUP2, 1, 2)
+
+        # Start the program. `posix_spawn` returns immediately with the pid of
+        # the new process; it does not wait for the program to finish.
+        #
+        # `setsid=True` puts the server in its own "session", detached from the
+        # terminal. Without it, closing the terminal window (or pressing
+        # Ctrl+C) would stop the server too.
+        #
+        # We use `os.posix_spawn` and not the more common `subprocess.Popen`
+        # because Popen is made for helper programs that we wait for. It
+        # prints a warning when a program it started is left running, which
+        # is exactly what we want to do here.
         pid = os.posix_spawn(
-            arguments[0],
-            arguments,
-            os.environ,
-            file_actions=[
-                (os.POSIX_SPAWN_OPEN, 0, os.devnull, os.O_RDONLY, 0),
-                (
-                    os.POSIX_SPAWN_OPEN,
-                    1,
-                    str(self.log_file),
-                    os.O_WRONLY | os.O_CREAT | os.O_TRUNC,
-                    0o644,
-                ),
-                (os.POSIX_SPAWN_DUP2, 1, 2),
-            ],
+            arguments[0],  # the program to run
+            arguments,  # the full command; by convention it repeats the program first
+            os.environ,  # give the server the same environment variables we have
+            file_actions=[no_input, output_to_log_file, errors_to_same_place_as_output],
             setsid=True,
         )
+
+        # Remember the pid for later commands.
         self.pid_file.write_text(f"{pid}\n", encoding="ascii")
         return pid
 
-    def terminate(self, *, timeout_s: float = 10.0) -> None:
-        """Stop the server if it is running: ask politely, then force after ``timeout_s``."""
+    def stop(self, *, timeout_s: float = 10.0) -> None:
+        """Stop the server if it is running. Does nothing if it is not."""
 
-        pid = self.pid()
+        pid = self.running_pid()
         if pid is None:
             return
-        _signal(pid, signal.SIGTERM)
-        if not _wait_until_gone(pid, timeout_s):
-            _signal(pid, signal.SIGKILL)
+
+        # First ask politely. SIGTERM means "please finish your work and
+        # exit"; the server can still save its data and close its files.
+        _send_signal(pid, signal.SIGTERM)
+        stopped = _wait_until_gone(pid, timeout_s)
+
+        if not stopped:
+            # It ignored the request for too long. SIGKILL stops a process
+            # immediately; the process cannot refuse it.
+            _send_signal(pid, signal.SIGKILL)
             _wait_until_gone(pid, timeout_s)
+
+        # The server is gone, so the pid file no longer describes anything.
         self.pid_file.unlink(missing_ok=True)
 
-    def log_tail(self, lines: int = 20) -> str:
-        """Return the last ``lines`` lines the server wrote, for error reports."""
+    def last_log_lines(self, count: int = 20) -> str:
+        """Return the last lines the server printed, to show in error messages."""
 
         try:
+            # errors="replace": if the log contains bytes that are not valid
+            # text, show a placeholder character instead of failing.
             text = self.log_file.read_text(encoding="utf-8", errors="replace")
         except FileNotFoundError:
             return ""
-        return "\n".join(text.splitlines()[-lines:])
+        lines = text.splitlines()
+        return "\n".join(lines[-count:])
 
 
-def _is_alive(pid: int) -> bool:
-    """Report whether ``pid`` is a live process, reaping it if it is our exited child."""
+def _wait_until_gone(pid: int, timeout_s: float) -> bool:
+    """Wait up to ``timeout_s`` seconds for process ``pid`` to disappear.
 
-    try:
-        reaped, _ = os.waitpid(pid, os.WNOHANG)
-    except ChildProcessError:
-        pass  # started by an earlier command, so not ours to reap
-    else:
-        if reaped == pid:
+    Returns True once the process no longer exists, False if we gave up.
+
+    We wait until the process is *completely* gone, not merely shutting down.
+    Only then has it released its network port, so that a new server can be
+    started on the same port straight away.
+    """
+
+    # time.monotonic() is a clock that only goes forward, which makes it
+    # the right clock for measuring how long we have waited.
+    give_up_at = time.monotonic() + timeout_s
+
+    while _process_exists(pid):
+        if time.monotonic() >= give_up_at:
             return False
+        time.sleep(_CHECK_EVERY_S)
+    return True
+
+
+def _process_exists(pid: int) -> bool:
+    """Return True if a process with this pid exists right now."""
+
+    # If the process has finished and we started it ourselves, remove its
+    # leftover record first (see `_collect_if_our_child`). Otherwise the
+    # check below would still find that record and say "exists".
+    _collect_if_our_child(pid)
+
+    # Signal number 0 is special: nothing is sent, the operating system only
+    # checks whether we *could* send a signal to this pid.
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
-        return False
+        return False  # there is no process with this pid
     except PermissionError:
-        return True  # exists, but belongs to another user
+        return True  # it exists, but belongs to another user
     return True
 
 
 def _command_line(pid: int) -> str:
-    """Return the command line of ``pid``, or an empty string if it cannot be read."""
+    """Return the command line of process ``pid``, or "" if there is none.
 
+    Example result: ``"/usr/bin/oxigraph serve --location /data/store"``.
+    """
+
+    # On Linux, the system offers a file with the command line of every
+    # process: /proc/<pid>/cmdline. Reading it is fast.
     try:
         raw = Path(f"/proc/{pid}/cmdline").read_bytes()
     except OSError:
-        pass  # no procfs (macOS, BSD) or the process is gone; fall back to ps
+        # We get here on macOS (which has no /proc folder), or when no process
+        # has this pid. Fall through to the `ps` program below.
+        pass
     else:
+        # In that file the arguments are separated by zero bytes, not spaces.
         return raw.replace(b"\0", b" ").decode(errors="replace").strip()
+
+    # Everywhere else, ask the standard `ps` program:
+    #   -p PID       only this process
+    #   -o command=  print only the command line, without a header line
+    #   -ww          do not cut long lines short
     try:
         result = subprocess.run(
             ["ps", "-ww", "-p", str(pid), "-o", "command="],
-            capture_output=True,
-            text=True,
-            check=False,
+            capture_output=True,  # collect what ps prints instead of showing it
+            text=True,  # give us text, not raw bytes
+            check=False,  # ps exits with an error when the pid does not exist; that is fine
         )
     except OSError:
-        return ""
+        return ""  # the ps program itself is not available
     return result.stdout.strip()
 
 
-def _signal(pid: int, signum: signal.Signals) -> None:
-    # The process may exit between the liveness check and the signal.
-    with contextlib.suppress(ProcessLookupError):
-        os.kill(pid, signum)
+def _send_signal(pid: int, signal_number: signal.Signals) -> None:
+    """Send a signal to process ``pid``.
+
+    Despite its name, `os.kill` sends any signal; it does not necessarily kill.
+    """
+
+    try:
+        os.kill(pid, signal_number)
+    except ProcessLookupError:
+        # The process exited in the split second since we last checked.
+        # That is what we wanted anyway.
+        pass
 
 
-def _wait_until_gone(pid: int, timeout_s: float) -> bool:
-    deadline = time.monotonic() + timeout_s
-    while _is_alive(pid):
-        if time.monotonic() >= deadline:
-            return False
-        time.sleep(_POLL_INTERVAL_S)
-    return True
+def _collect_if_our_child(pid: int) -> None:
+    """Tidy up after a finished process that this Python program started itself.
+
+    When a process ends, the operating system keeps a tiny record of it (a
+    "zombie") until the program that started it asks how it ended. This
+    function asks, which removes the record.
+
+    It only matters when one Python program both starts and stops the server,
+    as the tests do. On the command line, ``endpoint up`` has long exited by
+    the time the server stops, and the operating system tidies up by itself.
+    """
+
+    try:
+        # WNOHANG means "do not wait": return at once if it is still running.
+        os.waitpid(pid, os.WNOHANG)
+    except ChildProcessError:
+        # The process was not started by this Python program (or is already
+        # tidied up), so there is nothing for us to do.
+        pass

@@ -1,3 +1,8 @@
+"""Tests for the ``semantic-agent endpoint up / down / status`` commands.
+
+The fixtures ``driver`` and ``endpoint_workspace`` come from ``conftest.py``.
+"""
+
 from pathlib import Path
 
 import pytest

@@ -58,3 +58,8 @@ extend-exclude = ["archive"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP", "RUF", "SIM", "TCH"]
+# Two "make it shorter" rules are switched off, because this project prefers
+# code that is easy to read over code that is compact:
+#   SIM105 wants `contextlib.suppress(...)` in place of `try / except / pass`.
+#   SIM108 wants a one-line `x = a if condition else b` in place of an if/else block.
+ignore = ["SIM105", "SIM108"]

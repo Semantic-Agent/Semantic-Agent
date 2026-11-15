@@ -1,3 +1,10 @@
+"""Tests for starting, stopping and inspecting an endpoint (no data loading).
+
+The fixtures ``driver`` and ``endpoint_workspace`` come from ``conftest.py``.
+Tests marked ``@needs_oxigraph`` start a real Oxigraph server on a free port;
+the others never start anything.
+"""
+
 import json
 import os
 import socket
@@ -10,11 +17,12 @@ from semantic_agent.endpoints import EndpointDriver, EndpointError, driver_for
 from semantic_agent.endpoints import oxigraph as oxigraph_module
 from semantic_agent.workspace import MANAGED_HOST, Workspace
 
+# Put `@needs_oxigraph` above a test to skip it when Oxigraph is not installed.
 needs_oxigraph = pytest.mark.usefixtures("oxigraph_installed")
 
 
 def record_pid(workspace: Workspace, content: str) -> Path:
-    """Write a pid file for the ``main`` endpoint as an earlier run might have left it."""
+    """Write a pid file for the "main" endpoint, as an earlier run might have left it."""
 
     recorded = workspace.state_dir / "endpoints" / "main" / "server.pid"
     recorded.parent.mkdir(parents=True)
@@ -23,6 +31,11 @@ def record_pid(workspace: Workspace, content: str) -> Path:
 
 
 def ask(sparql_url: str) -> bool:
+    """Send the smallest SPARQL query, ``ASK {}``, and return the server's answer.
+
+    A working server answers True. If no server is listening, this raises an error.
+    """
+
     request = urllib.request.Request(
         f"{sparql_url}?query=ASK%20%7B%7D",
         headers={"Accept": "application/sparql-results+json"},
@@ -48,9 +61,12 @@ def test_endpoint_that_was_never_started_is_stopped(
 def test_pid_file_of_an_unrelated_live_process_is_ignored_and_never_signalled(
     driver: EndpointDriver, endpoint_workspace: Workspace
 ) -> None:
-    recorded = record_pid(endpoint_workspace, f"{os.getpid()}\n")  # this test process
+    # Pretend a stale pid file points at a live program that is not our server.
+    # The handiest such program is the one running this test: os.getpid().
+    recorded = record_pid(endpoint_workspace, f"{os.getpid()}\n")
 
-    assert driver.stop().running is False  # must not terminate the test run
+    # If stop() trusted the pid file blindly, it would kill the test run here.
+    assert driver.stop().running is False
 
     assert not recorded.exists()
 
@@ -66,7 +82,10 @@ def test_unreadable_pid_file_counts_as_stopped(
 def test_start_explains_how_to_install_a_missing_oxigraph(
     driver: EndpointDriver, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(oxigraph_module, "_find_binary", lambda: None)
+    # `monkeypatch` (a pytest fixture) replaces something for the duration of
+    # one test. Here we replace the function that looks for the oxigraph
+    # program with one that always answers "not found".
+    monkeypatch.setattr(oxigraph_module, "_find_program", lambda: None)
 
     with pytest.raises(EndpointError, match="uv sync"):
         driver.start()
@@ -77,6 +96,8 @@ def test_start_refuses_a_port_another_program_is_using(
     driver: EndpointDriver, endpoint_workspace: Workspace
 ) -> None:
     port = endpoint_workspace.config.endpoints["main"].port
+
+    # Play the role of "another program": listen on the endpoint's port ourselves.
     with socket.socket() as occupant:
         occupant.bind((MANAGED_HOST, port))
         occupant.listen()

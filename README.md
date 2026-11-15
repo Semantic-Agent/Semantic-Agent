@@ -70,4 +70,15 @@ uv run ruff format --check .
 uv run mypy
 ```
 
+Run these from the project root; `pytest` only finds the tests from there.
+
 Commit `uv.lock` together with any change to `pyproject.toml`.
+
+## Code style
+
+The code is written to be read. Every file starts by saying what it is for and how its parts fit
+together, each step has a comment explaining what it does and why, and the obvious construct is
+preferred over the compact one. Please keep new code in the same style.
+
+A good reading order: `workspace.py`, `cli.py`, then `endpoints/driver.py`,
+`endpoints/oxigraph.py` and `endpoints/process.py`.
