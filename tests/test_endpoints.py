@@ -8,6 +8,7 @@ the others never start anything.
 import json
 import os
 import socket
+import sys
 import urllib.request
 from pathlib import Path
 
@@ -137,3 +138,62 @@ def test_endpoint_can_be_restarted_on_its_existing_store(driver: EndpointDriver)
     assert second.running is True
     assert second.pid != first.pid
     assert ask(second.sparql_url) is True
+
+
+# ----- when the server program misbehaves ---------------------------------------
+#
+# These tests replace the oxigraph program with a small stand-in script, so
+# they run without Oxigraph and can make the "server" fail in a chosen way.
+
+
+def use_stand_in_program(
+    monkeypatch: pytest.MonkeyPatch, folder: Path, python_code: str, *, executable: bool = True
+) -> None:
+    """Make the driver start a script containing ``python_code`` instead of oxigraph."""
+
+    script = folder / "stand-in-server"
+    # The first line tells the system to run the script with this Python.
+    script.write_text(f"#!{sys.executable}\n{python_code}\n", encoding="utf-8")
+    if executable:
+        script.chmod(0o755)  # mark the file as a program that may be run
+    monkeypatch.setattr(oxigraph_module, "_find_program", lambda: script)
+
+
+def test_server_that_exits_at_once_is_reported_with_its_last_words(
+    driver: EndpointDriver, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    use_stand_in_program(monkeypatch, tmp_path, "raise SystemExit('disk is full')")
+
+    with pytest.raises(EndpointError) as caught:
+        driver.start()
+
+    assert "exited during start-up" in str(caught.value)
+    assert "disk is full" in str(caught.value)  # taken from the server's log
+    assert driver.status().running is False
+
+
+def test_server_that_never_answers_is_stopped_and_reported(
+    endpoint_workspace: Workspace, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    use_stand_in_program(monkeypatch, tmp_path, "import time; time.sleep(60)")
+    silent_driver = oxigraph_module.OxigraphDriver(
+        name="main",
+        config=endpoint_workspace.config.endpoints["main"],
+        state_dir=endpoint_workspace.state_dir / "endpoints" / "main",
+    )
+
+    with pytest.raises(EndpointError, match=r"did not answer within 0\.5s"):
+        silent_driver.start(timeout_s=0.5)
+
+    assert silent_driver.status().running is False  # not left running
+
+
+def test_server_program_that_may_not_be_run_is_reported(
+    driver: EndpointDriver, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    use_stand_in_program(monkeypatch, tmp_path, "pass", executable=False)
+
+    with pytest.raises(EndpointError, match="could not be started"):
+        driver.start()
+
+    assert driver.status().running is False

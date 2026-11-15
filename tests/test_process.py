@@ -1,0 +1,123 @@
+"""Tests for starting, finding and stopping a background process.
+
+These tests do not need Oxigraph. As a stand-in for a server they start a
+tiny Python program that just sleeps. The "marker" (see ``process.py``) is a
+made-up word passed to that program as an extra argument, so that it shows up
+on the program's command line.
+"""
+
+import os
+import sys
+import time
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+
+from semantic_agent.endpoints import process as process_module
+from semantic_agent.endpoints.process import ManagedProcess
+
+MARKER = "semantic-agent-test-marker"
+
+# A stand-in server: says "ready", then sleeps until it is stopped.
+SLEEPER = "print('ready', flush=True); import time; time.sleep(60)"
+
+# The same, but it ignores the polite request to stop (SIGTERM).
+STUBBORN_SLEEPER = (
+    "import signal; signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+    "print('ready', flush=True); import time; time.sleep(60)"
+)
+
+
+@pytest.fixture
+def background(tmp_path: Path) -> Iterator[ManagedProcess]:
+    """A ManagedProcess with its files in a temporary folder; stopped after the test."""
+
+    managed = ManagedProcess(
+        pid_file=tmp_path / "state" / "server.pid",
+        log_file=tmp_path / "state" / "server.log",
+        marker=MARKER,
+    )
+    yield managed
+    managed.stop(timeout_s=2)
+
+
+def start_and_wait_until_ready(managed: ManagedProcess, program_text: str) -> int:
+    """Start the stand-in server and wait until it has printed "ready"."""
+
+    pid = managed.start([sys.executable, "-c", program_text, MARKER])
+
+    give_up_at = time.monotonic() + 10
+    while "ready" not in managed.last_log_lines():
+        assert time.monotonic() < give_up_at, "the stand-in server did not start"
+        time.sleep(0.02)
+    return pid
+
+
+def test_process_that_was_never_started_is_not_running(background: ManagedProcess) -> None:
+    assert background.running_pid() is None
+    assert background.last_log_lines() == ""
+    background.stop()  # stopping it anyway is harmless
+
+
+def test_started_process_is_found_again_and_can_be_stopped(background: ManagedProcess) -> None:
+    pid = start_and_wait_until_ready(background, SLEEPER)
+
+    assert background.running_pid() == pid
+    assert background.pid_file.read_text(encoding="ascii").strip() == str(pid)
+    assert background.last_log_lines() == "ready"  # its output went to the log file
+
+    background.stop()
+
+    assert background.running_pid() is None
+    assert not background.pid_file.exists()
+
+
+def test_process_with_the_same_pid_but_another_command_line_is_not_ours(
+    background: ManagedProcess,
+) -> None:
+    # The pid file points at a live process (this test run), but its command
+    # line does not contain the marker.
+    background.pid_file.parent.mkdir(parents=True)
+    background.pid_file.write_text(f"{os.getpid()}\n", encoding="ascii")
+
+    assert background.running_pid() is None
+    assert not background.pid_file.exists()  # the outdated pid file was removed
+
+
+def test_process_that_ignores_the_polite_request_is_stopped_by_force(
+    background: ManagedProcess,
+) -> None:
+    start_and_wait_until_ready(background, STUBBORN_SLEEPER)
+
+    # Give it only a short time to obey before force is used.
+    background.stop(timeout_s=0.3)
+
+    assert background.running_pid() is None
+
+
+def test_last_log_lines_returns_only_the_end_of_the_log(background: ManagedProcess) -> None:
+    background.log_file.parent.mkdir(parents=True)
+    background.log_file.write_text("one\ntwo\nthree\nfour\n", encoding="utf-8")
+
+    assert background.last_log_lines(count=2) == "three\nfour"
+
+
+def test_both_ways_of_reading_a_command_line_agree(background: ManagedProcess) -> None:
+    pid = start_and_wait_until_ready(background, SLEEPER)
+
+    # `ps` exists on Linux and macOS alike.
+    from_ps = process_module._command_line_from_ps(pid)
+    assert MARKER in from_ps
+
+    # The /proc way only exists on Linux; there it must give the same answer.
+    from_proc = process_module._command_line_from_proc(pid)
+    if from_proc is not None:
+        assert from_proc == from_ps
+
+
+def test_command_line_of_a_pid_that_does_not_exist_is_empty() -> None:
+    # Pid numbers have an upper limit far below this one, so no process has it.
+    no_such_pid = 2**31 - 1
+
+    assert process_module._command_line(no_such_pid) == ""

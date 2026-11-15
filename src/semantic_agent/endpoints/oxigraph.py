@@ -160,17 +160,22 @@ class OxigraphDriver:
             raise EndpointError(msg)
 
         # Step 4: start the server in the background.
-        self.store_dir.mkdir(parents=True, exist_ok=True)
-        process.start(
-            [
-                program,
-                "serve",
-                "--location",
-                self.store_dir.resolve(),
-                "--bind",
-                f"{MANAGED_HOST}:{self.config.port}",
-            ]
-        )
+        command: list[str | Path] = [
+            program,
+            "serve",
+            "--location",
+            self.store_dir.resolve(),
+            "--bind",
+            f"{MANAGED_HOST}:{self.config.port}",
+        ]
+        try:
+            self.store_dir.mkdir(parents=True, exist_ok=True)
+            process.start(command)
+        except OSError as error:
+            # The operating system refused: for example the program file may
+            # not be run, or the workspace folder cannot be written to.
+            msg = f"endpoint '{self.name}' could not be started: {error.strerror or error}"
+            raise EndpointError(msg) from error
 
         # Step 5: the server needs a moment before it can answer. Wait for it.
         if self._wait_until_ready(process, timeout_s):

@@ -212,19 +212,37 @@ def _command_line(pid: int) -> str:
     Example result: ``"/usr/bin/oxigraph serve --location /data/store"``.
     """
 
-    # On Linux, the system offers a file with the command line of every
-    # process: /proc/<pid>/cmdline. Reading it is fast.
+    # Linux offers a quick way. If it gives no answer (we are on macOS, or no
+    # process has this pid), ask the `ps` program, which works everywhere.
+    command_line = _command_line_from_proc(pid)
+    if command_line is None:
+        command_line = _command_line_from_ps(pid)
+    return command_line
+
+
+def _command_line_from_proc(pid: int) -> str | None:
+    """Read a command line the Linux way. Returns None if that is not possible.
+
+    On Linux, the system offers a file with the command line of every
+    process: /proc/<pid>/cmdline.
+    """
+
     try:
         raw = Path(f"/proc/{pid}/cmdline").read_bytes()
     except OSError:
-        # We get here on macOS (which has no /proc folder), or when no process
-        # has this pid. Fall through to the `ps` program below.
-        pass
-    else:
-        # In that file the arguments are separated by zero bytes, not spaces.
-        return raw.replace(b"\0", b" ").decode(errors="replace").strip()
+        return None  # no /proc folder (macOS), or no process with this pid
 
-    # Everywhere else, ask the standard `ps` program:
+    # In that file the arguments are separated by zero bytes, not spaces.
+    return raw.replace(b"\0", b" ").decode(errors="replace").strip()
+
+
+def _command_line_from_ps(pid: int) -> str:
+    """Read a command line with the standard ``ps`` program.
+
+    Returns "" if there is no such process or ``ps`` is not installed.
+    """
+
+    # The options mean:
     #   -p PID       only this process
     #   -o command=  print only the command line, without a header line
     #   -ww          do not cut long lines short
