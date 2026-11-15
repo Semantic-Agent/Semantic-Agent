@@ -40,8 +40,8 @@ from pathlib import Path
 from rdflib import OWL, RDF, RDFS, SKOS, Graph, Literal, URIRef
 from rdflib.term import Node
 
-from semantic_agent.ontology.expressions import read_expression
-from semantic_agent.ontology.formats import OntologyError, rdf_version_of
+from semantic_agent.ontology.expressions import list_members, read_expression
+from semantic_agent.ontology.formats import OntologyError, rdf_version_of, rdflib_format_of
 from semantic_agent.ontology.records import (
     ClassRecord,
     Expression,
@@ -109,15 +109,16 @@ def load_ontology(source: Path) -> Ontology:
     content_hash = hashlib.sha256(content).hexdigest()
 
     # Step 2: get the triples.
-    # A file in an OWL-only format is first converted to RDF. The converted
-    # copy goes into a temporary folder that is deleted again when the "with"
-    # block ends; by then all triples are in memory.
+    # `rdf_version_of` gives us a file in an RDF format. For a file in an
+    # OWL-only format that is a converted copy; it goes into a temporary
+    # folder that is deleted again when the "with" block ends. By then all
+    # triples are in memory.
     graph = Graph()
     with tempfile.TemporaryDirectory() as temporary_folder:
         rdf_file = rdf_version_of(source, Path(temporary_folder))
         try:
-            # rdflib works out the RDF format (Turtle, RDF/XML, ...) from the file ending.
-            graph.parse(rdf_file)
+            # We tell rdflib which RDF format the file is in (Turtle, RDF/XML, ...).
+            graph.parse(rdf_file, format=rdflib_format_of(rdf_file))
         except Exception as error:
             # rdflib raises many different error types depending on the format,
             # so we catch them all and report one clear message.
@@ -308,16 +309,21 @@ def _read_header(graph: Graph) -> tuple[str | None, str | None, tuple[str, ...]]
     An ontology file describes itself with a node of type owl:Ontology.
     """
 
-    for node in graph.subjects(RDF.type, OWL.Ontology):
-        if not isinstance(node, URIRef):
-            continue  # an ontology without an IRI of its own
+    nodes = list(graph.subjects(RDF.type, OWL.Ontology))
+    if not nodes:
+        return None, None, ()
 
-        version = graph.value(node, OWL.versionIRI)
-        version_iri = str(version) if isinstance(version, URIRef) else None
-        imports = tuple(sorted(_iris(graph, node, OWL.imports)))
-        return str(node), version_iri, imports
+    # Normally there is exactly one such node. If a file has several, take the
+    # same one every time: nodes with an IRI first, then in alphabetical order.
+    nodes.sort(key=lambda node: (not isinstance(node, URIRef), str(node)))
+    node = nodes[0]
 
-    return None, None, ()
+    # An ontology may have no IRI of its own; it can still have imports.
+    ontology_iri = str(node) if isinstance(node, URIRef) else None
+    version = graph.value(node, OWL.versionIRI)
+    version_iri = str(version) if isinstance(version, URIRef) else None
+    imports = tuple(sorted(_iris(graph, node, OWL.imports)))
+    return ontology_iri, version_iri, imports
 
 
 # ---------------------------------------------------------------------------
@@ -417,12 +423,11 @@ def _subjects(graph: Graph, predicate: URIRef, target: Node) -> list[str]:
 def _named_members(graph: Graph, list_node: Node) -> list[str]:
     """Return the IRIs in an RDF list, leaving out members that have no IRI.
 
-    RDF has its own way of writing lists (a chain of rdf:first / rdf:rest
-    triples). ``graph.items`` walks that chain and gives us the members.
+    See ``list_members`` in ``expressions.py`` for how RDF lists are read.
     """
 
     result = []
-    for member in graph.items(list_node):
+    for member in list_members(graph, list_node):
         if isinstance(member, URIRef):
             result.append(str(member))
     return result
@@ -497,7 +502,8 @@ def _is_deprecated(graph: Graph, subject: URIRef) -> bool:
     """
 
     for value in graph.objects(subject, OWL.deprecated):
-        if str(value).lower() == "true":
+        # A true value may be written as "true" or as "1".
+        if str(value).lower() in ("true", "1"):
             return True
 
     for old_type in (OWL.DeprecatedClass, OWL.DeprecatedProperty):

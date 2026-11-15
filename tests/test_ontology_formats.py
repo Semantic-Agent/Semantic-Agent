@@ -89,7 +89,7 @@ def write(path: Path, text: str) -> Path:
 # `detect_format` to report. Two entries use the ending ".owl" on purpose: the
 # ending alone does not say whether such a file is RDF/XML or OWL/XML.
 FORMAT_CASES = [
-    pytest.param("x.owl", RDF_XML, "rdf", id="rdf-xml-as-owl"),
+    pytest.param("x.owl", RDF_XML, "rdfxml", id="rdf-xml-as-owl"),
     pytest.param("x.owl", OWL_XML, "owx", id="owl-xml-as-owl"),
     pytest.param("x.owx", OWL_XML, "owx", id="owl-xml"),
     pytest.param("x.ofn", FUNCTIONAL, "ofn", id="functional"),
@@ -134,8 +134,8 @@ def test_owl_only_file_is_converted_once(tmp_path: Path) -> None:
     converted = rdf_version_of(source, folder)
 
     assert converted.parent == folder
-    assert converted.suffix == ".owl"
-    assert "rdf:RDF" in converted.read_text(encoding="utf-8")
+    assert converted.suffix == ".nt"  # N-Triples: one triple per line
+    assert "<http://example.org/x#Paper>" in converted.read_text(encoding="utf-8")
 
     # A second call finds the earlier result and returns the same file.
     assert rdf_version_of(source, folder) == converted
@@ -167,3 +167,20 @@ def test_endpoint_up_loads_a_functional_syntax_file(
     assert "loaded x: " in result.output
     assert " 0 triples" not in result.output  # something really was loaded
     assert driver.status().running is True
+
+
+def test_turtle_file_with_a_misleading_ending_is_still_read(tmp_path: Path) -> None:
+    # Some projects save Turtle under the ending ".owl". The contents decide.
+    turtle = (
+        "@prefix owl: <http://www.w3.org/2002/07/owl#> .\n"
+        "<http://example.org/x#Paper> a owl:Class .\n"
+    )
+    source = write(tmp_path / "x.owl", turtle)
+
+    assert detect_format(source, turtle.encode()) == "turtle"
+    assert list(load_ontology(source).classes) == [PAPER]
+
+    # For the endpoint, a copy with a truthful ending is made.
+    copy = rdf_version_of(source, tmp_path / "converted")
+    assert copy.suffix == ".ttl"
+    assert copy.read_text(encoding="utf-8") == turtle

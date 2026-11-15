@@ -233,6 +233,30 @@ class Ontology:
     # NOT loaded: classes defined only in an imported ontology are missing.
     imports: tuple[str, ...] = ()
 
+    def find_classes(self, text: str) -> list[ClassRecord]:
+        """Find classes by what a person would type.
+
+        ``text`` may be a full IRI, the last part of an IRI (``Person``), or a
+        label in any language. Upper and lower case do not matter for names.
+
+        Returns every match: an empty list if nothing fits, and more than one
+        record if the name is used by several classes.
+        """
+
+        # A full IRI identifies exactly one class.
+        if text in self.classes:
+            return [self.classes[text]]
+
+        wanted = text.lower()
+        matches = []
+        for record in self.classes.values():
+            names = [short_name(record.iri)]
+            for label in record.labels:
+                names.append(label.text)
+            if wanted in [name.lower() for name in names]:
+                matches.append(record)
+        return matches
+
 
 def best_label(iri: str, labels: tuple[Label, ...], language: str) -> str:
     """Choose the name to show for something.

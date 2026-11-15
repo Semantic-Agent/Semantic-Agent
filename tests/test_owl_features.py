@@ -391,3 +391,37 @@ def test_group_of_disjoint_classes_survives_conversion(tmp_path: Path) -> None:
 
     assert classes[NS + "A"].disjoint_with == (NS + "B", NS + "C", NS + "D")
     assert classes[NS + "C"].disjoint_with == (NS + "A", NS + "B", NS + "D")
+
+
+# ----- damaged or unusual files ------------------------------------------------
+
+
+def test_list_that_loops_back_into_itself_does_not_stop_the_loader(tmp_path: Path) -> None:
+    # A damaged file: the list of union members points back to its own start.
+    path = tmp_path / "loop.ttl"
+    path.write_text(
+        "@prefix : <http://example.org/conf#> .\n"
+        "@prefix owl: <http://www.w3.org/2002/07/owl#> .\n"
+        "@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .\n"
+        ":A a owl:Class ; owl:equivalentClass [ owl:unionOf _:list ] .\n"
+        "_:list rdf:first :A ; rdf:rest _:list .\n",
+        encoding="utf-8",
+    )
+
+    ontology = load_ontology(path)
+
+    assert list(ontology.classes) == [NS + "A"]  # loaded, without an endless loop
+
+
+def test_ontology_without_an_iri_still_reports_its_imports(tmp_path: Path) -> None:
+    path = tmp_path / "anonymous.ttl"
+    path.write_text(
+        "@prefix owl: <http://www.w3.org/2002/07/owl#> .\n"
+        "[] a owl:Ontology ; owl:imports <http://example.org/base> .\n",
+        encoding="utf-8",
+    )
+
+    ontology = load_ontology(path)
+
+    assert ontology.iri is None
+    assert ontology.imports == ("http://example.org/base",)

@@ -11,7 +11,7 @@ RDF formats (the file is a list of triples). We read these directly:
 * JSON-LD      ``.jsonld``
 
 OWL-only formats (the file lists OWL statements, not triples). The rest of
-the program cannot read these, so we first convert them to RDF/XML:
+the program cannot read these, so we first convert them to N-Triples:
 
 * OWL/XML             ``.owx``, and often ``.owl`` too
 * Functional syntax   ``.ofn``
@@ -23,12 +23,17 @@ all of the formats above. Its RDF output has one gap (groups of disjoint
 classes), which ``_restore_disjoint_groups`` repairs.
 
 A file ending is not always enough: a file called ``something.owl`` may be
-RDF/XML or OWL/XML. So for unclear endings we look at the beginning of the
-file itself.
+RDF/XML, OWL/XML, or even Turtle. So for unclear endings we look at the
+beginning of the file itself.
+
+The one function the rest of the program needs is ``rdf_version_of``. It
+returns a file that is in an RDF format AND whose ending says truthfully
+which one. Everything after it can then simply go by the file ending.
 """
 
 import hashlib
 import re
+import tempfile
 from pathlib import Path
 from typing import Literal
 
@@ -43,20 +48,49 @@ class OntologyError(Exception):
 
 # The possible answers of `detect_format`. `Literal[...]` means the value is
 # exactly one of these strings; the type checker then catches spelling mistakes.
-#   "rdf"  any RDF format        "ofn"  functional syntax
-#   "owx"  OWL/XML               "omn"  Manchester syntax      "obo"  OBO
-FileFormat = Literal["rdf", "owx", "ofn", "omn", "obo"]
+FileFormat = Literal["rdfxml", "turtle", "ntriples", "jsonld", "owx", "ofn", "omn", "obo"]
 
-# File endings that always mean an RDF format.
-_RDF_SUFFIXES = (".ttl", ".nt", ".jsonld", ".rdf")
-
-# File endings that always mean one particular OWL-only format.
-# The short codes on the right are the names py-horned-owl uses.
-_OWL_ONLY_SUFFIXES: dict[str, FileFormat] = {
+# File endings that leave no doubt about the format.
+# ".owl" and ".xml" are missing on purpose: they are used for several formats.
+# The codes "owx", "ofn", "omn" and "obo" are the names py-horned-owl uses.
+_FORMAT_FOR_CLEAR_SUFFIX: dict[str, FileFormat] = {
+    ".rdf": "rdfxml",
+    ".ttl": "turtle",
+    ".nt": "ntriples",
+    ".jsonld": "jsonld",
     ".owx": "owx",  # OWL/XML
     ".ofn": "ofn",  # functional syntax
     ".omn": "omn",  # Manchester syntax
     ".obo": "obo",  # OBO
+}
+
+# For each RDF format: the file endings that announce it truthfully. The
+# first one is the ending we use when we have to make a copy ourselves.
+_SUFFIXES_OF_RDF_FORMAT: dict[str, tuple[str, ...]] = {
+    "rdfxml": (".owl", ".rdf", ".xml"),
+    "turtle": (".ttl",),
+    "ntriples": (".nt",),
+    "jsonld": (".jsonld",),
+}
+
+# The OWL-only formats, with the name py-horned-owl uses for each. (The names
+# happen to be the same as ours; the table also tells the type checker that
+# only these four are ever passed to the library.)
+_HORNED_OWL_NAME: dict[str, Literal["owx", "ofn", "omn", "obo"]] = {
+    "owx": "owx",
+    "ofn": "ofn",
+    "omn": "omn",
+    "obo": "obo",
+}
+
+# The name rdflib uses for the RDF format behind each file ending.
+_RDFLIB_FORMAT_FOR_SUFFIX = {
+    ".owl": "xml",
+    ".rdf": "xml",
+    ".xml": "xml",
+    ".ttl": "turtle",
+    ".nt": "nt",
+    ".jsonld": "json-ld",
 }
 
 # How a functional-syntax file begins: "Prefix(" or "Ontology(" at the start
@@ -66,47 +100,62 @@ _FUNCTIONAL_START = re.compile(r"^\s*(Prefix|Ontology)\(", re.MULTILINE)
 # How a Manchester-syntax file begins: "Prefix:" or "Ontology:".
 _MANCHESTER_START = re.compile(r"^\s*(Prefix|Ontology):", re.MULTILINE)
 
+# How an XML file begins: an XML declaration, a comment or DOCTYPE, or one of
+# the two outermost elements we know. (We cannot simply test for "<", because
+# a Turtle file may also begin with "<", as in "<http://example.org/x> a ...".)
+_XML_STARTS = ("<?xml", "<!", "<rdf:RDF", "<Ontology")
+
+# How a JSON-LD file begins: "{", or "[" followed by "{".
+_JSON_START = re.compile(r"^(\{|\[\s*\{)")
+
 
 def detect_format(source: Path, content: bytes) -> FileFormat:
     """Work out the format of an ontology file.
 
     ``content`` is the file's bytes (the caller has usually read them already).
-
-    Returns:
-        ``"rdf"`` for any RDF format, or one of ``"owx"``, ``"ofn"``,
-        ``"omn"``, ``"obo"`` for the OWL-only formats.
     """
 
-    suffix = source.suffix.lower()
-
     # Clear file endings: trust them.
-    if suffix in _RDF_SUFFIXES:
-        return "rdf"
-    if suffix in _OWL_ONLY_SUFFIXES:
-        return _OWL_ONLY_SUFFIXES[suffix]
+    suffix = source.suffix.lower()
+    if suffix in _FORMAT_FOR_CLEAR_SUFFIX:
+        return _FORMAT_FOR_CLEAR_SUFFIX[suffix]
 
     # Unclear endings such as ".owl" or ".xml": look at the start of the file.
-    # The first few thousand characters are enough to tell.
-    beginning = content[:4000].decode("utf-8", errors="replace")
+    # The first few thousand characters are enough to tell. We drop leading
+    # white space and the invisible "byte order mark" some editors put first.
+    beginning = content[:4000].decode("utf-8", errors="replace").lstrip("﻿ \t\r\n")
 
     if _FUNCTIONAL_START.search(beginning):
         return "ofn"
     if _MANCHESTER_START.search(beginning):
         return "omn"
-    if _looks_like_owl_xml(beginning):
-        return "owx"
-    return "rdf"
+    if beginning.startswith(_XML_STARTS):
+        if _looks_like_owl_xml(beginning):
+            return "owx"
+        return "rdfxml"
+    if _JSON_START.search(beginning):
+        return "jsonld"
+
+    # Nothing else matched. Turtle is the remaining plain-text RDF format
+    # (and an N-Triples file is also valid Turtle).
+    return "turtle"
 
 
 def rdf_version_of(source: Path, folder: Path) -> Path:
     """Return a file that holds the ontology in an RDF format.
 
-    * If ``source`` is already in an RDF format, ``source`` itself is returned.
-    * Otherwise the ontology is converted to RDF/XML, the result is written
-      into ``folder``, and the path of that new file is returned.
+    The returned file's ending always says truthfully which RDF format it is
+    in, so callers can rely on the ending.
 
-    The converted file is named after the fingerprint of the original, so
-    converting the same file twice does the work only once.
+    * If ``source`` is RDF and its ending is truthful, ``source`` itself is
+      returned and nothing is written.
+    * If ``source`` is RDF but its ending is misleading (for example Turtle
+      saved as ``.owl``), a copy with the right ending is made in ``folder``.
+    * If ``source`` is in an OWL-only format, it is converted to N-Triples
+      and the result is written into ``folder``.
+
+    Files written into ``folder`` are named after the fingerprint of the
+    original, so the same file is copied or converted only once.
 
     Raises:
         OntologyError: if the file cannot be read or converted.
@@ -119,36 +168,73 @@ def rdf_version_of(source: Path, folder: Path) -> Path:
         raise OntologyError(msg) from error
 
     file_format = detect_format(source, content)
-    if file_format == "rdf":
-        return source
-
-    # Name of the converted file, e.g. "pizza-3f2a9c81d0e4.owl".
     fingerprint = hashlib.sha256(content).hexdigest()[:12]
-    target = folder / f"{source.stem}-{fingerprint}.owl"
+
+    # Case 1 and 2: the file is already RDF.
+    if file_format in _SUFFIXES_OF_RDF_FORMAT:
+        truthful_suffixes = _SUFFIXES_OF_RDF_FORMAT[file_format]
+        if source.suffix.lower() in truthful_suffixes:
+            return source
+
+        # The ending is misleading: copy the file under a truthful name,
+        # e.g. "pizza-3f2a9c81d0e4.ttl".
+        target = folder / f"{source.stem}-{fingerprint}{truthful_suffixes[0]}"
+        if not target.exists():
+            _write_safely(target, content)
+        return target
+
+    # Case 3: an OWL-only format. Convert it, e.g. to "pizza-3f2a9c81d0e4.nt".
+    target = folder / f"{source.stem}-{fingerprint}.nt"
     if target.exists():
         return target  # converted on an earlier run
 
-    # We write to a temporary name first and rename at the end. If the program
-    # is interrupted halfway, no incomplete file is left under the final name.
-    unfinished = folder / f"{target.name}.part"
     try:
-        ontology = pyhornedowl.open_ontology_from_file(str(source), file_format)
-        folder.mkdir(parents=True, exist_ok=True)
-        # "owl" is py-horned-owl's name for RDF/XML.
-        ontology.save_to_file(str(unfinished), "owl")
-        _restore_disjoint_groups(ontology, unfinished)
-        unfinished.replace(target)  # rename
+        graph = _convert_to_graph(source, file_format)
+        # N-Triples is the simplest RDF format: one triple per line.
+        # Unlike RDF/XML, every graph can be written in it.
+        _write_safely(target, graph.serialize(format="nt", encoding="utf-8"))
     except Exception as error:
-        # The library reports problems in several different ways, so we catch
+        # The libraries report problems in several different ways, so we catch
         # them all and give one clear message.
-        unfinished.unlink(missing_ok=True)
         msg = f"cannot convert {source} to RDF: {error}"
         raise OntologyError(msg) from error
     return target
 
 
-def _restore_disjoint_groups(ontology: pyhornedowl.PyIndexedOntology, rdf_file: Path) -> None:
-    """Repair a gap in the converted file: groups of disjoint classes.
+def rdflib_format_of(rdf_file: Path) -> str:
+    """Return the name rdflib uses for the format of an RDF file.
+
+    The file must come from ``rdf_version_of``, so that its ending can be trusted.
+    """
+
+    return _RDFLIB_FORMAT_FOR_SUFFIX[rdf_file.suffix.lower()]
+
+
+def _convert_to_graph(source: Path, file_format: FileFormat) -> Graph:
+    """Read a file in an OWL-only format and return its triples as a graph."""
+
+    ontology = pyhornedowl.open_ontology_from_file(str(source), _HORNED_OWL_NAME[file_format])
+
+    # py-horned-owl can only write RDF to a file, so we let it write RDF/XML
+    # ("owl" is its name for that) into a temporary folder and read it back.
+    # The folder is deleted again when the "with" block ends.
+    #
+    # Known limit: RDF/XML writes every property as an XML element name, and
+    # an XML name may not start with a digit. An ontology with a property
+    # such as <http://example.org/property/123> therefore cannot pass through
+    # this step; reading the file back fails and the caller reports it.
+    graph = Graph()
+    with tempfile.TemporaryDirectory() as temporary_folder:
+        rdf_xml_file = Path(temporary_folder) / "converted.owl"
+        ontology.save_to_file(str(rdf_xml_file), "owl")
+        graph.parse(rdf_xml_file, format="xml")
+
+    _restore_disjoint_groups(ontology, graph)
+    return graph
+
+
+def _restore_disjoint_groups(ontology: pyhornedowl.PyIndexedOntology, graph: Graph) -> None:
+    """Repair a gap in py-horned-owl's RDF output: groups of disjoint classes.
 
     An OWL file can say "A, B, C and D are all disjoint" in one statement.
     When py-horned-owl writes RDF, it only writes "A is disjoint with B",
@@ -156,41 +242,47 @@ def _restore_disjoint_groups(ontology: pyhornedowl.PyIndexedOntology, rdf_file: 
     (B with C, B with D, C with D) are lost.
 
     We put them back: for every such statement with three or more classes we
-    add a "disjoint with" triple for every pair, and write the file again.
-    Only named classes are handled; nameless formulas in such a group are rare.
+    add a "disjoint with" triple for every pair to ``graph``. Only named
+    classes are handled; nameless formulas in such a group are rare.
     """
 
-    # Step 1: find the groups in the ontology as py-horned-owl read it.
-    groups = []
     for statement in ontology.get_axioms():
         component = statement.component
         if not isinstance(component, model.DisjointClasses):
             continue
+
         # `component.first` is the list of classes in the statement, and for a
         # named class `member.first` is its IRI.
         iris = []
         for member in component.first:
             if isinstance(member, model.Class):
                 iris.append(str(member.first))
-        if len(iris) > 2:
-            groups.append(iris)
 
-    if not groups:
-        return  # nothing to repair; leave the file as it is
-
-    # Step 2: read the converted file, add the missing pairs, write it back.
-    graph = Graph()
-    graph.parse(rdf_file, format="xml")
-    for iris in groups:
+        # Pair each class with every class after it in the list.
         for position, first in enumerate(iris):
-            # Pair each class with every class after it in the list.
             for second in iris[position + 1 :]:
                 graph.add((URIRef(first), OWL.disjointWith, URIRef(second)))
-    graph.serialize(destination=rdf_file, format="xml")
+
+
+def _write_safely(target: Path, content: bytes) -> None:
+    """Write ``content`` to ``target`` so that no incomplete file is ever seen.
+
+    We write under a temporary name first and rename at the end. If the
+    program is interrupted halfway, nothing is left under the final name.
+    """
+
+    target.parent.mkdir(parents=True, exist_ok=True)
+    unfinished = target.with_name(target.name + ".part")
+    try:
+        unfinished.write_bytes(content)
+        unfinished.replace(target)  # rename
+    finally:
+        # If something went wrong before the rename, remove the leftover.
+        unfinished.unlink(missing_ok=True)
 
 
 def _looks_like_owl_xml(beginning: str) -> bool:
-    """Return True if a file that starts with ``beginning`` is OWL/XML.
+    """Return True if an XML file that starts with ``beginning`` is OWL/XML.
 
     The two XML formats can be told apart by their outermost element:
 

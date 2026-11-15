@@ -77,7 +77,7 @@ def read_expression(graph: Graph, node: Node, depth: int = 0) -> Expression:
     # Case 6: a fixed list of individuals or values, "{red, green, blue}".
     members = graph.value(node, OWL.oneOf)
     if members is not None:
-        values = [value_text(member) for member in graph.items(members)]
+        values = [value_text(member) for member in list_members(graph, members)]
         return Expression(kind="one_of", values=tuple(values))
 
     # Case 7 (OWL 2): a datatype with limits, e.g. "integer[minInclusive 18]".
@@ -172,7 +172,7 @@ def _read_datatype_restriction(graph: Graph, node: Node, datatype: URIRef) -> Ex
     limits = []
     limit_list = graph.value(node, OWL.withRestrictions)
     if limit_list is not None:
-        for limit_node in graph.items(limit_list):
+        for limit_node in list_members(graph, limit_list):
             for facet, value in graph.predicate_objects(limit_node):
                 # e.g. "minInclusive 18"
                 limits.append(f"{short_name(str(facet))} {value_text(value)}")
@@ -180,15 +180,31 @@ def _read_datatype_restriction(graph: Graph, node: Node, datatype: URIRef) -> Ex
     return Expression(kind="datatype", iri=str(datatype), values=tuple(sorted(limits)))
 
 
-def _read_list(graph: Graph, list_node: Node, depth: int) -> tuple[Expression, ...]:
-    """Read every member of an RDF list as an expression.
+def list_members(graph: Graph, list_node: Node) -> list[Node]:
+    """Return the members of an RDF list.
 
-    RDF has its own way of writing lists (a chain of rdf:first / rdf:rest
-    triples). ``graph.items`` walks that chain and gives us the members.
+    RDF has its own way of writing lists: a chain of nodes, where each node
+    points to one member (rdf:first) and to the rest of the chain (rdf:rest).
+    ``graph.items`` walks that chain and gives us the members.
+
+    A broken file can contain a chain that leads back into itself. rdflib
+    then raises an error partway through; we keep the members found so far.
     """
 
+    members: list[Node] = []
+    try:
+        for member in graph.items(list_node):
+            members.append(member)
+    except ValueError:
+        pass  # the chain loops; stop here
+    return members
+
+
+def _read_list(graph: Graph, list_node: Node, depth: int) -> tuple[Expression, ...]:
+    """Read every member of an RDF list as an expression."""
+
     expressions = []
-    for member in graph.items(list_node):
+    for member in list_members(graph, list_node):
         expressions.append(read_expression(graph, member, depth + 1))
     return tuple(expressions)
 
