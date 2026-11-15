@@ -36,6 +36,13 @@ packages = ["src/semantic_agent"]
 [tool.pytest.ini_options]
 addopts = "--strict-config --strict-markers"
 testpaths = ["tests"]
+filterwarnings = [
+    # Treat every warning as a test failure, so that none goes unnoticed...
+    "error",
+    # ...except this one, which comes from inside rdflib when it reads a
+    # JSON-LD file. It is about rdflib's own code, not ours.
+    "ignore:ConjunctiveGraph is deprecated:DeprecationWarning",
+]
 
 [tool.coverage.run]
 branch = true

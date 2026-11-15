@@ -33,15 +33,13 @@ RDFS and SKOS vocabularies are read the same way; they simply use fewer of
 these features.
 """
 
-import hashlib
-import tempfile
 from pathlib import Path
 
 from rdflib import OWL, RDF, RDFS, SKOS, Graph, Literal, URIRef
 from rdflib.term import Node
 
 from semantic_agent.ontology.expressions import list_members, read_expression
-from semantic_agent.ontology.formats import OntologyError, rdf_version_of, rdflib_format_of
+from semantic_agent.ontology.graph import load_graph
 from semantic_agent.ontology.records import (
     ClassRecord,
     Expression,
@@ -92,45 +90,34 @@ _CHARACTERISTICS = [
 DisjointTable = dict[str, set[str]]
 
 
-def load_ontology(source: Path) -> Ontology:
+def load_ontology(source: Path, overlay: Path | None = None) -> Ontology:
     """Read the ontology file ``source`` and return its records.
 
+    ``overlay`` is an optional second file with accepted changes; see
+    ``load_graph`` in ``graph.py``, which does the reading.
+
     Raises:
-        OntologyError: if the file is missing, cannot be converted, or is not
+        OntologyError: if a file is missing, cannot be converted, or is not
             a valid ontology file.
     """
 
-    # Step 1: read the file's bytes and compute its fingerprint.
-    try:
-        content = source.read_bytes()
-    except OSError as error:
-        msg = f"cannot read {source}: {error.strerror or error}"
-        raise OntologyError(msg) from error
-    content_hash = hashlib.sha256(content).hexdigest()
+    graph, content_hash = load_graph(source, overlay)
+    return read_records(graph, content_hash)
 
-    # Step 2: get the triples.
-    # `rdf_version_of` gives us a file in an RDF format. For a file in an
-    # OWL-only format that is a converted copy; it goes into a temporary
-    # folder that is deleted again when the "with" block ends. By then all
-    # triples are in memory.
-    graph = Graph()
-    with tempfile.TemporaryDirectory() as temporary_folder:
-        rdf_file = rdf_version_of(source, Path(temporary_folder))
-        try:
-            # We tell rdflib which RDF format the file is in (Turtle, RDF/XML, ...).
-            graph.parse(rdf_file, format=rdflib_format_of(rdf_file))
-        except Exception as error:
-            # rdflib raises many different error types depending on the format,
-            # so we catch them all and report one clear message.
-            msg = f"cannot parse {source}: {error}"
-            raise OntologyError(msg) from error
 
-    # Step 3: facts that are stated once for a whole group of classes or
+def read_records(graph: Graph, content_hash: str) -> Ontology:
+    """Turn a graph of triples into records.
+
+    ``content_hash`` is the fingerprint of the files the graph was read from;
+    it is stored in the returned ``Ontology``.
+    """
+
+    # Step 1: facts that are stated once for a whole group of classes or
     # properties. We collect them first, so that each record can look up its part.
     disjoint_classes = _collect_disjoint_classes(graph)
     disjoint_properties = _collect_disjoint_properties(graph)
 
-    # Step 4: the classes.
+    # Step 2: the classes.
     classes = {}
     for class_type in _CLASS_TYPES:
         # "Give me every subject that has this type."
@@ -140,17 +127,17 @@ def load_ontology(source: Path) -> Ontology:
             if isinstance(subject, URIRef):
                 classes[str(subject)] = _read_class(graph, subject, disjoint_classes)
 
-    # Step 5: the properties.
+    # Step 3: the properties.
     properties = {}
     for property_type, kind in _PROPERTY_TYPES:
         for subject in graph.subjects(RDF.type, property_type):
             if isinstance(subject, URIRef) and str(subject) not in properties:
                 properties[str(subject)] = _read_property(graph, subject, kind, disjoint_properties)
 
-    # Step 6: the individuals.
+    # Step 4: the individuals.
     individuals = _read_individuals(graph, classes, properties)
 
-    # Step 7: what the ontology says about itself.
+    # Step 5: what the ontology says about itself.
     ontology_iri, version_iri, imports = _read_header(graph)
 
     # Sort by IRI so that the result is always in the same order.

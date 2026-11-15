@@ -5,8 +5,11 @@ The files in this folder:
 * ``records.py``      the records: ClassRecord, PropertyRecord, Expression, ...
 * ``formats.py``      works out a file's format; converts OWL-only formats to RDF
 * ``expressions.py``  reads formulas such as "reviews some Paper"
-* ``loader.py``       reads an ontology file and produces the records
+* ``graph.py``        combines an ontology's files into one graph; writes graphs
+* ``loader.py``       turns that graph into the records
 * ``classes.py``      builds Python classes from the records (the "class core")
+* ``snapshot.py``     holds the records and the classes of one ontology together
+* ``export.py``       writes an ontology, with its accepted changes, as one file
 
 Other parts of the program import from here, for example::
 
@@ -18,7 +21,9 @@ Other parts of the program import from here, for example::
 """
 
 from semantic_agent.ontology.classes import ClassCore, OntologyThing, build_class_core
+from semantic_agent.ontology.export import export_ontology
 from semantic_agent.ontology.formats import OntologyError, rdf_version_of
+from semantic_agent.ontology.graph import load_graph, save_graph
 from semantic_agent.ontology.loader import load_ontology
 from semantic_agent.ontology.records import (
     ClassRecord,
@@ -28,6 +33,7 @@ from semantic_agent.ontology.records import (
     Ontology,
     PropertyRecord,
 )
+from semantic_agent.ontology.snapshot import Snapshot, load_snapshot
 
 # The names other parts of the program are meant to import from this package.
 __all__ = [
@@ -40,7 +46,12 @@ __all__ = [
     "OntologyError",
     "OntologyThing",
     "PropertyRecord",
+    "Snapshot",
     "build_class_core",
+    "export_ontology",
+    "load_graph",
     "load_ontology",
+    "load_snapshot",
     "rdf_version_of",
+    "save_graph",
 ]

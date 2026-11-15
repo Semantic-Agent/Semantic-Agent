@@ -11,6 +11,7 @@ Commands defined here::
     semantic-agent status                check the manifest and list its contents
     semantic-agent inspect NAME          list the classes and properties of an ontology
     semantic-agent schema NAME CLASS     show the JSON Schema generated for one class
+    semantic-agent export NAME --to FILE write an ontology and its accepted changes as one file
     semantic-agent endpoint up [NAME]    start endpoints and load the ontologies
     semantic-agent endpoint down [NAME]  stop endpoints
     semantic-agent endpoint status [NAME]
@@ -38,11 +39,12 @@ from semantic_agent.endpoints import (
 )
 from semantic_agent.ontology import (
     Expression,
-    Ontology,
     OntologyError,
-    build_class_core,
-    load_ontology,
-    rdf_version_of,
+    Snapshot,
+    export_ontology,
+    load_graph,
+    load_snapshot,
+    save_graph,
 )
 from semantic_agent.ontology.records import short_name
 from semantic_agent.workspace import ManifestError, Workspace, create_manifest, ontology_graph
@@ -115,24 +117,33 @@ def _load_workspace(root: Path) -> Workspace:
         _fail(str(error))
 
 
-def _load_declared_ontology(workspace: Workspace, name: str) -> Ontology:
-    """Read the ontology called ``name`` in the manifest into records.
+def _load_declared_snapshot(workspace: Workspace, name: str) -> Snapshot:
+    """Load the ontology called ``name`` in the manifest into a snapshot.
+
+    A snapshot holds the ontology's records and Python classes together (see
+    ``ontology/snapshot.py``). The ontology's overlay file, with accepted
+    changes, is read as well if it exists.
 
     Stops with a readable error if there is no such ontology or its file
     cannot be read.
     """
 
-    # The name must be one of the ontologies in the manifest.
+    _require_declared_ontology(workspace, name)
+
+    try:
+        return load_snapshot(workspace.ontology_source(name), workspace.ontology_overlay(name))
+    except OntologyError as error:
+        _fail(str(error))
+
+
+def _require_declared_ontology(workspace: Workspace, name: str) -> None:
+    """Stop with a readable error unless ``name`` is an ontology in the manifest."""
+
     if name not in workspace.config.ontologies:
         declared = ", ".join(sorted(workspace.config.ontologies))
         if not declared:
             declared = "none"
         _fail(f"no ontology named '{name}' in {workspace.manifest} (declared: {declared})")
-
-    try:
-        return load_ontology(workspace.ontology_source(name))
-    except OntologyError as error:
-        _fail(str(error))
 
 
 def _drivers(workspace: Workspace, name: str | None) -> list[EndpointDriver]:
@@ -257,7 +268,9 @@ def inspect(
     This reads the file directly; the endpoint does not need to be running.
     """
 
-    ontology = _load_declared_ontology(_load_workspace(workspace), name)
+    ws = _load_workspace(workspace)
+    snapshot = _load_declared_snapshot(ws, name)
+    ontology = snapshot.ontology  # the records
 
     # A short summary first. The fingerprint is long, so show its first 12 characters.
     typer.echo(
@@ -265,7 +278,9 @@ def inspect(
         f"{len(ontology.individuals)} individuals"
     )
     typer.echo(f"Ontology IRI: {ontology.iri or '(none)'}")
-    typer.echo(f"Fingerprint: {ontology.content_hash[:12]}")
+    typer.echo(f"Fingerprint: {snapshot.content_hash[:12]}")
+    if ws.ontology_overlay(name).exists():
+        typer.echo(f"Accepted changes: {ws.ontology_overlay(name)}")
     if ontology.imports:
         typer.echo("Imports (listed only, not loaded): " + ", ".join(ontology.imports))
 
@@ -343,10 +358,10 @@ def schema(
     right shape.
     """
 
-    ontology = _load_declared_ontology(_load_workspace(workspace), name)
+    snapshot = _load_declared_snapshot(_load_workspace(workspace), name)
 
     # Find the class the user means. We need exactly one match.
-    matches = ontology.find_classes(class_name)
+    matches = snapshot.ontology.find_classes(class_name)
     if not matches:
         _fail(f"no class '{class_name}' in ontology '{name}'; run 'inspect {name}' to list them")
     if len(matches) > 1:
@@ -354,13 +369,43 @@ def schema(
         _fail(f"'{class_name}' matches several classes; use one of these IRIs: {candidates}")
     record = matches[0]
 
-    # Build the Python classes and pick the one for this ontology class.
-    core = build_class_core(ontology)
-    model = core.models[record.iri]
+    # The snapshot already holds a Python class for every ontology class.
+    model = snapshot.classes.models[record.iri]
 
     # indent=2 makes the JSON readable; ensure_ascii=False keeps non-English
     # text (for example Chinese labels) as it is instead of \\u codes.
     typer.echo(json.dumps(model.model_json_schema(), indent=2, ensure_ascii=False))
+
+
+@app.command()
+def export(
+    name: Annotated[str, typer.Argument(help="Name of an ontology declared in the manifest.")],
+    to: Annotated[
+        Path,
+        typer.Option(
+            "--to",
+            dir_okay=False,  # it must be a file, not a folder
+            help="File to write: .ttl (Turtle), .owl or .rdf (RDF/XML), .nt or .jsonld.",
+        ),
+    ],
+    force: Annotated[bool, typer.Option("--force", help="Replace the file if it exists.")] = False,
+    workspace: WorkspaceDir = Path("."),
+) -> None:
+    """Write an ontology, together with its accepted changes, as one OWL file.
+
+    The original ontology file is never changed; the export goes to a new file.
+    """
+
+    ws = _load_workspace(workspace)
+    _require_declared_ontology(ws, name)
+
+    try:
+        statements = export_ontology(
+            ws.ontology_source(name), ws.ontology_overlay(name), to, overwrite=force
+        )
+    except OntologyError as error:
+        _fail(str(error))
+    typer.echo(f"Exported {name}: {statements} statements to {to}")
 
 
 # ---------------------------------------------------------------------------
@@ -391,24 +436,27 @@ def endpoint_up(name: EndpointName = None, workspace: WorkspaceDir = Path(".")) 
     if missing:
         _fail("ontology file(s) not found: " + ", ".join(missing))
 
-    # The server only understands RDF formats. A file in an OWL-only format
-    # (OWL/XML, functional or Manchester syntax) is converted to RDF first;
-    # the converted copy is kept in the workspace's state folder. For a file
-    # that is already RDF, `rdf_version_of` returns the file itself.
-    rdf_file_of = {}  # ontology name -> path of an RDF file to upload
+    # Work out what to upload for each ontology: the original file and its
+    # accepted changes, combined into one graph and written as N-Triples into
+    # the workspace's state folder. The server then holds exactly the same
+    # statements that `inspect` and the records see.
+    upload_file_of = {}  # ontology name -> path of the file to upload
     for ontology, source in source_of.items():
+        upload_file = ws.state_dir / "graphs" / f"{ontology}.nt"
         try:
-            rdf_file_of[ontology] = rdf_version_of(source, ws.state_dir / "converted")
+            combined, _fingerprint = load_graph(source, ws.ontology_overlay(ontology))
+            save_graph(combined, upload_file)
         except OntologyError as error:
             _fail(str(error))
+        upload_file_of[ontology] = upload_file
 
     # Start each endpoint, then load each ontology into its own graph.
     for driver in drivers:
         try:
             _print_status(driver.start())
-            for ontology, rdf_file in rdf_file_of.items():
+            for ontology, upload_file in upload_file_of.items():
                 graph = ontology_graph(ontology)
-                triples = driver.load(graph, rdf_file)
+                triples = driver.load(graph, upload_file)
                 typer.echo(f"  loaded {ontology}: {triples} triples in <{graph}>")
         except EndpointError as error:
             _fail(str(error))

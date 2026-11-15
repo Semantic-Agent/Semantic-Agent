@@ -231,6 +231,19 @@ class Workspace:
 
         return self.root / self.config.ontologies[name].source
 
+    def ontology_overlay(self, name: str) -> Path:
+        """Return the path of the overlay file of the ontology called ``name``.
+
+        The overlay holds the accepted changes to an ontology. It sits next to
+        the original file and is named after it: ``people.owl`` has the
+        overlay ``people.accepted.ttl``. The file exists only once a change
+        has been accepted; this method returns its path either way.
+        """
+
+        source = self.ontology_source(name)
+        # `stem` is the file name without its ending: "people" for "people.owl".
+        return source.with_name(f"{source.stem}.accepted.ttl")
+
 
 # ---------------------------------------------------------------------------
 # Helper functions

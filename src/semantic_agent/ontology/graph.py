@@ -1,0 +1,124 @@
+"""One ontology as one graph of triples: reading it in and writing it out.
+
+On disk, an ontology in a workspace can be spread over more than one file:
+the original file, and the overlay with accepted changes (see
+``snapshot.py``). Everything else in the program wants to see *one* ontology.
+
+This module is the single place where the files are combined:
+
+* ``load_graph`` reads the files and returns one rdflib ``Graph`` holding all
+  the triples, together with the fingerprint of the files.
+* ``save_graph`` writes a graph to a file in the RDF format that the file's
+  ending names.
+
+The records (``loader.py``), the export (``export.py``) and the endpoint all
+start from ``load_graph``, so they always see exactly the same ontology.
+
+We use the rdflib library for both directions. rdflib is an RDF library: it
+reads and writes triples correctly, but it does not know about OWL. A written
+file is therefore valid OWL, but its layout is rdflib's, not that of the
+original file; comments and the order of statements are not kept.
+"""
+
+import hashlib
+import tempfile
+from pathlib import Path
+
+from rdflib import Graph
+
+from semantic_agent.ontology.formats import (
+    OntologyError,
+    rdf_version_of,
+    rdflib_format_of,
+    write_safely,
+)
+
+
+def load_graph(source: Path, overlay: Path | None = None) -> tuple[Graph, str]:
+    """Read an ontology into one graph of triples.
+
+    ``overlay`` is an optional second file: a Turtle file holding accepted
+    changes. Its triples are added to those of ``source``, as if the two were
+    one file. An overlay that does not exist is the same as no overlay.
+
+    Returns:
+        The graph, and the fingerprint (SHA-256) of the files it was read from.
+
+    Raises:
+        OntologyError: if a file is missing, cannot be converted, or is not
+            a valid ontology file.
+    """
+
+    # Step 1: read the bytes and compute the fingerprint. The fingerprint
+    # covers the original file and the overlay, so a change to either one
+    # gives a different fingerprint.
+    content = _read_bytes(source)
+    overlay_content = b""
+    if overlay is not None and overlay.exists():
+        overlay_content = _read_bytes(overlay)
+    content_hash = hashlib.sha256(content + overlay_content).hexdigest()
+
+    # Step 2: read the original file.
+    # `rdf_version_of` gives us a file in an RDF format. For a file in an
+    # OWL-only format that is a converted copy; it goes into a temporary
+    # folder that is deleted again when the "with" block ends. By then all
+    # triples are in memory.
+    graph = Graph()
+    with tempfile.TemporaryDirectory() as temporary_folder:
+        rdf_file = rdf_version_of(source, Path(temporary_folder))
+        try:
+            # We tell rdflib which RDF format the file is in (Turtle, RDF/XML, ...).
+            graph.parse(rdf_file, format=rdflib_format_of(rdf_file))
+        except Exception as error:
+            # rdflib raises many different error types depending on the format,
+            # so we catch them all and report one clear message.
+            msg = f"cannot parse {source}: {error}"
+            raise OntologyError(msg) from error
+
+    # Step 3: add the overlay. It is always Turtle, because we write it ourselves.
+    if overlay_content:
+        try:
+            graph.parse(data=overlay_content, format="turtle")
+        except Exception as error:
+            msg = f"cannot parse {overlay}: {error}"
+            raise OntologyError(msg) from error
+
+    return graph, content_hash
+
+
+def save_graph(graph: Graph, target: Path) -> None:
+    """Write a graph to the file ``target``.
+
+    The RDF format is chosen by the file ending: ``.ttl`` (Turtle), ``.owl``
+    or ``.rdf`` (RDF/XML), ``.nt`` (N-Triples) or ``.jsonld`` (JSON-LD).
+
+    Raises:
+        OntologyError: if the ending is not one of these, or the graph cannot
+            be written in that format.
+    """
+
+    rdf_format = rdflib_format_of(target)
+
+    try:
+        # `encoding="utf-8"` makes rdflib return the file's bytes.
+        content = graph.serialize(format=rdf_format, encoding="utf-8")
+    except Exception as error:
+        msg = f"cannot write {target}: {error}"
+        if rdf_format == "xml":
+            # RDF/XML cannot express every graph: it writes each property as
+            # an XML element name, and some IRIs do not make a legal name.
+            # Turtle has no such limit.
+            msg += "; RDF/XML cannot hold every ontology, try a .ttl file instead"
+        raise OntologyError(msg) from error
+
+    write_safely(target, content)
+
+
+def _read_bytes(path: Path) -> bytes:
+    """Return the contents of a file, or raise OntologyError if it cannot be read."""
+
+    try:
+        return path.read_bytes()
+    except OSError as error:
+        msg = f"cannot read {path}: {error.strerror or error}"
+        raise OntologyError(msg) from error

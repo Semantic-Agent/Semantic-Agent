@@ -180,7 +180,7 @@ def rdf_version_of(source: Path, folder: Path) -> Path:
         # e.g. "pizza-3f2a9c81d0e4.ttl".
         target = folder / f"{source.stem}-{fingerprint}{truthful_suffixes[0]}"
         if not target.exists():
-            _write_safely(target, content)
+            write_safely(target, content)
         return target
 
     # Case 3: an OWL-only format. Convert it, e.g. to "pizza-3f2a9c81d0e4.nt".
@@ -192,7 +192,7 @@ def rdf_version_of(source: Path, folder: Path) -> Path:
         graph = _convert_to_graph(source, file_format)
         # N-Triples is the simplest RDF format: one triple per line.
         # Unlike RDF/XML, every graph can be written in it.
-        _write_safely(target, graph.serialize(format="nt", encoding="utf-8"))
+        write_safely(target, graph.serialize(format="nt", encoding="utf-8"))
     except Exception as error:
         # The libraries report problems in several different ways, so we catch
         # them all and give one clear message.
@@ -202,12 +202,21 @@ def rdf_version_of(source: Path, folder: Path) -> Path:
 
 
 def rdflib_format_of(rdf_file: Path) -> str:
-    """Return the name rdflib uses for the format of an RDF file.
+    """Return the name rdflib uses for the RDF format that a file ending stands for.
 
-    The file must come from ``rdf_version_of``, so that its ending can be trusted.
+    When reading, the file must come from ``rdf_version_of``, so that its
+    ending can be trusted.
+
+    Raises:
+        OntologyError: if the ending is not that of an RDF format.
     """
 
-    return _RDFLIB_FORMAT_FOR_SUFFIX[rdf_file.suffix.lower()]
+    suffix = rdf_file.suffix.lower()
+    if suffix not in _RDFLIB_FORMAT_FOR_SUFFIX:
+        supported = ", ".join(sorted(_RDFLIB_FORMAT_FOR_SUFFIX))
+        msg = f"{rdf_file}: not an RDF file ending (supported: {supported})"
+        raise OntologyError(msg)
+    return _RDFLIB_FORMAT_FOR_SUFFIX[suffix]
 
 
 def _convert_to_graph(source: Path, file_format: FileFormat) -> Graph:
@@ -264,7 +273,7 @@ def _restore_disjoint_groups(ontology: pyhornedowl.PyIndexedOntology, graph: Gra
                 graph.add((URIRef(first), OWL.disjointWith, URIRef(second)))
 
 
-def _write_safely(target: Path, content: bytes) -> None:
+def write_safely(target: Path, content: bytes) -> None:
     """Write ``content`` to ``target`` so that no incomplete file is ever seen.
 
     We write under a temporary name first and rename at the end. If the
