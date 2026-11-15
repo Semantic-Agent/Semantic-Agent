@@ -8,6 +8,7 @@ authors = [
     { name = "Semantic Agent contributors" },
 ]
 dependencies = [
+    "oxigraph>=0.5",
     "pydantic>=2.11.0",
     "typer>=0.16.0",
 ]

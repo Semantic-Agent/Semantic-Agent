@@ -1,0 +1,118 @@
+import json
+import os
+import socket
+import urllib.request
+from pathlib import Path
+
+import pytest
+
+from semantic_agent.endpoints import EndpointDriver, EndpointError, driver_for
+from semantic_agent.endpoints import oxigraph as oxigraph_module
+from semantic_agent.workspace import MANAGED_HOST, Workspace
+
+needs_oxigraph = pytest.mark.usefixtures("oxigraph_installed")
+
+
+def record_pid(workspace: Workspace, content: str) -> Path:
+    """Write a pid file for the ``main`` endpoint as an earlier run might have left it."""
+
+    recorded = workspace.state_dir / "endpoints" / "main" / "server.pid"
+    recorded.parent.mkdir(parents=True)
+    recorded.write_text(content, encoding="ascii")
+    return recorded
+
+
+def ask(sparql_url: str) -> bool:
+    request = urllib.request.Request(
+        f"{sparql_url}?query=ASK%20%7B%7D",
+        headers={"Accept": "application/sparql-results+json"},
+    )
+    with urllib.request.urlopen(request, timeout=5) as response:
+        return bool(json.load(response)["boolean"])
+
+
+def test_unknown_endpoint_name_lists_the_declared_ones(endpoint_workspace: Workspace) -> None:
+    with pytest.raises(EndpointError, match=r"no endpoint named 'other'.*declared: main"):
+        driver_for(endpoint_workspace, "other")
+
+
+def test_endpoint_that_was_never_started_is_stopped(
+    driver: EndpointDriver, endpoint_workspace: Workspace
+) -> None:
+    state = driver.status()
+
+    assert (state.name, state.engine, state.running, state.pid) == ("main", "oxigraph", False, None)
+    assert state.sparql_url == f"{endpoint_workspace.config.endpoints['main'].url}/query"
+
+
+def test_pid_file_of_an_unrelated_live_process_is_ignored_and_never_signalled(
+    driver: EndpointDriver, endpoint_workspace: Workspace
+) -> None:
+    recorded = record_pid(endpoint_workspace, f"{os.getpid()}\n")  # this test process
+
+    assert driver.stop().running is False  # must not terminate the test run
+
+    assert not recorded.exists()
+
+
+def test_unreadable_pid_file_counts_as_stopped(
+    driver: EndpointDriver, endpoint_workspace: Workspace
+) -> None:
+    record_pid(endpoint_workspace, "not a pid\n")
+
+    assert driver.status().running is False
+
+
+def test_start_explains_how_to_install_a_missing_oxigraph(
+    driver: EndpointDriver, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(oxigraph_module, "_find_binary", lambda: None)
+
+    with pytest.raises(EndpointError, match="uv sync"):
+        driver.start()
+
+
+@needs_oxigraph
+def test_start_refuses_a_port_another_program_is_using(
+    driver: EndpointDriver, endpoint_workspace: Workspace
+) -> None:
+    port = endpoint_workspace.config.endpoints["main"].port
+    with socket.socket() as occupant:
+        occupant.bind((MANAGED_HOST, port))
+        occupant.listen()
+
+        with pytest.raises(EndpointError, match=f"port {port} is already in use"):
+            driver.start()
+
+    assert driver.status().running is False
+
+
+@needs_oxigraph
+def test_started_endpoint_answers_sparql_until_stopped(driver: EndpointDriver) -> None:
+    started = driver.start()
+
+    assert started.running is True
+    assert started.pid is not None
+    assert ask(started.sparql_url) is True
+
+    again = driver.start()
+    assert again.pid == started.pid  # starting twice keeps the same server
+
+    stopped = driver.stop()
+    assert (stopped.running, stopped.pid) == (False, None)
+    with pytest.raises(OSError):  # any connection failure will do
+        ask(started.sparql_url)
+
+    assert driver.stop().running is False  # stopping twice is harmless
+
+
+@needs_oxigraph
+def test_endpoint_can_be_restarted_on_its_existing_store(driver: EndpointDriver) -> None:
+    first = driver.start()
+    driver.stop()
+
+    second = driver.start()
+
+    assert second.running is True
+    assert second.pid != first.pid
+    assert ask(second.sparql_url) is True

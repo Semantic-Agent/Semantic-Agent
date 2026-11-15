@@ -20,6 +20,7 @@ from pydantic import (
 )
 
 MANIFEST_NAME = "semantic-agent.toml"
+STATE_DIR_NAME = ".semantic-agent"
 MANAGED_HOST = "127.0.0.1"
 DEFAULT_MANAGED_PORT = 7878
 
@@ -105,6 +106,12 @@ class Workspace:
         """Path of the manifest file."""
 
         return self.root / MANIFEST_NAME
+
+    @property
+    def state_dir(self) -> Path:
+        """Directory for disposable derived state: endpoint stores, logs, caches."""
+
+        return self.root / STATE_DIR_NAME
 
     @classmethod
     def load(cls, root: Path) -> Self:
