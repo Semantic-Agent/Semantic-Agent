@@ -8,6 +8,12 @@ from typing import Annotated
 import typer
 
 from semantic_agent import __version__
+from semantic_agent.endpoints import (
+    EndpointDriver,
+    EndpointError,
+    EndpointStatus,
+    driver_for,
+)
 from semantic_agent.workspace import ManifestError, Workspace, create_manifest
 
 app = typer.Typer(
@@ -16,6 +22,11 @@ app = typer.Typer(
     no_args_is_help=True,
     add_completion=False,
 )
+endpoint_app = typer.Typer(
+    help="Start, stop and inspect the workspace's managed SPARQL endpoints.",
+    no_args_is_help=True,
+)
+app.add_typer(endpoint_app, name="endpoint")
 
 WorkspaceDir = Annotated[
     Path,
@@ -103,3 +114,53 @@ def status(workspace: WorkspaceDir = Path(".")) -> None:
 
     if missing:
         raise _fail(f"{missing} ontology file(s) not found")
+
+
+EndpointName = Annotated[
+    str | None,
+    typer.Argument(help="Endpoint to act on. All declared endpoints when omitted."),
+]
+
+
+def _drivers(workspace: Workspace, name: str | None) -> list[EndpointDriver]:
+    names = [name] if name is not None else sorted(workspace.config.endpoints)
+    if not names:
+        raise _fail(f"{workspace.manifest} declares no endpoints")
+    try:
+        return [driver_for(workspace, each) for each in names]
+    except EndpointError as exc:
+        raise _fail(str(exc)) from exc
+
+
+def _report(state: EndpointStatus) -> None:
+    if state.running:
+        typer.echo(f"{state.name}: running at {state.sparql_url} (pid {state.pid})")
+    else:
+        typer.echo(f"{state.name}: stopped")
+
+
+@endpoint_app.command("up")
+def endpoint_up(name: EndpointName = None, workspace: WorkspaceDir = Path(".")) -> None:
+    """Start managed endpoints and wait until they answer queries."""
+
+    for driver in _drivers(_load_workspace(workspace), name):
+        try:
+            _report(driver.start())
+        except EndpointError as exc:
+            raise _fail(str(exc)) from exc
+
+
+@endpoint_app.command("down")
+def endpoint_down(name: EndpointName = None, workspace: WorkspaceDir = Path(".")) -> None:
+    """Stop managed endpoints. Their stored data is kept."""
+
+    for driver in _drivers(_load_workspace(workspace), name):
+        _report(driver.stop())
+
+
+@endpoint_app.command("status")
+def endpoint_status(name: EndpointName = None, workspace: WorkspaceDir = Path(".")) -> None:
+    """Show whether managed endpoints are running."""
+
+    for driver in _drivers(_load_workspace(workspace), name):
+        _report(driver.status())
