@@ -1,0 +1,346 @@
+# Semantic Agent — v0.4 framework design
+
+**Status:** draft v0.4, for review · November 2026
+**Relation to v0.3:** the v0.3 system design (July 2026, not in this repository) remains the
+long-term vision. This document defines the framework that is built first. Where the two
+disagree, v0.4 governs what gets built now.
+
+Everything below is design. Section 12 says what exists in code today. The July 2026 scaffold is
+kept outside version control as reference only; v0.4 is written fresh.
+
+---
+
+## 1. Purpose
+
+The question behind v0.4: *if agents can harness an ontology, what do we want from them?* The
+answers so far are ontology matching, concept placement (extending an ontology), knowledge graph
+building and question answering, with more to come. The list is open, so v0.4 does not build one
+capability in depth. It builds the framework in which adding a tool, an agent or an endpoint
+engine is a one-file job.
+
+What changes from v0.3:
+
+| Topic | v0.3 | v0.4 |
+|---|---|---|
+| Build order | layer by layer, kernel first | framework first, then one tool group at a time |
+| Agents | four task agents under an orchestrator | several agents side by side, no fixed order, no orchestrator yet |
+| Hand-off between agents | delegation | shared typed artifacts only |
+| Endpoint | external, configured by URL | started and loaded by the tool itself (Oxigraph first) |
+| Ontology in memory | one frozen record model | dual core: records plus run-time Python classes |
+| Ontology changes | out of scope | proposals that a human accepts; then reload |
+| Contracts | generated `.py` modules | classes built at run time; file generation deferred |
+
+What is kept from v0.3: agents act only through typed, masked tools; every step is recorded in a
+trajectory; budgets are enforced by the runtime; `finish` is checked by code; nothing generated
+by an LLM reaches the endpoint without passing the gate; failures are reported, never papered
+over.
+
+## 2. Architecture
+
+```
+   matcher ○    placer ○    builder ○    querent ○    explorer ✔      agent registry
+      └───────────┴───────────┴────┬──────┴────────────┘               (✔ first version, ○ slot)
+                                   ▼    each agent = goal + allowed tools + playbook + finish check
+                     shared runtime: one tool call per step, budgets, trajectory
+                                   ▼
+   ┌─────────────────────────── tool registry ────────────────────────────┐
+   │ first version: search_entities · describe_entity · class_schema ·    │
+   │                sparql · propose_change · save_artifact               │
+   │ slots:         block_candidates · judge_pairs · candidate_parents ·  │
+   │                instantiate · validate_shacl · sample_instances · …   │
+   └───────┬──────────────────────┬──────────────────────────┬────────────┘
+           ▼                      ▼                          ▼
+   ontology snapshots       artifact store             managed endpoint
+   (dual core, §3)          (hand-off, §7)             (Oxigraph ✔, others ○, §4)
+```
+
+A *slot* is registered and visible everywhere a working item is, with its name, signature and
+description, but calling it returns a typed "not implemented" result.
+
+## 3. Dual core
+
+Each loaded ontology is held as a **snapshot**. A snapshot has two cores, built together from the
+same files and stamped with the same content hash, so they cannot disagree.
+
+```
+OWL files + accepted-changes overlay file        ← source of truth, also loaded in the endpoint
+        │ load / reload
+        ▼
+snapshot @ hash ──┬── record core: classes and properties as plain frozen data
+                  │     search, compare, diff, match, place
+                  └── class core: run-time Pydantic classes derived from the records
+                        LLM output schemas, validation, writing triples,
+                        inherited-property views, compact class signatures for prompts
+```
+
+**Record core.** An `OntologyModel` (`kernel/model.py`) of frozen class and property records. It
+holds named classes and properties with their definitions, parents, domains, ranges and inverses,
+and also what a simple loader drops: `rdf:Property` declarations, every language-tagged label including
+`skos:prefLabel`, `skos:broader` as a parent link, flattened restrictions, disjointness,
+equivalence and property characteristics. Deeply nested class expressions stay as raw triples in
+the endpoint.
+
+**Class core.** One Pydantic class per ontology class, built with `pydantic.create_model`:
+parents become base classes; properties become typed fields from their domains and ranges;
+cardinality restrictions decide between a single value and a list; each field keeps its property
+IRI in metadata; a shared base provides `to_triples()`. When a hierarchy cannot be expressed as
+Python inheritance, the builder copies inherited fields into a flat class and records that it did.
+
+The class core is an approximation of OWL. An OWL individual can belong to several classes,
+membership can be inferred, and a missing value means unknown. The class core is therefore
+derived, read-only and never the source of truth.
+
+**Rules.**
+
+1. Neither core is edited in place. A change produces a new snapshot with a new hash.
+2. An agent that wants to change an ontology writes a **change proposal** artifact: a list of
+   operations (`add_class`, `add_parent`, `add_label`, `add_definition`, `add_property`).
+3. A proposal can be applied to a **trial snapshot** in memory, to check that it loads and that
+   both cores build. The real snapshot is untouched.
+4. On accept, the operations are appended as triples to an **overlay file** next to the ontology
+   (`<name>.accepted.ttl`). The original file is never modified. The ontology is then reloaded:
+   both cores and the endpoint graph are rebuilt.
+5. Every accept or reject appends one line to `history/changes.jsonl`: time, artifact id, agent,
+   run id, old hash, new hash. Every trajectory and artifact records the hash it ran on.
+
+## 4. Managed endpoint
+
+The tool starts its own SPARQL endpoint. A driver hides the engine:
+
+```python
+class EndpointDriver(Protocol):
+    engine: str
+    def start(self) -> None: ...
+    def stop(self) -> None: ...
+    def status(self) -> EndpointStatus: ...        # running, pid, url, graphs
+    def load(self, graph_iri: str, source: Path) -> None: ...
+    @property
+    def url(self) -> str: ...
+```
+
+The first driver launches an Oxigraph server as a subprocess bound to `127.0.0.1`, with its store
+under `.semantic-agent/endpoints/<name>/`. How the binary is obtained is confirmed in stage A;
+the driver gives a clear install hint when it is missing. Further engines are further drivers.
+
+Graph layout:
+
+| Named graph | Holds |
+|---|---|
+| `urn:semantic-agent:ontology:<name>` | one ontology, original plus overlay, reloaded as a whole |
+| `urn:semantic-agent:artifact:<id>` | one artifact mirrored as triples |
+
+Queries go through one HTTP SPARQL client implementing the `Backend` protocol
+(`backends/base.py`). Agent queries pass the gate first: parsed with rdflib's SPARQL parser,
+updates and `SERVICE` rejected, `LIMIT` and a timeout applied. Only the artifact store and the
+reload path write to the endpoint.
+
+## 5. Tools
+
+A tool is one typed function. In code it is an `ActionDefinition` in the `ActionRegistry`
+(`env/actions/`):
+
+```python
+@dataclass(frozen=True, slots=True)
+class ActionDefinition:
+    name: str
+    group: str                         # "common", "matching", "placement", …
+    parameters: type[BaseModel]        # validated before the handler runs
+    effect: Effect                     # read | stage | commit
+    handler: ActionHandler
+    description: str = ""
+    implemented: bool = True           # False marks a slot
+```
+
+One registration serves three callers: agents receive the parameter model as a tool schema; the
+CLI exposes `semantic-agent tool run <name>`; Python code calls the registry directly. Every call
+goes through `OntoEnv.apply`, which checks the agent's mask, validates arguments, and returns a
+typed observation. Errors are observations too.
+
+Effect classes: **read** has no side effects; **stage** writes only artifacts with status
+`proposed`; **commit** changes an ontology or loads data, and happens only through human review.
+
+First version:
+
+| Tool | Group | Signature | Effect |
+|---|---|---|---|
+| `search_entities` | common | (query, ontology?, k) → hits | read |
+| `describe_entity` | common | (term, view: record \| signature) → card | read |
+| `class_schema` | common | (class) → JSON Schema of its run-time class | read |
+| `sparql` | common | (query, limit?) → bindings | read, gated |
+| `propose_change` | common | (ontology, operations, rationale) → proposal id | stage |
+| `save_artifact` | common | (kind, content, inputs) → artifact id | stage |
+
+`search_entities` is lexical in the first version; an embedding retriever is a slot behind the
+`EntityIndex` protocol (`kernel/index.py`).
+
+Slots, registered with signatures only:
+
+| Group | Tools |
+|---|---|
+| matching | `block_candidates`, `judge_pairs`, `compare_entities`, `write_alignment`, `coherence` |
+| placement | `candidate_parents`, `judge_subsumption`, `check_change` |
+| building | `inspect_source`, `instantiate`, `validate_shacl` |
+| querying | `sample_instances`, `probe` |
+
+## 6. Agents
+
+An agent is data, run by the shared loop (`agents/runtime.py`). Its `AgentSpec` names everything
+the loop needs:
+
+```python
+@dataclass(frozen=True, slots=True)
+class AgentSpec:
+    name: str
+    goal_model: type[BaseModel]
+    result_model: type[BaseModel]
+    mask: frozenset[str]               # tools this agent may call
+    playbook_id: str                   # prompt in prompts/
+    budgets: Budgets
+    verifier: FinishVerifier           # code that admits or rejects finish
+    consumes: frozenset[str] = frozenset()
+    produces: frozenset[str] = frozenset()
+```
+
+| Agent | Does | Tool groups | Consumes | Produces | Status |
+|---|---|---|---|---|---|
+| explorer | answers questions about a loaded ontology | common | — | answer | first version |
+| matcher | aligns two ontologies | common, matching | — | alignment | slot |
+| placer | proposes where a new concept belongs | common, placement | alignment (optional) | change proposal | slot |
+| builder | lifts tables, JSON or text into instances | common, building | alignment (optional) | lifted graph | slot |
+| querent | answers questions over instance data | common, querying | — | answer | slot |
+
+Agents have no fixed order. Any agent can run alone; one agent's artifact can be another's input.
+A slot agent is registered with its intended tools and a stub playbook, and reports which of its
+tools are not built.
+
+**Runtime behaviour.** One tool call per step. Step and wall-clock budgets are enforced before
+each step; token usage is recorded per step. A `finish` that fails its verifier comes back as an
+`UnverifiedFinish` observation and the loop continues. On budget exhaustion the run returns its
+trajectory with a failure. Trajectories are saved to `.semantic-agent/runs/<id>.json`.
+
+**Explorer finish check.** The result validates against its model, and every ontology term cited
+in the answer appears in an observation in the trajectory.
+
+**Providers.** The LLM sits behind a `DecisionProvider` protocol. Three
+implementations: Anthropic, OpenAI-compatible (covers vLLM and Ollama), and a scripted provider
+for offline tests. The provider SDKs are optional extras.
+
+## 7. Artifacts
+
+Agents never message each other. An agent's result is an artifact:
+
+```python
+class Artifact(BaseModel):
+    id: str
+    kind: str                          # "alignment", "change_proposal", "lifted_graph", "answer"
+    status: Literal["proposed", "accepted", "rejected"]
+    agent: str
+    run_id: str
+    inputs: dict[str, str]             # ontology name → snapshot hash; artifact id → kind
+    created_at: datetime
+    path: Path                         # content file under artifacts/
+```
+
+The content is a file in a standard format where one exists (SSSOM for alignments, Turtle for
+graphs, JSON for proposals and answers), mirrored to its own named graph so agents can query it.
+Review is explicit: `artifact accept` and `artifact reject`. Accepting a change proposal triggers
+the overlay-and-reload path of §3. Accepting other kinds only changes their status.
+
+## 8. Workspace
+
+```
+my-workspace/
+├── semantic-agent.toml          # manifest
+├── ontologies/
+│   ├── cmt.owl                  # original, never modified
+│   └── cmt.accepted.ttl         # overlay of accepted changes
+├── artifacts/                   # durable agent outputs
+├── history/changes.jsonl        # accept and reject log
+└── .semantic-agent/             # disposable: endpoint store, runs, caches
+```
+
+```toml
+[ontologies.cmt]
+source = "ontologies/cmt.owl"
+
+[endpoints.workspace]
+kind = "managed"
+engine = "oxigraph"
+port = 7878
+
+[llm]
+provider = "anthropic"           # or "openai" with base_url for vLLM / Ollama
+agent_model = "…"
+
+[agents.defaults]
+max_steps = 16
+max_wallclock_s = 300
+```
+
+## 9. CLI
+
+| Command | Does |
+|---|---|
+| `--version` | print the installed version |
+| `init` | create a workspace manifest |
+| `inspect <files>` | load ontology files and summarise them |
+| `status` | validate the manifest and report what is declared and running |
+| `endpoint up \| down \| status` | start, stop and inspect the managed endpoint; `up` loads all ontologies |
+| `ontology reload <name>` | rebuild the snapshot and its endpoint graph |
+| `ontology history <name>` | show the change log |
+| `tool list` | all tools, with group, effect and working-or-slot |
+| `tool run <name> --args '{…}'` | call one tool directly |
+| `agent list` | all agents, with their tools and status |
+| `agent run <name> "<goal>"` | run one agent |
+| `trace show <run>` | print a saved trajectory |
+| `artifact list \| show \| accept \| reject` | review agent outputs |
+
+## 10. Extending
+
+**Add a tool.** Write a parameter model and a handler in the module for its group under
+`env/actions/`, and register an `ActionDefinition`. It appears in `tool list`, `tool run` and the
+schema of every agent whose mask names it.
+
+**Add an agent.** Write goal and result models, a verifier and an `AgentSpec` in a module under
+`agents/`, add a playbook under `prompts/`, and register the spec. It appears in `agent list` and
+`agent run`.
+
+**Add an endpoint engine.** Implement `EndpointDriver` in a module under `backends/drivers/` and
+register it under its engine name.
+
+**Add an artifact kind.** Name the kind, its file format and, if accepting it should do more than
+change status, an accept handler.
+
+## 11. Build stages
+
+| Stage | Delivers | Done when |
+|---|---|---|
+| 0 Housekeeping | repository, this document | checks still green |
+| A Endpoint | config, Oxigraph driver, SPARQL client, `endpoint` commands | `endpoint up` loads each ontology; a count per graph matches the loader; `endpoint down` leaves no process |
+| A2 Dual core | extended loader, class core, snapshots, change proposals, overlay, log | both cores share a hash; a class validates, rejects and writes triples; accept → reload gives a new hash and a log line; the original file is unchanged |
+| B Toolbox | parameter models, gate, lexical index, six tools, artifact store, `tool` and `artifact` commands | each tool runs from the CLI; an update query is rejected; a literal containing "Set" is admitted |
+| C Agents | providers, runtime changes, agent registry, explorer, `agent` and `trace` commands | explorer runs offline with the scripted provider and live with both providers; slot agents report missing tools |
+
+After the framework, one tool group at a time: matching (on the OAEI Conference track, lexical
+retrieval first) → placement → building → querying over instance data → embedding retriever →
+second endpoint engine → orchestrator.
+
+Deferred from v0.3: generated `.py` modules, `owl:imports` closure, reasoner, Neo4j and Cypher,
+dataset profile, context folding, reflection, replay and trace freezing, PROV-O export, MCP,
+orchestrator, cost-budget enforcement.
+
+## 12. What exists today
+
+An installable package with a command-line entry point that reports its version. Nothing else is
+built yet. This section is updated as each stage lands.
+
+## 13. Open questions
+
+- **Oxigraph binary.** Which install route the driver should rely on, and whether a container
+  fallback is worth having.
+- **Class core coverage.** How often real ontologies (CIDOC-CRM in particular) force the flat
+  fallback, and whether fields should come from domains, from restrictions, or both.
+- **Overlay scope.** Whether removals and edits to existing axioms should ever be proposable, or
+  only additions.
+- **Trial checks.** What a trial snapshot should verify beyond "loads and builds" before a
+  reasoner is available.
