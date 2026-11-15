@@ -1,0 +1,56 @@
+[project]
+name = "semantic-agent"
+version = "0.1.0"
+description = "Agents that work on OWL ontologies through a shared toolbox"
+readme = "README.md"
+requires-python = ">=3.12"
+authors = [
+    { name = "Semantic Agent contributors" },
+]
+dependencies = [
+    "typer>=0.16.0",
+]
+
+[project.scripts]
+semantic-agent = "semantic_agent.cli:app"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[dependency-groups]
+dev = [
+    "mypy>=1.17.0",
+    "pytest>=8.4.0",
+    "pytest-cov>=6.2.0",
+    "ruff>=0.12.0",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/semantic_agent"]
+
+[tool.pytest.ini_options]
+addopts = "--strict-config --strict-markers"
+testpaths = ["tests"]
+
+[tool.coverage.run]
+branch = true
+source = ["semantic_agent"]
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = true
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+files = ["src", "tests"]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+src = ["src", "tests"]
+extend-exclude = ["archive"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "RUF", "SIM", "TCH"]
