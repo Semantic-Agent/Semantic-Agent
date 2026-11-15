@@ -10,6 +10,7 @@ Commands defined here::
     semantic-agent init                  create a starter manifest
     semantic-agent status                check the manifest and list its contents
     semantic-agent inspect NAME          list the classes and properties of an ontology
+    semantic-agent schema NAME CLASS     show the JSON Schema generated for one class
     semantic-agent endpoint up [NAME]    start endpoints and load the ontologies
     semantic-agent endpoint down [NAME]  stop endpoints
     semantic-agent endpoint status [NAME]
@@ -22,6 +23,7 @@ Exit codes: 0 means success, 1 means something went wrong.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Annotated, NoReturn
 
@@ -34,7 +36,14 @@ from semantic_agent.endpoints import (
     EndpointStatus,
     driver_for,
 )
-from semantic_agent.ontology import Expression, OntologyError, load_ontology, rdf_version_of
+from semantic_agent.ontology import (
+    Expression,
+    Ontology,
+    OntologyError,
+    build_class_core,
+    load_ontology,
+    rdf_version_of,
+)
 from semantic_agent.ontology.records import short_name
 from semantic_agent.workspace import ManifestError, Workspace, create_manifest, ontology_graph
 
@@ -103,6 +112,26 @@ def _load_workspace(root: Path) -> Workspace:
     try:
         return Workspace.load(root)
     except ManifestError as error:
+        _fail(str(error))
+
+
+def _load_declared_ontology(workspace: Workspace, name: str) -> Ontology:
+    """Read the ontology called ``name`` in the manifest into records.
+
+    Stops with a readable error if there is no such ontology or its file
+    cannot be read.
+    """
+
+    # The name must be one of the ontologies in the manifest.
+    if name not in workspace.config.ontologies:
+        declared = ", ".join(sorted(workspace.config.ontologies))
+        if not declared:
+            declared = "none"
+        _fail(f"no ontology named '{name}' in {workspace.manifest} (declared: {declared})")
+
+    try:
+        return load_ontology(workspace.ontology_source(name))
+    except OntologyError as error:
         _fail(str(error))
 
 
@@ -228,19 +257,7 @@ def inspect(
     This reads the file directly; the endpoint does not need to be running.
     """
 
-    ws = _load_workspace(workspace)
-
-    # The name must be one of the ontologies in the manifest.
-    if name not in ws.config.ontologies:
-        declared = ", ".join(sorted(ws.config.ontologies))
-        if not declared:
-            declared = "none"
-        _fail(f"no ontology named '{name}' in {ws.manifest} (declared: {declared})")
-
-    try:
-        ontology = load_ontology(ws.ontology_source(name))
-    except OntologyError as error:
-        _fail(str(error))
+    ontology = _load_declared_ontology(_load_workspace(workspace), name)
 
     # A short summary first. The fingerprint is long, so show its first 12 characters.
     typer.echo(
@@ -308,6 +325,42 @@ def _print_detail(title: str, items: list[str]) -> None:
 
     if items:
         typer.echo(f"      {title}: " + ", ".join(items))
+
+
+@app.command()
+def schema(
+    name: Annotated[str, typer.Argument(help="Name of an ontology declared in the manifest.")],
+    class_name: Annotated[
+        str,
+        typer.Argument(metavar="CLASS", help="A class: its IRI, short name or label."),
+    ],
+    workspace: WorkspaceDir = Path("."),
+) -> None:
+    """Print the JSON Schema of the Python class generated for an ontology class.
+
+    The schema lists the fields an object of that class may have and the type
+    of each. It is what a language model is given so that it answers in the
+    right shape.
+    """
+
+    ontology = _load_declared_ontology(_load_workspace(workspace), name)
+
+    # Find the class the user means. We need exactly one match.
+    matches = ontology.find_classes(class_name)
+    if not matches:
+        _fail(f"no class '{class_name}' in ontology '{name}'; run 'inspect {name}' to list them")
+    if len(matches) > 1:
+        candidates = ", ".join(record.iri for record in matches)
+        _fail(f"'{class_name}' matches several classes; use one of these IRIs: {candidates}")
+    record = matches[0]
+
+    # Build the Python classes and pick the one for this ontology class.
+    core = build_class_core(ontology)
+    model = core.models[record.iri]
+
+    # indent=2 makes the JSON readable; ensure_ascii=False keeps non-English
+    # text (for example Chinese labels) as it is instead of \\u codes.
+    typer.echo(json.dumps(model.model_json_schema(), indent=2, ensure_ascii=False))
 
 
 # ---------------------------------------------------------------------------
