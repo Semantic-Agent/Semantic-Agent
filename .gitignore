@@ -1,0 +1,25 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# uv and packaging
+.venv/
+build/
+dist/
+
+# semantic-agent disposable state and local credentials
+.semantic-agent/
+semantic-agent.toml
+.env
+
+# Editors and operating systems
+.idea/
+.vscode/
+.DS_Store
+
