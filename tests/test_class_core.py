@@ -208,16 +208,46 @@ def test_unknown_field_is_refused(models: dict[str, type[OntologyThing]]) -> Non
 # ----- JSON Schema and triples -------------------------------------------------
 
 
-def test_json_schema_names_the_property_behind_each_field(
+def test_json_schema_describes_the_class_and_each_field(
     models: dict[str, type[OntologyThing]],
 ) -> None:
     schema = models["Person"].model_json_schema()
-    email = schema["properties"]["email"]
 
+    # The class: its label, its definition, and the IRI of the ontology class.
     assert schema["title"] == "Person"
+    assert schema["description"] == "A human being."
+    assert schema["iri"] == NS + "Person"
+
+    # A data property: label, definition, property IRI, and its range.
+    email = schema["properties"]["email"]
+    assert email["title"] == "email"  # the label; not pydantic's made-up "Email"
+    assert email["description"] == "Contact address."
     assert email["iri"] == NS + "email"
     assert email["kind"] == "data"
-    assert email["description"] == "Contact address."
+    assert email["range"] == ["http://www.w3.org/2001/XMLSchema#string"]
+
+    # An object property: the range says which class the values should belong to.
+    knows = schema["properties"]["knows"]
+    assert knows["kind"] == "object"
+    assert knows["range"] == [NS + "Person"]
+    assert "description" not in knows  # the ontology gives "knows" no definition
+
+
+def test_json_schema_uses_labels_as_titles(tmp_path: Path) -> None:
+    core = build_core(
+        tmp_path,
+        """
+:E21 a owl:Class ; rdfs:label "Person"@en .
+:P98 a owl:ObjectProperty ; rdfs:label "was born"@en ; rdfs:domain :E21 .
+""",
+    )
+    schema = core.models[NS + "E21"].model_json_schema()
+
+    # The Python names stay close to the IRIs; the titles are for people.
+    assert core.models[NS + "E21"].__name__ == "E21"
+    assert schema["title"] == "Person"
+    assert schema["properties"]["P98"]["title"] == "was born"
+    assert "description" not in schema  # no definition, so no description
 
 
 def test_object_is_turned_into_triples(models: dict[str, type[OntologyThing]]) -> None:

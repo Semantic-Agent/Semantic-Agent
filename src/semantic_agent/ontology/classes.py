@@ -58,6 +58,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, create_mod
 from rdflib import OWL, RDF, XSD, Literal, URIRef
 
 from semantic_agent.ontology.records import (
+    ClassRecord,
     Expression,
     Ontology,
     PropertyRecord,
@@ -119,8 +120,13 @@ class OntologyThing(BaseModel):
     class_iri: ClassVar[str] = ""
 
     # The IRI of the individual this object describes. It may be left empty
-    # while the object is being filled in.
-    iri: Iri | None = None
+    # while the object is being filled in. The title and description are what
+    # a reader of the JSON Schema sees.
+    iri: Iri | None = Field(
+        default=None,
+        title="IRI",
+        description="The IRI that identifies the individual this object describes.",
+    )
 
     def to_triples(self) -> list[Triple]:
         """Return this object as RDF triples.
@@ -255,9 +261,8 @@ class _Builder:
 
         # Step 3: create the class.
         class_name = self.class_name_of[class_iri]
-        description = record.definition or record.label()
         try:
-            model = _new_class(class_name, tuple(bases), description, fields)
+            model = _new_class(class_name, tuple(bases), fields, record)
         except TypeError as error:
             # Python could not put the base classes in a consistent order
             # (its error message calls this the "MRO", the method resolution
@@ -266,7 +271,7 @@ class _Builder:
             # real mistake and must not be hidden.
             if "MRO" not in str(error):
                 raise
-            model = self._build_flat(class_iri, class_name, description)
+            model = self._build_flat(record, class_name)
             self.flattened.append(class_iri)
 
         model.class_iri = class_iri
@@ -320,7 +325,7 @@ class _Builder:
         self.ancestors_cache[class_iri] = found
         return found
 
-    def _build_flat(self, class_iri: str, class_name: str, description: str) -> type[OntologyThing]:
+    def _build_flat(self, record: ClassRecord, class_name: str) -> type[OntologyThing]:
         """Build a class with no parents, copying the inherited fields into it.
 
         The class then has all the right fields, but Python no longer knows it
@@ -329,13 +334,13 @@ class _Builder:
 
         # Collect the properties of this class and of all its ancestors.
         property_iris: list[str] = []
-        for iri in [class_iri, *self._ancestors(class_iri)]:
+        for iri in [record.iri, *self._ancestors(record.iri)]:
             for property_iri in self.property_iris_of.get(iri, []):
                 if property_iri not in property_iris:
                     property_iris.append(property_iri)
 
-        fields = self._fields_for(class_iri, property_iris)
-        return _new_class(class_name, (OntologyThing,), description, fields)
+        fields = self._fields_for(record.iri, property_iris)
+        return _new_class(class_name, (OntologyThing,), fields, record)
 
     def _fields_for(self, class_iri: str, property_iris: list[str]) -> dict[str, Any]:
         """Make the pydantic field definitions for the given properties.
@@ -375,8 +380,8 @@ class _Builder:
 def _new_class(
     name: str,
     bases: tuple[type[OntologyThing], ...],
-    description: str,
     fields: dict[str, Any],
+    record: ClassRecord,
 ) -> type[OntologyThing]:
     """Create one Python class while the program is running.
 
@@ -384,14 +389,30 @@ def _new_class(
     this statement would do if we could write it by hand::
 
         class <name>(<bases>):
-            '''<description>'''
+            '''<the definition of the ontology class>'''
             <fields>
 
     Raises:
         TypeError: if Python cannot combine the base classes.
     """
 
-    created = create_model(name, __base__=bases, __doc__=description, **fields)
+    # Settings for this one class. They only affect its JSON Schema:
+    #   title              the name people know the class by (its label)
+    #   json_schema_extra  an extra entry saying which ontology class this is
+    settings = {
+        "title": record.label(),
+        "json_schema_extra": {"iri": record.iri},
+    }
+
+    created = create_model(
+        name,
+        __base__=bases,
+        # The definition becomes the class's docstring and the schema's
+        # "description". A class without a definition has neither.
+        __doc__=record.definition,
+        __cls_kwargs__=settings,
+        **fields,
+    )
 
     # `cast` does nothing when the program runs. It only tells the type
     # checker what we know: the new class is a kind of OntologyThing.
@@ -608,23 +629,33 @@ def _make_field(prop: PropertyRecord, *, kind: str, single: bool) -> tuple[Any, 
 
     # A note stored with the field. It appears in the JSON Schema, and
     # `to_triples` uses it to know how to write the field's values.
+    #   iri       the ontology property this field stands for
+    #   kind      "object" (values are things) or "data" (values are data)
+    #   range     what the values should be: the IRIs of classes or datatypes
+    #   datatype  the RDF datatype to write data values with
     note: dict[str, Any] = {"iri": prop.iri, "kind": kind}
+    if prop.ranges:
+        note["range"] = list(prop.ranges)
     if datatype is not None:
         note["datatype"] = datatype
-    description = prop.definition or prop.label()
+
+    # What a reader of the schema sees: the property's label as the title,
+    # and its definition (if it has one) as the description.
+    title = prop.label()
+    description = prop.definition
 
     if single:
         # One optional value; None means "not known".
         return (
             value_type | None,
-            Field(default=None, description=description, json_schema_extra=note),
+            Field(default=None, title=title, description=description, json_schema_extra=note),
         )
 
     # A list of values; an empty list means "none known".
     # `default_factory=list` gives every object its own new empty list.
     return (
         list[value_type],
-        Field(default_factory=list, description=description, json_schema_extra=note),
+        Field(default_factory=list, title=title, description=description, json_schema_extra=note),
     )
 
 
