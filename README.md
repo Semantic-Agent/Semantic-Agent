@@ -4,10 +4,19 @@
 ontologies: several specialist agents share one toolbox, query a SPARQL endpoint the tool starts
 itself, and hand work to each other through reviewable artifacts.
 
-The design is in [semantic-agent-v0.4-design.md](semantic-agent-v0.4-design.md). The project is at
-the start of its build: the command line can create and validate a workspace manifest, start and
-stop the workspace's SPARQL endpoint, and load the declared ontologies into it. Nothing else is
-implemented yet.
+The design is in [semantic-agent-v0.4-design.md](semantic-agent-v0.4-design.md). The planned way of
+changing ontologies, through recorded *blocks*, is in
+[semantic-agent-blocks-design.md](semantic-agent-blocks-design.md).
+
+What works today:
+
+- create and check a workspace (`init`, `status`);
+- read OWL 1 and OWL 2 ontologies in every common file format (`inspect`);
+- build a Python class, with a JSON Schema, for every ontology class (`schema`);
+- write an ontology and its accepted changes as one OWL file (`export`);
+- start a SPARQL endpoint and load the ontologies into it (`endpoint up`).
+
+Not built yet: blocks, proposing and accepting changes, and the agents themselves.
 
 ## Set up
 
@@ -43,6 +52,12 @@ List the classes and properties found in a declared ontology (no endpoint needed
 uv run semantic-agent inspect people --workspace my-workspace
 ```
 
+Show the JSON Schema of the Python class that is generated for one ontology class:
+
+```bash
+uv run semantic-agent schema people Author --workspace my-workspace
+```
+
 Start the workspace's SPARQL endpoint, query it, and stop it:
 
 ```bash
@@ -72,13 +87,39 @@ OWL 1 and OWL 2 ontologies, RDFS schemas and SKOS vocabularies, in any of these 
 | Turtle | `.ttl` | directly |
 | N-Triples | `.nt` | directly |
 | JSON-LD | `.jsonld` | directly |
-| OWL/XML | `.owx`, `.owl` | converted to RDF/XML first |
-| Functional syntax | `.ofn` | converted to RDF/XML first |
-| Manchester syntax | `.omn` | converted to RDF/XML first |
-| OBO | `.obo` | converted to RDF/XML first |
+| OWL/XML | `.owx`, `.owl` | converted to N-Triples first |
+| Functional syntax | `.ofn` | converted to N-Triples first |
+| Manchester syntax | `.omn` | converted to N-Triples first |
+| OBO | `.obo` | converted to N-Triples first |
 
-A file ending in `.owl` or `.xml` is checked by its contents, so it may be in any of the OWL
-formats. Imported ontologies (`owl:imports`) are listed by `inspect` but not loaded.
+A file ending in `.owl` or `.xml` is checked by its contents, so it may be in any of these
+formats (Turtle saved as `.owl` works too). Imported ontologies (`owl:imports`) are listed by `inspect` but not loaded.
+
+## Accepted changes
+
+Semantic Agent never modifies an ontology file. Changes that have been accepted are kept in a
+second file next to it, the *overlay*: `ontologies/people.owl` has the overlay
+`ontologies/people.accepted.ttl`. When the overlay exists, `inspect`, `schema` and `endpoint up`
+all read it on top of the original, and the fingerprint shown by `inspect` covers both files.
+The commands that propose and accept changes are not built yet, so for now an overlay only
+exists if you write one by hand.
+
+## Export
+
+To get the ontology and its accepted changes as one OWL file, for Protégé or to share:
+
+```bash
+uv run semantic-agent export people --to people-full.ttl --workspace my-workspace
+```
+
+The format follows the file ending: `.ttl` (Turtle), `.owl` or `.rdf` (RDF/XML), `.nt`, `.jsonld`.
+The file is written with rdflib and then read back to confirm it holds the same ontology. Its
+content is complete, but its layout is rdflib's: comments and the order of statements in the
+original file are not kept. An existing file is only replaced with `--force`, and the ontology's
+own files are never written over. Prefer `.ttl`: RDF/XML cannot hold a property whose IRI ends in
+something that is not a legal XML name (for example `.../property/123`).
+
+## The endpoint
 
 The endpoint is an [Oxigraph](https://github.com/oxigraph/oxigraph) server, installed by
 `uv sync`. It keeps running after `endpoint up` returns. Its store, pid file and log live in
@@ -105,5 +146,6 @@ together, each step has a comment explaining what it does and why, and the obvio
 preferred over the compact one. Please keep new code in the same style.
 
 A good reading order: `workspace.py`, `cli.py`, then the `ontology/` folder (`records.py`,
-`formats.py`, `loader.py`, `expressions.py`), then the `endpoints/` folder (`driver.py`,
+`formats.py`, `graph.py`, `loader.py`, `expressions.py`, `classes.py`, `snapshot.py`,
+`export.py`), then the `endpoints/` folder (`driver.py`,
 `oxigraph.py`, `process.py`).

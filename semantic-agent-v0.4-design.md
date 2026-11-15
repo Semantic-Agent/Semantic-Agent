@@ -342,7 +342,8 @@ named graph. Files are sent to the server as they are.
 
 The record core is built (`ontology/`). It reads OWL 1 and OWL 2 ontologies, RDFS and SKOS, from
 RDF/XML, Turtle, N-Triples and JSON-LD directly, and from OWL/XML, functional syntax, Manchester
-syntax and OBO by converting them to RDF/XML with py-horned-owl. The records hold:
+syntax and OBO by converting them to N-Triples with py-horned-owl. A file with an ambiguous
+ending (`.owl`, `.xml`) is classified by its contents. The records hold:
 
 - classes: labels in every language, definition, parents, superclass expressions, equivalent
   classes, disjoint classes, keys, deprecation;
@@ -353,19 +354,64 @@ syntax and OBO by converting them to RDF/XML with py-horned-owl. The records hol
 - individuals with their types, and the ontology's IRI, version IRI and imports.
 
 `inspect <name>` prints all of it, and `endpoint up` uploads the converted file for OWL-only
-formats. Not built yet: following `owl:imports`, the class core, snapshots and change proposals.
-This section is updated as each stage lands.
+formats.
+
+The class core is built (`ontology/classes.py`). `build_class_core` creates one Pydantic class per
+ontology class at run time. The rules:
+
+- **Parents.** Stated superclasses, plus the named operands of an "and" expression given as a
+  superclass or a definition (`A ≡ B and …` makes `A` a kind of `B`). A parent that is an
+  ancestor of another parent is dropped as redundant.
+- **Fields.** A property is a field of the classes in its domain (including the named members of
+  a union domain) and of classes that restrict it. Restrictions on an inverse property add no
+  field. Each property has one field name for the whole ontology (`ClassCore.field_names`).
+- **Values.** Object-property values are validated IRIs. Data-property values follow the range
+  datatype and are written back with that datatype. A property declared only as `rdf:Property`
+  is treated as an object property when its range is a class of the ontology.
+- **One or many.** A field is a single value when the property is functional, or when the class
+  or an ancestor limits it to one (`max 1`, `exactly 1`; a qualified limit counts only if the
+  filler is the property's range or `owl:Thing`). Otherwise it is a list. Nothing is required.
+- **Fallback.** A hierarchy Python cannot linearise is built flat and recorded in
+  `ClassCore.flattened`.
+
+`OntologyThing.to_triples()` writes an object back as RDF, and `schema <name> <class>` prints a
+class's JSON Schema.
+
+Snapshots are built (`ontology/snapshot.py`). `load_snapshot(source, overlay)` returns the record
+core and the class core together, stamped with one content hash that covers the original file
+and the overlay. The overlay is `<name>.accepted.ttl` next to the original
+(`Workspace.ontology_overlay`); it is read on top of the original by the loader, shown by
+`inspect` and `schema`, and added to the ontology's named graph by `endpoint up`. The original
+file is never written to.
+
+One graph per ontology (`ontology/graph.py`). `load_graph` is the single place where an
+ontology's files are combined into one rdflib graph; the records, the export and the endpoint
+all start from it. `endpoint up` writes that graph as N-Triples under `.semantic-agent/graphs/`
+and uploads it, so the endpoint holds exactly the statements the records were built from. This
+settles the earlier open question about relative IRIs.
+
+Export is built (`ontology/export.py`). `export <name> --to <file>` writes the combined graph
+with rdflib in the format named by the file ending, reads the file back, and keeps it only if it
+gives the same records.
+
+Not built yet: following `owl:imports`, and changing an ontology. Changes are designed around
+*blocks*: recorded pieces of an ontology (everything about one thing, a span of lines, a query
+result, or a combination) that people and models read, cite and rewrite. Adding, deleting and
+replacing are all proposals expressed with blocks, accepted by a person, and recorded without
+ever modifying the original file. The full design is in
+[semantic-agent-blocks-design.md](semantic-agent-blocks-design.md). Until it is built, an overlay
+only exists if written by hand. This section is updated as each stage lands.
 
 ## 13. Open questions
 
-- **Relative IRIs.** A file is uploaded as it is, so IRIs written without a base are resolved by
-  the server against the graph name. The Python loader of stage A2 must resolve them the same
-  way, or upload the triples it parsed, so that both cores and the endpoint agree.
 - **Imports.** `owl:imports` is recorded but not followed, so an ontology that extends another
   (CRM-ACA on CIDOC-CRM) must have both declared in the manifest. Whether to fetch imports
   automatically, and from where, is undecided.
 - **Converter gaps.** py-horned-owl's RDF writer drops part of an n-ary `DisjointClasses`
-  statement; we restore it for named classes. Other gaps may exist for rarer constructs.
+  statement; we restore it for named classes. Other gaps may exist for rarer constructs. It can
+  also only write RDF as RDF/XML, so an ontology in an OWL-only format that has a property whose
+  IRI ends in a name XML does not allow (for example `.../property/123`) fails to convert, with
+  an error. Files already in an RDF format are not affected.
 - **Default graph.** Whether the server should treat the union of all named graphs as the default
   graph, so that queries without a `GRAPH` clause see every ontology.
 - **Class core coverage.** How often real ontologies (CIDOC-CRM in particular) force the flat
