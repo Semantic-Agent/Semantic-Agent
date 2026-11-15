@@ -8,6 +8,7 @@ authors = [
     { name = "Semantic Agent contributors" },
 ]
 dependencies = [
+    "pydantic>=2.11.0",
     "typer>=0.16.0",
 ]
 
@@ -45,6 +46,7 @@ skip_covered = true
 python_version = "3.12"
 strict = true
 files = ["src", "tests"]
+plugins = ["pydantic.mypy"]
 
 [tool.ruff]
 target-version = "py312"
