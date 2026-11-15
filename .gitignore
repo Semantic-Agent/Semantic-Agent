@@ -18,6 +18,9 @@ dist/
 semantic-agent.toml
 .env
 
+# Earlier scaffold and design documents, kept locally for reference only
+archive/
+
 # Editors and operating systems
 .idea/
 .vscode/
