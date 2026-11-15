@@ -331,8 +331,10 @@ orchestrator, cost-budget enforcement.
 
 ## 12. What exists today
 
-An installable package with a command-line entry point that reports its version. Nothing else is
-built yet. This section is updated as each stage lands.
+An installable package whose command line reports its version, creates a starter workspace
+manifest (`init`), and validates one (`status`). The manifest accepts ontology sources and
+managed Oxigraph endpoints. Nothing is started or loaded yet. This section is updated as each
+stage lands.
 
 ## 13. Open questions
 
