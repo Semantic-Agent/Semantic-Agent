@@ -5,8 +5,8 @@ ontologies: several specialist agents share one toolbox, query a SPARQL endpoint
 itself, and hand work to each other through reviewable artifacts.
 
 The design is in [semantic-agent-v0.4-design.md](semantic-agent-v0.4-design.md). The project is at
-the start of its build: the package installs, and the command line can create and validate a
-workspace manifest. Nothing else is implemented yet.
+the start of its build: the command line can create and validate a workspace manifest, and start
+and stop the workspace's SPARQL endpoint. Nothing else is implemented yet.
 
 ## Set up
 
@@ -35,6 +35,22 @@ uv run semantic-agent status --workspace my-workspace
 `--force` is given. `status` validates the manifest, lists the declared ontologies and endpoints,
 and exits with status 1 if the manifest is invalid or an ontology file is missing. Both commands
 default to the current directory.
+
+Start the workspace's SPARQL endpoint, query it, and stop it:
+
+```bash
+uv run semantic-agent endpoint up --workspace my-workspace
+curl -H 'Accept: application/sparql-results+json' \
+     --data-urlencode 'query=SELECT (COUNT(*) AS ?n) WHERE { ?s ?p ?o }' \
+     http://127.0.0.1:7878/query
+uv run semantic-agent endpoint status --workspace my-workspace
+uv run semantic-agent endpoint down --workspace my-workspace
+```
+
+The endpoint is an [Oxigraph](https://github.com/oxigraph/oxigraph) server, installed by
+`uv sync`. It keeps running after `endpoint up` returns. Its store, pid file and log live in
+`my-workspace/.semantic-agent/endpoints/<name>/`, and the store is kept when the endpoint stops.
+Linux and macOS only.
 
 ## Develop
 

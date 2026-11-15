@@ -108,19 +108,23 @@ derived, read-only and never the source of truth.
 The tool starts its own SPARQL endpoint. A driver hides the engine:
 
 ```python
-class EndpointDriver(Protocol):
-    engine: str
-    def start(self) -> None: ...
-    def stop(self) -> None: ...
-    def status(self) -> EndpointStatus: ...        # running, pid, url, graphs
-    def load(self, graph_iri: str, source: Path) -> None: ...
-    @property
-    def url(self) -> str: ...
+class EndpointDriver(Protocol):                    # endpoints/driver.py
+    def start(self) -> EndpointStatus: ...         # returns once the server answers queries
+    def stop(self) -> EndpointStatus: ...
+    def status(self) -> EndpointStatus: ...        # name, engine, running, sparql_url, pid
+    def load(self, graph_iri: str, source: Path) -> None: ...     # not built yet
 ```
 
-The first driver launches an Oxigraph server as a subprocess bound to `127.0.0.1`, with its store
-under `.semantic-agent/endpoints/<name>/`. How the binary is obtained is confirmed in stage A;
-the driver gives a clear install hint when it is missing. Further engines are further drivers.
+The first driver (`endpoints/oxigraph.py`) launches `oxigraph serve` as a detached process bound
+to `127.0.0.1`. The server program comes from the `oxigraph` package on PyPI, an ordinary
+dependency, so `uv sync` installs it. Everything the endpoint owns lives under
+`.semantic-agent/endpoints/<name>/`: its store, a pid file and a log. Starting and stopping are
+idempotent, and the store survives a stop.
+
+The server outlives the command that starts it, so later commands find it through the pid file.
+Because the operating system reuses pids, a recorded pid is trusted only while that process still
+has the endpoint's store path on its command line (`endpoints/process.py`). Process management is
+POSIX only. Further engines are further drivers.
 
 Graph layout:
 
@@ -129,8 +133,7 @@ Graph layout:
 | `urn:semantic-agent:ontology:<name>` | one ontology, original plus overlay, reloaded as a whole |
 | `urn:semantic-agent:artifact:<id>` | one artifact mirrored as triples |
 
-Queries go through one HTTP SPARQL client implementing the `Backend` protocol
-(`backends/base.py`). Agent queries pass the gate first: parsed with rdflib's SPARQL parser,
+Queries go through one HTTP SPARQL client. Agent queries pass the gate first: parsed with rdflib's SPARQL parser,
 updates and `SERVICE` rejected, `LIMIT` and a timeout applied. Only the artifact store and the
 reload path write to the endpoint.
 
@@ -305,7 +308,7 @@ schema of every agent whose mask names it.
 `agents/`, add a playbook under `prompts/`, and register the spec. It appears in `agent list` and
 `agent run`.
 
-**Add an endpoint engine.** Implement `EndpointDriver` in a module under `backends/drivers/` and
+**Add an endpoint engine.** Implement `EndpointDriver` in a module under `endpoints/` and
 register it under its engine name.
 
 **Add an artifact kind.** Name the kind, its file format and, if accepting it should do more than
@@ -333,13 +336,14 @@ orchestrator, cost-budget enforcement.
 
 An installable package whose command line reports its version, creates a starter workspace
 manifest (`init`), and validates one (`status`). The manifest accepts ontology sources and
-managed Oxigraph endpoints. Nothing is started or loaded yet. This section is updated as each
-stage lands.
+managed Oxigraph endpoints. `endpoint up`, `down` and `status` start, stop and inspect a managed
+Oxigraph server that answers SPARQL. Nothing is loaded into it yet. This section is updated as
+each stage lands.
 
 ## 13. Open questions
 
-- **Oxigraph binary.** Which install route the driver should rely on, and whether a container
-  fallback is worth having.
+- **Default graph.** Whether the server should treat the union of all named graphs as the default
+  graph, so that queries without a `GRAPH` clause see every ontology.
 - **Class core coverage.** How often real ontologies (CIDOC-CRM in particular) force the flat
   fallback, and whether fields should come from domains, from restrictions, or both.
 - **Overlay scope.** Whether removals and edits to existing axioms should ever be proposable, or
