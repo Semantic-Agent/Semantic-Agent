@@ -5,8 +5,9 @@ ontologies: several specialist agents share one toolbox, query a SPARQL endpoint
 itself, and hand work to each other through reviewable artifacts.
 
 The design is in [semantic-agent-v0.4-design.md](semantic-agent-v0.4-design.md). The project is at
-the start of its build: the command line can create and validate a workspace manifest, and start
-and stop the workspace's SPARQL endpoint. Nothing else is implemented yet.
+the start of its build: the command line can create and validate a workspace manifest, start and
+stop the workspace's SPARQL endpoint, and load the declared ontologies into it. Nothing else is
+implemented yet.
 
 ## Set up
 
@@ -45,6 +46,14 @@ curl -H 'Accept: application/sparql-results+json' \
      http://127.0.0.1:7878/query
 uv run semantic-agent endpoint status --workspace my-workspace
 uv run semantic-agent endpoint down --workspace my-workspace
+```
+
+`endpoint up` also loads every ontology declared in the manifest, each into its own named graph
+`urn:semantic-agent:ontology:<name>`, replacing what an earlier run loaded there:
+
+```toml
+[ontologies.people]
+source = "ontologies/people.ttl"    # .ttl, .nt, .jsonld, or RDF/XML as .owl / .rdf / .xml
 ```
 
 The endpoint is an [Oxigraph](https://github.com/oxigraph/oxigraph) server, installed by

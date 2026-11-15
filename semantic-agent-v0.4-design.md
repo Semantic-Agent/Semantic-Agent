@@ -112,7 +112,7 @@ class EndpointDriver(Protocol):                    # endpoints/driver.py
     def start(self) -> EndpointStatus: ...         # returns once the server answers queries
     def stop(self) -> EndpointStatus: ...
     def status(self) -> EndpointStatus: ...        # name, engine, running, sparql_url, pid
-    def load(self, graph_iri: str, source: Path) -> None: ...     # not built yet
+    def load(self, graph_iri: str, source: Path) -> int: ...      # replaces the graph; returns its size
 ```
 
 The first driver (`endpoints/oxigraph.py`) launches `oxigraph serve` as a detached process bound
@@ -337,11 +337,17 @@ orchestrator, cost-budget enforcement.
 An installable package whose command line reports its version, creates a starter workspace
 manifest (`init`), and validates one (`status`). The manifest accepts ontology sources and
 managed Oxigraph endpoints. `endpoint up`, `down` and `status` start, stop and inspect a managed
-Oxigraph server that answers SPARQL. Nothing is loaded into it yet. This section is updated as
-each stage lands.
+Oxigraph server that answers SPARQL, and `endpoint up` loads each declared ontology into its own
+named graph. Files are sent to the server as they are; nothing parses them on the Python side
+yet. This section is updated as each stage lands.
 
 ## 13. Open questions
 
+- **Relative IRIs.** A file is uploaded as it is, so IRIs written without a base are resolved by
+  the server against the graph name. The Python loader of stage A2 must resolve them the same
+  way, or upload the triples it parsed, so that both cores and the endpoint agree.
+- **File type detection.** The serialisation is taken from the file extension, and `.owl` is
+  assumed to be RDF/XML. OWL/XML and functional-syntax files need converting first.
 - **Default graph.** Whether the server should treat the union of all named graphs as the default
   graph, so that queries without a `GRAPH` clause see every ontology.
 - **Class core coverage.** How often real ontologies (CIDOC-CRM in particular) force the flat
