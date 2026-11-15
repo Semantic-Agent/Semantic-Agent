@@ -73,7 +73,7 @@ snapshot @ hash ──┬── record core: classes and properties as plain fro
                         inherited-property views, compact class signatures for prompts
 ```
 
-**Record core.** An `OntologyModel` (`kernel/model.py`) of frozen class and property records. It
+**Record core.** An `Ontology` (`ontology/records.py`) of frozen class and property records. It
 holds named classes and properties with their definitions, parents, domains, ranges and inverses,
 and also what a simple loader drops: `rdf:Property` declarations, every language-tagged label including
 `skos:prefLabel`, `skos:broader` as a parent link, flattened restrictions, disjointness,
@@ -174,7 +174,7 @@ First version:
 | `save_artifact` | common | (kind, content, inputs) → artifact id | stage |
 
 `search_entities` is lexical in the first version; an embedding retriever is a slot behind the
-`EntityIndex` protocol (`kernel/index.py`).
+`EntityIndex` protocol.
 
 Slots, registered with signatures only:
 
@@ -338,16 +338,34 @@ An installable package whose command line reports its version, creates a starter
 manifest (`init`), and validates one (`status`). The manifest accepts ontology sources and
 managed Oxigraph endpoints. `endpoint up`, `down` and `status` start, stop and inspect a managed
 Oxigraph server that answers SPARQL, and `endpoint up` loads each declared ontology into its own
-named graph. Files are sent to the server as they are; nothing parses them on the Python side
-yet. This section is updated as each stage lands.
+named graph. Files are sent to the server as they are.
+
+The record core is built (`ontology/`). It reads OWL 1 and OWL 2 ontologies, RDFS and SKOS, from
+RDF/XML, Turtle, N-Triples and JSON-LD directly, and from OWL/XML, functional syntax, Manchester
+syntax and OBO by converting them to RDF/XML with py-horned-owl. The records hold:
+
+- classes: labels in every language, definition, parents, superclass expressions, equivalent
+  classes, disjoint classes, keys, deprecation;
+- properties: kind, domain and range (named or expressions), characteristics, inverses,
+  equivalent and disjoint properties, property chains;
+- class expressions as a recursive `Expression` record (and, or, not, one-of, some, only, value,
+  self, min, max, exactly, datatype restrictions) with a Manchester-style text form;
+- individuals with their types, and the ontology's IRI, version IRI and imports.
+
+`inspect <name>` prints all of it, and `endpoint up` uploads the converted file for OWL-only
+formats. Not built yet: following `owl:imports`, the class core, snapshots and change proposals.
+This section is updated as each stage lands.
 
 ## 13. Open questions
 
 - **Relative IRIs.** A file is uploaded as it is, so IRIs written without a base are resolved by
   the server against the graph name. The Python loader of stage A2 must resolve them the same
   way, or upload the triples it parsed, so that both cores and the endpoint agree.
-- **File type detection.** The serialisation is taken from the file extension, and `.owl` is
-  assumed to be RDF/XML. OWL/XML and functional-syntax files need converting first.
+- **Imports.** `owl:imports` is recorded but not followed, so an ontology that extends another
+  (CRM-ACA on CIDOC-CRM) must have both declared in the manifest. Whether to fetch imports
+  automatically, and from where, is undecided.
+- **Converter gaps.** py-horned-owl's RDF writer drops part of an n-ary `DisjointClasses`
+  statement; we restore it for named classes. Other gaps may exist for rarer constructs.
 - **Default graph.** Whether the server should treat the union of all named graphs as the default
   graph, so that queries without a `GRAPH` clause see every ontology.
 - **Class core coverage.** How often real ontologies (CIDOC-CRM in particular) force the flat
