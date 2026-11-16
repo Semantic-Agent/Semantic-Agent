@@ -8,7 +8,8 @@ The design is in [semantic-agent-v0.4-design.md](semantic-agent-v0.4-design.md).
 are changed, through recorded *blocks* and reviewed *proposals*, is in
 [semantic-agent-blocks-design.md](semantic-agent-blocks-design.md). What agents will do, what a
 model is told, and the two memories are in
-[semantic-agent-agents-design.md](semantic-agent-agents-design.md).
+[semantic-agent-agents-design.md](semantic-agent-agents-design.md). What is built next, stage by
+stage, is in [semantic-agent-build-plan.md](semantic-agent-build-plan.md).
 
 What works today:
 
