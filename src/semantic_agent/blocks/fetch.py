@@ -1,0 +1,150 @@
+"""Fetch a block: carry out its recipe, record the result, and keep it.
+
+``fetch_block`` is the one operation everything else is built on. Taking a
+new block, looking at an old one again, and checking whether a block is
+still up to date are all the same steps:
+
+1. Carry out the recipe on the ontology as it is now (``select.py``).
+2. Turn what was picked into text, and work out its fingerprint.
+3. Compare with the stored block, if there is one:
+
+   * no stored block: this is a **new** block;
+   * same fingerprint as its latest version: the block is **unchanged**;
+   * a different fingerprint: the ontology has changed, and a
+     **new version** is added to the block.
+
+4. Save the block (``store.py``).
+"""
+
+import hashlib
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Literal
+
+from rdflib import BNode, Graph, URIRef
+from rdflib.compare import to_isomorphic
+
+from semantic_agent.blocks.model import Block, BlockVersion, Selector, block_id
+from semantic_agent.blocks.select import Selection, select
+from semantic_agent.blocks.store import BlockStore
+
+# What `fetch_block` found out about the block, compared with the store.
+Outcome = Literal["new", "unchanged", "new version"]
+
+
+def fetch_block(
+    store: BlockStore,
+    ontology_name: str,
+    graph: Graph,
+    ontology_fingerprint: str,
+    selector: Selector,
+    workspace_root: Path,
+    *,
+    created_by: str = "command line",
+    note: str = "",
+) -> tuple[Block, Outcome]:
+    """Carry out a recipe on an ontology, and record the block it gives.
+
+    ``graph`` is the ontology as a graph of statements and
+    ``ontology_fingerprint`` its fingerprint; both come from ``load_graph``.
+    ``created_by`` and ``note`` are only used when the block is new.
+
+    Returns:
+        The block, with the content just fetched as its latest version, and
+        whether the block is new, unchanged, or has a new version.
+
+    Raises:
+        BlockError: if the recipe cannot be carried out or the block cannot be saved.
+    """
+
+    # Step 1 and 2: carry out the recipe and describe what it picked.
+    selection = select(graph, selector, workspace_root)
+    version = _make_version(selection, graph, ontology_fingerprint)
+
+    # Step 3: compare with what is stored.
+    identifier = block_id(ontology_name, selector)
+    stored = store.find(identifier)
+
+    if stored is not None and stored.latest.version == version.version:
+        return stored, "unchanged"
+
+    if stored is not None:
+        # `model_copy(update=...)` makes a copy with some fields replaced;
+        # the records themselves cannot be changed.
+        block = stored.model_copy(update={"versions": (*stored.versions, version)})
+        store.save(block)
+        return block, "new version"
+
+    block = Block(
+        id=identifier,
+        ontology=ontology_name,
+        selector=selector,
+        about=_about(selector, selection),
+        title=selector.title(),
+        created_by=created_by,
+        note=note,
+        versions=(version,),
+    )
+    store.save(block)
+    return block, "new"
+
+
+def _make_version(selection: Selection, graph: Graph, ontology_fingerprint: str) -> BlockVersion:
+    """Describe what was picked as a ``BlockVersion``."""
+
+    if selection.statements is None:
+        # Plain text or a table: the content is the text, and its
+        # fingerprint is simply the fingerprint of that text.
+        return BlockVersion(
+            version=hashlib.sha256(selection.text.encode()).hexdigest()[:8],
+            ontology_fingerprint=ontology_fingerprint,
+            form="text" if selection.form == "text" else "table",
+            content=selection.text,
+            statement_count=0,
+            editable=False,
+            captured_at=datetime.now(UTC),
+        )
+
+    statements = selection.statements
+
+    # The content is the statements written as Turtle. We give the small
+    # graph the prefixes of the ontology, so that the Turtle uses the same
+    # short names (":Margherita") as the ontology file does.
+    for prefix, namespace in graph.namespaces():
+        statements.bind(prefix, namespace)
+    content = statements.serialize(format="turtle")
+
+    # The fingerprint must not depend on how the text happens to be laid
+    # out, or on the internal names of nameless nodes, which change every
+    # time a file is read. `to_isomorphic(...).graph_digest()` is rdflib's
+    # fingerprint of *what the statements say*, whatever they look like.
+    # (The "type: ignore" is needed because rdflib does not say what type
+    # this function returns; it returns a whole number.)
+    digest = to_isomorphic(statements).graph_digest()  # type: ignore[no-untyped-call]
+
+    return BlockVersion(
+        version=format(digest, "x")[:8],  # the number written in hexadecimal, shortened
+        ontology_fingerprint=ontology_fingerprint,
+        form="statements",
+        content=content,
+        statement_count=len(statements),
+        editable=selection.editable,
+        captured_at=datetime.now(UTC),
+    )
+
+
+def _about(selector: Selector, selection: Selection) -> tuple[str, ...]:
+    """Work out which named things a block is about."""
+
+    # For these two kinds the recipe itself names the thing.
+    if selector.kind in ("entity", "mentions"):
+        return (selector.iri,)
+
+    # Otherwise: the named subjects of the statements that were picked.
+    if selection.statements is None:
+        return ()  # plain text or a table: we cannot tell
+    subjects = set()
+    for subject in selection.statements.subjects():
+        if isinstance(subject, URIRef) and not isinstance(subject, BNode):
+            subjects.add(str(subject))
+    return tuple(sorted(subjects))

@@ -24,7 +24,7 @@ from semantic_agent.ontology.classes import ClassCore, OntologyThing, build_clas
 from semantic_agent.ontology.export import export_ontology
 from semantic_agent.ontology.formats import OntologyError, rdf_version_of
 from semantic_agent.ontology.graph import load_graph, save_graph
-from semantic_agent.ontology.loader import load_ontology
+from semantic_agent.ontology.loader import load_ontology, read_records
 from semantic_agent.ontology.records import (
     ClassRecord,
     Expression,
@@ -53,5 +53,6 @@ __all__ = [
     "load_ontology",
     "load_snapshot",
     "rdf_version_of",
+    "read_records",
     "save_graph",
 ]

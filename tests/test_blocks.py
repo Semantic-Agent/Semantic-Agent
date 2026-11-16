@@ -1,0 +1,511 @@
+"""Tests for blocks: taking a piece of an ontology and keeping a record of it.
+
+One small ontology (``LIBRARY_TTL``) is used throughout. The ``library``
+fixture writes it into a temporary workspace folder and loads it; the tests
+then take blocks from it in each of the possible ways.
+
+The line numbers in ``LIBRARY_TTL`` matter for the "lines" tests, so the
+text below must not be re-flowed.
+"""
+
+from pathlib import Path
+
+import pytest
+from rdflib import Graph
+
+from semantic_agent.blocks import (
+    BlockError,
+    BlockStore,
+    Selector,
+    block_id,
+    fetch_block,
+    file_fingerprint,
+)
+from semantic_agent.blocks.select import select
+from semantic_agent.ontology import load_graph
+
+NS = "http://example.org/lib#"  # every name in the test ontology starts with this
+SUBCLASS_OF = "http://www.w3.org/2000/01/rdf-schema#subClassOf"
+LABEL = "http://www.w3.org/2000/01/rdf-schema#label"
+
+LIBRARY_TTL = """\
+@prefix : <http://example.org/lib#> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+
+:Person a owl:Class ; rdfs:label "Person"@en .
+:Author a owl:Class ;
+    rdfs:subClassOf :Person ,
+        [ a owl:Restriction ; owl:onProperty :writes ; owl:someValuesFrom :Book ] .
+:Book a owl:Class .
+:Novel a owl:Class ; rdfs:subClassOf :Book .
+:writes a owl:ObjectProperty ; rdfs:domain :Author ; rdfs:range :Book .
+[] a owl:AllDisjointClasses ; owl:members ( :Person :Book ) .
+"""
+# Line 5 is the Person class. Lines 6 to 8 are the Author class.
+
+
+class Library:
+    """The test ontology, loaded, with a store to keep blocks in."""
+
+    def __init__(self, root: Path) -> None:
+        self.root = root  # the workspace folder
+        self.source = root / "library.ttl"
+        self.source.write_text(LIBRARY_TTL, encoding="utf-8")
+        self.graph, self.fingerprint = load_graph(self.source)
+        self.store = BlockStore(root / "blocks")
+
+    def pick(self, selector: Selector) -> Graph:
+        """Carry out a recipe and return the statements it picks."""
+
+        selection = select(self.graph, selector, self.root)
+        assert selection.statements is not None
+        return selection.statements
+
+    def lines(self, first_line: int, last_line: int) -> Selector:
+        """Build the recipe for a span of lines of the ontology file."""
+
+        return Selector(
+            kind="lines",
+            file="library.ttl",
+            first_line=first_line,
+            last_line=last_line,
+            file_fingerprint=file_fingerprint(self.source.read_bytes()),
+        )
+
+
+@pytest.fixture
+def library(tmp_path: Path) -> Library:
+    return Library(tmp_path)
+
+
+def entity(name: str) -> Selector:
+    """The recipe "everything about <name>"."""
+
+    return Selector(kind="entity", iri=NS + name)
+
+
+def mentions(name: str) -> Selector:
+    """The recipe "what refers to <name>"."""
+
+    return Selector(kind="mentions", iri=NS + name)
+
+
+# ----- "entity": everything about one thing --------------------------------------
+
+
+def test_entity_block_holds_the_thing_s_statements_and_its_whole_formulas(
+    library: Library,
+) -> None:
+    picked = library.pick(entity("Author"))
+
+    # Author has 3 statements of its own (type, parent, restriction), and the
+    # restriction is a formula of 3 more statements.
+    assert len(picked) == 6
+    # Nothing about any other named thing is included.
+    named_subjects = {str(subject) for subject in picked.subjects() if str(subject).startswith(NS)}
+    assert named_subjects == {NS + "Author"}
+
+
+def test_entity_block_of_something_unknown_is_an_error(library: Library) -> None:
+    with pytest.raises(BlockError, match="says nothing about"):
+        select(library.graph, entity("Unicorn"), library.root)
+
+
+# ----- "mentions": what refers to a thing -----------------------------------------
+
+
+def test_mentions_block_holds_every_statement_that_refers_to_the_thing(
+    library: Library,
+) -> None:
+    picked = library.pick(mentions("Book"))
+    text = picked.serialize(format="nt")
+
+    # 1. A plain statement from another class.
+    assert f"<{NS}Novel> <{SUBCLASS_OF}> <{NS}Book>" in text
+    # 2. A property that has Book as its range.
+    assert f"<{NS}writes> <http://www.w3.org/2000/01/rdf-schema#range> <{NS}Book>" in text
+    # 3. Book inside Author's restriction: the statement carrying the formula
+    #    is included (1 statement) together with the whole formula (3).
+    # 4. Book in the group of disjoint classes: the whole group (6 statements).
+    assert len(picked) == 1 + 1 + (1 + 3) + 6
+
+    # Book's own description is not part of it.
+    assert f"<{NS}Book> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type>" not in text
+
+
+def test_mentions_block_leaves_out_the_thing_s_own_formulas(tmp_path: Path) -> None:
+    # Narcissus is mentioned only inside its own restriction. That belongs to
+    # its "entity" block, so nothing "elsewhere" refers to it.
+    path = tmp_path / "self.ttl"
+    path.write_text(
+        "@prefix : <http://example.org/lib#> .\n"
+        "@prefix owl: <http://www.w3.org/2002/07/owl#> .\n"
+        "@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n"
+        ":Narcissus a owl:Class ; rdfs:subClassOf\n"
+        "    [ a owl:Restriction ; owl:onProperty :loves ; owl:someValuesFrom :Narcissus ] .\n",
+        encoding="utf-8",
+    )
+    graph, _fingerprint = load_graph(path)
+
+    with pytest.raises(BlockError, match="nothing in the ontology refers to"):
+        select(graph, mentions("Narcissus"), tmp_path)
+
+
+# ----- "statement": one plain statement --------------------------------------------
+
+
+def test_statement_block_holds_exactly_one_statement(library: Library) -> None:
+    parent_link = Selector(kind="statement", statement=(NS + "Novel", SUBCLASS_OF, NS + "Book"))
+    assert len(library.pick(parent_link)) == 1
+
+    # A value is written the Turtle way, with its quotes and language.
+    label = Selector(kind="statement", statement=(NS + "Person", LABEL, '"Person"@en'))
+    assert len(library.pick(label)) == 1
+
+
+def test_statement_that_is_not_in_the_ontology_is_an_error(library: Library) -> None:
+    missing = Selector(kind="statement", statement=(NS + "Novel", SUBCLASS_OF, NS + "Person"))
+
+    with pytest.raises(BlockError, match="does not contain"):
+        select(library.graph, missing, library.root)
+
+
+# ----- "lines": a span of the file ---------------------------------------------------
+
+
+def test_lines_that_hold_whole_statements_become_statements(library: Library) -> None:
+    author_lines = fetch_block(
+        library.store,
+        "library",
+        library.graph,
+        library.fingerprint,
+        library.lines(6, 8),
+        library.root,
+    )[0]
+    author_entity = fetch_block(
+        library.store,
+        "library",
+        library.graph,
+        library.fingerprint,
+        entity("Author"),
+        library.root,
+    )[0]
+
+    assert author_lines.latest.form == "statements"
+    assert author_lines.latest.editable is True
+    assert author_lines.about == (NS + "Author",)
+    # Lines 6 to 8 are the Author class, so this block says exactly what the
+    # "everything about Author" block says: the two have the same fingerprint.
+    assert author_lines.latest.version == author_entity.latest.version
+    assert author_lines.id != author_entity.id  # but they are two different recipes
+
+
+def test_lines_that_cut_a_statement_in_half_are_kept_as_plain_text(library: Library) -> None:
+    selection = select(library.graph, library.lines(6, 7), library.root)
+
+    assert selection.form == "text"
+    assert selection.editable is False
+    assert selection.text == ":Author a owl:Class ;\n    rdfs:subClassOf :Person ,"
+
+
+def test_lines_outside_the_file_are_an_error(library: Library) -> None:
+    with pytest.raises(BlockError, match="which has 12 lines"):
+        select(library.graph, library.lines(10, 40), library.root)
+
+
+def test_lines_recipe_is_refused_once_the_file_has_changed(library: Library) -> None:
+    recipe = library.lines(5, 5)  # remembers the file's fingerprint
+    library.source.write_text("# a new first line\n" + LIBRARY_TTL, encoding="utf-8")
+
+    with pytest.raises(BlockError, match="has changed since this block was taken"):
+        select(library.graph, recipe, library.root)
+
+
+# ----- "query": the result of a SPARQL query -------------------------------------------
+
+PREFIXES = (
+    "PREFIX : <http://example.org/lib#> "
+    "PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> "
+    "PREFIX owl: <http://www.w3.org/2002/07/owl#> "
+)
+
+
+def query(text: str) -> Selector:
+    """The recipe "the result of this query"."""
+
+    return Selector(kind="query", query=PREFIXES + text)
+
+
+def test_query_that_picks_existing_statements_gives_a_block_that_can_be_rewritten(
+    library: Library,
+) -> None:
+    subclass_links = query(
+        "CONSTRUCT { ?c rdfs:subClassOf ?p } WHERE { ?c rdfs:subClassOf ?p . FILTER(isIRI(?p)) }"
+    )
+    selection = select(library.graph, subclass_links, library.root)
+
+    assert selection.statements is not None
+    assert len(selection.statements) == 2  # Author under Person, Novel under Book
+    assert selection.editable is True
+
+
+def test_query_that_builds_new_statements_gives_a_read_only_block(library: Library) -> None:
+    # "Person is a kind of Book" is not in the ontology; the query made it up.
+    invented = query("CONSTRUCT { :Person rdfs:subClassOf :Book } WHERE { }")
+    selection = select(library.graph, invented, library.root)
+
+    assert selection.statements is not None
+    assert selection.editable is False
+
+
+def test_select_query_gives_a_table(library: Library) -> None:
+    classes = query("SELECT ?c WHERE { ?c a owl:Class } ORDER BY ?c")
+    selection = select(library.graph, classes, library.root)
+
+    assert selection.form == "table"
+    # A line of column names, then one line per row.
+    assert selection.text == "c\n:Author\n:Book\n:Novel\n:Person"
+
+
+@pytest.mark.parametrize(
+    ("text", "message"),
+    [
+        pytest.param("ASK { :Person a owl:Class }", "answers yes or no", id="ask"),
+        pytest.param("SELECT ?c WHERE {", "could not be run", id="not-valid-sparql"),
+        pytest.param(
+            "SELECT ?s WHERE { SERVICE <http://example.org/sparql> { ?s ?p ?o } }",
+            "may not use SERVICE",
+            id="asks-another-server",
+        ),
+        pytest.param(
+            "CONSTRUCT { ?c a owl:Thing } WHERE { ?c a :NoSuchClass }",
+            "returned no statements",
+            id="empty-result",
+        ),
+    ],
+)
+def test_query_that_cannot_give_a_block_is_an_error(
+    library: Library, text: str, message: str
+) -> None:
+    with pytest.raises(BlockError, match=message):
+        select(library.graph, query(text), library.root)
+
+
+# ----- "union": several recipes joined ---------------------------------------------------
+
+
+def test_union_block_joins_the_statements_of_its_parts(library: Library) -> None:
+    both = Selector(kind="union", parts=(entity("Author"), entity("Novel")))
+
+    assert len(library.pick(both)) == 6 + 2
+
+
+def test_union_with_a_table_is_an_error(library: Library) -> None:
+    table = query("SELECT ?c WHERE { ?c a owl:Class }")
+    mixed = Selector(kind="union", parts=(entity("Author"), table))
+
+    with pytest.raises(BlockError, match="only blocks of statements can be combined"):
+        select(library.graph, mixed, library.root)
+
+
+# ----- fetching: ids, versions, and what is kept ---------------------------------------
+
+
+def test_block_id_depends_only_on_the_ontology_and_the_recipe() -> None:
+    assert block_id("library", entity("Author")) == block_id("library", entity("Author"))
+    assert block_id("library", entity("Author")) != block_id("library", entity("Novel"))
+    assert block_id("library", entity("Author")) != block_id("archive", entity("Author"))
+    assert block_id("library", entity("Author")).startswith("b-")
+
+
+def test_first_fetch_is_new_and_fills_in_the_record(library: Library) -> None:
+    block, outcome = fetch_block(
+        library.store,
+        "library",
+        library.graph,
+        library.fingerprint,
+        entity("Author"),
+        library.root,
+        created_by="a test",
+        note="to see what Author says",
+    )
+
+    assert outcome == "new"
+    assert block.ontology == "library"
+    assert block.about == (NS + "Author",)
+    assert block.title == "About Author"
+    assert (block.created_by, block.note) == ("a test", "to see what Author says")
+
+    latest = block.latest
+    assert latest.form == "statements"
+    assert latest.statement_count == 6
+    assert latest.editable is True
+    assert latest.ontology_fingerprint == library.fingerprint
+    assert ":Author a owl:Class" in latest.content  # Turtle, with the ontology's prefixes
+
+
+def test_fetching_again_is_unchanged_even_though_the_file_is_read_afresh(
+    library: Library,
+) -> None:
+    first, _ = fetch_block(
+        library.store,
+        "library",
+        library.graph,
+        library.fingerprint,
+        entity("Author"),
+        library.root,
+    )
+
+    # Reading the file a second time gives the nameless nodes new internal
+    # names. The block's fingerprint must not be fooled by that.
+    graph_again, fingerprint_again = load_graph(library.source)
+    second, outcome = fetch_block(
+        library.store, "library", graph_again, fingerprint_again, entity("Author"), library.root
+    )
+
+    assert outcome == "unchanged"
+    assert second.latest.version == first.latest.version
+    assert len(second.versions) == 1
+
+
+def test_changed_ontology_adds_a_version_and_keeps_the_old_one(library: Library) -> None:
+    first, _ = fetch_block(
+        library.store,
+        "library",
+        library.graph,
+        library.fingerprint,
+        entity("Author"),
+        library.root,
+    )
+
+    # The ontology gains an accepted change: a label for Author.
+    overlay = library.root / "library.accepted.ttl"
+    overlay.write_text(
+        '<http://example.org/lib#Author> <http://www.w3.org/2000/01/rdf-schema#label> "Author" .\n',
+        encoding="utf-8",
+    )
+    changed_graph, changed_fingerprint = load_graph(library.source, overlay)
+    second, outcome = fetch_block(
+        library.store,
+        "library",
+        changed_graph,
+        changed_fingerprint,
+        entity("Author"),
+        library.root,
+    )
+
+    assert outcome == "new version"
+    assert second.id == first.id
+    assert len(second.versions) == 2
+    assert second.latest.statement_count == 7
+    # The earlier version is still there, exactly as it was.
+    assert second.version(first.latest.version) == first.latest
+    assert second.versions[0].ontology_fingerprint == library.fingerprint
+    assert second.versions[1].ontology_fingerprint == changed_fingerprint
+
+
+def test_asking_for_a_version_the_block_never_had_is_an_error(library: Library) -> None:
+    block, _ = fetch_block(
+        library.store,
+        "library",
+        library.graph,
+        library.fingerprint,
+        entity("Author"),
+        library.root,
+    )
+
+    with pytest.raises(BlockError, match="has no version 'deadbeef'"):
+        block.version("deadbeef")
+
+
+# ----- the store ----------------------------------------------------------------------------
+
+
+def test_store_keeps_one_file_per_block_and_reads_it_back(library: Library) -> None:
+    author, _ = fetch_block(
+        library.store,
+        "library",
+        library.graph,
+        library.fingerprint,
+        entity("Author"),
+        library.root,
+    )
+    novel, _ = fetch_block(
+        library.store,
+        "library",
+        library.graph,
+        library.fingerprint,
+        entity("Novel"),
+        library.root,
+    )
+
+    assert library.store.path_of(author.id).is_file()
+    assert library.store.get(author.id) == author  # read back exactly as it was saved
+    assert sorted(block.id for block in library.store.all()) == sorted([author.id, novel.id])
+
+
+def test_store_without_any_block_is_empty(library: Library) -> None:
+    assert library.store.all() == []
+    assert library.store.find("b-0000000000") is None
+    with pytest.raises(BlockError, match="no block 'b-0000000000'"):
+        library.store.get("b-0000000000")
+
+
+def test_damaged_block_file_is_reported(library: Library) -> None:
+    library.store.folder.mkdir()
+    library.store.path_of("b-0000000000").write_text("not json", encoding="utf-8")
+
+    with pytest.raises(BlockError, match="not a valid block file"):
+        library.store.get("b-0000000000")
+
+
+# ----- "lines" in other situations -----------------------------------------------------
+
+
+def test_lines_of_an_rdf_xml_file_are_read_as_statements(tmp_path: Path) -> None:
+    # In an RDF/XML file a span is a piece of XML. It is read together with
+    # the file's opening <rdf:RDF ...> tag, which holds the namespaces.
+    rdf_xml = """\
+<?xml version="1.0"?>
+<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+         xmlns:rdfs="http://www.w3.org/2000/01/rdf-schema#"
+         xmlns:owl="http://www.w3.org/2002/07/owl#">
+  <owl:Class rdf:about="http://example.org/lib#Person"/>
+  <owl:Class rdf:about="http://example.org/lib#Author">
+    <rdfs:subClassOf rdf:resource="http://example.org/lib#Person"/>
+  </owl:Class>
+</rdf:RDF>
+"""
+    source = tmp_path / "library.owl"
+    source.write_text(rdf_xml, encoding="utf-8")
+    graph, fingerprint = load_graph(source)
+    store = BlockStore(tmp_path / "blocks")
+
+    author_lines = Selector(
+        kind="lines",
+        file="library.owl",
+        first_line=6,
+        last_line=8,
+        file_fingerprint=file_fingerprint(source.read_bytes()),
+    )
+    from_lines, _ = fetch_block(store, "library", graph, fingerprint, author_lines, tmp_path)
+    from_entity, _ = fetch_block(store, "library", graph, fingerprint, entity("Author"), tmp_path)
+
+    assert from_lines.latest.form == "statements"
+    assert from_lines.latest.editable is True
+    assert from_lines.latest.version == from_entity.latest.version  # they say the same
+
+
+def test_lines_holding_a_formula_that_hangs_from_nothing_are_read_only(
+    library: Library,
+) -> None:
+    # Line 12 is the group of disjoint classes. It is not attached to any
+    # named thing, so the tool cannot be sure which formula in the ontology
+    # it is, and does not allow it to be rewritten.
+    selection = select(library.graph, library.lines(12, 12), library.root)
+
+    assert selection.form == "statements"
+    assert selection.statements is not None
+    assert len(selection.statements) == 6
+    assert selection.editable is False

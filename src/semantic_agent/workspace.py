@@ -189,6 +189,16 @@ class Workspace:
 
         return self.root / STATE_DIR_NAME
 
+    @property
+    def blocks_dir(self) -> Path:
+        """Folder in which blocks are kept (see ``blocks/store.py``).
+
+        Unlike ``state_dir``, this folder holds permanent records and belongs
+        under version control together with the workspace.
+        """
+
+        return self.root / "blocks"
+
     @classmethod
     def load(cls, root: Path) -> Self:
         """Read and check the manifest in the folder ``root``.

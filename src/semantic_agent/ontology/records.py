@@ -233,6 +233,37 @@ class Ontology:
     # NOT loaded: classes defined only in an imported ontology are missing.
     imports: tuple[str, ...] = ()
 
+    def find_iris(self, text: str) -> list[str]:
+        """Find named things of any sort (classes, properties, individuals) by name.
+
+        ``text`` may be a full IRI, the last part of an IRI (``Person``), or a
+        label in any language. Upper and lower case do not matter for names.
+
+        Returns the IRIs of every match: an empty list if nothing fits, and
+        more than one if the name is used by several things.
+        """
+
+        every_record: list[ClassRecord | PropertyRecord | IndividualRecord] = [
+            *self.classes.values(),
+            *self.properties.values(),
+            *self.individuals.values(),
+        ]
+
+        # A full IRI identifies exactly one thing.
+        for record in every_record:
+            if record.iri == text:
+                return [record.iri]
+
+        wanted = text.lower()
+        matches = []
+        for record in every_record:
+            names = [short_name(record.iri)]
+            for label in record.labels:
+                names.append(label.text)
+            if wanted in [name.lower() for name in names] and record.iri not in matches:
+                matches.append(record.iri)
+        return matches
+
     def find_classes(self, text: str) -> list[ClassRecord]:
         """Find classes by what a person would type.
 
