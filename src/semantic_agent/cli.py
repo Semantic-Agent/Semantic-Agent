@@ -21,6 +21,7 @@ Commands defined here::
     semantic-agent propose ...           propose a change to an ontology (see cli_proposal.py)
     semantic-agent proposal ...          show, accept and reject proposals (see cli_proposal.py)
     semantic-agent tool ...              list the tools agents use; run one (see cli_tool.py)
+    semantic-agent memory ...            sync and query long-term memory (see cli_memory.py)
 
 We use the Typer library. With Typer, each command is an ordinary Python
 function, and the function's parameters become the command's options.
@@ -37,6 +38,7 @@ from typing import Annotated
 import typer
 
 from semantic_agent import __version__
+from semantic_agent.blocks import BlockError
 from semantic_agent.cli_block import block_app
 from semantic_agent.cli_common import (
     WorkspaceDir,
@@ -44,6 +46,7 @@ from semantic_agent.cli_common import (
     load_workspace,
     require_declared_ontology,
 )
+from semantic_agent.cli_memory import memory_app
 from semantic_agent.cli_proposal import proposal_app, propose_app
 from semantic_agent.cli_tool import tool_app
 from semantic_agent.endpoints import (
@@ -52,6 +55,7 @@ from semantic_agent.endpoints import (
     EndpointStatus,
     driver_for,
 )
+from semantic_agent.memory import sync_memory
 from semantic_agent.ontology import (
     Expression,
     OntologyError,
@@ -87,6 +91,9 @@ app.add_typer(proposal_app, name="proposal")
 
 # The "semantic-agent tool ..." commands are defined in cli_tool.py.
 app.add_typer(tool_app, name="tool")
+
+# The "semantic-agent memory ..." commands are defined in cli_memory.py.
+app.add_typer(memory_app, name="memory")
 
 
 # ---------------------------------------------------------------------------
@@ -442,7 +449,11 @@ def endpoint_up(name: EndpointName = None, workspace: WorkspaceDir = Path(".")) 
                 graph = ontology_graph(ontology)
                 triples = driver.load(graph, upload_file)
                 typer.echo(f"  loaded {ontology}: {triples} triples in <{graph}>")
-        except EndpointError as error:
+
+            # Long-term memory: the blocks a person has verified.
+            report = sync_memory(ws, driver)
+            typer.echo(f"  long-term memory: {report.verified} verified block version(s)")
+        except (EndpointError, BlockError) as error:
             fail(str(error))
 
 

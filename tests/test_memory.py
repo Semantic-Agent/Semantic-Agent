@@ -1,0 +1,429 @@
+"""Tests for long-term memory: verified blocks, kept in the endpoint.
+
+Blocks are working material. A block version that a person verifies is
+stored in the endpoint and can be asked with SPARQL; everything else stays
+out. The first tests need no server. The others start a real Oxigraph
+server on a free port, and are skipped if Oxigraph is not installed.
+"""
+
+import json
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+from rdflib import RDF, Graph, Literal, URIRef
+from typer.testing import CliRunner
+
+from semantic_agent.blocks import (
+    Block,
+    BlockError,
+    BlockStore,
+    Selector,
+    fetch_block,
+    unverify_block,
+    verify_block,
+)
+from semantic_agent.cli import app
+from semantic_agent.endpoints import EndpointDriver, EndpointError, driver_for
+from semantic_agent.memory import (
+    RECORDS_GRAPH,
+    SA,
+    MemoryQueryError,
+    ask_memory,
+    block_iri,
+    describe_block,
+    sync_memory,
+    version_graph,
+    version_iri,
+    vocabulary_text,
+)
+from semantic_agent.tools import ToolContext, ToolResult, default_registry
+from semantic_agent.workspace import MANIFEST_NAME, Workspace
+
+runner = CliRunner()
+
+NS = "http://example.org/lib#"  # every name in the test ontology starts with this
+
+LIBRARY_TTL = """\
+@prefix : <http://example.org/lib#> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+
+:Person a owl:Class ; rdfs:label "Person"@en .
+:Author a owl:Class ;
+    rdfs:subClassOf :Person ,
+        [ a owl:Restriction ; owl:onProperty :writes ; owl:someValuesFrom :Book ] .
+:Book a owl:Class .
+:writes a owl:ObjectProperty .
+"""
+
+
+@pytest.fixture
+def workspace(tmp_path: Path, free_port: int) -> Workspace:
+    """A workspace with the library ontology and one endpoint, "main", on a free port."""
+
+    (tmp_path / "library.ttl").write_text(LIBRARY_TTL, encoding="utf-8")
+    (tmp_path / MANIFEST_NAME).write_text(
+        '[ontologies.library]\nsource = "library.ttl"\n\n'
+        f'[endpoints.main]\nkind = "managed"\nport = {free_port}\n',
+        encoding="utf-8",
+    )
+    return Workspace.load(tmp_path)
+
+
+@pytest.fixture
+def running(workspace: Workspace, oxigraph_installed: None) -> Iterator[EndpointDriver]:
+    """The workspace's endpoint, started. It is stopped again after the test."""
+
+    driver = driver_for(workspace, "main")
+    driver.start()
+    yield driver
+    driver.stop()
+
+
+def take(workspace: Workspace, name: str) -> Block:
+    """Take the block that holds everything about one thing."""
+
+    graph, fingerprint = workspace.load_graph("library")
+    block, _outcome = fetch_block(
+        BlockStore(workspace.blocks_dir),
+        "library",
+        graph,
+        fingerprint,
+        Selector(kind="entity", iri=NS + name),
+        workspace.root,
+    )
+    return block
+
+
+def verify(workspace: Workspace, block: Block, by: str = "ann") -> Block:
+    """Verify the latest version of a block."""
+
+    verified, _version = verify_block(BlockStore(workspace.blocks_dir), block.id, by=by)
+    return verified
+
+
+def rows(driver: EndpointDriver, query: str) -> list[list[str]]:
+    """Ask the memory and return the rows of the answer, without the line of column names."""
+
+    return [line.split("\t") for line in ask_memory(driver, query).splitlines()[1:]]
+
+
+# ----- verifying (no server needed) -------------------------------------------------
+
+
+def test_a_block_is_working_material_until_it_is_verified(workspace: Workspace) -> None:
+    block = take(workspace, "Author")
+    assert not block.latest.verified
+
+    verified = verify(workspace, block)
+
+    assert verified.latest.verified
+    assert verified.latest.verified_by == "ann"
+    # The mark is saved with the block.
+    assert BlockStore(workspace.blocks_dir).get(block.id).latest.verified
+
+
+def test_verifying_names_one_version(workspace: Workspace) -> None:
+    block = take(workspace, "Author")
+    store = BlockStore(workspace.blocks_dir)
+
+    with pytest.raises(BlockError, match="has no version 'nope'"):
+        verify_block(store, f"{block.id}@nope")
+    verify_block(store, f"{block.id}@{block.latest.version}")
+    with pytest.raises(BlockError, match="already verified"):
+        verify_block(store, block.id)
+
+
+def test_the_mark_can_be_taken_off_again(workspace: Workspace) -> None:
+    block = verify(workspace, take(workspace, "Author"))
+    store = BlockStore(workspace.blocks_dir)
+
+    unverified, _version = unverify_block(store, block.id)
+
+    assert not unverified.latest.verified
+    with pytest.raises(BlockError, match="is not verified"):
+        unverify_block(store, block.id)
+
+
+def test_an_unverified_block_has_no_description(workspace: Workspace) -> None:
+    block = take(workspace, "Author")
+
+    assert len(describe_block(block)) == 0
+
+
+def test_a_verified_block_is_described(workspace: Workspace) -> None:
+    block = verify(workspace, take(workspace, "Author"))
+
+    description = describe_block(block)
+
+    this_block = block_iri(block.id)
+    this_version = version_iri(block.id, block.latest.version)
+    assert (this_block, RDF.type, SA.Block) in description
+    assert (this_block, SA.title, Literal("About Author")) in description
+    assert (this_block, SA.about, URIRef(NS + "Author")) in description
+    assert (this_block, SA.hasVersion, this_version) in description
+    assert (this_version, SA.verifiedBy, Literal("ann")) in description
+    graph_name = URIRef(version_graph(block.id, block.latest.version))
+    assert (this_version, SA.statementsIn, graph_name) in description
+
+
+def test_every_term_used_is_explained_in_the_vocabulary(workspace: Workspace) -> None:
+    vocabulary = Graph()
+    vocabulary.parse(data=vocabulary_text(), format="turtle")
+    explained = set(vocabulary.subjects())
+
+    description = describe_block(verify(workspace, take(workspace, "Author")))
+
+    used = {term for _s, term, _o in description if str(term).startswith(str(SA))}
+    used |= {value for _s, p, value in description if p == RDF.type}
+    assert used  # the description does use our terms
+    missing = sorted(str(term) for term in used - explained)
+    assert not missing, f"not in vocabulary.ttl: {missing}"
+
+
+# ----- reading queries only (no server needed for the refusals) -----------------------
+
+
+def test_a_query_that_changes_things_is_refused(workspace: Workspace) -> None:
+    driver = driver_for(workspace, "main")  # not started: the query never gets that far
+
+    with pytest.raises(MemoryQueryError, match="only reading queries"):
+        ask_memory(driver, "DELETE WHERE { ?s ?p ?o }")
+    with pytest.raises(MemoryQueryError, match="only reading queries"):
+        ask_memory(driver, "INSERT DATA { <urn:a> <urn:b> <urn:c> }")
+    with pytest.raises(MemoryQueryError, match="may not use SERVICE"):
+        ask_memory(driver, "SELECT * WHERE { SERVICE <http://example.org/sparql> { ?s ?p ?o } }")
+
+
+def test_asking_needs_a_running_endpoint(workspace: Workspace) -> None:
+    driver = driver_for(workspace, "main")
+
+    with pytest.raises(EndpointError, match="is not running"):
+        ask_memory(driver, "SELECT * WHERE { ?s ?p ?o }")
+
+
+# ----- the endpoint as long-term memory ------------------------------------------------
+
+
+def test_only_verified_blocks_reach_the_endpoint(
+    workspace: Workspace, running: EndpointDriver
+) -> None:
+    author = verify(workspace, take(workspace, "Author"))
+    take(workspace, "Book")  # taken, but not verified
+
+    report = sync_memory(workspace, running)
+
+    assert (report.verified, report.added, report.removed) == (1, 1, 0)
+    titles = rows(running, f"SELECT ?t WHERE {{ GRAPH <{RECORDS_GRAPH}> {{ ?b sa:title ?t }} }}")
+    assert titles == [["About Author"]]
+    # The statements of the verified version are in a graph of their own.
+    graph_name = version_graph(author.id, author.latest.version)
+    count = rows(
+        running, f"SELECT (COUNT(*) AS ?n) WHERE {{ GRAPH <{graph_name}> {{ ?s ?p ?o }} }}"
+    )
+    assert count == [[str(author.latest.statement_count)]]
+
+
+def test_syncing_twice_changes_nothing(workspace: Workspace, running: EndpointDriver) -> None:
+    # Author has a formula on a nameless node, which would be added a second
+    # time if its graph were sent again.
+    author = verify(workspace, take(workspace, "Author"))
+
+    sync_memory(workspace, running)
+    second = sync_memory(workspace, running)
+
+    assert (second.added, second.removed) == (0, 0)
+    graph_name = version_graph(author.id, author.latest.version)
+    count = rows(
+        running, f"SELECT (COUNT(*) AS ?n) WHERE {{ GRAPH <{graph_name}> {{ ?s ?p ?o }} }}"
+    )
+    assert count == [[str(author.latest.statement_count)]]
+
+
+def test_an_unverified_block_leaves_the_endpoint(
+    workspace: Workspace, running: EndpointDriver
+) -> None:
+    author = verify(workspace, take(workspace, "Author"))
+    sync_memory(workspace, running)
+
+    unverify_block(BlockStore(workspace.blocks_dir), author.id)
+    report = sync_memory(workspace, running)
+
+    assert (report.verified, report.removed) == (0, 1)
+    assert ask_memory(running, f"ASK {{ GRAPH <{RECORDS_GRAPH}> {{ ?b a sa:Block }} }}") == "no"
+    graph_name = version_graph(author.id, author.latest.version)
+    assert ask_memory(running, f"ASK {{ GRAPH <{graph_name}> {{ ?s ?p ?o }} }}") == "no"
+
+
+def test_the_memory_can_be_rebuilt_from_the_files(
+    workspace: Workspace, running: EndpointDriver
+) -> None:
+    verify(workspace, take(workspace, "Author"))
+    sync_memory(workspace, running)
+
+    # Throw the endpoint's store away and start a fresh, empty server.
+    running.stop()
+    for file in (workspace.state_dir / "endpoints" / "main" / "store").rglob("*"):
+        if file.is_file():
+            file.unlink()
+    running.start()
+    report = sync_memory(workspace, running)
+
+    assert report.added == 1
+    assert ask_memory(running, f"ASK {{ GRAPH <{RECORDS_GRAPH}> {{ ?b a sa:Block }} }}") == "yes"
+
+
+def test_the_vocabulary_is_in_the_endpoint(workspace: Workspace, running: EndpointDriver) -> None:
+    sync_memory(workspace, running)
+
+    answer = ask_memory(running, "SELECT ?c WHERE { GRAPH ?g { sa:Block rdfs:comment ?c } }")
+
+    assert "A recorded piece of an ontology" in answer
+
+
+def test_answers_come_as_text(workspace: Workspace, running: EndpointDriver) -> None:
+    author = verify(workspace, take(workspace, "Author"))
+    sync_memory(workspace, running)
+
+    table = ask_memory(
+        running,
+        f"SELECT ?block ?about WHERE {{ GRAPH <{RECORDS_GRAPH}> {{ ?block sa:about ?about }} }}",
+    )
+    statements = ask_memory(
+        running,
+        "CONSTRUCT { ?b sa:title ?t } WHERE { GRAPH ?g { ?b sa:title ?t } }",
+    )
+
+    # A table: column names, then rows; IRIs in <...>.
+    assert table.splitlines() == [
+        "block\tabout",
+        f"<urn:semantic-agent:block:{author.id}>\t<{NS}Author>",
+    ]
+    assert '"About Author"' in statements  # CONSTRUCT gives Turtle
+
+
+def test_a_long_answer_is_cut_and_says_so(workspace: Workspace, running: EndpointDriver) -> None:
+    verify(workspace, take(workspace, "Author"))
+    sync_memory(workspace, running)
+
+    answer = ask_memory(running, "SELECT ?s WHERE { GRAPH ?g { ?s ?p ?o } }", limit=2)
+
+    assert len(answer.splitlines()) == 1 + 2 + 1  # names, two rows, the notice
+    assert "more rows; narrow the query" in answer
+
+
+# ----- the commands ---------------------------------------------------------------------
+
+
+def run(workspace: Workspace, *arguments: str) -> tuple[int, str]:
+    """Run ``semantic-agent <arguments>`` in the workspace; return exit code and output."""
+
+    result = runner.invoke(app, [*arguments, "--workspace", str(workspace.root)])
+    return result.exit_code, result.output
+
+
+def test_verify_without_a_running_endpoint_says_what_happens_next(workspace: Workspace) -> None:
+    block = take(workspace, "Author")
+
+    code, output = run(workspace, "block", "verify", block.id)
+
+    assert code == 0
+    assert f"Verified {block.id}@{block.latest.version}: About Author" in output
+    assert "No endpoint is running" in output
+    # The list and the block itself show the mark.
+    assert "[verified]" in run(workspace, "block", "list")[1]
+    assert "verified: by command line" in run(workspace, "block", "show", block.id)[1]
+
+
+def test_verify_updates_a_running_endpoint_at_once(
+    workspace: Workspace, running: EndpointDriver
+) -> None:
+    block = take(workspace, "Author")
+
+    code, output = run(workspace, "block", "verify", block.id)
+
+    assert code == 0
+    assert "Endpoint 'main' now holds 1 verified block version(s)." in output
+    assert ask_memory(running, f"ASK {{ GRAPH <{RECORDS_GRAPH}> {{ ?b a sa:Block }} }}") == "yes"
+
+    code, output = run(workspace, "block", "unverify", block.id)
+    assert code == 0
+    assert "Endpoint 'main' now holds 0 verified block version(s)." in output
+
+
+def test_endpoint_up_loads_the_memory(workspace: Workspace, oxigraph_installed: None) -> None:
+    verify(workspace, take(workspace, "Author"))
+
+    try:
+        code, output = run(workspace, "endpoint", "up")
+        assert code == 0
+        assert "long-term memory: 1 verified block version(s)" in output
+
+        code, output = run(
+            workspace, "memory", "query", "SELECT ?t WHERE { GRAPH ?g { ?b sa:title ?t } }"
+        )
+        assert code == 0
+        assert output.splitlines() == ["t", "About Author"]
+    finally:
+        run(workspace, "endpoint", "down")
+
+
+def test_memory_commands_report_problems(workspace: Workspace) -> None:
+    code, output = run(workspace, "memory", "sync")
+    assert code == 1
+    assert "is not running" in output
+
+    code, output = run(workspace, "block", "verify", "b-0000000000")
+    assert code == 1
+    assert "no block 'b-0000000000'" in output
+
+
+def test_the_sync_report_can_be_read_back_as_json(
+    workspace: Workspace, running: EndpointDriver
+) -> None:
+    # The files we upload are kept in the state folder, so they can be looked at.
+    verify(workspace, take(workspace, "Author"))
+    sync_memory(workspace, running)
+
+    answer = running.query(
+        f"SELECT (COUNT(*) AS ?n) WHERE {{ GRAPH <{RECORDS_GRAPH}> {{ ?s ?p ?o }} }}",
+        "application/sparql-results+json",
+    )
+    in_endpoint = int(json.loads(answer)["results"]["bindings"][0]["n"]["value"])
+    on_disk = (workspace.state_dir / "graphs" / "memory-records.nt").read_text(encoding="utf-8")
+    assert in_endpoint == len(on_disk.strip().splitlines())
+
+
+# ----- the tool for agents --------------------------------------------------------------
+
+
+def test_an_agent_can_read_the_memory_but_not_write_it(
+    workspace: Workspace, running: EndpointDriver
+) -> None:
+    verify(workspace, take(workspace, "Author"))
+    registry = default_registry()
+    context = ToolContext(workspace=workspace, caller="agent tester, run 1")
+
+    # No sync beforehand: the tool brings the memory up to date itself.
+    read = registry.run(
+        context, "query_memory", {"query": "SELECT ?t WHERE { GRAPH ?g { ?b sa:title ?t } }"}
+    )
+    write = registry.run(
+        context, "query_memory", {"query": "INSERT DATA { <urn:a> <urn:b> <urn:c> }"}
+    )
+
+    assert read == ToolResult(ok=True, text="t\nAbout Author")
+    assert not write.ok
+    assert "only reading queries" in write.text
+    # There is no tool that verifies a block: that is for a person.
+    assert not [tool.name for tool in registry.all() if "verif" in tool.name]
+
+
+def test_the_memory_tool_explains_a_stopped_endpoint(workspace: Workspace) -> None:
+    result = default_registry().run(
+        ToolContext(workspace=workspace), "query_memory", {"query": "ASK { ?s ?p ?o }"}
+    )
+
+    assert not result.ok
+    assert "is not running" in result.text

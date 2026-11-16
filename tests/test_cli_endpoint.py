@@ -25,8 +25,10 @@ def test_endpoint_is_brought_up_and_down(
     assert up.exit_code == 0
     assert f"main: running at {driver.status().sparql_url} (pid " in up.output
 
+    # "up" prints the same status line as "status", then what it loaded.
     status = runner.invoke(app, ["endpoint", "status", "main", *workspace])
-    assert status.output == up.output
+    assert up.output.startswith(status.output)
+    assert "long-term memory: 0 verified block version(s)" in up.output
 
     down = runner.invoke(app, ["endpoint", "down", *workspace])
     assert down.exit_code == 0

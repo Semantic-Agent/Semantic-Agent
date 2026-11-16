@@ -139,6 +139,18 @@ class BlockVersion(_Record):
 
     captured_at: datetime
 
+    # Verification. A block is working material until a person verifies one
+    # of its versions; a verified version is kept in long-term memory (the
+    # endpoint, see the ``memory/`` folder). Empty until then.
+    verified_by: str = ""
+    verified_at: datetime | None = None
+
+    @property
+    def verified(self) -> bool:
+        """True if a person has verified this version."""
+
+        return self.verified_at is not None
+
 
 class Block(_Record):
     """A recorded piece of an ontology."""

@@ -240,9 +240,13 @@ def list_blocks(context: ToolContext, arguments: ListBlocksArguments) -> str:
         if arguments.about is not None and arguments.about not in block.about:
             continue
         latest = block.latest
-        lines.append(
+        line = (
             f"{block.id}@{latest.version}  {block.ontology}  {form_in_words(latest)}  {block.title}"
         )
+        # Say so if any version of the block is in long-term memory.
+        if any(version.verified for version in block.versions):
+            line += "  [verified]"
+        lines.append(line)
 
     if not lines:
         return "No blocks."

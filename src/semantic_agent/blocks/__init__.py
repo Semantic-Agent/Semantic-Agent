@@ -11,6 +11,7 @@ The files in this folder:
 * ``store.py``   keeps blocks on disk, one JSON file each
 * ``fetch.py``   the one operation: carry out a recipe, record and keep the result
 * ``show.py``    writes a block as text for a person or a model to read
+* ``verify.py``  marks a version as verified, which moves it into long-term memory
 
 Other parts of the program import from here, for example::
 
@@ -28,6 +29,7 @@ from semantic_agent.blocks.model import Block, BlockError, BlockVersion, Selecto
 from semantic_agent.blocks.select import file_fingerprint, mentions_of
 from semantic_agent.blocks.show import block_as_text, form_in_words, lines_selector
 from semantic_agent.blocks.store import BlockStore
+from semantic_agent.blocks.verify import unverify_block, verify_block
 
 # The names other parts of the program are meant to import from this package.
 __all__ = [
@@ -44,4 +46,6 @@ __all__ = [
     "form_in_words",
     "lines_selector",
     "mentions_of",
+    "unverify_block",
+    "verify_block",
 ]

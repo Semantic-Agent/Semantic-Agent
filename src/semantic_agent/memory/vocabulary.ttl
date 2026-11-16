@@ -1,0 +1,127 @@
+# The words Semantic Agent uses to describe its own records in the endpoint.
+#
+# This file is a small ontology. It is loaded into the endpoint together with
+# the records, so that anyone who queries the memory can look up what a term
+# means. The program reads the terms from vocabulary.py; a test makes sure
+# that the two files agree.
+
+@prefix sa: <urn:semantic-agent:term:> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+
+<urn:semantic-agent:vocabulary> a owl:Ontology ;
+    rdfs:label "Semantic Agent memory vocabulary"@en ;
+    rdfs:comment "Describes what Semantic Agent keeps in long-term memory: the blocks a person has verified."@en .
+
+# ----- classes ---------------------------------------------------------------
+
+sa:Block a owl:Class ;
+    rdfs:label "Block"@en ;
+    rdfs:comment "A recorded piece of an ontology: a set of statements together with a record of how to get them again."@en .
+
+sa:BlockVersion a owl:Class ;
+    rdfs:label "Block version"@en ;
+    rdfs:comment "The content of a block at one moment, verified by a person."@en .
+
+# ----- links between things --------------------------------------------------
+
+sa:hasVersion a owl:ObjectProperty ;
+    rdfs:label "has version"@en ;
+    rdfs:comment "A verified version of the block. Versions that nobody verified are not in the memory."@en ;
+    rdfs:domain sa:Block ; rdfs:range sa:BlockVersion .
+
+sa:statementsIn a owl:ObjectProperty ;
+    rdfs:label "statements in"@en ;
+    rdfs:comment "The graph in this endpoint that holds the statements of the version."@en ;
+    rdfs:domain sa:BlockVersion .
+
+sa:about a owl:ObjectProperty ;
+    rdfs:label "about"@en ;
+    rdfs:comment "A named thing (class, property or individual) that the block describes."@en ;
+    rdfs:domain sa:Block .
+
+sa:ontologyGraph a owl:ObjectProperty ;
+    rdfs:label "ontology graph"@en ;
+    rdfs:comment "The graph in this endpoint that holds the ontology the block was taken from."@en ;
+    rdfs:domain sa:Block .
+
+# ----- values: about a block -------------------------------------------------
+
+sa:id a owl:DatatypeProperty ;
+    rdfs:label "id"@en ;
+    rdfs:comment "The id used on the command line, such as b-0d0162bffa."@en .
+
+sa:ontology a owl:DatatypeProperty ;
+    rdfs:label "ontology"@en ;
+    rdfs:comment "The name of the ontology in the workspace, such as pizza."@en ;
+    rdfs:domain sa:Block .
+
+sa:kind a owl:DatatypeProperty ;
+    rdfs:label "kind"@en ;
+    rdfs:comment "How the block is obtained: entity, mentions, statement, lines, query or union."@en ;
+    rdfs:domain sa:Block .
+
+sa:title a owl:DatatypeProperty ;
+    rdfs:label "title"@en ;
+    rdfs:comment "A short description, such as About Margherita."@en .
+
+sa:recipe a owl:DatatypeProperty ;
+    rdfs:label "recipe"@en ;
+    rdfs:comment "How to get the block again, in plain words."@en ;
+    rdfs:domain sa:Block .
+
+sa:madeBy a owl:DatatypeProperty ;
+    rdfs:label "made by"@en ;
+    rdfs:comment "Who made the record: a person, or an agent and its run."@en .
+
+sa:note a owl:DatatypeProperty ;
+    rdfs:label "note"@en ;
+    rdfs:comment "Why the record was made."@en .
+
+# ----- values: about a version -----------------------------------------------
+
+sa:version a owl:DatatypeProperty ;
+    rdfs:label "version"@en ;
+    rdfs:comment "A short fingerprint of the content. Two versions with the same fingerprint say the same."@en ;
+    rdfs:domain sa:BlockVersion .
+
+sa:ontologyFingerprint a owl:DatatypeProperty ;
+    rdfs:label "ontology fingerprint"@en ;
+    rdfs:comment "The fingerprint of the ontology the content was taken from."@en ;
+    rdfs:domain sa:BlockVersion .
+
+sa:form a owl:DatatypeProperty ;
+    rdfs:label "form"@en ;
+    rdfs:comment "What the version holds: statements, text or table."@en ;
+    rdfs:domain sa:BlockVersion .
+
+sa:statementCount a owl:DatatypeProperty ;
+    rdfs:label "statement count"@en ;
+    rdfs:comment "How many statements the version holds; 0 for text and tables."@en ;
+    rdfs:domain sa:BlockVersion ; rdfs:range xsd:integer .
+
+sa:editable a owl:DatatypeProperty ;
+    rdfs:label "editable"@en ;
+    rdfs:comment "Whether the version may be rewritten and put back into the ontology."@en ;
+    rdfs:domain sa:BlockVersion ; rdfs:range xsd:boolean .
+
+sa:takenAt a owl:DatatypeProperty ;
+    rdfs:label "taken at"@en ;
+    rdfs:comment "When the content was taken."@en ;
+    rdfs:domain sa:BlockVersion ; rdfs:range xsd:dateTime .
+
+sa:verifiedBy a owl:DatatypeProperty ;
+    rdfs:label "verified by"@en ;
+    rdfs:comment "The person who verified the version."@en ;
+    rdfs:domain sa:BlockVersion .
+
+sa:verifiedAt a owl:DatatypeProperty ;
+    rdfs:label "verified at"@en ;
+    rdfs:comment "When the version was verified."@en ;
+    rdfs:domain sa:BlockVersion ; rdfs:range xsd:dateTime .
+
+sa:text a owl:DatatypeProperty ;
+    rdfs:label "text"@en ;
+    rdfs:comment "The content of a version that holds plain text or a table. A version that holds statements keeps them in a graph of its own; see statementsIn."@en ;
+    rdfs:domain sa:BlockVersion .

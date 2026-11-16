@@ -12,9 +12,13 @@ list them, and check whether they are still up to date::
     semantic-agent block show ID                      print a block and its record
     semantic-agent block list                         list the blocks that are kept
     semantic-agent block refresh ID                   fetch it again; add a version if it changed
+    semantic-agent block verify ID                    keep a version in long-term memory
+    semantic-agent block unverify ID                  take it out of long-term memory again
 
 Every block that is taken is kept, as a file in the workspace's ``blocks/``
-folder. These commands only read the ontology; none of them changes it.
+folder. Blocks are working material: the short-term memory of the workspace.
+Verifying a block moves it into long-term memory, the endpoint (see the
+``memory/`` folder). None of these commands changes an ontology.
 """
 
 from __future__ import annotations
@@ -33,6 +37,8 @@ from semantic_agent.blocks import (
     fetch_block,
     form_in_words,
     lines_selector,
+    unverify_block,
+    verify_block,
 )
 from semantic_agent.cli_common import (
     WorkspaceDir,
@@ -40,6 +46,7 @@ from semantic_agent.cli_common import (
     load_workspace,
 )
 from semantic_agent.errors import SemanticAgentError
+from semantic_agent.memory import sync_running_endpoints
 from semantic_agent.ontology import Ontology, read_records
 
 # Imports under TYPE_CHECKING are only used by the type checker (mypy), not
@@ -200,9 +207,13 @@ def block_list(
         if about is not None and about not in block.about:
             continue
         latest = block.latest
-        typer.echo(
+        line = (
             f"{block.id}@{latest.version}  {block.ontology}  {form_in_words(latest)}  {block.title}"
         )
+        # Say so if any version of the block is in long-term memory.
+        if any(version.verified for version in block.versions):
+            line += "  [verified]"
+        typer.echo(line)
         shown += 1
 
     if shown == 0:
@@ -230,9 +241,74 @@ def block_refresh(
     _fetch_and_print(ws, block.ontology, graph, fingerprint, block.selector, note="")
 
 
+@block_app.command("verify")
+def block_verify(
+    block: Annotated[
+        str,
+        typer.Argument(help="The id of a block, or id@version. Without a version: the latest."),
+    ],
+    by: Annotated[str, typer.Option("--by", help="Who verifies; your name.")] = "command line",
+    workspace: WorkspaceDir = Path("."),
+) -> None:
+    """Verify a block: keep this version of it in long-term memory.
+
+    Blocks are working material. A verified version is stored in the
+    endpoint, where it can be asked with "memory query". If an endpoint is
+    running it is updated at once; otherwise at the next "endpoint up".
+    """
+
+    ws = load_workspace(workspace)
+    try:
+        verified, version = verify_block(BlockStore(ws.blocks_dir), block, by=by)
+    except BlockError as error:
+        fail(str(error))
+
+    typer.echo(f"Verified {verified.id}@{version.version}: {verified.title}")
+    _sync_and_report(ws)
+
+
+@block_app.command("unverify")
+def block_unverify(
+    block: Annotated[
+        str,
+        typer.Argument(help="The id of a block, or id@version. Without a version: the latest."),
+    ],
+    workspace: WorkspaceDir = Path("."),
+) -> None:
+    """Take a verified version of a block out of long-term memory again.
+
+    The block itself stays; it goes back to being working material.
+    """
+
+    ws = load_workspace(workspace)
+    try:
+        unverified, version = unverify_block(BlockStore(ws.blocks_dir), block)
+    except BlockError as error:
+        fail(str(error))
+
+    typer.echo(f"No longer verified: {unverified.id}@{version.version}: {unverified.title}")
+    _sync_and_report(ws)
+
+
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+
+def _sync_and_report(workspace: Workspace) -> None:
+    """Bring every running endpoint up to date, and say what happened."""
+
+    try:
+        reports = sync_running_endpoints(workspace)
+    except SemanticAgentError as error:
+        # The mark is saved; only the copy in the endpoint is behind.
+        typer.echo(f"The endpoint could not be updated ({error}); run 'memory sync' later.")
+        return
+
+    if not reports:
+        typer.echo("No endpoint is running; long-term memory is updated by 'endpoint up'.")
+    for name, report in reports.items():
+        typer.echo(f"Endpoint '{name}' now holds {report.verified} verified block version(s).")
 
 
 def _load_ontology(workspace: Workspace, name: str) -> tuple[Graph, str, Ontology]:
