@@ -23,16 +23,19 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
-from rdflib import BNode, Graph, Literal, URIRef
-from rdflib.compare import isomorphic
+from rdflib import BNode, Graph, URIRef
 from rdflib.term import Node
-from rdflib.util import from_n3
 
 from semantic_agent.blocks.model import BlockError, Selector
 from semantic_agent.ontology.formats import detect_format
-
-# One statement: (subject, predicate, object).
-Triple = tuple[Node, Node, Node]
+from semantic_agent.ontology.formulas import (
+    as_graph,
+    formula_triples,
+    free_standing_nodes,
+    owner_of,
+    say_the_same,
+    text_to_term,
+)
 
 # The lines of a Turtle file that declare prefixes. A span of lines can only
 # be read if we put these in front of it. `re.IGNORECASE` accepts "PREFIX" too.
@@ -134,7 +137,7 @@ def _select_mentions(graph: Graph, iri: str) -> Selection:
         # The thing is mentioned inside a formula. Half a formula means
         # nothing, so we pick the whole statement that carries the formula.
         # `_owner_of` walks up from the nameless node to find that statement.
-        top_node, link = _owner_of(graph, subject)
+        top_node, link = owner_of(graph, subject)
         if link is not None and link[0] == thing:
             continue  # the formula belongs to the thing itself
         if link is not None:
@@ -157,15 +160,10 @@ def _select_statement(graph: Graph, selector: Selector) -> Selection:
 
     # The object is either an IRI, or a value written the Turtle way, such as
     # "Margherita"@en. A value starts with a quote; `from_n3` reads it.
-    value: Node
-    if object_text.startswith('"'):
-        parsed = from_n3(object_text)
-        if not isinstance(parsed, Literal):
-            msg = f"not a valid value: {object_text}"
-            raise BlockError(msg)
-        value = parsed
-    else:
-        value = URIRef(object_text)
+    try:
+        value = text_to_term(object_text)
+    except ValueError as error:
+        raise BlockError(str(error)) from error
 
     triple = (URIRef(subject_text), URIRef(predicate_text), value)
     if triple not in graph:
@@ -319,67 +317,15 @@ def _select_union(graph: Graph, selector: Selector, workspace_root: Path) -> Sel
 
 
 # ---------------------------------------------------------------------------
-# Helpers for formulas
+# Helpers
 # ---------------------------------------------------------------------------
-
-
-def _formula_triples(graph: Graph, start: Node) -> list[Triple]:
-    """Return every statement of the formula that starts at the node ``start``.
-
-    If ``start`` is a nameless node, that is all statements about it, and
-    about every nameless node those lead to, and so on. If ``start`` has a
-    name (or is a value), it is not a formula and the result is empty.
-    """
-
-    found: list[Triple] = []
-    seen: set[Node] = set()
-    to_visit = [start]
-    while to_visit:
-        node = to_visit.pop()
-        if not isinstance(node, BNode) or node in seen:
-            continue
-        seen.add(node)  # remembering visited nodes also protects against loops
-        for triple in graph.triples((node, None, None)):
-            found.append(triple)
-            to_visit.append(triple[2])
-    return found
 
 
 def _add_formula(graph: Graph, start: Node, target: Graph) -> None:
     """Copy the formula that starts at ``start`` (if it is one) into ``target``."""
 
-    for triple in _formula_triples(graph, start):
+    for triple in formula_triples(graph, start):
         target.add(triple)
-
-
-def _owner_of(graph: Graph, node: BNode) -> tuple[BNode, Triple | None]:
-    """Walk up from a nameless node to the statement that carries its formula.
-
-    A formula can be nested: "hasTopping only (Mozzarella or Tomato)" is a
-    nameless node inside a nameless node. We climb until we reach the
-    outermost nameless node, and return it together with the statement that
-    links a *named* thing to it, for example
-    ``(Margherita, subClassOf, <that node>)``.
-
-    Some formulas hang from nothing, such as a group of disjoint classes.
-    Then the second part of the result is ``None``.
-    """
-
-    current = node
-    seen = {current}
-    while True:
-        # Find a statement that points to the current node.
-        parent_link = next(iter(graph.triples((None, None, current))), None)
-        if parent_link is None:
-            return current, None  # nothing points here: the formula stands alone
-
-        parent = parent_link[0]
-        if not isinstance(parent, BNode):
-            return current, parent_link  # a named thing: this is the carrying statement
-        if parent in seen:
-            return current, None  # a loop in a damaged file; stop climbing
-        seen.add(parent)
-        current = parent
 
 
 def _is_part_of(picked: Graph, ontology: Graph) -> bool:
@@ -390,8 +336,7 @@ def _is_part_of(picked: Graph, ontology: Graph) -> bool:
     read, so the same formula never looks identical twice. We compare
     formulas by what they say instead: the picked formula must say exactly
     the same as a formula hanging from the same thing in the ontology.
-    (``isomorphic`` is rdflib's test for "these say the same, apart from the
-    internal names of nameless nodes".)
+    (``say_the_same`` in ``ontology/formulas.py`` is that test.)
     """
 
     for subject, predicate, value in picked:
@@ -409,12 +354,12 @@ def _is_part_of(picked: Graph, ontology: Graph) -> bool:
         # A statement that carries a formula. Look for a formula in the
         # ontology, hanging from the same subject by the same predicate,
         # that says the same.
-        wanted = _as_graph(_formula_triples(picked, value))
+        wanted = as_graph(formula_triples(picked, value))
         found = False
         for candidate in ontology.objects(subject, predicate):
             if not isinstance(candidate, BNode):
                 continue  # a named thing, not a formula
-            if isomorphic(wanted, _as_graph(_formula_triples(ontology, candidate))):
+            if say_the_same(wanted, as_graph(formula_triples(ontology, candidate))):
                 found = True
                 break
         if not found:
@@ -423,20 +368,7 @@ def _is_part_of(picked: Graph, ontology: Graph) -> bool:
     # A formula that hangs from nothing (for example a group of disjoint
     # classes) has no named thing to look it up by. We do not try to match
     # those, and say "not part of the ontology" to stay on the safe side.
-    for subject in set(picked.subjects()):
-        if isinstance(subject, BNode) and next(picked.subjects(None, subject), None) is None:
-            return False
-
-    return True
-
-
-def _as_graph(triples: list[Triple]) -> Graph:
-    """Put a list of statements into a graph of their own."""
-
-    result = Graph()
-    for triple in triples:
-        result.add(triple)
-    return result
+    return not free_standing_nodes(picked)
 
 
 def file_fingerprint(content: bytes) -> str:
