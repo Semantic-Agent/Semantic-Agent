@@ -3,8 +3,8 @@
 This file only deals with the command line itself: which commands exist,
 which options they take, what they print, and which exit code they return.
 The real work is done by other modules (``workspace.py``, ``ontology/``,
-``endpoints/``). Helpers shared with the other command files are in
-``cli_common.py``.
+``endpoints/``, ``blocks/``, ``proposals/``). Helpers shared with the other
+command files are in ``cli_common.py``.
 
 Commands defined here::
 
@@ -18,6 +18,8 @@ Commands defined here::
     semantic-agent endpoint down [NAME]  stop endpoints
     semantic-agent endpoint status [NAME]
     semantic-agent block ...             take, show and list blocks (see cli_block.py)
+    semantic-agent propose ...           propose a change to an ontology (see cli_proposal.py)
+    semantic-agent proposal ...          show, accept and reject proposals (see cli_proposal.py)
 
 We use the Typer library. With Typer, each command is an ordinary Python
 function, and the function's parameters become the command's options.
@@ -41,6 +43,7 @@ from semantic_agent.cli_common import (
     load_workspace,
     require_declared_ontology,
 )
+from semantic_agent.cli_proposal import proposal_app, propose_app
 from semantic_agent.endpoints import (
     EndpointDriver,
     EndpointError,
@@ -76,6 +79,11 @@ app.add_typer(endpoint_app, name="endpoint")
 
 # The "semantic-agent block ..." commands are defined in cli_block.py.
 app.add_typer(block_app, name="block")
+
+# "semantic-agent propose ..." and "semantic-agent proposal ..." are defined
+# in cli_proposal.py.
+app.add_typer(propose_app, name="propose")
+app.add_typer(proposal_app, name="proposal")
 
 
 # ---------------------------------------------------------------------------
