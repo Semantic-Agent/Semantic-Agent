@@ -241,11 +241,7 @@ class OxigraphDriver:
             raise EndpointError(msg)
 
         # Check 3: the server must be running.
-        if self._process().running_pid() is None:
-            msg = (
-                f"endpoint '{self.name}' is not running; start it with 'semantic-agent endpoint up'"
-            )
-            raise EndpointError(msg)
+        self._require_running()
 
         # Build the upload address. The graph IRI travels inside the address as
         # "?graph=...". Characters such as ":" have a special meaning in an
@@ -274,13 +270,68 @@ class OxigraphDriver:
         # Finally, ask the server how many triples the graph now holds.
         return self._count_triples(graph_iri)
 
-    # ----- helpers that talk to the server ------------------------------------
+    def load_dataset(self, source: Path) -> None:
+        """Add the contents of the N-Quads file ``source`` to the endpoint.
 
-    def _count_triples(self, graph_iri: str) -> int:
-        """Ask the server how many triples are in the graph ``graph_iri``."""
+        Every line of an N-Quads file names the graph its statement belongs
+        to, so one upload can fill many graphs. Nothing is replaced.
 
-        # In an f-string, {{ and }} produce a single { and } in the result.
-        query = f"SELECT (COUNT(*) AS ?n) WHERE {{ GRAPH <{graph_iri}> {{ ?s ?p ?o }} }}"
+        Raises:
+            EndpointError: if the endpoint is not running or the server
+                cannot read the file.
+        """
+
+        self._require_running()
+
+        # No "?graph=..." in the address this time: the file itself says
+        # which graph each statement goes into. The HTTP method "POST" means
+        # "add this to what is there".
+        try:
+            with source.open("rb") as file:  # "rb" = read the raw bytes
+                request = urllib.request.Request(
+                    f"{self.config.url}/store",
+                    data=file,
+                    method="POST",
+                    headers={
+                        "Content-Type": "application/n-quads",
+                        "Content-Length": str(source.stat().st_size),
+                    },
+                )
+                self._send(request, problem=f"could not load {source}")
+        except OSError as error:
+            msg = f"cannot read {source}: {error.strerror or error}"
+            raise EndpointError(msg) from error
+
+    def drop_graph(self, graph_iri: str) -> None:
+        """Remove the graph ``graph_iri`` and everything in it.
+
+        Raises:
+            EndpointError: if the endpoint is not running, or the server
+                refuses (for example because there is no such graph).
+            ValueError: if ``graph_iri`` is not a valid IRI.
+        """
+
+        if _NOT_ALLOWED_IN_IRI.search(graph_iri):
+            msg = f"not a valid graph IRI: {graph_iri!r}"
+            raise ValueError(msg)
+        self._require_running()
+
+        # The HTTP method "DELETE" on a graph's address removes that graph.
+        address = f"{self.config.url}/store?graph={urllib.parse.quote(graph_iri, safe='')}"
+        request = urllib.request.Request(address, method="DELETE")
+        self._send(request, problem=f"could not remove <{graph_iri}>")
+
+    def query(self, query: str, accept: str) -> bytes:
+        """Send one SPARQL query and return the server's answer as it came.
+
+        The query goes to the server's ``/query`` address, which only reads:
+        the server refuses an update sent there.
+
+        Raises:
+            EndpointError: if the endpoint is not running or refuses the query.
+        """
+
+        self._require_running()
 
         request = urllib.request.Request(
             self.sparql_url,
@@ -288,10 +339,29 @@ class OxigraphDriver:
             method="POST",
             headers={
                 "Content-Type": "application/sparql-query",  # we are sending a SPARQL query
-                "Accept": "application/sparql-results+json",  # please answer in JSON
+                "Accept": accept,  # the format we want the answer in
             },
         )
-        answer = self._send(request, problem=f"could not count the triples in <{graph_iri}>")
+        return self._send(request, problem="could not answer the query")
+
+    # ----- helpers that talk to the server ------------------------------------
+
+    def _require_running(self) -> None:
+        """Raise EndpointError unless the server is running."""
+
+        if self._process().running_pid() is None:
+            msg = (
+                f"endpoint '{self.name}' is not running; start it with 'semantic-agent endpoint up'"
+            )
+            raise EndpointError(msg)
+
+    def _count_triples(self, graph_iri: str) -> int:
+        """Ask the server how many triples are in the graph ``graph_iri``."""
+
+        # In an f-string, {{ and }} produce a single { and } in the result.
+        query = f"SELECT (COUNT(*) AS ?n) WHERE {{ GRAPH <{graph_iri}> {{ ?s ?p ?o }} }}"
+
+        answer = self.query(query, "application/sparql-results+json")  # please answer in JSON
 
         # The JSON answer looks like this:
         #   {"results": {"bindings": [ {"n": {"value": "5", ...}} ]}}

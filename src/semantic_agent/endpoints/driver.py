@@ -48,7 +48,7 @@ class EndpointStatus:
 # inherit from this class. The type checker uses the checklist to make sure
 # every driver is complete.
 class EndpointDriver(Protocol):
-    """The four actions every engine must support."""
+    """The actions every engine must support."""
 
     def start(self) -> EndpointStatus:
         """Start the server and return once it answers queries.
@@ -83,5 +83,41 @@ class EndpointDriver(Protocol):
 
         Raises:
             EndpointError: if the server is not running or the file cannot be loaded.
+        """
+        ...
+
+    def load_dataset(self, source: Path) -> None:
+        """Add the contents of the N-Quads file ``source`` to the endpoint.
+
+        An N-Quads file says for every statement which graph it belongs to,
+        so one file can fill many graphs. The statements are *added*: nothing
+        is replaced. Loading the same file twice is harmless for statements
+        between named things, but statements on nameless nodes would then be
+        there twice, so callers should only send graphs that are new.
+
+        Raises:
+            EndpointError: if the server is not running or the file cannot be loaded.
+        """
+        ...
+
+    def drop_graph(self, graph_iri: str) -> None:
+        """Remove the graph ``graph_iri`` and everything in it.
+
+        Raises:
+            EndpointError: if the server is not running, or refuses (for
+                example because there is no such graph).
+        """
+        ...
+
+    def query(self, query: str, accept: str) -> bytes:
+        """Send one SPARQL query and return the server's answer as it came.
+
+        ``accept`` is the format wanted for the answer, as a media type:
+        "application/sparql-results+json" for SELECT and ASK, "text/turtle"
+        for CONSTRUCT and DESCRIBE. The query address of a server only reads;
+        it does not carry out updates.
+
+        Raises:
+            EndpointError: if the server is not running or refuses the query.
         """
         ...

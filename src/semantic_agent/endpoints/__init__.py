@@ -26,7 +26,7 @@ if TYPE_CHECKING:
     from semantic_agent.workspace import Workspace
 
 # The names other parts of the program are meant to import from this package.
-__all__ = ["EndpointDriver", "EndpointError", "EndpointStatus", "driver_for"]
+__all__ = ["EndpointDriver", "EndpointError", "EndpointStatus", "driver_for", "the_driver"]
 
 
 def driver_for(workspace: Workspace, name: str) -> EndpointDriver:
@@ -52,3 +52,27 @@ def driver_for(workspace: Workspace, name: str) -> EndpointDriver:
     # driver. When a second engine is added, this is the place to choose
     # between them by looking at `config.engine`.
     return OxigraphDriver(name=name, config=config, state_dir=state_dir)
+
+
+def the_driver(workspace: Workspace, name: str | None = None) -> EndpointDriver:
+    """Return the driver for the one endpoint a command should use.
+
+    If ``name`` is given, that endpoint. If not, the workspace's only
+    endpoint; a workspace with several must say which one is meant.
+
+    Raises:
+        EndpointError: if there is no such endpoint, no endpoint at all, or
+            several and no name.
+    """
+
+    if name is not None:
+        return driver_for(workspace, name)
+
+    names = sorted(workspace.config.endpoints)
+    if not names:
+        msg = f"{workspace.manifest} declares no endpoints"
+        raise EndpointError(msg)
+    if len(names) > 1:
+        msg = "the workspace has several endpoints; say which with --endpoint: " + ", ".join(names)
+        raise EndpointError(msg)
+    return driver_for(workspace, names[0])
