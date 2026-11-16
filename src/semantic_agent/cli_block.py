@@ -19,7 +19,6 @@ folder. These commands only read the ontology; none of them changes it.
 
 from __future__ import annotations
 
-import os
 import re
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated
@@ -27,13 +26,13 @@ from typing import TYPE_CHECKING, Annotated
 import typer
 
 from semantic_agent.blocks import (
-    Block,
     BlockError,
     BlockStore,
-    BlockVersion,
     Selector,
+    block_as_text,
     fetch_block,
-    file_fingerprint,
+    form_in_words,
+    lines_selector,
 )
 from semantic_agent.cli_common import (
     WorkspaceDir,
@@ -165,7 +164,7 @@ def block_show(
     except BlockError as error:
         fail(str(error))
 
-    _print_block(block, shown)
+    typer.echo(block_as_text(block, shown))
 
     # The history, when there is more than one version.
     if len(block.versions) > 1:
@@ -173,7 +172,7 @@ def block_show(
         typer.echo("All versions, oldest first:")
         for each in block.versions:
             taken = each.captured_at.strftime("%Y-%m-%d %H:%M")
-            typer.echo(f"  {each.version}  taken {taken}  ({_describe_form(each)})")
+            typer.echo(f"  {each.version}  taken {taken}  ({form_in_words(each)})")
 
 
 @block_app.command("list")
@@ -202,8 +201,7 @@ def block_list(
             continue
         latest = block.latest
         typer.echo(
-            f"{block.id}@{latest.version}  {block.ontology}  "
-            f"{_describe_form(latest)}  {block.title}"
+            f"{block.id}@{latest.version}  {block.ontology}  {form_in_words(latest)}  {block.title}"
         )
         shown += 1
 
@@ -275,25 +273,10 @@ def _lines_selector(workspace: Workspace, name: str, span: str) -> Selector:
     match = _LINE_SPAN.match(span)
     if match is None:
         fail(f"--lines must look like 480-512, not '{span}'")
-    first_line = int(match.group(1))
-    last_line = int(match.group(2))
-
-    source = workspace.ontology_source(name)
     try:
-        content = source.read_bytes()
-    except OSError as error:
-        fail(f"cannot read {source}: {error.strerror or error}")
-
-    return Selector(
-        kind="lines",
-        # The recipe stores the file's path relative to the workspace folder,
-        # so that it still works when the workspace is moved or shared.
-        # `as_posix()` writes the path with "/" on every system.
-        file=Path(os.path.relpath(source, workspace.root)).as_posix(),
-        first_line=first_line,
-        last_line=last_line,
-        file_fingerprint=file_fingerprint(content),
-    )
+        return lines_selector(workspace, name, int(match.group(1)), int(match.group(2)))
+    except BlockError as error:
+        fail(str(error))
 
 
 def _fetch_and_print(
@@ -314,35 +297,4 @@ def _fetch_and_print(
     except BlockError as error:
         fail(str(error))
 
-    _print_block(block, block.latest, outcome)
-
-
-def _print_block(block: Block, version: BlockVersion, outcome: str = "") -> None:
-    """Print a block: a few lines about it, an empty line, then its content."""
-
-    heading = f"Block {block.id}@{version.version}"
-    if outcome:
-        heading += f"  ({outcome})"
-    typer.echo(heading)
-    typer.echo(f"  title:    {block.title}")
-    typer.echo(f"  ontology: {block.ontology} (fingerprint {version.ontology_fingerprint[:12]})")
-    typer.echo(f"  recipe:   {block.selector.describe()}")
-    if block.about:
-        typer.echo("  about:    " + ", ".join(block.about))
-    typer.echo(f"  form:     {_describe_form(version)}")
-    if block.note:
-        typer.echo(f"  note:     {block.note}")
-    typer.echo("")
-    typer.echo(version.content)
-
-
-def _describe_form(version: BlockVersion) -> str:
-    """Say in a few words what a version holds, e.g. "25 statements, can be rewritten"."""
-
-    if version.form == "statements":
-        if version.editable:
-            return f"{version.statement_count} statements, can be rewritten"
-        return f"{version.statement_count} statements, read-only"
-    if version.form == "table":
-        return "a table, read-only"
-    return "plain text, read-only"
+    typer.echo(block_as_text(block, block.latest, outcome))

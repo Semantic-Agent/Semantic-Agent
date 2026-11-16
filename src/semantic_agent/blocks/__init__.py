@@ -10,6 +10,7 @@ The files in this folder:
 * ``select.py``  carries out a recipe on an ontology
 * ``store.py``   keeps blocks on disk, one JSON file each
 * ``fetch.py``   the one operation: carry out a recipe, record and keep the result
+* ``show.py``    writes a block as text for a person or a model to read
 
 Other parts of the program import from here, for example::
 
@@ -25,6 +26,7 @@ Other parts of the program import from here, for example::
 from semantic_agent.blocks.fetch import Outcome, fetch_block
 from semantic_agent.blocks.model import Block, BlockError, BlockVersion, Selector, block_id
 from semantic_agent.blocks.select import file_fingerprint, mentions_of
+from semantic_agent.blocks.show import block_as_text, form_in_words, lines_selector
 from semantic_agent.blocks.store import BlockStore
 
 # The names other parts of the program are meant to import from this package.
@@ -35,8 +37,11 @@ __all__ = [
     "BlockVersion",
     "Outcome",
     "Selector",
+    "block_as_text",
     "block_id",
     "fetch_block",
     "file_fingerprint",
+    "form_in_words",
+    "lines_selector",
     "mentions_of",
 ]

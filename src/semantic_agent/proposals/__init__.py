@@ -11,6 +11,7 @@ The files in this folder:
 * ``store.py``   keeps proposals on disk, one JSON file each; writes the change log
 * ``make.py``    makes a proposal: add statements, remove a block, replace a block
 * ``decide.py``  accepts or rejects a proposal
+* ``show.py``    writes a proposal as text for a person or a model to read
 
 Other parts of the program import from here, for example::
 
@@ -28,6 +29,7 @@ from semantic_agent.proposals.make import (
     propose_replace,
 )
 from semantic_agent.proposals.model import Decision, Proposal, ProposalError
+from semantic_agent.proposals.show import proposal_as_text
 from semantic_agent.proposals.store import ProposalStore, read_change_log
 
 # The names other parts of the program are meant to import from this package.
@@ -38,6 +40,7 @@ __all__ = [
     "ProposalStore",
     "accept_proposal",
     "check_proposal",
+    "proposal_as_text",
     "propose_add",
     "propose_remove",
     "propose_replace",

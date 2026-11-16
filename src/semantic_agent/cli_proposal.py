@@ -30,17 +30,16 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Annotated
 
 import typer
-from rdflib import Graph
 
 from semantic_agent.cli_common import WorkspaceDir, fail, load_workspace
 from semantic_agent.errors import SemanticAgentError
-from semantic_agent.ontology import OntologyError, read_turtle, statements_of
 from semantic_agent.proposals import (
     Proposal,
     ProposalError,
     ProposalStore,
     accept_proposal,
     check_proposal,
+    proposal_as_text,
     propose_add,
     propose_remove,
     propose_replace,
@@ -80,13 +79,6 @@ TurtleFile = Annotated[
 ]
 Note = Annotated[str, typer.Option("--note", help="Why this change is proposed.")]
 ProposalId = Annotated[str, typer.Argument(help="The id of a proposal, such as p-3f9a1c0b72.")]
-
-# What each kind of proposal does, in plain words.
-_KIND_IN_WORDS = {
-    "add": "add new statements",
-    "remove": "remove the statements of a block",
-    "replace": "replace a block by a rewritten version",
-}
 
 
 # ---------------------------------------------------------------------------
@@ -218,7 +210,7 @@ def proposal_show(proposal_id: ProposalId, workspace: WorkspaceDir = Path(".")) 
     except ProposalError as error:
         fail(str(error))
 
-    _print_proposal(ws, proposal)
+    typer.echo(proposal_as_text(ws, proposal))
     typer.echo("")
 
     if proposal.status == "proposed":
@@ -330,58 +322,8 @@ def _read_text(file: str) -> str:
 def _print_new_proposal(workspace: Workspace, proposal: Proposal) -> None:
     """Print a proposal that was just made, and say how to decide on it."""
 
-    _print_proposal(workspace, proposal)
+    typer.echo(proposal_as_text(workspace, proposal))
     typer.echo("")
     typer.echo("Nothing has been changed yet.")
     typer.echo(f"  to accept: semantic-agent proposal accept {proposal.id}")
     typer.echo(f"  to reject: semantic-agent proposal reject {proposal.id}")
-
-
-def _print_proposal(workspace: Workspace, proposal: Proposal) -> None:
-    """Print a proposal: a few lines about it, then what it takes out and puts in."""
-
-    typer.echo(f"Proposal {proposal.id}  ({proposal.status})")
-    typer.echo(f"  ontology: {proposal.ontology}")
-    typer.echo(f"  change:   {_KIND_IN_WORDS[proposal.kind]}")
-    if proposal.based_on:
-        typer.echo("  based on: " + ", ".join(proposal.based_on))
-    made = proposal.created_at.strftime("%Y-%m-%d %H:%M")
-    typer.echo(f"  made by:  {proposal.created_by}, {made}")
-    if proposal.note:
-        typer.echo(f"  note:     {proposal.note}")
-
-    # The ontology is only needed for its prefixes, so that statements are
-    # printed with short names (":Margherita"). If it cannot be read any
-    # more, we print full IRIs instead.
-    try:
-        ontology, _fingerprint = workspace.load_graph(proposal.ontology)
-    except _ERRORS:
-        ontology = Graph()
-
-    # What is taken out: the statements, then the groups that are shortened.
-    taken_out = statements_of(list(proposal.removals))
-    if len(taken_out) > 0:
-        for prefix, namespace in ontology.namespaces():
-            taken_out.bind(prefix, namespace)
-        typer.echo("")
-        typer.echo(f"Takes out {len(taken_out)} statements:")
-        typer.echo("")
-        typer.echo(taken_out.serialize(format="turtle").strip())
-    for removal in proposal.removals:
-        if removal.kind == "member":
-            typer.echo("")
-            typer.echo(
-                f"Takes <{removal.member}> out of every group it is a member of "
-                "(such as a group of disjoint classes); the rest of each group stays."
-            )
-
-    # What is put in.
-    if proposal.additions:
-        try:
-            count = len(read_turtle(proposal.additions, ontology))
-        except OntologyError:
-            count = 0
-        typer.echo("")
-        typer.echo(f"Puts in {count} statements:")
-        typer.echo("")
-        typer.echo(proposal.additions.strip())
