@@ -20,8 +20,11 @@ Two facts about nameless nodes shape everything in this file:
   the same formula never looks identical twice, and two formulas can only
   be compared by *what they say*.
 
-These helpers are used wherever statements are picked or removed
-(``blocks/select.py``, ``removals.py``).
+These helpers are used wherever statements are picked, removed or compared
+(``blocks/select.py``, ``removals.py``, ``changes.py``).
+
+The last part of the file is about *units*: the pieces a group of statements
+is made of when every formula is kept whole.
 """
 
 from rdflib import BNode, Graph, Literal, URIRef
@@ -146,3 +149,91 @@ def text_to_term(text: str) -> URIRef | Literal:
             raise ValueError(msg)
         return parsed
     return URIRef(text)
+
+
+# ---------------------------------------------------------------------------
+# Units: the pieces that can be added or removed on their own
+# ---------------------------------------------------------------------------
+
+
+def units_of(graph: Graph) -> list[list[Triple]]:
+    """Split a group of statements into its units.
+
+    A *unit* is the smallest piece that can be added to an ontology, or taken
+    out of it, without leaving half a formula behind. There are three sorts:
+
+    * a plain statement, on its own;
+    * a statement that carries a formula, together with the whole formula;
+    * a formula that hangs from nothing, such as a group of disjoint classes.
+
+    Each unit is returned as a list of statements. In the first two sorts the
+    first statement of the list is the one whose subject has a name.
+    """
+
+    units = []
+
+    # Every statement about a named thing starts a unit. If its object is a
+    # nameless node, `formula_triples` adds the formula; otherwise it adds nothing.
+    for subject, predicate, value in graph:
+        if isinstance(subject, BNode):
+            continue  # inside a formula; it belongs to the unit of that formula
+        units.append([(subject, predicate, value), *formula_triples(graph, value)])
+
+    for node in free_standing_nodes(graph):
+        units.append(formula_triples(graph, node))
+
+    return units
+
+
+def has_unit(graph: Graph, unit: list[Triple]) -> bool:
+    """Return True if ``graph`` contains a unit that says the same as ``unit``."""
+
+    subject, predicate, value = unit[0]
+
+    if isinstance(subject, BNode):
+        # A formula that hangs from nothing. Compare it with every formula
+        # in the graph that hangs from nothing.
+        wanted = as_graph(unit)
+        for top_node in free_standing_nodes(graph):
+            if say_the_same(wanted, as_graph(formula_triples(graph, top_node))):
+                return True
+        return False
+
+    if not isinstance(value, BNode):
+        # A plain statement: it can be looked up as it is.
+        return (subject, predicate, value) in graph
+
+    # A statement that carries a formula. Look at every formula in the graph
+    # that hangs from the same thing by the same relation.
+    wanted = as_graph(unit)
+    for candidate in graph.objects(subject, predicate):
+        if not isinstance(candidate, BNode):
+            continue  # a named thing, not a formula
+        found = [(subject, predicate, candidate), *formula_triples(graph, candidate)]
+        if say_the_same(wanted, as_graph(found)):
+            return True
+    return False
+
+
+def difference(old: Graph, new: Graph) -> tuple[Graph, Graph]:
+    """Compare two groups of statements, unit by unit.
+
+    Returns:
+        Two graphs: the units that only ``old`` has (what was taken out), and
+        the units that only ``new`` has (what was put in). A unit that both
+        have, even if written differently, is in neither.
+    """
+
+    only_old = Graph()
+    for unit in units_of(old):
+        if not has_unit(new, unit):
+            for triple in unit:
+                only_old.add(triple)
+
+    only_new = Graph()
+    for unit in units_of(new):
+        if not has_unit(old, unit):
+            for triple in unit:
+                only_new.add(triple)
+
+    return only_old, only_new

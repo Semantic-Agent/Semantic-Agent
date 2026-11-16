@@ -516,15 +516,15 @@ def test_lines_of_an_rdf_xml_file_are_read_as_statements(tmp_path: Path) -> None
     assert from_lines.latest.version == from_entity.latest.version  # they say the same
 
 
-def test_lines_holding_a_formula_that_hangs_from_nothing_are_read_only(
+def test_lines_holding_a_formula_that_hangs_from_nothing_can_be_rewritten(
     library: Library,
 ) -> None:
     # Line 12 is the group of disjoint classes. It is not attached to any
-    # named thing, so the tool cannot be sure which formula in the ontology
-    # it is, and does not allow it to be rewritten.
+    # named thing, so it is looked up by what it says: the ontology has a
+    # free-standing group that says the same.
     selection = select(library.graph, library.lines(12, 12), library.root)
 
     assert selection.form == "statements"
     assert selection.statements is not None
     assert len(selection.statements) == 6
-    assert selection.editable is False
+    assert selection.editable is True

@@ -29,12 +29,11 @@ from rdflib.term import Node
 from semantic_agent.blocks.model import BlockError, Selector
 from semantic_agent.ontology.formats import detect_format
 from semantic_agent.ontology.formulas import (
-    as_graph,
     formula_triples,
-    free_standing_nodes,
+    has_unit,
     owner_of,
-    say_the_same,
     text_to_term,
+    units_of,
 )
 
 # The lines of a Turtle file that declare prefixes. A span of lines can only
@@ -347,42 +346,23 @@ def _is_part_of(picked: Graph, ontology: Graph) -> bool:
 
     Statements between named things can be looked up directly. Formulas
     cannot: a nameless node gets a new internal name every time a file is
-    read, so the same formula never looks identical twice. We compare
-    formulas by what they say instead: the picked formula must say exactly
-    the same as a formula hanging from the same thing in the ontology.
-    (``say_the_same`` in ``ontology/formulas.py`` is that test.)
+    read, so the same formula never looks identical twice. We therefore
+    split the picked statements into units (a plain statement, or a formula
+    with the statement that carries it) and ask for each unit whether the
+    ontology has one that says the same. ``units_of`` and ``has_unit`` in
+    ``ontology/formulas.py`` do the work.
     """
 
-    for subject, predicate, value in picked:
-        if isinstance(subject, BNode):
-            # Part of a formula; it is checked together with the statement
-            # that carries the formula.
-            continue
+    units = units_of(picked)
 
-        if not isinstance(value, BNode):
-            # A plain statement: it must be in the ontology as it is.
-            if (subject, predicate, value) not in ontology:
-                return False
-            continue
+    # Every picked statement must belong to a unit. Statements that do not
+    # are a ring of nameless nodes that only point at each other, or part
+    # of a formula whose top is missing; neither can be looked up.
+    covered = {triple for unit in units for triple in unit}
+    if len(covered) != len(picked):
+        return False
 
-        # A statement that carries a formula. Look for a formula in the
-        # ontology, hanging from the same subject by the same predicate,
-        # that says the same.
-        wanted = as_graph(formula_triples(picked, value))
-        found = False
-        for candidate in ontology.objects(subject, predicate):
-            if not isinstance(candidate, BNode):
-                continue  # a named thing, not a formula
-            if say_the_same(wanted, as_graph(formula_triples(ontology, candidate))):
-                found = True
-                break
-        if not found:
-            return False
-
-    # A formula that hangs from nothing (for example a group of disjoint
-    # classes) has no named thing to look it up by. We do not try to match
-    # those, and say "not part of the ontology" to stay on the safe side.
-    return not free_standing_nodes(picked)
+    return all(has_unit(ontology, unit) for unit in units)
 
 
 def file_fingerprint(content: bytes) -> str:

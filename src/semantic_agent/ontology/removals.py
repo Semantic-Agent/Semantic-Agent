@@ -59,6 +59,7 @@ from semantic_agent.ontology.formulas import (
     say_the_same,
     term_to_text,
     text_to_term,
+    units_of,
 )
 
 # The predicates that hold the member list of a free-standing group.
@@ -268,19 +269,24 @@ def removals_for(statements: Graph, *, proposal: str = "") -> list[Removal]:
 
     removals = []
 
-    for subject, predicate, value in statements:
-        if isinstance(subject, BNode):
-            continue  # inside a formula; handled with the formula as a whole
+    # A unit is a plain statement, or a formula together with the statement
+    # that carries it (see `units_of`). Each unit becomes one entry.
+    for unit in units_of(statements):
+        subject, predicate, value = unit[0]
 
-        if isinstance(value, BNode):
+        if isinstance(subject, BNode):
+            # A formula that hangs from nothing, such as a group of disjoint classes.
+            removals.append(
+                Removal(kind="formula", content=_as_n_triples(as_graph(unit)), proposal=proposal)
+            )
+        elif isinstance(value, BNode):
             # A statement that carries a formula: one entry for both together.
-            formula = as_graph([(subject, predicate, value), *formula_triples(statements, value)])
             removals.append(
                 Removal(
                     kind="formula",
                     subject=str(subject),
                     predicate=str(predicate),
-                    content=_as_n_triples(formula),
+                    content=_as_n_triples(as_graph(unit)),
                     proposal=proposal,
                 )
             )
@@ -294,11 +300,6 @@ def removals_for(statements: Graph, *, proposal: str = "") -> list[Removal]:
                     proposal=proposal,
                 )
             )
-
-    # Formulas that hang from nothing, such as a group of disjoint classes.
-    for node in free_standing_nodes(statements):
-        formula = as_graph(formula_triples(statements, node))
-        removals.append(Removal(kind="formula", content=_as_n_triples(formula), proposal=proposal))
 
     # Sort, so that the same statements always give the same list.
     removals.sort(
