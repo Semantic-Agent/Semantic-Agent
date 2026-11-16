@@ -17,9 +17,10 @@ What works today:
 - take, keep and list blocks, the recorded pieces of an ontology (`block`);
 - propose a change (add, remove or replace statements), review it, and accept or reject it
   (`propose`, `proposal`);
-- start a SPARQL endpoint and load the ontologies into it (`endpoint up`).
+- start a SPARQL endpoint and load the ontologies into it (`endpoint up`);
+- run any of the tools that agents will use, by hand (`tool`).
 
-Not built yet: the agents themselves, and the tools they will use.
+Not built yet: the agents themselves (LLM providers and the agent loop).
 
 ## Set up
 
@@ -183,6 +184,24 @@ to `my-workspace/history/changes.jsonl`. Proposals are kept in `my-workspace/pro
 
 A running endpoint keeps the old statements until you run `endpoint up` again.
 
+## Tools
+
+A tool is something an agent can do: search an ontology, take a block, propose a change. Each
+tool is defined once and can be run by hand, exactly as an agent would run it:
+
+```bash
+uv run semantic-agent tool list
+uv run semantic-agent tool show search_entities
+uv run semantic-agent tool run search_entities \
+    --args '{"ontology": "people", "text": "author"}' --workspace my-workspace
+```
+
+`tool list` shows every tool with its group and effect. The effect is `read` (it only looks) or
+`propose` (it writes a proposal for you to accept or reject); no tool changes an ontology.
+`tool show` prints what a language model is told about a tool: its description and the JSON
+Schema of its arguments. `tool run` takes the arguments as JSON and exits with status 1 if the
+tool could not do what was asked.
+
 ## Export
 
 To get the ontology and its accepted changes as one OWL file, for Protégé or to share:
@@ -227,6 +246,9 @@ preferred over the compact one. Please keep new code in the same style.
 A good reading order: `workspace.py`, `cli.py`, then the `ontology/` folder (`records.py`,
 `formats.py`, `graph.py`, `loader.py`, `expressions.py`, `classes.py`, `snapshot.py`,
 `export.py`, `formulas.py`, `removals.py`, `changes.py`), then the `blocks/` folder (`model.py`,
-`select.py`, `fetch.py`, `store.py`), then the `proposals/` folder (`model.py`, `store.py`,
-`make.py`, `decide.py`), then the `endpoints/` folder (`driver.py`, `oxigraph.py`, `process.py`).
-The commands for blocks and proposals are in `cli_block.py` and `cli_proposal.py`.
+`select.py`, `fetch.py`, `store.py`, `show.py`), then the `proposals/` folder (`model.py`,
+`store.py`, `make.py`, `decide.py`, `show.py`), then the `tools/` folder (`registry.py`,
+`ontology_tools.py`, `block_tools.py`, `proposal_tools.py`), then the `endpoints/` folder
+(`driver.py`, `oxigraph.py`, `process.py`).
+The commands for blocks, proposals and tools are in `cli_block.py`, `cli_proposal.py` and
+`cli_tool.py`. `errors.py` holds the base class of the errors meant for the user.

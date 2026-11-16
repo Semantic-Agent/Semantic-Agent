@@ -1,7 +1,7 @@
 # Semantic Agent — blocks
 
-**Status:** steps 1 to 3 are built: taking and keeping blocks, the removed list, and proposals
-that change an ontology. Agent tools on top of them are design only · November 2026
+**Status:** built: taking and keeping blocks, the removed list, proposals that change an
+ontology, and the agent tools on top of them · November 2026
 **Part of:** [semantic-agent-v0.4-design.md](semantic-agent-v0.4-design.md)
 
 This document describes *blocks*: recorded pieces of an ontology that people and language models
@@ -351,8 +351,16 @@ semantic-agent propose replace b-0d0162bffa margherita.ttl # prints proposal p-�
 semantic-agent proposal accept p-…
 ```
 
-Agents will use the same operations as tools (`propose_add`, `propose_remove`,
-`propose_replace` in `proposals/make.py`).
+Agents use the same operations as tools (`tools/block_tools.py`, `tools/proposal_tools.py`):
+`get_block_about`, `get_block_mentions`, `get_block_lines`, `get_block_query`, `combine_blocks`,
+`show_block`, `list_blocks`, `propose_add`, `propose_remove`, `propose_replace`,
+`show_proposal` and `list_proposals`. Each returns the same text the command prints. A tool
+writes the calling agent into the record it creates. There is deliberately no tool that accepts
+or rejects a proposal. Any tool can be tried by hand:
+
+```
+semantic-agent tool run get_block_about --args '{"ontology": "pizza", "entity": "Margherita"}'
+```
 
 ## 10. Limits
 
@@ -379,4 +387,4 @@ Agents will use the same operations as tools (`propose_add`, `propose_remove`,
 2. Removal: the removed list, applied when an ontology is loaded. **Built.**
 3. Proposals: add, remove and replace, with the checks, `accept` / `reject`, and the change
    log. **Built.**
-4. Agent tools that get blocks and make proposals.
+4. Agent tools that get blocks and make proposals. **Built.**

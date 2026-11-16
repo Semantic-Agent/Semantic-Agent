@@ -141,49 +141,60 @@ reload path write to the endpoint.
 
 ## 5. Tools
 
-A tool is one typed function. In code it is an `ActionDefinition` in the `ActionRegistry`
-(`env/actions/`):
+A tool is one typed function. In code it is a `Tool` in a `ToolRegistry` (`tools/registry.py`):
 
 ```python
-@dataclass(frozen=True, slots=True)
-class ActionDefinition:
-    name: str
-    group: str                         # "common", "matching", "placement", …
-    parameters: type[BaseModel]        # validated before the handler runs
-    effect: Effect                     # read | stage | commit
-    handler: ActionHandler
-    description: str = ""
-    implemented: bool = True           # False marks a slot
+@dataclass(frozen=True)
+class Tool:
+    name: str                          # "search_entities"
+    group: str                         # "ontology", "blocks", "proposals", …
+    effect: Effect                     # "read" | "propose"
+    description: str                   # read by the model, so written for the model
+    parameters: type[BaseModel]        # the arguments; checked before the handler runs
+    handler: Callable[[ToolContext, Any], str]   # does the work, returns text
 ```
 
-One registration serves three callers: agents receive the parameter model as a tool schema; the
-CLI exposes `semantic-agent tool run <name>`; Python code calls the registry directly. Every call
-goes through `OntoEnv.apply`, which checks the agent's mask, validates arguments, and returns a
-typed observation. Errors are observations too.
+One definition serves three callers: agents are shown the name, the description and the JSON
+Schema of the arguments; the CLI exposes `semantic-agent tool run <name>`; Python code calls
+`registry.run(context, name, arguments)`. A `ToolContext` carries the workspace and who is
+calling, which is written into the records a tool creates.
 
-Effect classes: **read** has no side effects; **stage** writes only artifacts with status
-`proposed`; **commit** changes an ontology or loads data, and happens only through human review.
+`registry.run` never raises for something the caller got wrong. An unknown tool, bad arguments
+and a request that could not be carried out all come back as a `ToolResult` with `ok` false and
+an explanation, which an agent shows to its model so that it can try again. A bug in a tool is
+not caught.
 
-First version:
+Effects: **read** only looks (taking a block keeps a record, but changes no ontology);
+**propose** writes a proposal, which changes nothing until a person accepts it. No tool changes
+an ontology, and none accepts or rejects a proposal.
 
-| Tool | Group | Signature | Effect |
+Built:
+
+| Group | Tool | Does | Effect |
 |---|---|---|---|
-| `search_entities` | common | (query, ontology?, k) → hits | read |
-| `describe_entity` | common | (term, view: record \| signature) → card | read |
-| `class_schema` | common | (class) → JSON Schema of its run-time class | read |
-| `sparql` | common | (query, limit?) → bindings | read, gated |
-| `propose_change` | common | (ontology, operations, rationale) → proposal id | stage |
-| `save_artifact` | common | (kind, content, inputs) → artifact id | stage |
+| ontology | `list_ontologies` | names and sizes of the workspace's ontologies | read |
+| ontology | `search_entities` | find classes, properties, individuals by words in names and labels | read |
+| ontology | `describe_entity` | labels, definition, parents, children, formulas of one thing | read |
+| ontology | `class_schema` | JSON Schema of the run-time class of an ontology class | read |
+| blocks | `get_block_about` | everything about one thing, as Turtle | read |
+| blocks | `get_block_mentions` | the statements elsewhere that refer to it | read |
+| blocks | `get_block_lines` | a span of lines of the ontology's file | read |
+| blocks | `get_block_query` | the result of a SPARQL query (in memory; `SERVICE` refused) | read |
+| blocks | `combine_blocks`, `show_block`, `list_blocks` | join, re-read and list blocks | read |
+| proposals | `propose_add` | new statements, as Turtle | propose |
+| proposals | `propose_remove` | take a block out, optionally with what refers to it | propose |
+| proposals | `propose_replace` | replace a block by a rewritten version | propose |
+| proposals | `show_proposal`, `list_proposals` | read proposals and what became of them | read |
 
-`search_entities` is lexical in the first version; an embedding retriever is a slot behind the
-`EntityIndex` protocol.
+`search_entities` is a plain word match; a lexical index and an embedding retriever are later
+additions. SPARQL is available through `get_block_query`, which also records what was asked.
 
-Slots, registered with signatures only:
+Planned, not built (an agent that names one of these reports it as missing):
 
 | Group | Tools |
 |---|---|
 | matching | `block_candidates`, `judge_pairs`, `compare_entities`, `write_alignment`, `coherence` |
-| placement | `candidate_parents`, `judge_subsumption`, `check_change` |
+| placement | `candidate_parents`, `judge_subsumption` |
 | building | `inspect_source`, `instantiate`, `validate_shacl` |
 | querying | `sample_instances`, `probe` |
 
@@ -313,9 +324,10 @@ max_wallclock_s = 300
 
 ## 10. Extending
 
-**Add a tool.** Write a parameter model and a handler in the module for its group under
-`env/actions/`, and register an `ActionDefinition`. It appears in `tool list`, `tool run` and the
-schema of every agent whose mask names it.
+**Add a tool.** In the file of its group under `tools/`, write a class for its arguments, the
+function that does the work, and an entry in that file's `TOOLS` list. It appears in `tool list`
+and `tool run`, and is offered to every agent that names it. A new group is a new file, named in
+`default_registry` in `tools/__init__.py`.
 
 **Add an agent.** Write goal and result models, a verifier and an `AgentSpec` in a module under
 `agents/`, add a playbook under `prompts/`, and register the spec. It appears in `agent list` and
@@ -434,9 +446,17 @@ the overlay and the removed list, loads the ontology again and compares it with 
 intended, and puts the files back if they differ. `proposal reject` only records the decision.
 Both add a line to `history/changes.jsonl`. The original file is never modified.
 
+The toolbox is built (`tools/`, `cli_tool.py`). A `ToolRegistry` holds sixteen tools in three
+groups: looking at an ontology, taking blocks, and proposing changes (the table in §5). `tool
+list`, `tool show` and `tool run` let a person see and run them exactly as an agent would. The
+text a tool returns for a block or a proposal is the text the `block` and `proposal` commands
+print (`blocks/show.py`, `proposals/show.py`). Errors meant for the user share one base class,
+`SemanticAgentError`, which is what the tool runner turns into an explanation for the model.
+Every tool call loads the ontology afresh; a cache keyed by fingerprint is a later addition.
+
 Not built yet: following `owl:imports`, refreshing a running endpoint when a proposal is
-accepted (run `endpoint up` again), undo, and everything from the tool registry onwards (tools,
-LLM providers, agents). This section is updated as each stage lands.
+accepted (run `endpoint up` again), undo, and the agents themselves (LLM providers, the agent
+loop, the agent registry). This section is updated as each stage lands.
 
 ## 13. Open questions
 
