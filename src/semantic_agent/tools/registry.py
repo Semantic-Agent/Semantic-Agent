@@ -1,0 +1,201 @@
+"""Tools: the things an agent can do, each defined once.
+
+An agent does not call the program's functions directly. It is given
+*tools*. A tool is one function together with everything a language model
+needs to use it:
+
+* a name, such as ``search_entities``;
+* a description in plain words, which the model reads to decide when to use it;
+* its arguments, as a pydantic model, so that they are checked before the
+  function runs and can be shown to the model as a JSON Schema;
+* its effect: does it only look, or does it propose a change?
+
+A tool that is defined once can be used in three ways:
+
+* by an agent, which is shown the name, description and argument schema;
+* from the command line: ``semantic-agent tool run NAME --args '{...}'``;
+* from Python: ``registry.run(context, "search_entities", {...})``.
+
+This file defines the pieces:
+
+* ``Tool``          one tool
+* ``ToolContext``   what every tool is handed: the workspace, and who is calling
+* ``ToolResult``    what running a tool gives back: text, and whether it worked
+* ``ToolRegistry``  the collection of tools; finds and runs them
+
+The tools themselves are in the other files of this folder, one file per
+group. ``tools/__init__.py`` puts them all into one registry.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any, Literal
+
+from pydantic import BaseModel, ConfigDict, ValidationError
+
+from semantic_agent.errors import SemanticAgentError
+
+# Imports under TYPE_CHECKING are only used by the type checker (mypy), not
+# when the program runs.
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterable
+
+    from semantic_agent.workspace import Workspace
+
+# What a tool does to the workspace:
+#   "read"     it only looks. (Taking a block keeps a record of what was
+#              seen, but changes no ontology, so it counts as reading.)
+#   "propose"  it writes a proposal, which changes nothing until a person
+#              accepts it.
+# No tool changes an ontology directly.
+Effect = Literal["read", "propose"]
+
+
+class ToolError(SemanticAgentError):
+    """A tool could not do what was asked.
+
+    The message is written for whoever called the tool, a person or a
+    language model, and tells them what to do differently.
+    """
+
+
+class Arguments(BaseModel):
+    """Base class for the arguments of a tool.
+
+    An argument the tool does not know is an error. So when a model
+    misspells an argument's name it is told, instead of being ignored.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+
+# `frozen=True` makes the object read-only after it is created.
+@dataclass(frozen=True)
+class ToolContext:
+    """What every tool is handed when it runs."""
+
+    workspace: Workspace  # the workspace the tool works in
+
+    # Who is calling: "command line", or an agent and its run. It is
+    # written into the records the tool creates (blocks, proposals).
+    caller: str = "command line"
+
+
+@dataclass(frozen=True)
+class Tool:
+    """One tool."""
+
+    name: str  # e.g. "search_entities"; letters, digits and "_" only
+    group: str  # the theme it belongs to, e.g. "ontology"
+    effect: Effect
+    description: str  # read by the model, so written for the model
+
+    # The arguments, as a pydantic model class (a subclass of ``Arguments``).
+    parameters: type[BaseModel]
+
+    # The function that does the work. It receives the context and the
+    # checked arguments (an object of the ``parameters`` class), and returns
+    # the text to show. It reports a problem by raising an error that
+    # derives from SemanticAgentError.
+    # (The second argument is typed `Any` because each tool has its own class.)
+    handler: Callable[[ToolContext, Any], str]
+
+    def schema(self) -> dict[str, Any]:
+        """Return the JSON Schema of the arguments.
+
+        This is what a language model is given so that it knows which
+        arguments the tool takes.
+        """
+
+        return self.parameters.model_json_schema()
+
+
+@dataclass(frozen=True)
+class ToolResult:
+    """What running a tool gives back."""
+
+    ok: bool  # False if the tool could not do what was asked
+    text: str  # the result, or, if `ok` is False, what went wrong
+
+
+class ToolRegistry:
+    """A collection of tools, looked up by name."""
+
+    def __init__(self, tools: Iterable[Tool] = ()) -> None:
+        self._tools: dict[str, Tool] = {}  # name -> tool, in the order they were added
+        for tool in tools:
+            self.add(tool)
+
+    def add(self, tool: Tool) -> None:
+        """Add a tool.
+
+        Raises:
+            ValueError: if a tool of that name is already there. That is a
+                mistake in the program, not something a user can cause.
+        """
+
+        if tool.name in self._tools:
+            msg = f"there are two tools called '{tool.name}'"
+            raise ValueError(msg)
+        self._tools[tool.name] = tool
+
+    def find(self, name: str) -> Tool | None:
+        """Return the tool with this name, or ``None`` if there is none."""
+
+        return self._tools.get(name)
+
+    def all(self) -> list[Tool]:
+        """Return every tool, in the order they were added."""
+
+        return list(self._tools.values())
+
+    def run(self, context: ToolContext, name: str, arguments: dict[str, Any]) -> ToolResult:
+        """Run the tool called ``name`` with the given arguments.
+
+        Nothing the caller can get wrong raises an error here: an unknown
+        tool, bad arguments, and a tool that could not do its work all come
+        back as a result with ``ok`` set to False and an explanation. That
+        is what an agent needs, because the explanation is shown to the
+        model, which can then try again.
+        """
+
+        tool = self.find(name)
+        if tool is None:
+            known = ", ".join(sorted(self._tools))
+            return ToolResult(ok=False, text=f"there is no tool called '{name}'. Tools: {known}")
+
+        # Check the arguments against the tool's pydantic model.
+        try:
+            checked = tool.parameters.model_validate(arguments)
+        except ValidationError as error:
+            problems = _describe_problems(error)
+            return ToolResult(
+                ok=False, text=f"the arguments of '{name}' are not right:\n{problems}"
+            )
+
+        try:
+            text = tool.handler(context, checked)
+        except SemanticAgentError as error:
+            # An error meant for the user: hand its message back.
+            # Any other error is a bug and is not caught.
+            return ToolResult(ok=False, text=str(error))
+
+        return ToolResult(ok=True, text=text)
+
+
+def _describe_problems(error: ValidationError) -> str:
+    """Turn pydantic's error report into short lines a person or model can read.
+
+    Example output line::
+
+        limit: Input should be a valid integer
+    """
+
+    lines = []
+    for problem in error.errors():
+        # `loc` is the path to the bad value, e.g. ("limit",). An empty path
+        # means the problem concerns the arguments as a whole.
+        location = ".".join(str(part) for part in problem["loc"]) or "(arguments)"
+        lines.append(f"  {location}: {problem['msg']}")
+    return "\n".join(lines)

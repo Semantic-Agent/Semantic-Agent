@@ -1,0 +1,379 @@
+"""Tools for looking at an ontology.
+
+* ``list_ontologies``  which ontologies the workspace has
+* ``search_entities``  find classes, properties and individuals by name
+* ``describe_entity``  everything the records say about one thing
+* ``class_schema``     the JSON Schema of the Python class built for a class
+
+All four only read. They work on the records (``ontology/records.py``); no
+endpoint has to be running.
+"""
+
+from __future__ import annotations
+
+import json
+from typing import TYPE_CHECKING
+
+from pydantic import Field
+
+from semantic_agent.ontology import (
+    ClassRecord,
+    IndividualRecord,
+    Ontology,
+    PropertyRecord,
+    Snapshot,
+    load_snapshot,
+)
+from semantic_agent.ontology.records import short_name
+from semantic_agent.tools.registry import Arguments, Tool, ToolContext, ToolError
+
+# Imports under TYPE_CHECKING are only used by the type checker (mypy), not
+# when the program runs.
+if TYPE_CHECKING:
+    from semantic_agent.ontology import Expression
+
+# A record of any of the three sorts of named thing.
+Record = ClassRecord | PropertyRecord | IndividualRecord
+
+
+# ---------------------------------------------------------------------------
+# Helpers shared by the tools in this folder
+# ---------------------------------------------------------------------------
+
+
+def load_declared_snapshot(context: ToolContext, ontology_name: str) -> Snapshot:
+    """Load an ontology of the workspace, with its accepted changes.
+
+    Raises:
+        ToolError: if the workspace declares no ontology of that name.
+        OntologyError: if the ontology cannot be read.
+    """
+
+    workspace = context.workspace
+    if ontology_name not in workspace.config.ontologies:
+        declared = ", ".join(sorted(workspace.config.ontologies)) or "none"
+        msg = f"there is no ontology called '{ontology_name}'. Ontologies: {declared}"
+        raise ToolError(msg)
+
+    return load_snapshot(
+        workspace.ontology_source(ontology_name),
+        workspace.ontology_overlay(ontology_name),
+        workspace.ontology_removed(ontology_name),
+    )
+
+
+def find_one_thing(ontology: Ontology, text: str, ontology_name: str) -> str:
+    """Return the IRI of the one thing that ``text`` names.
+
+    ``text`` may be an IRI, the last part of an IRI, or a label.
+
+    Raises:
+        ToolError: if nothing, or more than one thing, is called that.
+    """
+
+    matches = ontology.find_iris(text)
+    if not matches:
+        msg = (
+            f"nothing is called '{text}' in ontology '{ontology_name}'. "
+            "Use search_entities to find the right name"
+        )
+        raise ToolError(msg)
+    if len(matches) > 1:
+        msg = f"'{text}' names several things; use one of these IRIs: " + ", ".join(matches)
+        raise ToolError(msg)
+    return matches[0]
+
+
+# ---------------------------------------------------------------------------
+# list_ontologies
+# ---------------------------------------------------------------------------
+
+
+class ListOntologiesArguments(Arguments):
+    """``list_ontologies`` takes no arguments."""
+
+
+def list_ontologies(context: ToolContext, _arguments: ListOntologiesArguments) -> str:
+    """List the ontologies of the workspace, one per line, with their size."""
+
+    lines = []
+    for name in sorted(context.workspace.config.ontologies):
+        ontology = load_declared_snapshot(context, name).ontology
+        lines.append(
+            f"{name}: {len(ontology.classes)} classes, {len(ontology.properties)} properties, "
+            f"{len(ontology.individuals)} individuals  <{ontology.iri or 'no IRI'}>"
+        )
+    if not lines:
+        return "The workspace has no ontologies."
+    return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------
+# search_entities
+# ---------------------------------------------------------------------------
+
+
+class SearchEntitiesArguments(Arguments):
+    ontology: str = Field(description="Name of the ontology to search.")
+    text: str = Field(
+        description=(
+            "One or more words. A thing is found if every word occurs in its "
+            "name or in one of its labels. Upper and lower case do not matter."
+        )
+    )
+    limit: int = Field(default=20, ge=1, le=200, description="At most this many results.")
+
+
+def search_entities(context: ToolContext, arguments: SearchEntitiesArguments) -> str:
+    """Find classes, properties and individuals whose name or label contains the words."""
+
+    ontology = load_declared_snapshot(context, arguments.ontology).ontology
+    words = arguments.text.lower().split()
+    if not words:
+        msg = "give at least one word to search for"
+        raise ToolError(msg)
+
+    # Go through every thing of the ontology and keep the ones that match.
+    # Each match is remembered with a rank, so that the best can come first.
+    found: list[tuple[int, str, str]] = []  # (rank, name, line to print)
+    every_record: list[tuple[str, Record]] = [
+        *[("class", record) for record in ontology.classes.values()],
+        *[("property", record) for record in ontology.properties.values()],
+        *[("individual", record) for record in ontology.individuals.values()],
+    ]
+    for sort, record in every_record:
+        name = short_name(record.iri)
+        # The texts a word may occur in: the name and every label.
+        texts = [name.lower()] + [label.text.lower() for label in record.labels]
+
+        matches = all(any(word in text for text in texts) for word in words)
+        if not matches:
+            continue
+
+        # Rank 0: the whole search text is exactly a name or label.
+        # Rank 1: a name or label starts with it.
+        # Rank 2: the words merely occur somewhere.
+        wanted = arguments.text.lower().strip()
+        if wanted in texts:
+            rank = 0
+        elif any(text.startswith(wanted) for text in texts):
+            rank = 1
+        else:
+            rank = 2
+
+        line = f"{sort}  {name}  <{record.iri}>"
+        labels = sorted({label.text for label in record.labels} - {name})
+        if labels:
+            line += "  labels: " + ", ".join(labels)
+        found.append((rank, name.lower(), line))
+
+    if not found:
+        return f"Nothing in '{arguments.ontology}' matches '{arguments.text}'."
+
+    found.sort()  # by rank, then by name
+    lines = [line for _rank, _name, line in found[: arguments.limit]]
+    if len(found) > arguments.limit:
+        lines.append(f"... and {len(found) - arguments.limit} more; raise 'limit' to see them")
+    return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------
+# describe_entity
+# ---------------------------------------------------------------------------
+
+
+class DescribeEntityArguments(Arguments):
+    ontology: str = Field(description="Name of the ontology.")
+    entity: str = Field(
+        description=(
+            "A class, property or individual: its IRI, the last part of its IRI, or a label."
+        )
+    )
+
+
+def describe_entity(context: ToolContext, arguments: DescribeEntityArguments) -> str:
+    """Say what the ontology's records hold about one class, property or individual."""
+
+    ontology = load_declared_snapshot(context, arguments.ontology).ontology
+    iri = find_one_thing(ontology, arguments.entity, arguments.ontology)
+
+    if iri in ontology.classes:
+        return _describe_class(ontology.classes[iri], ontology)
+    if iri in ontology.properties:
+        return _describe_property(ontology.properties[iri])
+    return _describe_individual(ontology.individuals[iri])
+
+
+def _describe_class(record: ClassRecord, ontology: Ontology) -> str:
+    """Describe one class, one fact per line."""
+
+    lines = [f"class {short_name(record.iri)}  <{record.iri}>"]
+    if record.deprecated:
+        lines.append("  deprecated")
+    _add_common_lines(lines, record)
+    _add_line(lines, "parents", _names(record.parents))
+
+    # The records only say who a class's parents are. Its children are the
+    # classes that name it as a parent.
+    children = [other.iri for other in ontology.classes.values() if record.iri in other.parents]
+    _add_line(lines, "children", _names(tuple(children)))
+
+    _add_line(lines, "subclass of", _texts(record.superclass_expressions))
+    _add_line(lines, "equivalent to", _texts(record.equivalent_to))
+    _add_line(lines, "disjoint with", _names(record.disjoint_with))
+    for key in record.keys:
+        _add_line(lines, "key", _names(key))
+    return "\n".join(lines)
+
+
+def _describe_property(record: PropertyRecord) -> str:
+    """Describe one property, one fact per line."""
+
+    lines = [f"{record.kind} property {short_name(record.iri)}  <{record.iri}>"]
+    if record.deprecated:
+        lines.append("  deprecated")
+    _add_common_lines(lines, record)
+    _add_line(lines, "characteristics", list(record.characteristics))
+    _add_line(lines, "parents", _names(record.parents))
+    _add_line(lines, "domain", _names(record.domains) + _texts(record.domain_expressions))
+    _add_line(lines, "range", _names(record.ranges) + _texts(record.range_expressions))
+    _add_line(lines, "inverse of", _names(record.inverse_of))
+    _add_line(lines, "equivalent to", _names(record.equivalent_to))
+    _add_line(lines, "disjoint with", _names(record.disjoint_with))
+    for chain in record.chains:
+        # "o" is the usual sign for "followed by" in a property chain.
+        _add_line(lines, "chain", [" o ".join(_names(chain))])
+    return "\n".join(lines)
+
+
+def _describe_individual(record: IndividualRecord) -> str:
+    """Describe one individual, one fact per line."""
+
+    lines = [f"individual {short_name(record.iri)}  <{record.iri}>"]
+    _add_line(lines, "labels", _label_texts(record))
+    _add_line(lines, "types", _names(record.types))
+    return "\n".join(lines)
+
+
+def _add_common_lines(lines: list[str], record: ClassRecord | PropertyRecord) -> None:
+    """Add the lines that classes and properties share: labels and definition."""
+
+    _add_line(lines, "labels", _label_texts(record))
+    if record.definition:
+        lines.append(f"  definition: {record.definition}")
+
+
+def _label_texts(record: Record) -> list[str]:
+    """Write each label the Turtle way: "Margherita"@en, or "Margherita" with no language."""
+
+    texts = []
+    for label in record.labels:
+        if label.language:
+            texts.append(f'"{label.text}"@{label.language}')
+        else:
+            texts.append(f'"{label.text}"')
+    return texts
+
+
+def _add_line(lines: list[str], title: str, items: list[str]) -> None:
+    """Add one indented line such as "  parents: Person, Agent"; nothing if ``items`` is empty."""
+
+    if items:
+        lines.append(f"  {title}: " + ", ".join(items))
+
+
+def _names(iris: tuple[str, ...]) -> list[str]:
+    """Shorten each IRI to its last part, e.g. ".../people#Person" to "Person"."""
+
+    return [short_name(iri) for iri in iris]
+
+
+def _texts(expressions: tuple[Expression, ...]) -> list[str]:
+    """Turn each formula into readable text, e.g. "reviews some Paper"."""
+
+    return [expression.text() for expression in expressions]
+
+
+# ---------------------------------------------------------------------------
+# class_schema
+# ---------------------------------------------------------------------------
+
+
+class ClassSchemaArguments(Arguments):
+    ontology: str = Field(description="Name of the ontology.")
+    class_name: str = Field(description="A class: its IRI, the last part of its IRI, or a label.")
+
+
+def class_schema(context: ToolContext, arguments: ClassSchemaArguments) -> str:
+    """Return the JSON Schema of the Python class that is built for an ontology class."""
+
+    snapshot = load_declared_snapshot(context, arguments.ontology)
+    iri = find_one_thing(snapshot.ontology, arguments.class_name, arguments.ontology)
+    if iri not in snapshot.classes.models:
+        msg = f"<{iri}> is not a class, so it has no schema"
+        raise ToolError(msg)
+
+    # indent=2 makes the JSON readable; ensure_ascii=False keeps non-English
+    # text (for example Chinese labels) as it is instead of \\u codes.
+    schema = snapshot.classes.models[iri].model_json_schema()
+    return json.dumps(schema, indent=2, ensure_ascii=False)
+
+
+# ---------------------------------------------------------------------------
+# The tools of this file
+# ---------------------------------------------------------------------------
+
+TOOLS = [
+    Tool(
+        name="list_ontologies",
+        group="ontology",
+        effect="read",
+        description=(
+            "List the ontologies of the workspace: the name of each, how many "
+            "classes, properties and individuals it has, and its IRI. "
+            "Use this first, to learn the names the other tools expect."
+        ),
+        parameters=ListOntologiesArguments,
+        handler=list_ontologies,
+    ),
+    Tool(
+        name="search_entities",
+        group="ontology",
+        effect="read",
+        description=(
+            "Find classes, properties and individuals of an ontology by words "
+            "in their name or labels. Returns one line per match: its sort, "
+            "name, IRI and labels. Use this when you do not know the exact "
+            "name of something."
+        ),
+        parameters=SearchEntitiesArguments,
+        handler=search_entities,
+    ),
+    Tool(
+        name="describe_entity",
+        group="ontology",
+        effect="read",
+        description=(
+            "Describe one class, property or individual: its labels, "
+            "definition, parents and children, the formulas it is a subclass "
+            "of or equivalent to, what it is disjoint with; for a property "
+            "its kind, domain and range. The formulas are written in a "
+            "readable form such as 'hasTopping some TomatoTopping'."
+        ),
+        parameters=DescribeEntityArguments,
+        handler=describe_entity,
+    ),
+    Tool(
+        name="class_schema",
+        group="ontology",
+        effect="read",
+        description=(
+            "Return the JSON Schema of the Python class built for an ontology "
+            "class: the fields an object of that class may have, taken from "
+            "the properties that apply to it, and the type of each. Use this "
+            "to produce data in the right shape."
+        ),
+        parameters=ClassSchemaArguments,
+        handler=class_schema,
+    ),
+]

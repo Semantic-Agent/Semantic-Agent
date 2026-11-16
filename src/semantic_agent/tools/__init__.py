@@ -1,0 +1,56 @@
+"""Tools: the things an agent can do.
+
+A tool is a function with a name, a description and typed arguments, defined
+once and usable by an agent, from the command line and from Python. How
+tools work is explained in ``registry.py``.
+
+The files in this folder:
+
+* ``registry.py``        Tool, ToolContext, ToolResult, ToolRegistry
+* ``ontology_tools.py``  look at an ontology: list, search, describe, schema
+
+To add a tool, write three things in the file of its group: a class for its
+arguments, the function that does the work, and an entry in that file's
+``TOOLS`` list. To add a group, add a file and name its ``TOOLS`` list in
+``default_registry`` below.
+
+Other parts of the program import from here, for example::
+
+    from semantic_agent.tools import ToolContext, default_registry
+
+    registry = default_registry()
+    result = registry.run(
+        ToolContext(workspace), "search_entities", {"ontology": "pizza", "text": "topping"}
+    )
+    print(result.ok, result.text)
+"""
+
+from semantic_agent.tools import ontology_tools
+from semantic_agent.tools.registry import (
+    Arguments,
+    Effect,
+    Tool,
+    ToolContext,
+    ToolError,
+    ToolRegistry,
+    ToolResult,
+)
+
+
+def default_registry() -> ToolRegistry:
+    """Return a registry that holds every tool of the program."""
+
+    return ToolRegistry([*ontology_tools.TOOLS])
+
+
+# The names other parts of the program are meant to import from this package.
+__all__ = [
+    "Arguments",
+    "Effect",
+    "Tool",
+    "ToolContext",
+    "ToolError",
+    "ToolRegistry",
+    "ToolResult",
+    "default_registry",
+]
