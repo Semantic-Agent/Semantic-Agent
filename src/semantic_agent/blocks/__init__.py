@@ -24,7 +24,7 @@ Other parts of the program import from here, for example::
 
 from semantic_agent.blocks.fetch import Outcome, fetch_block
 from semantic_agent.blocks.model import Block, BlockError, BlockVersion, Selector, block_id
-from semantic_agent.blocks.select import file_fingerprint
+from semantic_agent.blocks.select import file_fingerprint, mentions_of
 from semantic_agent.blocks.store import BlockStore
 
 # The names other parts of the program are meant to import from this package.
@@ -38,4 +38,5 @@ __all__ = [
     "block_id",
     "fetch_block",
     "file_fingerprint",
+    "mentions_of",
 ]

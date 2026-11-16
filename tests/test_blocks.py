@@ -152,6 +152,25 @@ def test_mentions_block_leaves_out_the_thing_s_own_formulas(tmp_path: Path) -> N
         select(graph, mentions("Narcissus"), tmp_path)
 
 
+def test_mentions_block_holds_the_statements_that_use_a_property(tmp_path: Path) -> None:
+    # "anna writes emma" does not have the property "writes" as its object;
+    # it uses the property as its relation. That refers to the property too.
+    path = tmp_path / "people.ttl"
+    path.write_text(
+        "@prefix : <http://example.org/lib#> .\n"
+        "@prefix owl: <http://www.w3.org/2002/07/owl#> .\n"
+        ":writes a owl:ObjectProperty .\n"
+        ":anna :writes :emma .\n",
+        encoding="utf-8",
+    )
+    graph, _fingerprint = load_graph(path)
+
+    picked = select(graph, mentions("writes"), tmp_path).statements
+
+    assert picked is not None
+    assert picked.serialize(format="nt").strip() == f"<{NS}anna> <{NS}writes> <{NS}emma> ."
+
+
 # ----- "statement": one plain statement --------------------------------------------
 
 

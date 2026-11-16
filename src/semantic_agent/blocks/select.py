@@ -114,29 +114,46 @@ def _select_entity(graph: Graph, iri: str) -> Selection:
 
 
 def _select_mentions(graph: Graph, iri: str) -> Selection:
-    """Pick the statements elsewhere that refer to one named thing.
+    """Pick the statements elsewhere that refer to one named thing."""
+
+    picked = mentions_of(graph, iri)
+    if len(picked) == 0:
+        msg = f"nothing in the ontology refers to <{iri}>"
+        raise BlockError(msg)
+    return Selection(form="statements", statements=picked, editable=True)
+
+
+def mentions_of(graph: Graph, iri: str) -> Graph:
+    """Return the statements elsewhere that refer to one named thing.
 
     "Elsewhere" means: statements that are not part of the thing's own
-    description (those belong to its "entity" block).
+    description (those belong to its "entity" block). A statement refers to
+    the thing if the thing is its object, as in "Novel is a kind of Book",
+    or its relation, as in "anna writes emma" for the property "writes".
+
+    The result is empty if nothing refers to the thing.
     """
 
     thing = URIRef(iri)
     picked = Graph()
 
-    # Look at every statement that has the thing as its object.
-    for subject, predicate, _ in graph.triples((None, None, thing)):
+    # Every statement that has the thing as its object or as its relation.
+    referring = [*graph.triples((None, None, thing)), *graph.triples((None, thing, None))]
+
+    for subject, predicate, value in referring:
         if subject == thing:
             continue  # the thing pointing at itself: part of its own description
 
         if not isinstance(subject, BNode):
-            # A plain statement from another named thing, such as
-            # "ChickenTopping is a kind of MeatTopping".
-            picked.add((subject, predicate, thing))
+            # A statement about another named thing, such as "ChickenTopping
+            # is a kind of MeatTopping". If it carries a formula, that comes too.
+            picked.add((subject, predicate, value))
+            _add_formula(graph, value, picked)
             continue
 
         # The thing is mentioned inside a formula. Half a formula means
         # nothing, so we pick the whole statement that carries the formula.
-        # `_owner_of` walks up from the nameless node to find that statement.
+        # `owner_of` walks up from the nameless node to find that statement.
         top_node, link = owner_of(graph, subject)
         if link is not None and link[0] == thing:
             continue  # the formula belongs to the thing itself
@@ -144,10 +161,7 @@ def _select_mentions(graph: Graph, iri: str) -> Selection:
             picked.add(link)
         _add_formula(graph, top_node, picked)
 
-    if len(picked) == 0:
-        msg = f"nothing in the ontology refers to <{iri}>"
-        raise BlockError(msg)
-    return Selection(form="statements", statements=picked, editable=True)
+    return picked
 
 
 def _select_statement(graph: Graph, selector: Selector) -> Selection:
