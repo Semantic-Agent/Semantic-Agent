@@ -1,12 +1,13 @@
 """Export: write an ontology, with its accepted changes, as one OWL file.
 
-Inside a workspace an ontology is the original file plus an overlay of
-accepted changes. Other programs, such as Protégé, expect a single file.
-``export_ontology`` produces that file.
+Inside a workspace an ontology is the original file plus its accepted
+changes: an overlay of added statements and a list of removed ones. Other
+programs, such as Protégé, expect a single file. ``export_ontology``
+produces that file.
 
 The steps:
 
-1. Read the original and the overlay into one graph (``graph.py``).
+1. Read the original with its accepted changes into one graph (``graph.py``).
 2. Write the graph to the target file with rdflib.
 3. Read the new file back and compare it with what we meant to write. If the
    two differ, the file is deleted and an error is raised, so a damaged
@@ -25,9 +26,16 @@ from semantic_agent.ontology.loader import load_ontology, read_records
 
 
 def export_ontology(
-    source: Path, overlay: Path | None, target: Path, *, overwrite: bool = False
+    source: Path,
+    overlay: Path | None,
+    target: Path,
+    *,
+    removed: Path | None = None,
+    overwrite: bool = False,
 ) -> int:
-    """Write the ontology in ``source`` (plus ``overlay``) to the file ``target``.
+    """Write the ontology in ``source``, with its accepted changes, to ``target``.
+
+    ``overlay`` holds the added statements and ``removed`` the removed list.
 
     The RDF format is chosen by the ending of ``target``; see ``save_graph``.
 
@@ -44,8 +52,9 @@ def export_ontology(
     # Never write over the ontology's own files.
     # `resolve()` gives the full path, so "./a.owl" and "a.owl" compare equal.
     own_files = [source.resolve()]
-    if overlay is not None:
-        own_files.append(overlay.resolve())
+    for other in (overlay, removed):
+        if other is not None:
+            own_files.append(other.resolve())
     if target.resolve() in own_files:
         msg = f"refusing to export over {target}: it is one of the ontology's own files"
         raise OntologyError(msg)
@@ -55,7 +64,7 @@ def export_ontology(
         raise OntologyError(msg)
 
     # Step 1 and 2: read everything into one graph and write it out.
-    graph, content_hash = load_graph(source, overlay)
+    graph, content_hash = load_graph(source, overlay, removed)
     save_graph(graph, target)
 
     # Step 3: read the file back and compare the records with the ones the

@@ -90,18 +90,21 @@ _CHARACTERISTICS = [
 DisjointTable = dict[str, set[str]]
 
 
-def load_ontology(source: Path, overlay: Path | None = None) -> Ontology:
+def load_ontology(
+    source: Path, overlay: Path | None = None, removed: Path | None = None
+) -> Ontology:
     """Read the ontology file ``source`` and return its records.
 
-    ``overlay`` is an optional second file with accepted changes; see
-    ``load_graph`` in ``graph.py``, which does the reading.
+    ``overlay`` (added statements) and ``removed`` (the removed list) are the
+    optional files that hold accepted changes; see ``load_graph`` in
+    ``graph.py``, which does the reading.
 
     Raises:
         OntologyError: if a file is missing, cannot be converted, or is not
             a valid ontology file.
     """
 
-    graph, content_hash = load_graph(source, overlay)
+    graph, content_hash = load_graph(source, overlay, removed)
     return read_records(graph, content_hash)
 
 

@@ -1,0 +1,320 @@
+"""Removed statements: taking things out of an ontology without editing its file.
+
+The original ontology file is never modified. To delete something, we write
+down *what* is deleted in a second file next to it, the removed list::
+
+    ontologies/pizza.owl             the original; never modified
+    ontologies/pizza.removed.json    what has been taken out of it
+
+Every time the ontology is loaded, the removed list is applied to the
+statements read from the original file (see ``load_graph`` in ``graph.py``).
+The result is the same as if the statements had been deleted from the file,
+but the file is untouched, and deleting the removed list undoes everything.
+
+What an entry looks like
+------------------------
+An entry must mean the same thing every time the ontology is loaded. So it
+does not say "the third restriction of Margherita" or "lines 480 to 512".
+It says exactly which statements go, in one of three ways (``Removal.kind``):
+
+"statement"
+    One plain statement between named things or values::
+
+        {"kind": "statement",
+         "subject": "http://example.org/lib#Novel",
+         "predicate": "http://www.w3.org/2000/01/rdf-schema#subClassOf",
+         "object": "http://example.org/lib#Book"}
+
+"formula"
+    One formula (see ``formulas.py``) together with the statement that
+    carries it. A formula sits on a nameless node, which has no stable
+    name, so the entry stores what the formula *says* (``content``, written
+    as N-Triples) and the named thing it hangs from. When the list is
+    applied, the formula in the ontology that says the same is removed.
+    ``subject`` and ``predicate`` are empty for a formula that hangs from
+    nothing, such as a group of disjoint classes.
+
+"member"
+    Take one named thing out of every free-standing group it is a member
+    of, such as "A, B and C are all disjoint". The rest of the group stays.
+    If fewer than two members are left, the group says nothing any more
+    and is removed whole.
+
+The removed list only ever applies to the original file. Statements that
+were added through the overlay are deleted from the overlay directly.
+"""
+
+from pathlib import Path
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, ValidationError
+from rdflib import OWL, BNode, Graph, URIRef
+from rdflib.collection import Collection
+
+from semantic_agent.ontology.formats import OntologyError, write_safely
+from semantic_agent.ontology.formulas import (
+    as_graph,
+    formula_triples,
+    free_standing_nodes,
+    say_the_same,
+    term_to_text,
+    text_to_term,
+)
+
+# The predicates that hold the member list of a free-standing group.
+# OWL 2 uses owl:members; OWL 1 used owl:distinctMembers for "all different".
+_MEMBER_LIST_PREDICATES = (OWL.members, OWL.distinctMembers)
+
+
+class Removal(BaseModel):
+    """One entry of the removed list. See the top of this file for the three kinds."""
+
+    # Read-only, and an unknown field is an error (so a typing mistake in a
+    # hand-edited file is noticed).
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    kind: Literal["statement", "formula", "member"]
+
+    # statement: all three. formula: the thing the formula hangs from and the
+    # relation; both empty for a formula that hangs from nothing.
+    subject: str = ""
+    predicate: str = ""
+    # statement: an IRI, or a value written the Turtle way, e.g. "Person"@en.
+    object: str = ""
+
+    # formula: what the formula says, as N-Triples, including the statement
+    # that carries it (if there is one).
+    content: str = ""
+
+    # member: the IRI of the thing to take out of free-standing groups.
+    member: str = ""
+
+    # Why this entry exists: the id of the proposal that caused it. Empty for
+    # entries written by hand.
+    proposal: str = ""
+
+
+class _RemovedList(BaseModel):
+    """The contents of a removed-list file: ``{"removals": [ ... ]}``."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    removals: tuple[Removal, ...] = ()
+
+
+# ---------------------------------------------------------------------------
+# Reading and writing the file
+# ---------------------------------------------------------------------------
+
+
+def read_removals(path: Path | None) -> list[Removal]:
+    """Read a removed list. A missing file (or ``None``) means "nothing removed".
+
+    Raises:
+        OntologyError: if the file exists but is not a valid removed list.
+    """
+
+    if path is None:
+        return []
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return []
+    except OSError as error:
+        msg = f"cannot read {path}: {error.strerror or error}"
+        raise OntologyError(msg) from error
+
+    try:
+        # pydantic reads the JSON and checks every field.
+        return list(_RemovedList.model_validate_json(text).removals)
+    except ValidationError as error:
+        msg = f"{path} is not a valid removed list: {error}"
+        raise OntologyError(msg) from error
+
+
+def write_removals(path: Path, removals: list[Removal]) -> None:
+    """Write a removed list to ``path``, replacing the file if it exists."""
+
+    # indent=2 makes the file readable for people and for `git diff`.
+    text = _RemovedList(removals=tuple(removals)).model_dump_json(indent=2) + "\n"
+    write_safely(path, text.encode("utf-8"))
+
+
+# ---------------------------------------------------------------------------
+# Applying the list to an ontology
+# ---------------------------------------------------------------------------
+
+
+def apply_removals(graph: Graph, removals: list[Removal]) -> list[Removal]:
+    """Take the listed statements out of ``graph``.
+
+    ``graph`` is changed in place.
+
+    Returns:
+        The entries that matched nothing. That is not an error: it happens
+        when the original file was replaced by a newer one that no longer
+        contains the statement. The caller may want to tell the user.
+    """
+
+    unmatched = []
+    for removal in removals:
+        if removal.kind == "statement":
+            matched = _remove_statement(graph, removal)
+        elif removal.kind == "formula":
+            matched = _remove_formula(graph, removal)
+        else:
+            matched = _remove_member(graph, URIRef(removal.member))
+        if not matched:
+            unmatched.append(removal)
+    return unmatched
+
+
+def _remove_statement(graph: Graph, removal: Removal) -> bool:
+    """Remove one plain statement. Returns False if the graph does not have it."""
+
+    triple = (URIRef(removal.subject), URIRef(removal.predicate), text_to_term(removal.object))
+    if triple not in graph:
+        return False
+    graph.remove(triple)
+    return True
+
+
+def _remove_formula(graph: Graph, removal: Removal) -> bool:
+    """Remove the formula in the graph that says the same as the stored one."""
+
+    # Read what the entry stored. `wanted` holds the formula, and, if the
+    # formula hangs from a named thing, also the statement that carries it.
+    wanted = Graph()
+    wanted.parse(data=removal.content, format="nt")
+
+    if removal.subject:
+        # The formula hangs from a named thing. Look at every formula hanging
+        # from the same thing by the same relation, and find the one that
+        # says the same as the stored one.
+        subject = URIRef(removal.subject)
+        predicate = URIRef(removal.predicate)
+        for candidate in list(graph.objects(subject, predicate)):
+            if not isinstance(candidate, BNode):
+                continue  # a named thing, not a formula
+            found = [(subject, predicate, candidate), *formula_triples(graph, candidate)]
+            if say_the_same(as_graph(found), wanted):
+                for triple in found:
+                    graph.remove(triple)
+                return True
+        return False
+
+    # The formula hangs from nothing. Compare with every free-standing formula.
+    for candidate in free_standing_nodes(graph):
+        found = formula_triples(graph, candidate)
+        if say_the_same(as_graph(found), wanted):
+            for triple in found:
+                graph.remove(triple)
+            return True
+    return False
+
+
+def _remove_member(graph: Graph, member: URIRef) -> bool:
+    """Take ``member`` out of every free-standing group that lists it.
+
+    Returns False if no group lists it.
+    """
+
+    matched = False
+    for group in free_standing_nodes(graph):
+        for list_predicate in _MEMBER_LIST_PREDICATES:
+            old_list = graph.value(group, list_predicate)
+            if old_list is None:
+                continue  # not a group, or it uses the other predicate
+
+            # RDF writes a list as a chain of nodes. `Collection` lets us
+            # read that chain like a Python list.
+            members = list(Collection(graph, old_list))
+            if member not in members:
+                continue
+            matched = True
+            remaining = [each for each in members if each != member]
+
+            # Throw away the old chain of list nodes.
+            for triple in formula_triples(graph, old_list):
+                graph.remove(triple)
+            graph.remove((group, list_predicate, old_list))
+
+            if len(remaining) < 2:
+                # "A is disjoint" on its own says nothing: drop the whole group.
+                for triple in formula_triples(graph, group):
+                    graph.remove(triple)
+                continue
+
+            # Build a new chain with the members that are left.
+            new_list = BNode()
+            Collection(graph, new_list, remaining)
+            graph.add((group, list_predicate, new_list))
+    return matched
+
+
+# ---------------------------------------------------------------------------
+# Working out the entries for a set of statements
+# ---------------------------------------------------------------------------
+
+
+def removals_for(statements: Graph, *, proposal: str = "") -> list[Removal]:
+    """Work out the removed-list entries that take ``statements`` out.
+
+    ``statements`` is what is to be removed, for example the statements of a
+    block. Formulas in it must be whole. The result has one "statement"
+    entry for every plain statement and one "formula" entry for every
+    formula. ``proposal`` is recorded in each entry.
+    """
+
+    removals = []
+
+    for subject, predicate, value in statements:
+        if isinstance(subject, BNode):
+            continue  # inside a formula; handled with the formula as a whole
+
+        if isinstance(value, BNode):
+            # A statement that carries a formula: one entry for both together.
+            formula = as_graph([(subject, predicate, value), *formula_triples(statements, value)])
+            removals.append(
+                Removal(
+                    kind="formula",
+                    subject=str(subject),
+                    predicate=str(predicate),
+                    content=_as_n_triples(formula),
+                    proposal=proposal,
+                )
+            )
+        else:
+            removals.append(
+                Removal(
+                    kind="statement",
+                    subject=str(subject),
+                    predicate=str(predicate),
+                    object=term_to_text(value),
+                    proposal=proposal,
+                )
+            )
+
+    # Formulas that hang from nothing, such as a group of disjoint classes.
+    for node in free_standing_nodes(statements):
+        formula = as_graph(formula_triples(statements, node))
+        removals.append(Removal(kind="formula", content=_as_n_triples(formula), proposal=proposal))
+
+    # Sort, so that the same statements always give the same list.
+    removals.sort(
+        key=lambda removal: (
+            removal.kind,
+            removal.subject,
+            removal.predicate,
+            removal.object,
+            removal.content,
+        )
+    )
+    return removals
+
+
+def _as_n_triples(graph: Graph) -> str:
+    """Write a small graph as N-Triples text, with its lines in a fixed order."""
+
+    lines = graph.serialize(format="nt").strip().splitlines()
+    return "\n".join(sorted(lines)) + "\n"

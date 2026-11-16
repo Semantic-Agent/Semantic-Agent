@@ -249,7 +249,9 @@ def _load_ontology(workspace: Workspace, name: str) -> tuple[Graph, str, Ontolog
     require_declared_ontology(workspace, name)
     try:
         graph, fingerprint = load_graph(
-            workspace.ontology_source(name), workspace.ontology_overlay(name)
+            workspace.ontology_source(name),
+            workspace.ontology_overlay(name),
+            workspace.ontology_removed(name),
         )
     except OntologyError as error:
         fail(str(error))

@@ -109,7 +109,11 @@ def _load_declared_snapshot(workspace: Workspace, name: str) -> Snapshot:
     require_declared_ontology(workspace, name)
 
     try:
-        return load_snapshot(workspace.ontology_source(name), workspace.ontology_overlay(name))
+        return load_snapshot(
+            workspace.ontology_source(name),
+            workspace.ontology_overlay(name),
+            workspace.ontology_removed(name),
+        )
     except OntologyError as error:
         fail(str(error))
 
@@ -247,8 +251,11 @@ def inspect(
     )
     typer.echo(f"Ontology IRI: {ontology.iri or '(none)'}")
     typer.echo(f"Fingerprint: {snapshot.content_hash[:12]}")
+    # The two files that hold accepted changes, if there are any.
     if ws.ontology_overlay(name).exists():
-        typer.echo(f"Accepted changes: {ws.ontology_overlay(name)}")
+        typer.echo(f"Added statements: {ws.ontology_overlay(name)}")
+    if ws.ontology_removed(name).exists():
+        typer.echo(f"Removed statements: {ws.ontology_removed(name)}")
     if ontology.imports:
         typer.echo("Imports (listed only, not loaded): " + ", ".join(ontology.imports))
 
@@ -369,7 +376,11 @@ def export(
 
     try:
         statements = export_ontology(
-            ws.ontology_source(name), ws.ontology_overlay(name), to, overwrite=force
+            ws.ontology_source(name),
+            ws.ontology_overlay(name),
+            to,
+            removed=ws.ontology_removed(name),
+            overwrite=force,
         )
     except OntologyError as error:
         fail(str(error))
@@ -412,7 +423,9 @@ def endpoint_up(name: EndpointName = None, workspace: WorkspaceDir = Path(".")) 
     for ontology, source in source_of.items():
         upload_file = ws.state_dir / "graphs" / f"{ontology}.nt"
         try:
-            combined, _fingerprint = load_graph(source, ws.ontology_overlay(ontology))
+            combined, _fingerprint = load_graph(
+                source, ws.ontology_overlay(ontology), ws.ontology_removed(ontology)
+            )
             save_graph(combined, upload_file)
         except OntologyError as error:
             fail(str(error))

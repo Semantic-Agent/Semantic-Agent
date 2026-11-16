@@ -15,16 +15,19 @@ A snapshot is never changed. When the ontology changes on disk, we load it
 again and get a new snapshot with a new fingerprint. So if two snapshots
 have the same fingerprint, they describe exactly the same ontology.
 
-The overlay file
-----------------
-An ontology in a workspace can consist of two files:
+The files of an ontology
+------------------------
+An ontology in a workspace can consist of up to three files:
 
-* the original file, which Semantic Agent never modifies, and
-* an optional *overlay*: a Turtle file next to it, holding the changes that
-  a person has accepted (for example a new class proposed by an agent).
+* the original file, which Semantic Agent never modifies;
+* an optional *overlay*: a Turtle file next to it, holding the statements
+  that were added by accepted changes (for example a new class);
+* an optional *removed list*: a JSON file next to it, naming the statements
+  of the original that accepted changes took out (see ``removals.py``).
 
-Loading reads both, as if they were one file. The fingerprint covers both,
-so accepting a change gives a new fingerprint.
+Loading combines them: the original, minus what was removed, plus what was
+added. The fingerprint covers all three files, so accepting a change gives
+a new fingerprint.
 """
 
 from dataclasses import dataclass
@@ -40,22 +43,25 @@ from semantic_agent.ontology.records import Ontology
 class Snapshot:
     """One loaded ontology: its records, its classes, and their shared fingerprint."""
 
-    content_hash: str  # fingerprint of the original file plus the overlay
+    content_hash: str  # fingerprint of the original file and its accepted changes
     ontology: Ontology  # the records
     classes: ClassCore  # the Python classes
 
 
-def load_snapshot(source: Path, overlay: Path | None = None) -> Snapshot:
-    """Load an ontology file (and its overlay, if any) into a snapshot.
+def load_snapshot(
+    source: Path, overlay: Path | None = None, removed: Path | None = None
+) -> Snapshot:
+    """Load an ontology file, with its accepted changes, into a snapshot.
 
-    ``overlay`` may be given even when no overlay file exists yet; a missing
-    overlay simply means "no accepted changes".
+    ``overlay`` (added statements) and ``removed`` (the removed list) may be
+    given even when the files do not exist yet; a missing file simply means
+    "nothing added" or "nothing removed".
 
     Raises:
         OntologyError: if a file cannot be read or is not a valid ontology.
     """
 
-    ontology = load_ontology(source, overlay)
+    ontology = load_ontology(source, overlay, removed)
     classes = build_class_core(ontology)
 
     return Snapshot(

@@ -254,6 +254,19 @@ class Workspace:
         # `stem` is the file name without its ending: "people" for "people.owl".
         return source.with_name(f"{source.stem}.accepted.ttl")
 
+    def ontology_removed(self, name: str) -> Path:
+        """Return the path of the removed list of the ontology called ``name``.
+
+        The removed list names the statements that have been taken out of an
+        ontology. Like the overlay it sits next to the original file:
+        ``people.owl`` has the removed list ``people.removed.json``. The file
+        exists only once something has been removed; this method returns its
+        path either way.
+        """
+
+        source = self.ontology_source(name)
+        return source.with_name(f"{source.stem}.removed.json")
+
 
 # ---------------------------------------------------------------------------
 # Helper functions

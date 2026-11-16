@@ -1,8 +1,15 @@
 """One ontology as one graph of triples: reading it in and writing it out.
 
-On disk, an ontology in a workspace can be spread over more than one file:
-the original file, and the overlay with accepted changes (see
-``snapshot.py``). Everything else in the program wants to see *one* ontology.
+On disk, an ontology in a workspace can be spread over up to three files:
+
+* the original file, which is never modified;
+* the removed list, saying which of its statements have been taken out
+  (see ``removals.py``);
+* the overlay, holding the statements that have been added
+  (see ``snapshot.py``).
+
+Everything else in the program wants to see *one* ontology: the original,
+minus what was removed, plus what was added.
 
 This module is the single place where the files are combined:
 
@@ -32,14 +39,23 @@ from semantic_agent.ontology.formats import (
     rdflib_format_of,
     write_safely,
 )
+from semantic_agent.ontology.removals import apply_removals, read_removals
 
 
-def load_graph(source: Path, overlay: Path | None = None) -> tuple[Graph, str]:
+def load_graph(
+    source: Path, overlay: Path | None = None, removed: Path | None = None
+) -> tuple[Graph, str]:
     """Read an ontology into one graph of triples.
 
-    ``overlay`` is an optional second file: a Turtle file holding accepted
-    changes. Its triples are added to those of ``source``, as if the two were
-    one file. An overlay that does not exist is the same as no overlay.
+    The result is the statements of ``source``, minus those listed in
+    ``removed``, plus those in ``overlay``:
+
+    * ``removed`` is an optional removed list (a JSON file, see
+      ``removals.py``).
+    * ``overlay`` is an optional Turtle file holding added statements.
+
+    Either file may be named without existing yet; a missing file simply
+    means "nothing removed" or "nothing added".
 
     Returns:
         The graph, and the fingerprint (SHA-256) of the files it was read from.
@@ -50,13 +66,16 @@ def load_graph(source: Path, overlay: Path | None = None) -> tuple[Graph, str]:
     """
 
     # Step 1: read the bytes and compute the fingerprint. The fingerprint
-    # covers the original file and the overlay, so a change to either one
-    # gives a different fingerprint.
+    # covers all three files, so a change to any of them gives a different
+    # fingerprint.
     content = _read_bytes(source)
+    removed_content = b""
+    if removed is not None and removed.exists():
+        removed_content = _read_bytes(removed)
     overlay_content = b""
     if overlay is not None and overlay.exists():
         overlay_content = _read_bytes(overlay)
-    content_hash = hashlib.sha256(content + overlay_content).hexdigest()
+    content_hash = hashlib.sha256(content + removed_content + overlay_content).hexdigest()
 
     # Step 2: read the original file.
     # `rdf_version_of` gives us a file in an RDF format. For a file in an
@@ -75,7 +94,14 @@ def load_graph(source: Path, overlay: Path | None = None) -> tuple[Graph, str]:
             msg = f"cannot parse {source}: {error}"
             raise OntologyError(msg) from error
 
-    # Step 3: add the overlay. It is always Turtle, because we write it ourselves.
+    # Step 3: take out what the removed list names. Removals apply to the
+    # original file only, which is why this happens before the overlay is
+    # added. An entry that matches nothing is ignored: it means the original
+    # file no longer contains that statement.
+    if removed_content:
+        apply_removals(graph, read_removals(removed))
+
+    # Step 4: add the overlay. It is always Turtle, because we write it ourselves.
     if overlay_content:
         try:
             graph.parse(data=overlay_content, format="turtle")
