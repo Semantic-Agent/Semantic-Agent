@@ -23,7 +23,6 @@ Other parts of the program import from here, for example::
 
 from semantic_agent.proposals.decide import accept_proposal, check_proposal, reject_proposal
 from semantic_agent.proposals.make import (
-    current_graph,
     propose_add,
     propose_remove,
     propose_replace,
@@ -39,7 +38,6 @@ __all__ = [
     "ProposalStore",
     "accept_proposal",
     "check_proposal",
-    "current_graph",
     "propose_add",
     "propose_remove",
     "propose_replace",

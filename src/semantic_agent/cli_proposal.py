@@ -41,7 +41,6 @@ from semantic_agent.proposals import (
     ProposalStore,
     accept_proposal,
     check_proposal,
-    current_graph,
     propose_add,
     propose_remove,
     propose_replace,
@@ -355,7 +354,7 @@ def _print_proposal(workspace: Workspace, proposal: Proposal) -> None:
     # printed with short names (":Margherita"). If it cannot be read any
     # more, we print full IRIs instead.
     try:
-        ontology, _fingerprint = current_graph(workspace, proposal.ontology)
+        ontology, _fingerprint = workspace.load_graph(proposal.ontology)
     except _ERRORS:
         ontology = Graph()
 

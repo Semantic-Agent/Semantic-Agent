@@ -206,9 +206,9 @@ def test_search_says_when_nothing_matches_or_more_is_left(context: ToolContext) 
 def test_an_unknown_ontology_is_explained(context: ToolContext) -> None:
     result = run(context, "search_entities", ontology="films", text="book")
 
-    assert result == ToolResult(
-        ok=False, text="there is no ontology called 'films'. Ontologies: library"
-    )
+    assert not result.ok
+    assert "no ontology named 'films'" in result.text
+    assert "(declared: library)" in result.text  # it says which names exist
 
 
 # ----- describe_entity -------------------------------------------------------------

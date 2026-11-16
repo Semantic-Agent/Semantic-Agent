@@ -95,10 +95,9 @@ def test_run_exits_with_1_when_the_tool_could_not_do_it(workspace: Path) -> None
         )
         return result.exit_code, result.output
 
-    assert run('{"ontology": "films", "text": "x"}') == (
-        1,
-        "Error: there is no ontology called 'films'. Ontologies: library\n",
-    )
+    code, output = run('{"ontology": "films", "text": "x"}')
+    assert code == 1
+    assert "Error: no ontology named 'films'" in output
     code, output = run('{"ontology": "library"}')
     assert code == 1
     assert "text: Field required" in output

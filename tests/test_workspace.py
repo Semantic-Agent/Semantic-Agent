@@ -132,3 +132,39 @@ def test_two_endpoints_cannot_share_a_port(tmp_path: Path) -> None:
 
     with pytest.raises(ManifestError, match="both use port 9000"):
         Workspace.load(tmp_path)
+
+
+# ----- loading an ontology of the workspace ----------------------------------------
+
+
+def test_an_ontology_is_loaded_with_its_accepted_changes(tmp_path: Path) -> None:
+    prefixes = (
+        "@prefix : <http://example.org/lib#> .\n@prefix owl: <http://www.w3.org/2002/07/owl#> .\n"
+    )
+    (tmp_path / "library.ttl").write_text(prefixes + ":Book a owl:Class .\n", encoding="utf-8")
+    # The overlay sits next to the original and adds one class.
+    (tmp_path / "library.accepted.ttl").write_text(
+        prefixes + ":Novel a owl:Class .\n", encoding="utf-8"
+    )
+    write_manifest(tmp_path, '[ontologies.library]\nsource = "library.ttl"\n')
+    workspace = Workspace.load(tmp_path)
+
+    graph, fingerprint = workspace.load_graph("library")
+    snapshot = workspace.load_snapshot("library")
+
+    assert len(graph) == 2
+    assert snapshot.content_hash == fingerprint  # both read the same files
+    assert sorted(snapshot.ontology.classes) == [
+        "http://example.org/lib#Book",
+        "http://example.org/lib#Novel",
+    ]
+
+
+def test_loading_an_undeclared_ontology_names_the_declared_ones(tmp_path: Path) -> None:
+    write_manifest(tmp_path, '[ontologies.library]\nsource = "library.ttl"\n')
+    workspace = Workspace.load(tmp_path)
+
+    with pytest.raises(ManifestError, match=r"no ontology named 'films' .* \(declared: library\)"):
+        workspace.load_graph("films")
+    with pytest.raises(ManifestError, match="no ontology named 'films'"):
+        workspace.load_snapshot("films")

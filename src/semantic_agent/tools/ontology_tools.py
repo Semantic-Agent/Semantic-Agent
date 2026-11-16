@@ -21,8 +21,6 @@ from semantic_agent.ontology import (
     IndividualRecord,
     Ontology,
     PropertyRecord,
-    Snapshot,
-    load_snapshot,
 )
 from semantic_agent.ontology.records import short_name
 from semantic_agent.tools.registry import Arguments, Tool, ToolContext, ToolError
@@ -39,27 +37,6 @@ Record = ClassRecord | PropertyRecord | IndividualRecord
 # ---------------------------------------------------------------------------
 # Helpers shared by the tools in this folder
 # ---------------------------------------------------------------------------
-
-
-def load_declared_snapshot(context: ToolContext, ontology_name: str) -> Snapshot:
-    """Load an ontology of the workspace, with its accepted changes.
-
-    Raises:
-        ToolError: if the workspace declares no ontology of that name.
-        OntologyError: if the ontology cannot be read.
-    """
-
-    workspace = context.workspace
-    if ontology_name not in workspace.config.ontologies:
-        declared = ", ".join(sorted(workspace.config.ontologies)) or "none"
-        msg = f"there is no ontology called '{ontology_name}'. Ontologies: {declared}"
-        raise ToolError(msg)
-
-    return load_snapshot(
-        workspace.ontology_source(ontology_name),
-        workspace.ontology_overlay(ontology_name),
-        workspace.ontology_removed(ontology_name),
-    )
 
 
 def find_one_thing(ontology: Ontology, text: str, ontology_name: str) -> str:
@@ -98,7 +75,7 @@ def list_ontologies(context: ToolContext, _arguments: ListOntologiesArguments) -
 
     lines = []
     for name in sorted(context.workspace.config.ontologies):
-        ontology = load_declared_snapshot(context, name).ontology
+        ontology = context.workspace.load_snapshot(name).ontology
         lines.append(
             f"{name}: {len(ontology.classes)} classes, {len(ontology.properties)} properties, "
             f"{len(ontology.individuals)} individuals  <{ontology.iri or 'no IRI'}>"
@@ -127,7 +104,7 @@ class SearchEntitiesArguments(Arguments):
 def search_entities(context: ToolContext, arguments: SearchEntitiesArguments) -> str:
     """Find classes, properties and individuals whose name or label contains the words."""
 
-    ontology = load_declared_snapshot(context, arguments.ontology).ontology
+    ontology = context.workspace.load_snapshot(arguments.ontology).ontology
     words = arguments.text.lower().split()
     if not words:
         msg = "give at least one word to search for"
@@ -194,7 +171,7 @@ class DescribeEntityArguments(Arguments):
 def describe_entity(context: ToolContext, arguments: DescribeEntityArguments) -> str:
     """Say what the ontology's records hold about one class, property or individual."""
 
-    ontology = load_declared_snapshot(context, arguments.ontology).ontology
+    ontology = context.workspace.load_snapshot(arguments.ontology).ontology
     iri = find_one_thing(ontology, arguments.entity, arguments.ontology)
 
     if iri in ontology.classes:
@@ -307,7 +284,7 @@ class ClassSchemaArguments(Arguments):
 def class_schema(context: ToolContext, arguments: ClassSchemaArguments) -> str:
     """Return the JSON Schema of the Python class that is built for an ontology class."""
 
-    snapshot = load_declared_snapshot(context, arguments.ontology)
+    snapshot = context.workspace.load_snapshot(arguments.ontology)
     iri = find_one_thing(snapshot.ontology, arguments.class_name, arguments.ontology)
     if iri not in snapshot.classes.models:
         msg = f"<{iri}> is not a class, so it has no schema"

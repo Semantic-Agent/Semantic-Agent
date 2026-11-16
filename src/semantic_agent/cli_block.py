@@ -39,9 +39,9 @@ from semantic_agent.cli_common import (
     WorkspaceDir,
     fail,
     load_workspace,
-    require_declared_ontology,
 )
-from semantic_agent.ontology import Ontology, OntologyError, load_graph, read_records
+from semantic_agent.errors import SemanticAgentError
+from semantic_agent.ontology import Ontology, read_records
 
 # Imports under TYPE_CHECKING are only used by the type checker (mypy), not
 # when the program runs.
@@ -246,14 +246,10 @@ def _load_ontology(workspace: Workspace, name: str) -> tuple[Graph, str, Ontolog
     Stops with a readable error if the ontology is not declared or cannot be read.
     """
 
-    require_declared_ontology(workspace, name)
     try:
-        graph, fingerprint = load_graph(
-            workspace.ontology_source(name),
-            workspace.ontology_overlay(name),
-            workspace.ontology_removed(name),
-        )
-    except OntologyError as error:
+        graph, fingerprint = workspace.load_graph(name)
+    except SemanticAgentError as error:
+        # The ontology is not declared, or its file cannot be read.
         fail(str(error))
     return graph, fingerprint, read_records(graph, fingerprint)
 

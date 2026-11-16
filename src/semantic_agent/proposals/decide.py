@@ -20,7 +20,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Literal
 
 from semantic_agent.ontology import OntologyError, read_turtle, try_change, write_change
-from semantic_agent.proposals.make import current_graph, fresh_block
+from semantic_agent.proposals.make import fresh_block
 from semantic_agent.proposals.model import Decision, Proposal, ProposalError
 from semantic_agent.proposals.store import ProposalStore, append_to_change_log
 
@@ -135,7 +135,7 @@ def _checked_graph(workspace: Workspace, proposal: Proposal) -> tuple[Graph, str
     """
 
     _require_undecided(proposal)
-    graph, fingerprint = current_graph(workspace, proposal.ontology)
+    graph, fingerprint = workspace.load_graph(proposal.ontology)
 
     # Every block the proposal was based on must still say the same.
     for block_ref in proposal.based_on:

@@ -57,8 +57,6 @@ from semantic_agent.ontology import (
     OntologyError,
     Snapshot,
     export_ontology,
-    load_graph,
-    load_snapshot,
     save_graph,
 )
 from semantic_agent.ontology.records import short_name
@@ -119,15 +117,9 @@ def _load_declared_snapshot(workspace: Workspace, name: str) -> Snapshot:
     cannot be read.
     """
 
-    require_declared_ontology(workspace, name)
-
     try:
-        return load_snapshot(
-            workspace.ontology_source(name),
-            workspace.ontology_overlay(name),
-            workspace.ontology_removed(name),
-        )
-    except OntologyError as error:
+        return workspace.load_snapshot(name)
+    except (ManifestError, OntologyError) as error:
         fail(str(error))
 
 
@@ -433,12 +425,10 @@ def endpoint_up(name: EndpointName = None, workspace: WorkspaceDir = Path(".")) 
     # the workspace's state folder. The server then holds exactly the same
     # statements that `inspect` and the records see.
     upload_file_of = {}  # ontology name -> path of the file to upload
-    for ontology, source in source_of.items():
+    for ontology in source_of:
         upload_file = ws.state_dir / "graphs" / f"{ontology}.nt"
         try:
-            combined, _fingerprint = load_graph(
-                source, ws.ontology_overlay(ontology), ws.ontology_removed(ontology)
-            )
+            combined, _fingerprint = ws.load_graph(ontology)
             save_graph(combined, upload_file)
         except OntologyError as error:
             fail(str(error))

@@ -23,14 +23,13 @@ from semantic_agent.proposals import (
     ProposalStore,
     accept_proposal,
     check_proposal,
-    current_graph,
     propose_add,
     propose_remove,
     propose_replace,
     read_change_log,
     reject_proposal,
 )
-from semantic_agent.workspace import MANIFEST_NAME, Workspace
+from semantic_agent.workspace import MANIFEST_NAME, ManifestError, Workspace
 
 NS = "http://example.org/lib#"  # every name in the test ontology starts with this
 RDFS = "http://www.w3.org/2000/01/rdf-schema#"
@@ -80,7 +79,7 @@ def records(workspace: Workspace) -> Ontology:
 def take(workspace: Workspace, selector: Selector) -> Block:
     """Take a block from the library ontology as it is now."""
 
-    graph, fingerprint = current_graph(workspace, "library")
+    graph, fingerprint = workspace.load_graph("library")
     block, _outcome = fetch_block(
         BlockStore(workspace.blocks_dir), "library", graph, fingerprint, selector, workspace.root
     )
@@ -136,7 +135,7 @@ def test_add_refuses_when_there_is_nothing_new(workspace: Workspace) -> None:
 
 
 def test_add_refuses_an_unknown_ontology(workspace: Workspace) -> None:
-    with pytest.raises(ProposalError, match="no ontology named 'films'"):
+    with pytest.raises(ManifestError, match="no ontology named 'films'"):
         propose_add(workspace, "films", ":Essay a owl:Class .")
 
 
@@ -281,7 +280,7 @@ def test_cascade_removes_everything_that_refers_to_the_thing(workspace: Workspac
     # Person and Poem are still disjoint with each other.
     assert after.classes[NS + "Person"].disjoint_with == (NS + "Poem",)
     # Nothing at all mentions Book any more.
-    graph, _fingerprint = current_graph(workspace, "library")
+    graph, _fingerprint = workspace.load_graph("library")
     assert NS + "Book" not in graph.serialize(format="nt")
     assert workspace.ontology_source("library").read_text(encoding="utf-8") == LIBRARY_TTL
 
@@ -293,7 +292,7 @@ def test_cascade_removes_the_uses_of_a_property(workspace: Workspace) -> None:
     after = records(workspace)
     assert NS + "writes" not in after.properties
     assert after.classes[NS + "Author"].superclass_expressions == ()
-    graph, _fingerprint = current_graph(workspace, "library")
+    graph, _fingerprint = workspace.load_graph("library")
     assert NS + "writes" not in graph.serialize(format="nt")  # "anna writes emma" went too
     assert NS + "anna" in after.individuals
 

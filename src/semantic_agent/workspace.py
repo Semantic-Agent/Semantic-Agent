@@ -6,11 +6,13 @@ A workspace is simply a directory. The file ``semantic-agent.toml`` inside it
 * which ontology files belong to the workspace, and
 * which SPARQL endpoints Semantic Agent should run for it.
 
-This module does three things:
+This module does four things:
 
 1. describes what a valid manifest looks like (the ``...Config`` classes),
 2. reads and checks a manifest (``Workspace.load``),
-3. writes a starter manifest for a new workspace (``create_manifest``).
+3. says where the files of each ontology are, and loads an ontology from
+   them (``Workspace.load_graph``, ``Workspace.load_snapshot``),
+4. writes a starter manifest for a new workspace (``create_manifest``).
 
 Example manifest::
 
@@ -36,8 +38,10 @@ from pydantic import (
     ValidationError,
     model_validator,
 )
+from rdflib import Graph
 
 from semantic_agent.errors import SemanticAgentError
+from semantic_agent.ontology import Snapshot, load_graph, load_snapshot
 
 # ---------------------------------------------------------------------------
 # Fixed names and defaults
@@ -286,6 +290,53 @@ class Workspace:
 
         source = self.ontology_source(name)
         return source.with_name(f"{source.stem}.removed.json")
+
+    def require_ontology(self, name: str) -> None:
+        """Make sure the manifest declares an ontology called ``name``.
+
+        Raises:
+            ManifestError: if it does not. The message lists the names it
+                does declare.
+        """
+
+        if name not in self.config.ontologies:
+            declared = ", ".join(sorted(self.config.ontologies)) or "none"
+            msg = f"no ontology named '{name}' in {self.manifest} (declared: {declared})"
+            raise ManifestError(msg)
+
+    def load_graph(self, name: str) -> tuple[Graph, str]:
+        """Read the ontology called ``name`` as it is now, as one graph of statements.
+
+        "As it is now" means: the original file, minus the removed list,
+        plus the overlay (see ``ontology/graph.py``).
+
+        Returns:
+            The graph, and the fingerprint of the files it was read from.
+
+        Raises:
+            ManifestError: if the manifest declares no such ontology.
+            OntologyError: if the ontology cannot be read.
+        """
+
+        self.require_ontology(name)
+        return load_graph(
+            self.ontology_source(name), self.ontology_overlay(name), self.ontology_removed(name)
+        )
+
+    def load_snapshot(self, name: str) -> Snapshot:
+        """Read the ontology called ``name`` as it is now, as records and Python classes.
+
+        A snapshot holds the two together (see ``ontology/snapshot.py``).
+
+        Raises:
+            ManifestError: if the manifest declares no such ontology.
+            OntologyError: if the ontology cannot be read.
+        """
+
+        self.require_ontology(name)
+        return load_snapshot(
+            self.ontology_source(name), self.ontology_overlay(name), self.ontology_removed(name)
+        )
 
 
 # ---------------------------------------------------------------------------

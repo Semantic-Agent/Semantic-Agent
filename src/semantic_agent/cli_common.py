@@ -51,8 +51,7 @@ def load_workspace(root: Path) -> Workspace:
 def require_declared_ontology(workspace: Workspace, name: str) -> None:
     """Stop with a readable error unless ``name`` is an ontology in the manifest."""
 
-    if name not in workspace.config.ontologies:
-        declared = ", ".join(sorted(workspace.config.ontologies))
-        if not declared:
-            declared = "none"
-        fail(f"no ontology named '{name}' in {workspace.manifest} (declared: {declared})")
+    try:
+        workspace.require_ontology(name)
+    except ManifestError as error:
+        fail(str(error))

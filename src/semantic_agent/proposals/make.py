@@ -14,7 +14,8 @@ the proposal. Nothing is changed yet; see ``decide.py`` for accepting.
 
 All three raise ``ProposalError`` when the proposal makes no sense,
 ``BlockError`` when a block cannot be found, and ``OntologyError`` when the
-ontology or the Turtle text cannot be read.
+ontology or the Turtle text cannot be read, and ``ManifestError`` when the
+workspace has no ontology of the given name.
 """
 
 from __future__ import annotations
@@ -28,7 +29,6 @@ from semantic_agent.blocks import Block, BlockError, BlockStore, Selector, fetch
 from semantic_agent.ontology import (
     Removal,
     apply_removals,
-    load_graph,
     read_turtle,
     removals_for,
     try_change,
@@ -61,7 +61,7 @@ def propose_add(
     Statements that the ontology already makes are left out of the proposal.
     """
 
-    graph, _fingerprint = current_graph(workspace, ontology_name)
+    graph, _fingerprint = workspace.load_graph(ontology_name)
     new = read_turtle(turtle, graph)
 
     # Keep only what the ontology does not say yet.
@@ -245,25 +245,6 @@ def propose_replace(
 # ---------------------------------------------------------------------------
 
 
-def current_graph(workspace: Workspace, ontology_name: str) -> tuple[Graph, str]:
-    """Read an ontology of the workspace as it is now: its statements and fingerprint.
-
-    Raises:
-        ProposalError: if the workspace declares no ontology of that name.
-        OntologyError: if the ontology cannot be read.
-    """
-
-    if ontology_name not in workspace.config.ontologies:
-        msg = f"no ontology named '{ontology_name}' in {workspace.manifest}"
-        raise ProposalError(msg)
-
-    return load_graph(
-        workspace.ontology_source(ontology_name),
-        workspace.ontology_overlay(ontology_name),
-        workspace.ontology_removed(ontology_name),
-    )
-
-
 def fresh_block(workspace: Workspace, graph: Graph, fingerprint: str, block_ref: str) -> Block:
     """Fetch a block again and make sure it still has the version in ``block_ref``.
 
@@ -326,7 +307,7 @@ def _open_block(workspace: Workspace, block_ref: str) -> tuple[Block, Graph, str
     else:
         version = stored.latest.version
 
-    graph, fingerprint = current_graph(workspace, stored.ontology)
+    graph, fingerprint = workspace.load_graph(stored.ontology)
     block = fresh_block(workspace, graph, fingerprint, f"{block_id}@{version}")
 
     if not block.latest.editable:
