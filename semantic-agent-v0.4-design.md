@@ -93,15 +93,17 @@ derived, read-only and never the source of truth.
 **Rules.**
 
 1. Neither core is edited in place. A change produces a new snapshot with a new hash.
-2. An agent that wants to change an ontology writes a **change proposal** artifact: a list of
-   operations (`add_class`, `add_parent`, `add_label`, `add_definition`, `add_property`).
-3. A proposal can be applied to a **trial snapshot** in memory, to check that it loads and that
+2. An agent that wants to change an ontology writes a **proposal**: the statements to take out
+   and the statements to put in. It is made from *blocks*, recorded pieces of the ontology; see
+   [semantic-agent-blocks-design.md](semantic-agent-blocks-design.md).
+3. A proposal is tried on a copy of the ontology in memory, to check that it loads and that
    both cores build. The real snapshot is untouched.
-4. On accept, the operations are appended as triples to an **overlay file** next to the ontology
-   (`<name>.accepted.ttl`). The original file is never modified. The ontology is then reloaded:
-   both cores and the endpoint graph are rebuilt.
-5. Every accept or reject appends one line to `history/changes.jsonl`: time, artifact id, agent,
-   run id, old hash, new hash. Every trajectory and artifact records the hash it ran on.
+4. On accept, added statements go to an **overlay file** next to the ontology
+   (`<name>.accepted.ttl`) and removed ones onto a **removed list** (`<name>.removed.json`). The
+   original file is never modified. The ontology is then loaded again, which gives a new hash
+   and both cores anew.
+5. Every accept or reject appends one line to `history/changes.jsonl`: time, proposal id, who
+   decided, old hash, new hash.
 
 ## 4. Managed endpoint
 
@@ -246,8 +248,13 @@ class Artifact(BaseModel):
 
 The content is a file in a standard format where one exists (SSSOM for alignments, Turtle for
 graphs, JSON for proposals and answers), mirrored to its own named graph so agents can query it.
-Review is explicit: `artifact accept` and `artifact reject`. Accepting a change proposal triggers
-the overlay-and-reload path of §3. Accepting other kinds only changes their status.
+Review is explicit: `artifact accept` and `artifact reject`. Accepting other kinds than a change
+proposal only changes their status.
+
+Change proposals are the one kind that is built. They have their own record and folder
+(`proposals/`) and their own commands (`propose`, `proposal`), because accepting one changes an
+ontology through the overlay and the removed list of §3. The general artifact store above is
+still planned.
 
 ## 8. Workspace
 
@@ -256,8 +263,11 @@ my-workspace/
 ├── semantic-agent.toml          # manifest
 ├── ontologies/
 │   ├── cmt.owl                  # original, never modified
-│   └── cmt.accepted.ttl         # overlay of accepted changes
-├── artifacts/                   # durable agent outputs
+│   ├── cmt.accepted.ttl         # overlay: statements that were added
+│   └── cmt.removed.json         # removed list: statements that were taken out
+├── blocks/                      # recorded pieces of the ontologies
+├── proposals/                   # proposed changes, with what became of them
+├── artifacts/                   # other durable agent outputs (planned)
 ├── history/changes.jsonl        # accept and reject log
 └── .semantic-agent/             # disposable: endpoint store, runs, caches
 ```
@@ -289,8 +299,11 @@ max_wallclock_s = 300
 | `inspect <files>` | load ontology files and summarise them |
 | `status` | validate the manifest and report what is declared and running |
 | `endpoint up \| down \| status` | start, stop and inspect the managed endpoint; `up` loads all ontologies |
-| `ontology reload <name>` | rebuild the snapshot and its endpoint graph |
-| `ontology history <name>` | show the change log |
+| `schema <name> <class>` | show the JSON Schema of the Python class built for a class |
+| `export <name> --to <file>` | write an ontology and its accepted changes as one file |
+| `block get \| combine \| show \| list \| refresh` | take and keep blocks |
+| `propose add \| remove \| replace` | propose a change to an ontology |
+| `proposal list \| show \| accept \| reject \| history` | review proposals; show the change log |
 | `tool list` | all tools, with group, effect and working-or-slot |
 | `tool run <name> --args '{…}'` | call one tool directly |
 | `agent list` | all agents, with their tools and status |
@@ -410,10 +423,20 @@ since nameless nodes have no stable identity), and memberships of free-standing 
 Because every reader goes through `load_graph`, the records, the Python classes, blocks, the
 export and the endpoint all see the removals. The fingerprint covers all three files.
 
-Not built yet: following `owl:imports`, and the proposals that write these files. Adding,
-deleting and replacing are designed as proposals expressed with blocks, accepted by a person,
-and recorded without ever modifying the original file. Until that is built, the overlay and the
-removed list only exist if written by hand. This section is updated as each stage lands.
+Proposals are built (`proposals/`, `ontology/changes.py`, `cli_proposal.py`). There are three
+ways to change an ontology: `propose add` (new statements as Turtle), `propose remove` (the
+statements of a block; deleting a thing that is still referred to is refused unless `--cascade`
+is given) and `propose replace` (a block and a rewritten version of it are compared unit by
+unit, and only the difference is recorded). A proposal stores the exact removed-list entries
+and the exact Turtle to add, and is tried on a copy of the ontology before it is saved.
+`proposal accept` checks that the blocks it was based on still have the same version, writes
+the overlay and the removed list, loads the ontology again and compares it with what was
+intended, and puts the files back if they differ. `proposal reject` only records the decision.
+Both add a line to `history/changes.jsonl`. The original file is never modified.
+
+Not built yet: following `owl:imports`, refreshing a running endpoint when a proposal is
+accepted (run `endpoint up` again), undo, and everything from the tool registry onwards (tools,
+LLM providers, agents). This section is updated as each stage lands.
 
 ## 13. Open questions
 
@@ -429,7 +452,5 @@ removed list only exist if written by hand. This section is updated as each stag
   graph, so that queries without a `GRAPH` clause see every ontology.
 - **Class core coverage.** How often real ontologies (CIDOC-CRM in particular) force the flat
   fallback, and whether fields should come from domains, from restrictions, or both.
-- **Overlay scope.** Whether removals and edits to existing axioms should ever be proposable, or
-  only additions.
 - **Trial checks.** What a trial snapshot should verify beyond "loads and builds" before a
   reasoner is available.

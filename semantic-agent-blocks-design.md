@@ -1,11 +1,11 @@
 # Semantic Agent — blocks
 
-**Status:** steps 1 and 2 are built (taking and keeping blocks; the removed list). Proposals,
-which use both to change an ontology, are design only · November 2026
+**Status:** steps 1 to 3 are built: taking and keeping blocks, the removed list, and proposals
+that change an ontology. Agent tools on top of them are design only · November 2026
 **Part of:** [semantic-agent-v0.4-design.md](semantic-agent-v0.4-design.md)
 
 This document describes *blocks*: recorded pieces of an ontology that people and language models
-read, cite and rewrite. Blocks are the planned basis for every change to an ontology.
+read, cite and rewrite. Blocks are the basis for every change to an ontology.
 
 ---
 
@@ -52,7 +52,7 @@ The recipe for a block is called its **selector**. There are six kinds.
 | Kind | Selects | Typical use |
 |---|---|---|
 | `entity` | Everything the ontology says *about* one named thing: the statements with that thing as subject, with their formulas. | Show a model one class or property; rewrite it. |
-| `mentions` | The statements *elsewhere* that refer to one named thing: its subclasses' parent links, domains and ranges that name it, formulas that contain it. | See what depends on a class before deleting it. |
+| `mentions` | The statements *elsewhere* that refer to one named thing: its subclasses' parent links, domains and ranges that name it, formulas that contain it, and statements that use it as their relation (`anna writes emma` for the property `writes`). | See what depends on a class before deleting it. |
 | `statement` | One plain statement between named things or values. | Remove a single parent link or label. |
 | `lines` | The statements written in a span of lines of the ontology's file. | Work on the text as the author wrote it, comments included. |
 | `query` | The result of a SPARQL query over the ontology. | Anything the other kinds cannot express: "all classes under NamedPizza". |
@@ -146,10 +146,13 @@ my-workspace/
 │   └── pizza.removed.json     statements that were removed
 ├── blocks/
 │   └── b-0d0162bffa.json      one file per block, with all its versions
-└── history/changes.jsonl      who changed what, when
+├── proposals/
+│   └── p-3f9a1c0b72.json      one file per proposal, with what became of it
+└── history/changes.jsonl      one line per accepted or rejected proposal
 ```
 
-`blocks/` belongs to the workspace and should be kept under version control with it. The content
+`blocks/`, `proposals/` and `history/` belong to the workspace and should be kept under version
+control with it. The content
 of a block can always be fetched again from its selector, but the stored versions are the proof
 of what a person or model actually saw at the time.
 
@@ -162,7 +165,13 @@ A version is **editable** only if all three hold:
 3. No formula is cut: for every nameless node in the block, all of its statements are in the
    block.
 
-And at the moment of replacing, a fourth:
+Rules 2 and 3 are checked unit by unit. A **unit** is the smallest piece that can be added or
+removed on its own: a plain statement, a formula together with the statement that carries it, or
+a formula that hangs from nothing (a group of disjoint classes). A nameless node has no stable
+name, so a unit with a formula is looked up by *what it says* (`units_of` and `has_unit` in
+`ontology/formulas.py`).
+
+And both when a proposal is made from the block and when that proposal is accepted, a fourth:
 
 4. The block is **fresh**: fetched again, it still has the version the rewrite was based on. If
    the ontology changed in between, the rewrite is refused and has to be redone on the new
@@ -173,37 +182,99 @@ And at the moment of replacing, a fourth:
 
 Every change is one of three things, and all three are expressed with blocks.
 
-| Change | In terms of blocks |
-|---|---|
-| **Add** | New statements, as Turtle. No block is needed. |
-| **Delete** | Remove the statements of a block. |
-| **Replace** | Remove the statements of a block and add the rewritten Turtle in their place. |
+| Change | In terms of blocks | Command |
+|---|---|---|
+| **Add** | New statements, as Turtle. No block is needed. | `propose add NAME FILE` |
+| **Remove** | Take the statements of a block out. | `propose remove BLOCK [--cascade]` |
+| **Replace** | Compare a block with a rewritten version of it; take out what the rewrite no longer says, put in what it says newly. | `propose replace BLOCK FILE` |
 
-A change is first a *proposal*. It names the blocks it was based on, the block it removes (if
-any), and the Turtle it adds (if any). Before a person sees it, the tool checks that:
+Replace is how a language model edits an ontology. It is shown a block as Turtle and hands back
+the Turtle it would like to see instead. It never touches a file, and it does not have to say
+what it changed: the tool works that out by comparing the two, unit by unit.
 
-- the added Turtle parses;
-- a replacement only makes statements about the things the block is about, so a rewrite of
-  `Margherita` cannot quietly change `Pizza`;
-- a deletion of an `entity` block leaves nothing behind that still refers to the thing, unless
-  the proposal also removes the `mentions` block (this is "cascade");
-- the changed ontology still loads, and its Python classes still build.
+### The proposal
 
-The person is shown the exact statements that would be removed and added, and accepts or
-rejects. Either way a line is written to the change log.
+A change is first a *proposal* (`proposals/model.py`), kept as `proposals/<id>.json`:
 
-### What accepting does
+```python
+class Proposal:
+    id: str                          # e.g. "p-3f9a1c0b72"
+    ontology: str                    # e.g. "pizza"
+    kind: str                        # "add" | "remove" | "replace"
+    based_on: tuple[str, ...]        # the blocks it was made from, each "id@version"
+    removals: tuple[Removal, ...]    # what is taken out: entries for the removed list
+    additions: str                   # what is put in, as Turtle
+    created_by: str
+    note: str
+    created_at: datetime
+    status: str                      # "proposed" | "accepted" | "rejected"
+    decided_by: str
+    decided_at: datetime | None
+    reason: str                      # why it was rejected
+    fingerprint_before: str          # accepted only: the ontology before ...
+    fingerprint_after: str           # ... and after the change
+```
 
-- **Added statements** are appended to the overlay, `<name>.accepted.ttl`.
-- **Removed statements** are recorded in `<name>.removed.json`.
-- The ontology is loaded again: *original, minus removed, plus added*. This gives a new
-  fingerprint, new records and new Python classes, and the endpoint is refreshed.
+A proposal holds the change itself, exactly: the entries that will go onto the removed list and
+the Turtle that will go into the overlay. What a person reviews is what will be written.
+
+### What is checked when a proposal is made
+
+- **The Turtle can be read.** The ontology's prefixes may be used without declaring them. A
+  relative IRI such as `<#Book>` is refused, because the text has no file address to resolve it
+  against.
+- **The block is fresh and editable** (remove and replace; section 6).
+- **Add: there is something new.** Statements the ontology already makes are left out; if none
+  are left, the proposal is refused.
+- **Replace: the rewrite stays inside its block.** New statements must be about a thing the
+  block already makes statements about. A rewrite of `Margherita` cannot quietly change
+  `Pizza`; new things go into an add proposal. A rewrite that says the same as the block, or
+  says nothing, is refused.
+- **Remove: nothing is left dangling.** Removing an `entity` block deletes the thing. That is
+  refused while statements elsewhere still refer to it, unless `--cascade` is given.
+- **The changed ontology still works.** The change is carried out on a copy in memory, which
+  must still give records and Python classes.
+
+### Cascade
+
+`propose remove BLOCK --cascade` removes a thing together with everything that refers to it: the
+`entity` block and the `mentions` block. Both are recorded in `based_on`. One kind of mention is
+treated differently: a group such as "A, B and C are all disjoint" is not removed for listing the
+thing. The thing is taken out and the rest of the group stays (a `member` entry; see below).
+
+Cascade can remove more than the name suggests, because half a formula means nothing. Deleting
+`MeatTopping` from the Pizza ontology removes the whole definition of `VegetarianPizza`, which
+is "a pizza with no meat topping and no fish topping", and leaves `HamTopping` without a parent.
+The proposal lists every statement that goes, so this is visible before anything is accepted.
+
+### Deciding
+
+`proposal show ID` prints what the proposal takes out and puts in, and whether it can still be
+accepted. `proposal accept ID` and `proposal reject ID` decide. Either way one line is added to
+the change log, `history/changes.jsonl`: the time, the proposal, the decision, who decided, and
+for an accepted proposal the fingerprint of the ontology before and after.
+
+Accepting (`proposals/decide.py`, `ontology/changes.py`) does this:
+
+1. **Checks that the proposal still fits.** Every block in `based_on` is fetched again and must
+   still have the version the proposal names. If the ontology has changed underneath it, the
+   proposal is refused and has to be made again from what the block says now. The change is also
+   tried once more on a copy.
+2. **Writes the change.** Added statements go to the overlay, `<name>.accepted.ttl`. Removed
+   statements go onto the removed list, `<name>.removed.json`, each entry stamped with the id of
+   the proposal. A statement that itself came from the overlay is simply deleted there. The
+   original file is not touched.
+3. **Reads the ontology back.** The files are loaded again and compared with what was intended.
+   If they differ, both files are put back as they were and the proposal stays undecided.
+
+The ontology now has a new fingerprint, new records and new Python classes. A running endpoint
+keeps the old statements until `endpoint up` is run again.
 
 ### How a removal is stored
 
 The removed list does not store a selector. A query or a line range may select something
 different tomorrow, and a removal must mean the same thing every time the ontology is loaded.
-So at the moment of accepting, the block is resolved into exact entries of three kinds
+So when a proposal is made, the block is resolved into exact entries of three kinds
 (`ontology/removals.py`):
 
 - a **statement**: subject, predicate, object;
@@ -217,7 +288,7 @@ So at the moment of accepting, the block is resolved into exact entries of three
 
 `removals_for(statements)` turns any whole set of statements into statement and formula entries.
 An entry that matches nothing when the list is applied is ignored; it means the original file
-no longer contains that statement.
+no longer contains that statement. Entries are applied in the order they were accepted.
 
 Statements that came from the overlay are not recorded as removed; they are simply deleted from
 the overlay, since that file is ours.
@@ -231,10 +302,14 @@ the overlay, since that file is ours.
 | What form does a model see by default? | Turtle, rebuilt from the statements. | It is the same for every file format (RDF/XML, OWL/XML, functional syntax, …) and is the most compact. The original lines are available through a `lines` block. |
 | Where do queries run? | In memory, on the loaded ontology. | No server has to be running, and the result matches the records exactly. |
 | How is a block identified? | By a hash of its ontology and selector. | The same question always gives the same id. |
+| Does a model say what it changed? | No. It hands back the whole rewritten block; the tool compares. | A model is good at rewriting text and poor at producing exact edit lists. Comparing unit by unit gives the smallest change, whatever the layout of the rewrite. |
+| What does a proposal store? | The exact entries to remove and the exact Turtle to add. | What is reviewed is what is written. Nothing is worked out again at the moment of accepting. |
+| When is a proposal out of date? | When a block it was based on has a different version. | Proposals about different parts of an ontology do not block each other; two about the same part cannot both be applied blindly. |
+| Deleting a thing that is still used? | Refused, unless cascade is asked for. | A deletion should never leave references to something that no longer exists. |
 
 ## 9. Commands
 
-These are built (`cli_block.py`):
+Blocks (`cli_block.py`):
 
 ```
 semantic-agent block get NAME --about CLASS          everything about one thing
@@ -248,9 +323,36 @@ semantic-agent block refresh ID                      fetch it again; add a versi
 ```
 
 `block get` prints the block and saves its record. A thing can be named by its IRI, the last part
-of its IRI, or a label. `block show` prints what is stored without reading the ontology. Agents
-will use the same operations as tools. The commands that turn a block into a proposal
-(`block replace`, `block remove`) belong to the proposals step and are not built.
+of its IRI, or a label. `block show` prints what is stored without reading the ontology.
+
+Proposals (`cli_proposal.py`):
+
+```
+semantic-agent propose add NAME FILE                 put the statements in FILE into an ontology
+semantic-agent propose remove BLOCK [--cascade]      take the statements of a block out
+semantic-agent propose replace BLOCK FILE            replace a block by the rewritten Turtle in FILE
+semantic-agent proposal list [--status …] [--ontology NAME]
+semantic-agent proposal show ID                      what it would change; can it be accepted?
+semantic-agent proposal accept ID                    carry the change out
+semantic-agent proposal reject ID [--reason …]       turn it down
+semantic-agent proposal history                      print the change log
+```
+
+FILE is a Turtle file, or `-` to read standard input. BLOCK is a block id, or `id@version` to
+say which version a rewrite was made from; without a version the latest is meant. The `propose`
+commands print the proposal and change nothing. Only `proposal accept` changes an ontology.
+
+A complete rewrite, on the Pizza ontology:
+
+```
+semantic-agent block get pizza --about Margherita          # prints block b-0d0162bffa as Turtle
+#   ... save the Turtle as margherita.ttl and edit it ...
+semantic-agent propose replace b-0d0162bffa margherita.ttl # prints proposal p-…: what goes, what comes
+semantic-agent proposal accept p-…
+```
+
+Agents will use the same operations as tools (`propose_add`, `propose_remove`,
+`propose_replace` in `proposals/make.py`).
 
 ## 10. Limits
 
@@ -262,13 +364,19 @@ will use the same operations as tools. The commands that turn a block into a pro
   ordering of the source file appear only in `lines` blocks.
 - **A block is not a guarantee of meaning.** The checks in section 7 are structural. Whether a
   rewritten class still means the right thing is for the reviewer, and later a reasoner, to judge.
+- **Consequences are shown as statements.** A proposal lists the statements that go and come. It
+  does not yet summarise them ("three classes lose their parent"); the reviewer reads the list.
+- **Notes on statements count as mentions.** OWL can attach a note to a single statement
+  (`owl:Axiom`). Such a note about a thing's own statement is found as a mention of the thing,
+  so deleting the thing needs `--cascade`.
 - **Undo is not part of this design.** The change log records what happened; reverting an
-  accepted change is a later addition.
+  accepted change is a later addition. (Deleting the overlay and the removed list undoes
+  everything at once.)
 
 ## 11. Build order
 
 1. Blocks: selectors, the record, the store, and the `block` commands. Read-only. **Built.**
-2. Removal: the removed list, applied when an ontology is loaded. **Built.** There is no
-   command that writes the list yet; that comes with proposals.
-3. Proposals: add, delete and replace, with the checks, `accept` / `reject`, and the change log.
+2. Removal: the removed list, applied when an ontology is loaded. **Built.**
+3. Proposals: add, remove and replace, with the checks, `accept` / `reject`, and the change
+   log. **Built.**
 4. Agent tools that get blocks and make proposals.

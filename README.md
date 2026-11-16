@@ -4,8 +4,8 @@
 ontologies: several specialist agents share one toolbox, query a SPARQL endpoint the tool starts
 itself, and hand work to each other through reviewable artifacts.
 
-The design is in [semantic-agent-v0.4-design.md](semantic-agent-v0.4-design.md). The planned way of
-changing ontologies, through recorded *blocks*, is in
+The design is in [semantic-agent-v0.4-design.md](semantic-agent-v0.4-design.md). How ontologies
+are changed, through recorded *blocks* and reviewed *proposals*, is in
 [semantic-agent-blocks-design.md](semantic-agent-blocks-design.md).
 
 What works today:
@@ -15,9 +15,11 @@ What works today:
 - build a Python class, with a JSON Schema, for every ontology class (`schema`);
 - write an ontology and its accepted changes as one OWL file (`export`);
 - take, keep and list blocks, the recorded pieces of an ontology (`block`);
+- propose a change (add, remove or replace statements), review it, and accept or reject it
+  (`propose`, `proposal`);
 - start a SPARQL endpoint and load the ontologies into it (`endpoint up`).
 
-Not built yet: proposing and accepting changes, and the agents themselves.
+Not built yet: the agents themselves, and the tools they will use.
 
 ## Set up
 
@@ -111,26 +113,13 @@ Every command reads the ontology as the original, minus the removed list, plus t
 the fingerprint shown by `inspect` covers all three files. Deleting the two extra files undoes
 every change.
 
-The commands that propose and accept changes are not built yet, so for now these files only
-exist if you write them by hand. A removed list that takes out one statement looks like this:
-
-```json
-{
-  "removals": [
-    {
-      "kind": "statement",
-      "subject": "http://example.org/people#Author",
-      "predicate": "http://www.w3.org/2000/01/rdf-schema#subClassOf",
-      "object": "http://example.org/people#Person"
-    }
-  ]
-}
-```
+The two files are written when a proposal is accepted (see *Changing an ontology* below). Both
+are plain text and can be read, compared and kept under version control.
 
 ## Blocks
 
-A block is a recorded piece of an ontology: something small enough to read, cite and, later,
-rewrite. Take one in any of four ways:
+A block is a recorded piece of an ontology: something small enough to read, cite and rewrite.
+Take one in any of four ways:
 
 ```bash
 uv run semantic-agent block get people --about Author       --workspace my-workspace
@@ -154,6 +143,45 @@ uv run semantic-agent block combine b-0d0162bffa b-1843dad7b1 --workspace my-wor
 `refresh` fetches a block again; if the ontology now says something different, the new content is
 added as a new version and the old one is kept. These commands only read the ontology. Keep the
 `blocks/` folder under version control together with the workspace.
+
+## Changing an ontology
+
+Nothing changes an ontology directly. A change is first a *proposal*, which says exactly which
+statements would be taken out and which would be put in. You read it, then accept or reject it.
+There are three ways to make one:
+
+```bash
+uv run semantic-agent propose add people new-classes.ttl      --workspace my-workspace
+uv run semantic-agent propose remove b-0d0162bffa             --workspace my-workspace
+uv run semantic-agent propose replace b-0d0162bffa author.ttl --workspace my-workspace
+```
+
+- `propose add` puts the statements of a Turtle file into the ontology. The ontology's prefixes
+  may be used without declaring them.
+- `propose remove` takes the statements of a block out. If the block holds everything about one
+  thing, the thing is deleted; that is refused while other statements still refer to it, unless
+  you add `--cascade`, which removes those statements as well.
+- `propose replace` replaces a block by a rewritten version of it. Take a block with
+  `block get`, save and edit its Turtle, and hand the file back. Only the difference becomes the
+  proposal. This is the way a language model edits an ontology.
+
+Each command prints the proposal and changes nothing. Then:
+
+```bash
+uv run semantic-agent proposal list                --workspace my-workspace
+uv run semantic-agent proposal show p-3f9a1c0b72   --workspace my-workspace
+uv run semantic-agent proposal accept p-3f9a1c0b72 --workspace my-workspace
+uv run semantic-agent proposal reject p-3f9a1c0b72 --reason "not needed" --workspace my-workspace
+uv run semantic-agent proposal history             --workspace my-workspace
+```
+
+`accept` writes the change to the overlay and the removed list, loads the ontology again, and
+checks that it reads back as intended; the original file is not modified. A proposal can only be
+accepted while the ontology still says what the proposal was made from. If something else changed
+the same block in the meantime, it is refused and has to be made again. Every decision is added
+to `my-workspace/history/changes.jsonl`. Proposals are kept in `my-workspace/proposals/`.
+
+A running endpoint keeps the old statements until you run `endpoint up` again.
 
 ## Export
 
@@ -198,6 +226,7 @@ preferred over the compact one. Please keep new code in the same style.
 
 A good reading order: `workspace.py`, `cli.py`, then the `ontology/` folder (`records.py`,
 `formats.py`, `graph.py`, `loader.py`, `expressions.py`, `classes.py`, `snapshot.py`,
-`export.py`, `formulas.py`, `removals.py`), then the `blocks/` folder (`model.py`, `select.py`, `fetch.py`, `store.py`),
-then the `endpoints/` folder (`driver.py`,
-`oxigraph.py`, `process.py`).
+`export.py`, `formulas.py`, `removals.py`, `changes.py`), then the `blocks/` folder (`model.py`,
+`select.py`, `fetch.py`, `store.py`), then the `proposals/` folder (`model.py`, `store.py`,
+`make.py`, `decide.py`), then the `endpoints/` folder (`driver.py`, `oxigraph.py`, `process.py`).
+The commands for blocks and proposals are in `cli_block.py` and `cli_proposal.py`.
