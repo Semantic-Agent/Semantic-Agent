@@ -2,7 +2,9 @@
 
 This file only deals with the command line itself: which commands exist,
 which options they take, what they print, and which exit code they return.
-The real work is done by other modules (``workspace.py``, ``endpoints/``).
+The real work is done by other modules (``workspace.py``, ``ontology/``,
+``endpoints/``). Helpers shared with the other command files are in
+``cli_common.py``.
 
 Commands defined here::
 
@@ -15,6 +17,7 @@ Commands defined here::
     semantic-agent endpoint up [NAME]    start endpoints and load the ontologies
     semantic-agent endpoint down [NAME]  stop endpoints
     semantic-agent endpoint status [NAME]
+    semantic-agent block ...             take, show and list blocks (see cli_block.py)
 
 We use the Typer library. With Typer, each command is an ordinary Python
 function, and the function's parameters become the command's options.
@@ -26,11 +29,18 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Annotated, NoReturn
+from typing import Annotated
 
 import typer
 
 from semantic_agent import __version__
+from semantic_agent.cli_block import block_app
+from semantic_agent.cli_common import (
+    WorkspaceDir,
+    fail,
+    load_workspace,
+    require_declared_ontology,
+)
 from semantic_agent.endpoints import (
     EndpointDriver,
     EndpointError,
@@ -64,25 +74,13 @@ endpoint_app = typer.Typer(
 )
 app.add_typer(endpoint_app, name="endpoint")
 
+# The "semantic-agent block ..." commands are defined in cli_block.py.
+app.add_typer(block_app, name="block")
+
 
 # ---------------------------------------------------------------------------
-# Options and arguments shared by several commands
+# An argument shared by the endpoint commands
 # ---------------------------------------------------------------------------
-#
-# In Typer, `Annotated[<type>, typer.Option(...)]` describes a command-line
-# option: its Python type first, then how it appears on the command line.
-# We define the two shared ones here once and reuse them below.
-
-# --workspace / -w : which folder to work in. Used by every command.
-WorkspaceDir = Annotated[
-    Path,
-    typer.Option(
-        "--workspace",
-        "-w",
-        file_okay=False,  # it must be a folder, not a file
-        help="Workspace directory (the one holding semantic-agent.toml).",
-    ),
-]
 
 # NAME : an optional endpoint name. `typer.Argument` means it is given
 # without a "--flag", e.g. "semantic-agent endpoint up workspace".
@@ -97,26 +95,6 @@ EndpointName = Annotated[
 # ---------------------------------------------------------------------------
 
 
-def _fail(message: str) -> NoReturn:
-    """Print an error message and stop the program with exit code 1.
-
-    `NoReturn` tells readers and the type checker that this function never
-    returns normally: it always raises.
-    """
-
-    typer.echo(f"Error: {message}", err=True)  # err=True prints to the error stream
-    raise typer.Exit(code=1)
-
-
-def _load_workspace(root: Path) -> Workspace:
-    """Load the workspace, or stop with a readable error if the manifest is bad."""
-
-    try:
-        return Workspace.load(root)
-    except ManifestError as error:
-        _fail(str(error))
-
-
 def _load_declared_snapshot(workspace: Workspace, name: str) -> Snapshot:
     """Load the ontology called ``name`` in the manifest into a snapshot.
 
@@ -128,22 +106,12 @@ def _load_declared_snapshot(workspace: Workspace, name: str) -> Snapshot:
     cannot be read.
     """
 
-    _require_declared_ontology(workspace, name)
+    require_declared_ontology(workspace, name)
 
     try:
         return load_snapshot(workspace.ontology_source(name), workspace.ontology_overlay(name))
     except OntologyError as error:
-        _fail(str(error))
-
-
-def _require_declared_ontology(workspace: Workspace, name: str) -> None:
-    """Stop with a readable error unless ``name`` is an ontology in the manifest."""
-
-    if name not in workspace.config.ontologies:
-        declared = ", ".join(sorted(workspace.config.ontologies))
-        if not declared:
-            declared = "none"
-        _fail(f"no ontology named '{name}' in {workspace.manifest} (declared: {declared})")
+        fail(str(error))
 
 
 def _drivers(workspace: Workspace, name: str | None) -> list[EndpointDriver]:
@@ -159,14 +127,14 @@ def _drivers(workspace: Workspace, name: str | None) -> list[EndpointDriver]:
         names = sorted(workspace.config.endpoints)
 
     if not names:
-        _fail(f"{workspace.manifest} declares no endpoints")
+        fail(f"{workspace.manifest} declares no endpoints")
 
     drivers = []
     for each in names:
         try:
             drivers.append(driver_for(workspace, each))
         except EndpointError as error:
-            _fail(str(error))
+            fail(str(error))
     return drivers
 
 
@@ -222,7 +190,7 @@ def init(
     try:
         manifest = create_manifest(workspace, force=force)
     except ManifestError as error:
-        _fail(str(error))
+        fail(str(error))
     typer.echo(f"Created {manifest}")
 
 
@@ -233,7 +201,7 @@ def status(workspace: WorkspaceDir = Path(".")) -> None:
     Exits with status 1 if the manifest is invalid or an ontology file is missing.
     """
 
-    ws = _load_workspace(workspace)
+    ws = load_workspace(workspace)
     typer.echo(f"Workspace: {ws.root.resolve()}")  # resolve() gives the full path
 
     # List the ontologies, and count the ones whose file does not exist.
@@ -255,7 +223,7 @@ def status(workspace: WorkspaceDir = Path(".")) -> None:
 
     # Report failure at the very end, so the user still sees the full listing.
     if missing_files > 0:
-        _fail(f"{missing_files} ontology file(s) not found")
+        fail(f"{missing_files} ontology file(s) not found")
 
 
 @app.command()
@@ -268,7 +236,7 @@ def inspect(
     This reads the file directly; the endpoint does not need to be running.
     """
 
-    ws = _load_workspace(workspace)
+    ws = load_workspace(workspace)
     snapshot = _load_declared_snapshot(ws, name)
     ontology = snapshot.ontology  # the records
 
@@ -358,15 +326,15 @@ def schema(
     right shape.
     """
 
-    snapshot = _load_declared_snapshot(_load_workspace(workspace), name)
+    snapshot = _load_declared_snapshot(load_workspace(workspace), name)
 
     # Find the class the user means. We need exactly one match.
     matches = snapshot.ontology.find_classes(class_name)
     if not matches:
-        _fail(f"no class '{class_name}' in ontology '{name}'; run 'inspect {name}' to list them")
+        fail(f"no class '{class_name}' in ontology '{name}'; run 'inspect {name}' to list them")
     if len(matches) > 1:
         candidates = ", ".join(record.iri for record in matches)
-        _fail(f"'{class_name}' matches several classes; use one of these IRIs: {candidates}")
+        fail(f"'{class_name}' matches several classes; use one of these IRIs: {candidates}")
     record = matches[0]
 
     # The snapshot already holds a Python class for every ontology class.
@@ -396,15 +364,15 @@ def export(
     The original ontology file is never changed; the export goes to a new file.
     """
 
-    ws = _load_workspace(workspace)
-    _require_declared_ontology(ws, name)
+    ws = load_workspace(workspace)
+    require_declared_ontology(ws, name)
 
     try:
         statements = export_ontology(
             ws.ontology_source(name), ws.ontology_overlay(name), to, overwrite=force
         )
     except OntologyError as error:
-        _fail(str(error))
+        fail(str(error))
     typer.echo(f"Exported {name}: {statements} statements to {to}")
 
 
@@ -421,7 +389,7 @@ def endpoint_up(name: EndpointName = None, workspace: WorkspaceDir = Path(".")) 
     loaded there.
     """
 
-    ws = _load_workspace(workspace)
+    ws = load_workspace(workspace)
     drivers = _drivers(ws, name)
 
     # Before starting anything, make sure every ontology file exists. It is
@@ -434,7 +402,7 @@ def endpoint_up(name: EndpointName = None, workspace: WorkspaceDir = Path(".")) 
         if not source.is_file():
             missing.append(str(source))
     if missing:
-        _fail("ontology file(s) not found: " + ", ".join(missing))
+        fail("ontology file(s) not found: " + ", ".join(missing))
 
     # Work out what to upload for each ontology: the original file and its
     # accepted changes, combined into one graph and written as N-Triples into
@@ -447,7 +415,7 @@ def endpoint_up(name: EndpointName = None, workspace: WorkspaceDir = Path(".")) 
             combined, _fingerprint = load_graph(source, ws.ontology_overlay(ontology))
             save_graph(combined, upload_file)
         except OntologyError as error:
-            _fail(str(error))
+            fail(str(error))
         upload_file_of[ontology] = upload_file
 
     # Start each endpoint, then load each ontology into its own graph.
@@ -459,14 +427,14 @@ def endpoint_up(name: EndpointName = None, workspace: WorkspaceDir = Path(".")) 
                 triples = driver.load(graph, upload_file)
                 typer.echo(f"  loaded {ontology}: {triples} triples in <{graph}>")
         except EndpointError as error:
-            _fail(str(error))
+            fail(str(error))
 
 
 @endpoint_app.command("down")
 def endpoint_down(name: EndpointName = None, workspace: WorkspaceDir = Path(".")) -> None:
     """Stop managed endpoints. Their stored data is kept."""
 
-    for driver in _drivers(_load_workspace(workspace), name):
+    for driver in _drivers(load_workspace(workspace), name):
         _print_status(driver.stop())
 
 
@@ -474,5 +442,5 @@ def endpoint_down(name: EndpointName = None, workspace: WorkspaceDir = Path(".")
 def endpoint_status(name: EndpointName = None, workspace: WorkspaceDir = Path(".")) -> None:
     """Show whether managed endpoints are running."""
 
-    for driver in _drivers(_load_workspace(workspace), name):
+    for driver in _drivers(load_workspace(workspace), name):
         _print_status(driver.status())
