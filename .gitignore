@@ -21,6 +21,10 @@ semantic-agent.toml
 # Earlier scaffold and design documents, kept locally for reference only
 archive/
 
+# Design documents and the build plan, kept locally and not committed
+semantic-agent-*-design.md
+semantic-agent-build-plan.md
+
 # Editors and operating systems
 .idea/
 .vscode/
