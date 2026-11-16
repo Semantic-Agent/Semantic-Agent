@@ -403,10 +403,17 @@ fingerprint is rdflib's digest of what the statements say, so it does not change
 merely read again. The `block get`, `combine`, `show`, `list` and `refresh` commands expose this.
 The full design is in [semantic-agent-blocks-design.md](semantic-agent-blocks-design.md).
 
-Not built yet: following `owl:imports`, and changing an ontology. Adding, deleting and replacing
-are designed as proposals expressed with blocks, accepted by a person, and recorded without ever
-modifying the original file. Until that is built, an overlay only exists if written by hand.
-This section is updated as each stage lands.
+The removed list is built (`ontology/removals.py`). `<name>.removed.json` next to the original
+names statements that have been taken out: plain statements, formulas (matched by what they say,
+since nameless nodes have no stable identity), and memberships of free-standing groups.
+`load_graph` now combines three files: the original, minus the removed list, plus the overlay.
+Because every reader goes through `load_graph`, the records, the Python classes, blocks, the
+export and the endpoint all see the removals. The fingerprint covers all three files.
+
+Not built yet: following `owl:imports`, and the proposals that write these files. Adding,
+deleting and replacing are designed as proposals expressed with blocks, accepted by a person,
+and recorded without ever modifying the original file. Until that is built, the overlay and the
+removed list only exist if written by hand. This section is updated as each stage lands.
 
 ## 13. Open questions
 

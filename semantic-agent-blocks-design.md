@@ -1,7 +1,7 @@
 # Semantic Agent — blocks
 
-**Status:** step 1 (taking and keeping blocks) is built; changing an ontology through blocks is
-design only · November 2026
+**Status:** steps 1 and 2 are built (taking and keeping blocks; the removed list). Proposals,
+which use both to change an ontology, are design only · November 2026
 **Part of:** [semantic-agent-v0.4-design.md](semantic-agent-v0.4-design.md)
 
 This document describes *blocks*: recorded pieces of an ontology that people and language models
@@ -203,12 +203,21 @@ rejects. Either way a line is written to the change log.
 
 The removed list does not store a selector. A query or a line range may select something
 different tomorrow, and a removal must mean the same thing every time the ontology is loaded.
-So at the moment of accepting, the block is resolved into exact entries of two kinds:
+So at the moment of accepting, the block is resolved into exact entries of three kinds
+(`ontology/removals.py`):
 
-- a **plain statement**: subject, predicate, object;
+- a **statement**: subject, predicate, object;
 - a **formula**: the named thing it hangs from, the relation (for example "subclass of"), and
-  the formula's text (for example `hasTopping some TomatoTopping`). Nameless nodes have no
-  stable identity between two readings of a file, so a formula is identified by what it says.
+  what the formula says, stored as N-Triples. Nameless nodes have no stable identity between two
+  readings of a file, so when the list is applied, the formula in the ontology that *says the
+  same* is the one removed. A formula that hangs from nothing has no thing and relation;
+- a **member**: take one named thing out of every free-standing group it belongs to, such as a
+  group of mutually disjoint classes. The rest of the group stays; a group left with fewer than
+  two members is removed whole.
+
+`removals_for(statements)` turns any whole set of statements into statement and formula entries.
+An entry that matches nothing when the list is applied is ignored; it means the original file
+no longer contains that statement.
 
 Statements that came from the overlay are not recorded as removed; they are simply deleted from
 the overlay, since that file is ours.
@@ -259,6 +268,7 @@ will use the same operations as tools. The commands that turn a block into a pro
 ## 11. Build order
 
 1. Blocks: selectors, the record, the store, and the `block` commands. Read-only. **Built.**
-2. Removal: the removed list, applied when an ontology is loaded.
+2. Removal: the removed list, applied when an ontology is loaded. **Built.** There is no
+   command that writes the list yet; that comes with proposals.
 3. Proposals: add, delete and replace, with the checks, `accept` / `reject`, and the change log.
 4. Agent tools that get blocks and make proposals.

@@ -98,12 +98,34 @@ formats (Turtle saved as `.owl` works too). Imported ontologies (`owl:imports`) 
 
 ## Accepted changes
 
-Semantic Agent never modifies an ontology file. Changes that have been accepted are kept in a
-second file next to it, the *overlay*: `ontologies/people.owl` has the overlay
-`ontologies/people.accepted.ttl`. When the overlay exists, `inspect`, `schema` and `endpoint up`
-all read it on top of the original, and the fingerprint shown by `inspect` covers both files.
-The commands that propose and accept changes are not built yet, so for now an overlay only
-exists if you write one by hand.
+Semantic Agent never modifies an ontology file. Changes that have been accepted are kept in two
+files next to it:
+
+| File | Holds |
+|---|---|
+| `ontologies/people.owl` | the original; never modified |
+| `ontologies/people.accepted.ttl` | the *overlay*: statements that were added, as Turtle |
+| `ontologies/people.removed.json` | the *removed list*: statements that were taken out |
+
+Every command reads the ontology as the original, minus the removed list, plus the overlay, and
+the fingerprint shown by `inspect` covers all three files. Deleting the two extra files undoes
+every change.
+
+The commands that propose and accept changes are not built yet, so for now these files only
+exist if you write them by hand. A removed list that takes out one statement looks like this:
+
+```json
+{
+  "removals": [
+    {
+      "kind": "statement",
+      "subject": "http://example.org/people#Author",
+      "predicate": "http://www.w3.org/2000/01/rdf-schema#subClassOf",
+      "object": "http://example.org/people#Person"
+    }
+  ]
+}
+```
 
 ## Blocks
 
@@ -176,6 +198,6 @@ preferred over the compact one. Please keep new code in the same style.
 
 A good reading order: `workspace.py`, `cli.py`, then the `ontology/` folder (`records.py`,
 `formats.py`, `graph.py`, `loader.py`, `expressions.py`, `classes.py`, `snapshot.py`,
-`export.py`), then the `blocks/` folder (`model.py`, `select.py`, `fetch.py`, `store.py`),
+`export.py`, `formulas.py`, `removals.py`), then the `blocks/` folder (`model.py`, `select.py`, `fetch.py`, `store.py`),
 then the `endpoints/` folder (`driver.py`,
 `oxigraph.py`, `process.py`).
