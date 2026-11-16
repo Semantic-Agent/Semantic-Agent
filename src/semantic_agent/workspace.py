@@ -199,6 +199,24 @@ class Workspace:
 
         return self.root / "blocks"
 
+    @property
+    def proposals_dir(self) -> Path:
+        """Folder in which proposals are kept (see ``proposals/store.py``).
+
+        Like ``blocks_dir`` it holds permanent records.
+        """
+
+        return self.root / "proposals"
+
+    @property
+    def change_log(self) -> Path:
+        """The file that records every accepted and rejected proposal.
+
+        One line is added per decision; nothing in it is ever changed.
+        """
+
+        return self.root / "history" / "changes.jsonl"
+
     @classmethod
     def load(cls, root: Path) -> Self:
         """Read and check the manifest in the folder ``root``.

@@ -1,0 +1,128 @@
+"""Keep proposals on disk, and write the change log.
+
+Proposals are permanent records, like blocks. They live in the workspace::
+
+    proposals/
+        p-3f9a1c0b72.json      one proposal, with what became of it
+    history/
+        changes.jsonl          one line for every accepted or rejected proposal
+
+A proposal file is written once when the proposal is made, and once more
+when it is accepted or rejected. The change log only ever grows.
+"""
+
+from pathlib import Path
+
+from pydantic import ValidationError
+
+from semantic_agent.ontology.formats import write_safely
+from semantic_agent.proposals.model import Decision, Proposal, ProposalError
+
+
+class ProposalStore:
+    """Reads and writes the proposal files in one folder."""
+
+    def __init__(self, folder: Path) -> None:
+        self.folder = folder
+
+    def path_of(self, proposal_id: str) -> Path:
+        """Return the file a proposal is, or would be, stored in."""
+
+        return self.folder / f"{proposal_id}.json"
+
+    def get(self, proposal_id: str) -> Proposal:
+        """Return the proposal with this id.
+
+        Raises:
+            ProposalError: if there is no such proposal, or its file cannot
+                be read as one.
+        """
+
+        path = self.path_of(proposal_id)
+        try:
+            text = path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            msg = f"no proposal '{proposal_id}' in {self.folder}"
+            raise ProposalError(msg) from None
+        except OSError as error:
+            msg = f"cannot read {path}: {error.strerror or error}"
+            raise ProposalError(msg) from error
+
+        try:
+            # pydantic reads the JSON and checks every field.
+            return Proposal.model_validate_json(text)
+        except ValidationError as error:
+            msg = f"{path} is not a valid proposal file: {error}"
+            raise ProposalError(msg) from error
+
+    def save(self, proposal: Proposal) -> None:
+        """Write a proposal to its file, replacing the file if it exists."""
+
+        # indent=2 makes the file readable for people and for `git diff`.
+        text = proposal.model_dump_json(indent=2) + "\n"
+        try:
+            write_safely(self.path_of(proposal.id), text.encode("utf-8"))
+        except OSError as error:
+            msg = f"cannot write {self.path_of(proposal.id)}: {error.strerror or error}"
+            raise ProposalError(msg) from error
+
+    def all(self) -> list[Proposal]:
+        """Return every stored proposal, oldest first."""
+
+        if not self.folder.is_dir():
+            return []  # no proposal has been made yet
+
+        proposals = []
+        # `glob` lists the files that match the pattern.
+        for path in self.folder.glob("p-*.json"):
+            # `stem` is the file name without ".json", which is the proposal id.
+            proposals.append(self.get(path.stem))
+        proposals.sort(key=lambda proposal: proposal.created_at)
+        return proposals
+
+
+def append_to_change_log(log_file: Path, decision: Decision) -> None:
+    """Add one line to the change log.
+
+    Raises:
+        ProposalError: if the file cannot be written.
+    """
+
+    # One decision per line, as JSON (this layout is called "JSON Lines").
+    line = decision.model_dump_json() + "\n"
+    try:
+        log_file.parent.mkdir(parents=True, exist_ok=True)
+        # Mode "a" (append) adds to the end and never touches earlier lines.
+        with log_file.open("a", encoding="utf-8") as stream:
+            stream.write(line)
+    except OSError as error:
+        msg = f"cannot write {log_file}: {error.strerror or error}"
+        raise ProposalError(msg) from error
+
+
+def read_change_log(log_file: Path) -> list[Decision]:
+    """Return every line of the change log, oldest first. No file means no lines.
+
+    Raises:
+        ProposalError: if the file cannot be read or holds a line that is
+            not a decision.
+    """
+
+    try:
+        text = log_file.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return []
+    except OSError as error:
+        msg = f"cannot read {log_file}: {error.strerror or error}"
+        raise ProposalError(msg) from error
+
+    decisions = []
+    for line in text.splitlines():
+        if not line.strip():
+            continue  # an empty line
+        try:
+            decisions.append(Decision.model_validate_json(line))
+        except ValidationError as error:
+            msg = f"{log_file} holds a line that is not a decision: {error}"
+            raise ProposalError(msg) from error
+    return decisions

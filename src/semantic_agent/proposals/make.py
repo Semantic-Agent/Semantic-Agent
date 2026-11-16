@@ -1,0 +1,437 @@
+"""Make a proposal.
+
+There are three ways to change an ontology, and one function for each:
+
+* ``propose_add``      put new statements in;
+* ``propose_remove``   take the statements of a block out;
+* ``propose_replace``  replace a block by a rewritten version of itself.
+  This is how a language model edits an ontology: it is shown a block as
+  Turtle, and hands back the Turtle it would like to see instead.
+
+Each function works out exactly what would be taken out and put in, tries
+the change on a copy of the ontology in memory, and, if that works, saves
+the proposal. Nothing is changed yet; see ``decide.py`` for accepting.
+
+All three raise ``ProposalError`` when the proposal makes no sense,
+``BlockError`` when a block cannot be found, and ``OntologyError`` when the
+ontology or the Turtle text cannot be read.
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING, Literal
+
+from rdflib import BNode, Graph, URIRef
+
+from semantic_agent.blocks import Block, BlockError, BlockStore, Selector, fetch_block, mentions_of
+from semantic_agent.ontology import (
+    Removal,
+    apply_removals,
+    load_graph,
+    read_turtle,
+    removals_for,
+    try_change,
+)
+from semantic_agent.ontology.formulas import Triple, as_graph, difference, has_unit, units_of
+from semantic_agent.proposals.model import Proposal, ProposalError, proposal_id
+from semantic_agent.proposals.store import ProposalStore
+
+# Imports under TYPE_CHECKING are only used by the type checker (mypy), not
+# when the program runs.
+if TYPE_CHECKING:
+    from semantic_agent.workspace import Workspace
+
+
+# ---------------------------------------------------------------------------
+# The three ways to make a proposal
+# ---------------------------------------------------------------------------
+
+
+def propose_add(
+    workspace: Workspace,
+    ontology_name: str,
+    turtle: str,
+    *,
+    created_by: str = "command line",
+    note: str = "",
+) -> Proposal:
+    """Propose to put the statements in ``turtle`` into an ontology.
+
+    Statements that the ontology already makes are left out of the proposal.
+    """
+
+    graph, _fingerprint = current_graph(workspace, ontology_name)
+    new = read_turtle(turtle, graph)
+
+    # Keep only what the ontology does not say yet.
+    additions = Graph()
+    for unit in _units(new):
+        if not has_unit(graph, unit):
+            for triple in unit:
+                additions.add(triple)
+
+    if len(new) == 0:
+        msg = "the Turtle text holds no statements, so there is nothing to add"
+        raise ProposalError(msg)
+    if len(additions) == 0:
+        msg = f"nothing to add: ontology '{ontology_name}' already says all of this"
+        raise ProposalError(msg)
+
+    try_change(graph, [], additions)
+    return _save(workspace, ontology_name, graph, "add", [], [], additions, created_by, note)
+
+
+def propose_remove(
+    workspace: Workspace,
+    block_ref: str,
+    *,
+    cascade: bool = False,
+    created_by: str = "command line",
+    note: str = "",
+) -> Proposal:
+    """Propose to take the statements of a block out of its ontology.
+
+    ``block_ref`` is the id of a block, or "id@version".
+
+    For a block that holds everything about one thing (an "entity" block),
+    removing it deletes the thing. That is refused while other statements
+    still refer to the thing, unless ``cascade`` is true: then those
+    statements are removed as well. A group such as "A, B and C are all
+    disjoint" is not removed for mentioning the thing; the thing is taken
+    out of it and the rest of the group stays.
+    """
+
+    block, graph, fingerprint = _open_block(workspace, block_ref)
+    is_entity_block = block.selector.kind == "entity"
+    if cascade and not is_entity_block:
+        msg = "--cascade only applies to a block that holds everything about one thing"
+        raise ProposalError(msg)
+
+    # The block's content is its statements, written as Turtle.
+    statements = read_turtle(block.latest.content, graph)
+    removals = removals_for(statements)
+    based_on = [f"{block.id}@{block.latest.version}"]
+
+    if is_entity_block:
+        thing = block.selector.iri
+        mentions = mentions_of(graph, thing)
+
+        if len(mentions) > 0 and not cascade:
+            msg = (
+                f"{len(mentions)} statements elsewhere still refer to <{thing}>. "
+                f"See them with 'block get {block.ontology} --mentions {thing}', "
+                "or pass --cascade to remove them as well"
+            )
+            raise ProposalError(msg)
+
+        if len(mentions) > 0:
+            # Record what refers to the thing as a block of its own, so that
+            # the proposal can name exactly what it was based on.
+            mentions_block, _outcome = fetch_block(
+                BlockStore(workspace.blocks_dir),
+                block.ontology,
+                graph,
+                fingerprint,
+                Selector(kind="mentions", iri=thing),
+                workspace.root,
+                created_by=created_by,
+                note=f"taken to remove {block.id} with everything that refers to it",
+            )
+            based_on.append(f"{mentions_block.id}@{mentions_block.latest.version}")
+            removals += _removals_for_mentions(mentions, URIRef(thing))
+
+    changed = try_change(graph, removals, Graph())
+
+    if is_entity_block:
+        # After deleting a thing, no statement may be left about it or
+        # referring to it.
+        thing_node = URIRef(block.selector.iri)
+        left_over = [
+            *changed.triples((thing_node, None, None)),
+            *changed.triples((None, None, thing_node)),
+            *changed.triples((None, thing_node, None)),
+        ]
+        if left_over:
+            msg = (
+                f"<{thing_node}> cannot be removed cleanly: {len(left_over)} "
+                "statements about it would be left behind"
+            )
+            raise ProposalError(msg)
+
+    return _save(
+        workspace, block.ontology, graph, "remove", based_on, removals, Graph(), created_by, note
+    )
+
+
+def propose_replace(
+    workspace: Workspace,
+    block_ref: str,
+    turtle: str,
+    *,
+    created_by: str = "command line",
+    note: str = "",
+) -> Proposal:
+    """Propose to replace a block by the rewritten version in ``turtle``.
+
+    ``block_ref`` is the id of a block, or "id@version" to say which version
+    the rewrite was made from. The rewrite is compared with the block, and
+    only the difference becomes the proposal: what the rewrite no longer
+    says is taken out, and what it says newly is put in.
+
+    A rewrite may only make statements about the things the block already
+    describes, so a rewrite of one class cannot quietly change another.
+    """
+
+    block, graph, _fingerprint = _open_block(workspace, block_ref)
+
+    old = read_turtle(block.latest.content, graph)  # what the proposer was shown
+    new = read_turtle(turtle, graph)  # what the proposer handed back
+    _units(new)  # checks that `new` can be split into units
+    if len(new) == 0:
+        msg = (
+            "the rewritten text holds no statements; "
+            "to take the block out, make a proposal to remove it"
+        )
+        raise ProposalError(msg)
+
+    taken_out, put_in = difference(old, new)
+    if len(taken_out) == 0 and len(put_in) == 0:
+        msg = f"the rewritten text says the same as block {block.id}; there is nothing to change"
+        raise ProposalError(msg)
+
+    # The rule: new statements must be about things the block describes.
+    described = set()  # the named things the block makes statements about
+    has_free_formula = False  # does the block hold a formula that hangs from nothing?
+    for unit in units_of(old):
+        subject = unit[0][0]
+        if isinstance(subject, BNode):
+            has_free_formula = True
+        else:
+            described.add(subject)
+
+    strangers = set()  # things the rewrite talks about that the block does not
+    for unit in units_of(put_in):
+        subject = unit[0][0]
+        if isinstance(subject, BNode):
+            if not has_free_formula:
+                msg = (
+                    "the rewritten text adds a formula that does not belong to "
+                    f"any of the things block {block.id} describes"
+                )
+                raise ProposalError(msg)
+        elif subject not in described:
+            strangers.add(str(subject))
+    if strangers:
+        msg = (
+            f"the rewritten text makes statements about things block {block.id} "
+            "does not describe: " + ", ".join(f"<{iri}>" for iri in sorted(strangers)) + ". "
+            "A rewrite may only change the things its block describes; "
+            "new things go into a proposal to add"
+        )
+        raise ProposalError(msg)
+
+    removals = removals_for(taken_out)
+    try_change(graph, removals, put_in)
+
+    based_on = [f"{block.id}@{block.latest.version}"]
+    return _save(
+        workspace, block.ontology, graph, "replace", based_on, removals, put_in, created_by, note
+    )
+
+
+# ---------------------------------------------------------------------------
+# Helpers shared with decide.py
+# ---------------------------------------------------------------------------
+
+
+def current_graph(workspace: Workspace, ontology_name: str) -> tuple[Graph, str]:
+    """Read an ontology of the workspace as it is now: its statements and fingerprint.
+
+    Raises:
+        ProposalError: if the workspace declares no ontology of that name.
+        OntologyError: if the ontology cannot be read.
+    """
+
+    if ontology_name not in workspace.config.ontologies:
+        msg = f"no ontology named '{ontology_name}' in {workspace.manifest}"
+        raise ProposalError(msg)
+
+    return load_graph(
+        workspace.ontology_source(ontology_name),
+        workspace.ontology_overlay(ontology_name),
+        workspace.ontology_removed(ontology_name),
+    )
+
+
+def fresh_block(workspace: Workspace, graph: Graph, fingerprint: str, block_ref: str) -> Block:
+    """Fetch a block again and make sure it still has the version in ``block_ref``.
+
+    ``block_ref`` is written "id@version". ``graph`` and ``fingerprint``
+    are the block's ontology as it is now.
+
+    This is the rule a text editor follows when it refuses to save over a
+    file that has changed on disk: a change that was worked out from one
+    version of a block may not be applied to another.
+
+    Raises:
+        ProposalError: if the ontology no longer says what that version says.
+        BlockError: if there is no such block.
+    """
+
+    block_id, _, version = block_ref.partition("@")
+    store = BlockStore(workspace.blocks_dir)
+    stored = store.get(block_id)
+
+    try:
+        # If the content has changed, this adds the new content to the block
+        # as a new version.
+        block, _outcome = fetch_block(
+            store, stored.ontology, graph, fingerprint, stored.selector, workspace.root
+        )
+    except BlockError as error:
+        msg = f"block {block_id} can no longer be taken from the ontology: {error}"
+        raise ProposalError(msg) from error
+
+    if block.latest.version != version:
+        msg = (
+            f"block {block_id} is not at version {version} any more: the ontology "
+            f"has changed since. Look at it again with 'block show {block_id}' "
+            "and make the proposal from what it says now"
+        )
+        raise ProposalError(msg)
+    return block
+
+
+# ---------------------------------------------------------------------------
+# Private helpers
+# ---------------------------------------------------------------------------
+
+
+def _open_block(workspace: Workspace, block_ref: str) -> tuple[Block, Graph, str]:
+    """Get a block ready for changing: its record, and its ontology as it is now.
+
+    ``block_ref`` is an id, or "id@version". Without a version, the latest
+    stored version is meant.
+
+    Raises:
+        ProposalError: if the block is out of date or may not be rewritten.
+        BlockError: if there is no such block or version.
+    """
+
+    block_id, _, version = block_ref.partition("@")
+    stored = BlockStore(workspace.blocks_dir).get(block_id)
+    if version:
+        stored.version(version)  # raises BlockError if the block has no such version
+    else:
+        version = stored.latest.version
+
+    graph, fingerprint = current_graph(workspace, stored.ontology)
+    block = fresh_block(workspace, graph, fingerprint, f"{block_id}@{version}")
+
+    if not block.latest.editable:
+        msg = (
+            f"block {block_id} is read-only. Only a block of statements that "
+            "are all in the ontology can be removed or replaced"
+        )
+        raise ProposalError(msg)
+    return block, graph, fingerprint
+
+
+def _units(statements: Graph) -> list[list[Triple]]:
+    """Split statements into units, and make sure no statement is left over.
+
+    Every statement normally belongs to a unit. The exception is a ring of
+    nameless nodes that only point at each other; nothing sensible can be
+    done with those, so we refuse them.
+    """
+
+    units = units_of(statements)
+    covered = {triple for unit in units for triple in unit}
+    if len(covered) != len(statements):
+        msg = "the Turtle text holds nameless nodes that only point at each other"
+        raise ProposalError(msg)
+    return units
+
+
+def _removals_for_mentions(mentions: Graph, thing: URIRef) -> list[Removal]:
+    """Work out the removed-list entries for the statements that refer to ``thing``.
+
+    Most of them are simply removed. The exception is a free-standing group
+    that lists the thing as a member, such as "A, B and C are all disjoint":
+    there the thing is taken out and the group stays (a "member" entry).
+    """
+
+    to_remove = Graph()
+    trim_groups = False
+    for unit in units_of(mentions):
+        if _is_group_to_trim(unit, thing):
+            trim_groups = True
+        else:
+            for triple in unit:
+                to_remove.add(triple)
+
+    removals = removals_for(to_remove)
+    if trim_groups:
+        # This entry must come last. Entries are applied in order, and a
+        # group that is to be removed whole must still look the same when
+        # its own entry is applied.
+        removals.append(Removal(kind="member", member=str(thing)))
+    return removals
+
+
+def _is_group_to_trim(unit: list[Triple], thing: URIRef) -> bool:
+    """Return True if ``unit`` is a group that only needs ``thing`` taken out.
+
+    That is the case if the unit hangs from nothing, lists the thing as a
+    member, and does not mention it anywhere else.
+    """
+
+    if not isinstance(unit[0][0], BNode):
+        return False  # it hangs from a named thing, so it is not a free-standing group
+
+    # Try it on a copy: take the thing out and see whether any mention is left.
+    group = as_graph(unit)
+    unmatched = apply_removals(group, [Removal(kind="member", member=str(thing))])
+    if unmatched:
+        return False  # the thing is not a member of this group
+    return (None, None, thing) not in group and (None, thing, None) not in group
+
+
+def _save(
+    workspace: Workspace,
+    ontology_name: str,
+    graph: Graph,
+    kind: Literal["add", "remove", "replace"],
+    based_on: list[str],
+    removals: list[Removal],
+    additions: Graph,
+    created_by: str,
+    note: str,
+) -> Proposal:
+    """Build the proposal record, give it an id, and keep it."""
+
+    # Write the additions as Turtle, with the short names of the ontology.
+    additions_text = ""
+    if len(additions) > 0:
+        for prefix, namespace in graph.namespaces():
+            additions.bind(prefix, namespace)
+        additions_text = additions.serialize(format="turtle")
+
+    draft = Proposal(
+        id="",  # filled in just below
+        ontology=ontology_name,
+        kind=kind,
+        based_on=tuple(based_on),
+        removals=tuple(removals),
+        additions=additions_text,
+        created_by=created_by,
+        note=note,
+        created_at=datetime.now(UTC),
+    )
+    # `model_copy(update=...)` makes a copy with some fields replaced; the
+    # record itself cannot be changed.
+    proposal = draft.model_copy(update={"id": proposal_id(draft)})
+
+    ProposalStore(workspace.proposals_dir).save(proposal)
+    return proposal

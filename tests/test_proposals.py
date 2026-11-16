@@ -1,0 +1,368 @@
+"""Tests for proposals: the three ways to change an ontology, and deciding on them.
+
+Every test works on a temporary workspace that holds one small ontology,
+``library``. A test makes a proposal, accepts or rejects it, loads the
+ontology again and checks what the records now say. The original file must
+never change.
+"""
+
+import json
+from pathlib import Path
+
+import pytest
+
+from semantic_agent.blocks import Block, BlockStore, Selector, fetch_block
+from semantic_agent.ontology import (
+    Ontology,
+    Removal,
+    load_ontology,
+    read_removals,
+)
+from semantic_agent.proposals import (
+    ProposalError,
+    ProposalStore,
+    accept_proposal,
+    check_proposal,
+    current_graph,
+    propose_add,
+    propose_remove,
+    propose_replace,
+    read_change_log,
+    reject_proposal,
+)
+from semantic_agent.workspace import MANIFEST_NAME, Workspace
+
+NS = "http://example.org/lib#"  # every name in the test ontology starts with this
+RDFS = "http://www.w3.org/2000/01/rdf-schema#"
+SUBCLASS_OF = RDFS + "subClassOf"
+
+LIBRARY_TTL = """\
+@prefix : <http://example.org/lib#> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+
+:Person a owl:Class ; rdfs:label "Person"@en .
+:Author a owl:Class ;
+    rdfs:subClassOf :Person ,
+        [ a owl:Restriction ; owl:onProperty :writes ; owl:someValuesFrom :Book ] .
+:Book a owl:Class .
+:Novel a owl:Class ; rdfs:subClassOf :Book .
+:Poem a owl:Class .
+:Draft a owl:Class .
+:writes a owl:ObjectProperty ; rdfs:domain :Author ; rdfs:range :Book .
+[] a owl:AllDisjointClasses ; owl:members ( :Person :Book :Poem ) .
+:anna a owl:NamedIndividual , :Author ; :writes :emma .
+:emma a owl:NamedIndividual , :Novel .
+"""
+
+
+@pytest.fixture
+def workspace(tmp_path: Path) -> Workspace:
+    """A workspace that declares the library ontology."""
+
+    (tmp_path / "library.ttl").write_text(LIBRARY_TTL, encoding="utf-8")
+    (tmp_path / MANIFEST_NAME).write_text(
+        '[ontologies.library]\nsource = "library.ttl"\n', encoding="utf-8"
+    )
+    return Workspace.load(tmp_path)
+
+
+def records(workspace: Workspace) -> Ontology:
+    """Load the library ontology, with its accepted changes, as records."""
+
+    return load_ontology(
+        workspace.ontology_source("library"),
+        workspace.ontology_overlay("library"),
+        workspace.ontology_removed("library"),
+    )
+
+
+def take(workspace: Workspace, selector: Selector) -> Block:
+    """Take a block from the library ontology as it is now."""
+
+    graph, fingerprint = current_graph(workspace, "library")
+    block, _outcome = fetch_block(
+        BlockStore(workspace.blocks_dir), "library", graph, fingerprint, selector, workspace.root
+    )
+    return block
+
+
+def about(workspace: Workspace, name: str) -> Block:
+    """Take the block that holds everything about one thing."""
+
+    return take(workspace, Selector(kind="entity", iri=NS + name))
+
+
+# ----- propose add ----------------------------------------------------------------
+
+
+def test_add_changes_nothing_until_it_is_accepted(workspace: Workspace) -> None:
+    proposal = propose_add(
+        workspace, "library", ":Essay a owl:Class ; rdfs:subClassOf :Book .", note="a new class"
+    )
+
+    assert proposal.status == "proposed"
+    assert proposal.kind == "add"
+    assert proposal.removals == ()
+    assert ":Essay a owl:Class" in proposal.additions
+    assert ProposalStore(workspace.proposals_dir).get(proposal.id) == proposal
+    assert NS + "Essay" not in records(workspace).classes
+
+    accepted = accept_proposal(workspace, proposal.id)
+
+    assert accepted.status == "accepted"
+    assert accepted.fingerprint_before != accepted.fingerprint_after
+    after = records(workspace)
+    assert after.content_hash == accepted.fingerprint_after
+    assert after.classes[NS + "Essay"].parents == (NS + "Book",)
+    # The original file is untouched; the new statements are in the overlay.
+    assert workspace.ontology_source("library").read_text(encoding="utf-8") == LIBRARY_TTL
+    assert workspace.ontology_overlay("library").is_file()
+    assert not workspace.ontology_removed("library").exists()
+
+
+def test_add_leaves_out_what_the_ontology_already_says(workspace: Workspace) -> None:
+    proposal = propose_add(workspace, "library", ":Novel a owl:Class ; rdfs:label 'Novel'@en .")
+
+    assert "rdfs:label" in proposal.additions
+    assert "owl:Class" not in proposal.additions  # already stated
+
+
+def test_add_refuses_when_there_is_nothing_new(workspace: Workspace) -> None:
+    with pytest.raises(ProposalError, match="already says all of this"):
+        propose_add(workspace, "library", ":Novel rdfs:subClassOf :Book .")
+    with pytest.raises(ProposalError, match="holds no statements"):
+        propose_add(workspace, "library", "# only a comment\n")
+
+
+def test_add_refuses_an_unknown_ontology(workspace: Workspace) -> None:
+    with pytest.raises(ProposalError, match="no ontology named 'films'"):
+        propose_add(workspace, "films", ":Essay a owl:Class .")
+
+
+# ----- propose replace ------------------------------------------------------------
+
+
+def test_replace_records_only_the_difference(workspace: Workspace) -> None:
+    block = about(workspace, "Author")
+    rewritten = block.latest.content.replace("owl:someValuesFrom", "owl:allValuesFrom")
+
+    proposal = propose_replace(workspace, block.id, rewritten)
+
+    assert proposal.kind == "replace"
+    assert proposal.based_on == (f"{block.id}@{block.latest.version}",)
+    # Only the formula changed: one entry out, one formula in.
+    assert [removal.kind for removal in proposal.removals] == ["formula"]
+    assert "owl:allValuesFrom :Book" in proposal.additions
+    assert ":Person" not in proposal.additions  # the parent link did not change
+
+    accept_proposal(workspace, proposal.id)
+
+    author = records(workspace).classes[NS + "Author"]
+    assert author.parents == (NS + "Person",)
+    assert [expression.kind for expression in author.superclass_expressions] == ["only"]
+    assert workspace.ontology_source("library").read_text(encoding="utf-8") == LIBRARY_TTL
+
+
+def test_replace_refuses_statements_about_other_things(workspace: Workspace) -> None:
+    block = about(workspace, "Author")
+    rewritten = block.latest.content + "\n:Book rdfs:subClassOf :Person .\n"
+
+    with pytest.raises(ProposalError, match=r"does not describe: <http://example.org/lib#Book>"):
+        propose_replace(workspace, block.id, rewritten)
+
+
+def test_replace_refuses_a_rewrite_that_changes_nothing(workspace: Workspace) -> None:
+    block = about(workspace, "Author")
+
+    with pytest.raises(ProposalError, match="says the same"):
+        propose_replace(workspace, block.id, block.latest.content)
+    with pytest.raises(ProposalError, match="holds no statements"):
+        propose_replace(workspace, block.id, "")
+
+
+def test_a_proposal_goes_stale_when_its_block_changes(workspace: Workspace) -> None:
+    block = about(workspace, "Author")
+    first = propose_replace(
+        workspace, block.id, block.latest.content.replace("owl:someValuesFrom", "owl:allValuesFrom")
+    )
+    second = propose_replace(
+        workspace, block.id, block.latest.content + '\n:Author rdfs:label "Author"@en .\n'
+    )
+
+    accept_proposal(workspace, first.id)
+
+    # The second proposal was worked out from what Author said before.
+    with pytest.raises(ProposalError, match="not at version"):
+        check_proposal(workspace, second)
+    with pytest.raises(ProposalError, match="not at version"):
+        accept_proposal(workspace, second.id)
+    # A new rewrite that names the old version is refused in the same way.
+    with pytest.raises(ProposalError, match="not at version"):
+        propose_replace(workspace, f"{block.id}@{block.latest.version}", block.latest.content)
+    assert records(workspace).classes[NS + "Author"].labels == ()  # the label was never added
+
+
+def test_a_read_only_block_cannot_be_replaced(workspace: Workspace) -> None:
+    table = take(workspace, Selector(kind="query", query="SELECT ?c WHERE { ?c a owl:Class }"))
+
+    with pytest.raises(ProposalError, match="read-only"):
+        propose_replace(workspace, table.id, ":Essay a owl:Class .")
+
+
+# ----- propose remove -------------------------------------------------------------
+
+
+def test_remove_one_statement(workspace: Workspace) -> None:
+    block = take(
+        workspace,
+        Selector(kind="statement", statement=(NS + "Novel", SUBCLASS_OF, NS + "Book")),
+    )
+
+    proposal = propose_remove(workspace, block.id)
+    accept_proposal(workspace, proposal.id)
+
+    assert records(workspace).classes[NS + "Novel"].parents == ()
+    # The removed list says which proposal each entry came from.
+    removed = read_removals(workspace.ontology_removed("library"))
+    assert [(entry.kind, entry.proposal) for entry in removed] == [("statement", proposal.id)]
+    assert not workspace.ontology_overlay("library").exists()
+
+
+def test_remove_a_group_that_hangs_from_nothing(workspace: Workspace) -> None:
+    # Line 14 of the file is the group "Person, Book and Poem are disjoint".
+    block = take(workspace, Selector(kind="lines", file="library.ttl", first_line=14, last_line=14))
+
+    proposal = propose_remove(workspace, block.id)
+
+    # One entry for the whole group; it has no thing to hang from.
+    assert [(entry.kind, entry.subject) for entry in proposal.removals] == [("formula", "")]
+
+    accept_proposal(workspace, proposal.id)
+
+    assert records(workspace).classes[NS + "Person"].disjoint_with == ()
+
+
+def test_remove_a_thing_nothing_refers_to(workspace: Workspace) -> None:
+    proposal = propose_remove(workspace, about(workspace, "Draft").id)
+    accept_proposal(workspace, proposal.id)
+
+    assert NS + "Draft" not in records(workspace).classes
+
+
+def test_remove_is_refused_while_something_refers_to_the_thing(workspace: Workspace) -> None:
+    block = about(workspace, "Book")
+
+    with pytest.raises(ProposalError, match="still refer to") as caught:
+        propose_remove(workspace, block.id)
+
+    # The message says how to see what refers to it.
+    assert f"block get library --mentions {NS}Book" in str(caught.value)
+
+
+def test_cascade_removes_everything_that_refers_to_the_thing(workspace: Workspace) -> None:
+    block = about(workspace, "Book")
+
+    proposal = propose_remove(workspace, block.id, cascade=True)
+
+    # The proposal is based on two blocks: the thing, and what refers to it.
+    assert len(proposal.based_on) == 2
+    # The group of disjoint classes is shortened, not removed, and that
+    # entry comes last.
+    assert proposal.removals[-1] == Removal(kind="member", member=NS + "Book")
+
+    accept_proposal(workspace, proposal.id)
+
+    after = records(workspace)
+    assert NS + "Book" not in after.classes
+    assert after.classes[NS + "Novel"].parents == ()
+    assert after.classes[NS + "Author"].superclass_expressions == ()  # "writes some Book" is gone
+    assert after.properties[NS + "writes"].ranges == ()
+    # Person and Poem are still disjoint with each other.
+    assert after.classes[NS + "Person"].disjoint_with == (NS + "Poem",)
+    # Nothing at all mentions Book any more.
+    graph, _fingerprint = current_graph(workspace, "library")
+    assert NS + "Book" not in graph.serialize(format="nt")
+    assert workspace.ontology_source("library").read_text(encoding="utf-8") == LIBRARY_TTL
+
+
+def test_cascade_removes_the_uses_of_a_property(workspace: Workspace) -> None:
+    proposal = propose_remove(workspace, about(workspace, "writes").id, cascade=True)
+    accept_proposal(workspace, proposal.id)
+
+    after = records(workspace)
+    assert NS + "writes" not in after.properties
+    assert after.classes[NS + "Author"].superclass_expressions == ()
+    graph, _fingerprint = current_graph(workspace, "library")
+    assert NS + "writes" not in graph.serialize(format="nt")  # "anna writes emma" went too
+    assert NS + "anna" in after.individuals
+
+
+def test_cascade_only_applies_to_a_block_about_one_thing(workspace: Workspace) -> None:
+    block = take(workspace, Selector(kind="mentions", iri=NS + "Book"))
+
+    with pytest.raises(ProposalError, match="--cascade only applies"):
+        propose_remove(workspace, block.id, cascade=True)
+
+
+def test_removing_an_added_statement_edits_the_overlay(workspace: Workspace) -> None:
+    added = propose_add(workspace, "library", ":Essay a owl:Class ; rdfs:subClassOf :Book .")
+    accept_proposal(workspace, added.id)
+
+    block = take(
+        workspace,
+        Selector(kind="statement", statement=(NS + "Essay", SUBCLASS_OF, NS + "Book")),
+    )
+    accept_proposal(workspace, propose_remove(workspace, block.id).id)
+
+    assert records(workspace).classes[NS + "Essay"].parents == ()
+    # The statement never was in the original file, so there is nothing to
+    # put on the removed list: it is simply deleted from the overlay.
+    assert not workspace.ontology_removed("library").exists()
+    assert "subClassOf" not in workspace.ontology_overlay("library").read_text(encoding="utf-8")
+
+
+# ----- deciding -------------------------------------------------------------------
+
+
+def test_reject_leaves_the_ontology_alone(workspace: Workspace) -> None:
+    proposal = propose_add(workspace, "library", ":Essay a owl:Class .")
+    before = records(workspace).content_hash
+
+    rejected = reject_proposal(workspace, proposal.id, reason="not a kind of book")
+
+    assert rejected.status == "rejected"
+    assert rejected.reason == "not a kind of book"
+    assert records(workspace).content_hash == before
+    assert not workspace.ontology_overlay("library").exists()
+
+
+def test_a_proposal_is_decided_only_once(workspace: Workspace) -> None:
+    proposal = propose_add(workspace, "library", ":Essay a owl:Class .")
+    accept_proposal(workspace, proposal.id)
+
+    with pytest.raises(ProposalError, match="already accepted"):
+        accept_proposal(workspace, proposal.id)
+    with pytest.raises(ProposalError, match="already accepted"):
+        reject_proposal(workspace, proposal.id)
+    with pytest.raises(ProposalError, match="no proposal 'p-0000000000'"):
+        accept_proposal(workspace, "p-0000000000")
+
+
+def test_every_decision_is_written_to_the_change_log(workspace: Workspace) -> None:
+    first = propose_add(workspace, "library", ":Essay a owl:Class .")
+    second = propose_add(workspace, "library", ":Letter a owl:Class .")
+    accepted = accept_proposal(workspace, first.id, decided_by="ann")
+    reject_proposal(workspace, second.id, decided_by="ann", reason="not needed")
+
+    log = read_change_log(workspace.change_log)
+
+    assert [(line.proposal, line.decision, line.by) for line in log] == [
+        (first.id, "accepted", "ann"),
+        (second.id, "rejected", "ann"),
+    ]
+    assert log[0].fingerprint_after == accepted.fingerprint_after
+    assert log[1].reason == "not needed"
+    # The file holds one JSON object per line.
+    lines = workspace.change_log.read_text(encoding="utf-8").splitlines()
+    assert [json.loads(line)["proposal"] for line in lines] == [first.id, second.id]

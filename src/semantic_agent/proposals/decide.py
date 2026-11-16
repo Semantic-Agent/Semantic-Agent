@@ -1,0 +1,196 @@
+"""Decide on a proposal: accept it or reject it.
+
+Accepting is the only thing in the program that changes an ontology. The
+steps are:
+
+1. Check that the proposal still fits. The ontology may have changed since
+   the proposal was made; if a block it was based on no longer says the
+   same, the proposal is refused and has to be made again.
+2. Carry the change out (``ontology/changes.py``): removed statements go to
+   the removed list, added statements to the overlay. The original file is
+   never modified.
+3. Record the decision in the proposal and in the change log.
+
+Rejecting only does step 3.
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING, Literal
+
+from semantic_agent.ontology import OntologyError, read_turtle, try_change, write_change
+from semantic_agent.proposals.make import current_graph, fresh_block
+from semantic_agent.proposals.model import Decision, Proposal, ProposalError
+from semantic_agent.proposals.store import ProposalStore, append_to_change_log
+
+# Imports under TYPE_CHECKING are only used by the type checker (mypy), not
+# when the program runs.
+if TYPE_CHECKING:
+    from rdflib import Graph
+
+    from semantic_agent.workspace import Workspace
+
+
+def check_proposal(workspace: Workspace, proposal: Proposal) -> None:
+    """Check that a proposal could be accepted right now.
+
+    Raises:
+        ProposalError: if it could not; the message says why.
+    """
+
+    _checked_graph(workspace, proposal)
+
+
+def accept_proposal(
+    workspace: Workspace, proposal_id: str, *, decided_by: str = "command line"
+) -> Proposal:
+    """Accept a proposal: carry its change out on the ontology.
+
+    Returns:
+        The proposal, now with the status "accepted".
+
+    Raises:
+        ProposalError: if there is no such proposal, it was already decided,
+            or it no longer fits the ontology.
+        OntologyError: if the change could not be written. The ontology's
+            files are then as they were before.
+    """
+
+    store = ProposalStore(workspace.proposals_dir)
+    proposal = store.get(proposal_id)
+
+    # Step 1: does it still fit?
+    graph, fingerprint_before = _checked_graph(workspace, proposal)
+
+    # Step 2: carry the change out. Every entry of the removed list is
+    # stamped with the id of this proposal, so that the list says why each
+    # entry is there.
+    removals = [
+        removal.model_copy(update={"proposal": proposal.id}) for removal in proposal.removals
+    ]
+    fingerprint_after = write_change(
+        workspace.ontology_source(proposal.ontology),
+        workspace.ontology_overlay(proposal.ontology),
+        workspace.ontology_removed(proposal.ontology),
+        removals,
+        read_turtle(proposal.additions, graph),
+    )
+
+    # Step 3: record the decision.
+    return _record(
+        workspace,
+        store,
+        proposal,
+        "accepted",
+        decided_by,
+        fingerprint_before=fingerprint_before,
+        fingerprint_after=fingerprint_after,
+    )
+
+
+def reject_proposal(
+    workspace: Workspace,
+    proposal_id: str,
+    *,
+    decided_by: str = "command line",
+    reason: str = "",
+) -> Proposal:
+    """Reject a proposal. The ontology is not touched.
+
+    Returns:
+        The proposal, now with the status "rejected".
+
+    Raises:
+        ProposalError: if there is no such proposal or it was already decided.
+    """
+
+    store = ProposalStore(workspace.proposals_dir)
+    proposal = store.get(proposal_id)
+    _require_undecided(proposal)
+    return _record(workspace, store, proposal, "rejected", decided_by, reason=reason)
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+
+def _require_undecided(proposal: Proposal) -> None:
+    """Raise ProposalError if the proposal was already accepted or rejected."""
+
+    if proposal.status != "proposed":
+        msg = f"proposal {proposal.id} was already {proposal.status}"
+        raise ProposalError(msg)
+
+
+def _checked_graph(workspace: Workspace, proposal: Proposal) -> tuple[Graph, str]:
+    """Check that a proposal can be accepted now; return the ontology it applies to.
+
+    Returns:
+        The ontology as it is now (its statements and its fingerprint).
+
+    Raises:
+        ProposalError: if the proposal cannot be accepted; the message says why.
+    """
+
+    _require_undecided(proposal)
+    graph, fingerprint = current_graph(workspace, proposal.ontology)
+
+    # Every block the proposal was based on must still say the same.
+    for block_ref in proposal.based_on:
+        fresh_block(workspace, graph, fingerprint, block_ref)
+
+    # The change must still work on the ontology as it is now.
+    try:
+        try_change(graph, list(proposal.removals), read_turtle(proposal.additions, graph))
+    except OntologyError as error:
+        msg = f"proposal {proposal.id} no longer fits the ontology: {error}"
+        raise ProposalError(msg) from error
+
+    return graph, fingerprint
+
+
+def _record(
+    workspace: Workspace,
+    store: ProposalStore,
+    proposal: Proposal,
+    decision: Literal["accepted", "rejected"],
+    decided_by: str,
+    *,
+    reason: str = "",
+    fingerprint_before: str = "",
+    fingerprint_after: str = "",
+) -> Proposal:
+    """Write a decision into the proposal and add a line to the change log."""
+
+    now = datetime.now(UTC)
+
+    # `model_copy(update=...)` makes a copy with some fields replaced; the
+    # record itself cannot be changed.
+    decided = proposal.model_copy(
+        update={
+            "status": decision,
+            "decided_by": decided_by,
+            "decided_at": now,
+            "reason": reason,
+            "fingerprint_before": fingerprint_before,
+            "fingerprint_after": fingerprint_after,
+        }
+    )
+    store.save(decided)
+
+    append_to_change_log(
+        workspace.change_log,
+        Decision(
+            time=now,
+            proposal=proposal.id,
+            ontology=proposal.ontology,
+            decision=decision,
+            by=decided_by,
+            reason=reason,
+            fingerprint_before=fingerprint_before,
+            fingerprint_after=fingerprint_after,
+        ),
+    )
+    return decided
