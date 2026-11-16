@@ -394,13 +394,19 @@ Export is built (`ontology/export.py`). `export <name> --to <file>` writes the c
 with rdflib in the format named by the file ending, reads the file back, and keeps it only if it
 gives the same records.
 
-Not built yet: following `owl:imports`, and changing an ontology. Changes are designed around
-*blocks*: recorded pieces of an ontology (everything about one thing, a span of lines, a query
-result, or a combination) that people and models read, cite and rewrite. Adding, deleting and
-replacing are all proposals expressed with blocks, accepted by a person, and recorded without
-ever modifying the original file. The full design is in
-[semantic-agent-blocks-design.md](semantic-agent-blocks-design.md). Until it is built, an overlay
-only exists if written by hand. This section is updated as each stage lands.
+Blocks are built, read-only (`blocks/`, `cli_block.py`). A block is a recorded piece of an
+ontology: everything about one thing, the statements elsewhere that mention it, one statement, a
+span of lines of the file, a query result, or a combination. `fetch_block` carries out the
+recipe, gives the block an id derived from the ontology name and the recipe, and keeps every
+version of its content as a JSON file under the workspace's `blocks/` folder. A version's
+fingerprint is rdflib's digest of what the statements say, so it does not change when a file is
+merely read again. The `block get`, `combine`, `show`, `list` and `refresh` commands expose this.
+The full design is in [semantic-agent-blocks-design.md](semantic-agent-blocks-design.md).
+
+Not built yet: following `owl:imports`, and changing an ontology. Adding, deleting and replacing
+are designed as proposals expressed with blocks, accepted by a person, and recorded without ever
+modifying the original file. Until that is built, an overlay only exists if written by hand.
+This section is updated as each stage lands.
 
 ## 13. Open questions
 

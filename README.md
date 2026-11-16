@@ -14,9 +14,10 @@ What works today:
 - read OWL 1 and OWL 2 ontologies in every common file format (`inspect`);
 - build a Python class, with a JSON Schema, for every ontology class (`schema`);
 - write an ontology and its accepted changes as one OWL file (`export`);
+- take, keep and list blocks, the recorded pieces of an ontology (`block`);
 - start a SPARQL endpoint and load the ontologies into it (`endpoint up`).
 
-Not built yet: blocks, proposing and accepting changes, and the agents themselves.
+Not built yet: proposing and accepting changes, and the agents themselves.
 
 ## Set up
 
@@ -104,6 +105,34 @@ all read it on top of the original, and the fingerprint shown by `inspect` cover
 The commands that propose and accept changes are not built yet, so for now an overlay only
 exists if you write one by hand.
 
+## Blocks
+
+A block is a recorded piece of an ontology: something small enough to read, cite and, later,
+rewrite. Take one in any of four ways:
+
+```bash
+uv run semantic-agent block get people --about Author       --workspace my-workspace
+uv run semantic-agent block get people --mentions Author    --workspace my-workspace
+uv run semantic-agent block get people --lines 12-20        --workspace my-workspace
+uv run semantic-agent block get people --query "SELECT ..." --workspace my-workspace
+```
+
+`--about` gives everything the ontology says about one thing, `--mentions` the statements
+elsewhere that refer to it, `--lines` a span of the ontology's file, and `--query` the result of
+a SPARQL query. Each block is printed and kept as a file in `my-workspace/blocks/`, with an id
+such as `b-0d0162bffa`. The same request always gives the same id.
+
+```bash
+uv run semantic-agent block list             --workspace my-workspace
+uv run semantic-agent block show b-0d0162bffa --workspace my-workspace
+uv run semantic-agent block refresh b-0d0162bffa --workspace my-workspace
+uv run semantic-agent block combine b-0d0162bffa b-1843dad7b1 --workspace my-workspace
+```
+
+`refresh` fetches a block again; if the ontology now says something different, the new content is
+added as a new version and the old one is kept. These commands only read the ontology. Keep the
+`blocks/` folder under version control together with the workspace.
+
 ## Export
 
 To get the ontology and its accepted changes as one OWL file, for Protégé or to share:
@@ -147,5 +176,6 @@ preferred over the compact one. Please keep new code in the same style.
 
 A good reading order: `workspace.py`, `cli.py`, then the `ontology/` folder (`records.py`,
 `formats.py`, `graph.py`, `loader.py`, `expressions.py`, `classes.py`, `snapshot.py`,
-`export.py`), then the `endpoints/` folder (`driver.py`,
+`export.py`), then the `blocks/` folder (`model.py`, `select.py`, `fetch.py`, `store.py`),
+then the `endpoints/` folder (`driver.py`,
 `oxigraph.py`, `process.py`).

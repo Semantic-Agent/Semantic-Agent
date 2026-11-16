@@ -1,6 +1,7 @@
 # Semantic Agent — blocks
 
-**Status:** design, not built yet · November 2026
+**Status:** step 1 (taking and keeping blocks) is built; changing an ontology through blocks is
+design only · November 2026
 **Part of:** [semantic-agent-v0.4-design.md](semantic-agent-v0.4-design.md)
 
 This document describes *blocks*: recorded pieces of an ontology that people and language models
@@ -41,7 +42,7 @@ Example. The block "everything about the class Margherita" in the Pizza ontology
     skos:prefLabel "Margherita"@en .
 ```
 
-Its record says: id `b-9f420d8b66`, ontology `pizza`, about `…#Margherita`, obtained by the
+Its record says: id `b-0d0162bffa`, ontology `pizza`, about `…#Margherita`, obtained by the
 recipe "everything about `…#Margherita`".
 
 ## 3. The ways to get a block (selectors)
@@ -60,9 +61,9 @@ The recipe for a block is called its **selector**. There are six kinds.
 Notes on three of them:
 
 - **`mentions` and formulas.** If the thing appears inside a formula, the whole statement that
-  carries the formula is selected, because half a formula means nothing. One exception: in a
-  group of mutually disjoint classes, only the thing's membership is selected, so that the rest
-  of the group stays disjoint.
+  carries the formula is selected, because half a formula means nothing. A group of mutually
+  disjoint classes that contains the thing is shown whole as well. (When the thing is later
+  *deleted*, such a group is trimmed, not dropped, so that its other members stay disjoint.)
 - **`lines`.** The span is read together with the prefix lines of the file. If that parses, the
   block holds statements. If it does not (the span cuts a statement in half, or the file is in a
   format that cannot be read in parts), the block holds the plain text and can be read but not
@@ -73,6 +74,9 @@ Notes on three of them:
   ontology in memory; the endpoint does not need to be running.
 
 ## 4. The record
+
+In the code these are pydantic models (`blocks/model.py`), so that they can be written to JSON
+and read back. The fields are:
 
 ```python
 @dataclass(frozen=True)
@@ -94,7 +98,7 @@ class Selector:
 class BlockVersion:
     """The content of a block at one moment."""
 
-    version: str                 # short fingerprint of the content, e.g. "75662c2e"
+    version: str                 # short fingerprint of the content, e.g. "dac37eb2"
     ontology_fingerprint: str    # which state of the ontology the content was taken from
     form: str                    # "statements" | "text" | "table"
     content: str                 # Turtle, raw lines, or a table
@@ -107,11 +111,11 @@ class BlockVersion:
 class Block:
     """A recorded piece of an ontology."""
 
-    id: str                      # e.g. "b-9f420d8b66"
+    id: str                      # e.g. "b-0d0162bffa"
     ontology: str                # name of the ontology in the workspace, e.g. "pizza"
     selector: Selector           # how to get it again
     about: tuple[str, ...]       # IRIs of the named things the block describes
-    title: str                   # short description, e.g. "Class Margherita"
+    title: str                   # short description, e.g. "About Margherita"
     created_by: str              # a person, or an agent and its run
     note: str                    # why the block was taken
     versions: tuple[BlockVersion, ...]   # every content the block has had, oldest first
@@ -128,7 +132,7 @@ What each part is for:
   For the other kinds it is the named subjects of the statements in the block.
 - **`versions`** is the history. A block is fetched again whenever it is needed; if its content
   has changed since the last time, a new version is appended. Nothing is ever overwritten. A
-  particular version is written `b-9f420d8b66@75662c2e`.
+  particular version is written `b-0d0162bffa@dac37eb2`.
 
 ## 5. Where blocks are kept
 
@@ -141,7 +145,7 @@ my-workspace/
 │   ├── pizza.accepted.ttl     statements that were added
 │   └── pizza.removed.json     statements that were removed
 ├── blocks/
-│   └── b-9f420d8b66.json      one file per block, with all its versions
+│   └── b-0d0162bffa.json      one file per block, with all its versions
 └── history/changes.jsonl      who changed what, when
 ```
 
@@ -219,7 +223,9 @@ the overlay, since that file is ours.
 | Where do queries run? | In memory, on the loaded ontology. | No server has to be running, and the result matches the records exactly. |
 | How is a block identified? | By a hash of its ontology and selector. | The same question always gives the same id. |
 
-## 9. Commands (planned)
+## 9. Commands
+
+These are built (`cli_block.py`):
 
 ```
 semantic-agent block get NAME --about CLASS          everything about one thing
@@ -232,9 +238,10 @@ semantic-agent block list [--ontology NAME] [--about IRI]
 semantic-agent block refresh ID                      fetch it again; add a version if it changed
 ```
 
-`block get` prints the block and saves its record. Agents will use the same operations as tools.
-The commands that turn a block into a proposal (`block replace`, `block remove`) belong to the
-proposals step.
+`block get` prints the block and saves its record. A thing can be named by its IRI, the last part
+of its IRI, or a label. `block show` prints what is stored without reading the ontology. Agents
+will use the same operations as tools. The commands that turn a block into a proposal
+(`block replace`, `block remove`) belong to the proposals step and are not built.
 
 ## 10. Limits
 
@@ -251,7 +258,7 @@ proposals step.
 
 ## 11. Build order
 
-1. Blocks: selectors, the record, the store, and the `block` commands. Read-only.
+1. Blocks: selectors, the record, the store, and the `block` commands. Read-only. **Built.**
 2. Removal: the removed list, applied when an ontology is loaded.
 3. Proposals: add, delete and replace, with the checks, `accept` / `reject`, and the change log.
 4. Agent tools that get blocks and make proposals.
