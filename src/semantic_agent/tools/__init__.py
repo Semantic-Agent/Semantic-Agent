@@ -8,6 +8,8 @@ The files in this folder:
 
 * ``registry.py``        Tool, ToolContext, ToolResult, ToolRegistry
 * ``ontology_tools.py``  look at an ontology: list, search, describe, schema
+* ``block_tools.py``     take and read blocks, the recorded pieces of an ontology
+* ``proposal_tools.py``  propose changes: add, remove, replace; read proposals
 
 To add a tool, write three things in the file of its group: a class for its
 arguments, the function that does the work, and an entry in that file's
@@ -25,7 +27,7 @@ Other parts of the program import from here, for example::
     print(result.ok, result.text)
 """
 
-from semantic_agent.tools import ontology_tools
+from semantic_agent.tools import block_tools, ontology_tools, proposal_tools
 from semantic_agent.tools.registry import (
     Arguments,
     Effect,
@@ -40,7 +42,7 @@ from semantic_agent.tools.registry import (
 def default_registry() -> ToolRegistry:
     """Return a registry that holds every tool of the program."""
 
-    return ToolRegistry([*ontology_tools.TOOLS])
+    return ToolRegistry([*ontology_tools.TOOLS, *block_tools.TOOLS, *proposal_tools.TOOLS])
 
 
 # The names other parts of the program are meant to import from this package.

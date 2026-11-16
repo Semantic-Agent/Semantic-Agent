@@ -1,0 +1,270 @@
+"""Tools for proposing changes to an ontology.
+
+An agent never changes an ontology. It makes a *proposal* (see the
+``proposals/`` folder), which says exactly what would be taken out and put
+in, and a person accepts or rejects it. So there are tools for making and
+reading proposals, and none for accepting one.
+
+* ``propose_add``      put new statements into an ontology
+* ``propose_remove``   take the statements of a block out
+* ``propose_replace``  replace a block by a rewritten version of itself
+* ``show_proposal``    read a proposal, and what became of it
+* ``list_proposals``   list the proposals that are kept
+"""
+
+from __future__ import annotations
+
+from typing import Literal
+
+from pydantic import Field
+
+from semantic_agent.proposals import (
+    Proposal,
+    ProposalStore,
+    proposal_as_text,
+    propose_add,
+    propose_remove,
+    propose_replace,
+)
+from semantic_agent.tools.registry import Arguments, Tool, ToolContext
+
+# Descriptions that several arguments share.
+_BLOCK = (
+    "The block, by its id, such as b-0d0162bffa. Add @version, as in "
+    "b-0d0162bffa@dac37eb2, to say which version you read; without it the "
+    "latest is meant."
+)
+_NOTE = "Why you propose this change. The person who reviews the proposal reads it."
+
+
+def _made(context: ToolContext, proposal: Proposal) -> str:
+    """Write a proposal that was just made as text, and say what happens next."""
+
+    return (
+        proposal_as_text(context.workspace, proposal)
+        + "\n\nNothing has been changed. A person has to accept this proposal first."
+    )
+
+
+# ---------------------------------------------------------------------------
+# propose_add
+# ---------------------------------------------------------------------------
+
+
+class ProposeAddArguments(Arguments):
+    ontology: str = Field(description="Name of the ontology to add to.")
+    turtle: str = Field(
+        description=(
+            "The new statements, as Turtle. The prefixes of the ontology may be "
+            "used without declaring them. Do not use relative IRIs such as <#Book>."
+        )
+    )
+    note: str = Field(default="", description=_NOTE)
+
+
+def propose_add_tool(context: ToolContext, arguments: ProposeAddArguments) -> str:
+    """Propose to put new statements into an ontology."""
+
+    proposal = propose_add(
+        context.workspace,
+        arguments.ontology,
+        arguments.turtle,
+        created_by=context.caller,
+        note=arguments.note,
+    )
+    return _made(context, proposal)
+
+
+# ---------------------------------------------------------------------------
+# propose_remove
+# ---------------------------------------------------------------------------
+
+
+class ProposeRemoveArguments(Arguments):
+    block: str = Field(description=_BLOCK)
+    cascade: bool = Field(
+        default=False,
+        description=(
+            "Only for a block that holds everything about one thing: also "
+            "remove the statements elsewhere that refer to the thing."
+        ),
+    )
+    note: str = Field(default="", description=_NOTE)
+
+
+def propose_remove_tool(context: ToolContext, arguments: ProposeRemoveArguments) -> str:
+    """Propose to take the statements of a block out of its ontology."""
+
+    proposal = propose_remove(
+        context.workspace,
+        arguments.block,
+        cascade=arguments.cascade,
+        created_by=context.caller,
+        note=arguments.note,
+    )
+    return _made(context, proposal)
+
+
+# ---------------------------------------------------------------------------
+# propose_replace
+# ---------------------------------------------------------------------------
+
+
+class ProposeReplaceArguments(Arguments):
+    block: str = Field(description=_BLOCK)
+    turtle: str = Field(
+        description=(
+            "The whole block, rewritten, as Turtle: every statement that should "
+            "be there afterwards, changed or not. Statements you leave out are "
+            "removed. The prefixes of the ontology may be used without "
+            "declaring them."
+        )
+    )
+    note: str = Field(default="", description=_NOTE)
+
+
+def propose_replace_tool(context: ToolContext, arguments: ProposeReplaceArguments) -> str:
+    """Propose to replace a block by a rewritten version of itself."""
+
+    proposal = propose_replace(
+        context.workspace,
+        arguments.block,
+        arguments.turtle,
+        created_by=context.caller,
+        note=arguments.note,
+    )
+    return _made(context, proposal)
+
+
+# ---------------------------------------------------------------------------
+# show_proposal and list_proposals
+# ---------------------------------------------------------------------------
+
+
+class ShowProposalArguments(Arguments):
+    proposal: str = Field(description="The id of a proposal, such as p-3f9a1c0b72.")
+
+
+def show_proposal(context: ToolContext, arguments: ShowProposalArguments) -> str:
+    """Return a proposal: what it takes out and puts in, and what became of it."""
+
+    proposal = ProposalStore(context.workspace.proposals_dir).get(arguments.proposal)
+    text = proposal_as_text(context.workspace, proposal)
+
+    if proposal.status == "proposed":
+        return text + "\n\nNot decided yet."
+
+    text += f"\n\n{proposal.status.capitalize()} by {proposal.decided_by}."
+    if proposal.reason:
+        text += f" Reason: {proposal.reason}"
+    return text
+
+
+class ListProposalsArguments(Arguments):
+    status: Literal["proposed", "accepted", "rejected"] | None = Field(
+        default=None, description="Only proposals with this status."
+    )
+    ontology: str | None = Field(default=None, description="Only proposals for this ontology.")
+
+
+def list_proposals(context: ToolContext, arguments: ListProposalsArguments) -> str:
+    """List the proposals that are kept in the workspace, oldest first."""
+
+    lines = []
+    for proposal in ProposalStore(context.workspace.proposals_dir).all():
+        if arguments.status is not None and proposal.status != arguments.status:
+            continue
+        if arguments.ontology is not None and proposal.ontology != arguments.ontology:
+            continue
+        line = f"{proposal.id}  {proposal.status}  {proposal.ontology}  {proposal.kind}"
+        if proposal.note:
+            line += f"  {proposal.note}"
+        lines.append(line)
+
+    if not lines:
+        return "No proposals."
+    return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------
+# The tools of this file
+# ---------------------------------------------------------------------------
+
+# What a model needs to know about every proposal it makes.
+_ABOUT_PROPOSALS = (
+    "This does not change the ontology: it makes a proposal that a person "
+    "accepts or rejects. The result lists exactly which statements would be "
+    "taken out and put in. "
+)
+
+TOOLS = [
+    Tool(
+        name="propose_add",
+        group="proposals",
+        effect="propose",
+        description=(
+            "Propose to add new statements to an ontology, written as Turtle: "
+            "a new class, a new property, a label, a parent link. "
+            + _ABOUT_PROPOSALS
+            + "Statements the ontology already makes are left out. To change "
+            "or remove existing statements, use propose_replace or "
+            "propose_remove."
+        ),
+        parameters=ProposeAddArguments,
+        handler=propose_add_tool,
+    ),
+    Tool(
+        name="propose_remove",
+        group="proposals",
+        effect="propose",
+        description=(
+            "Propose to remove the statements of a block from its ontology. "
+            + _ABOUT_PROPOSALS
+            + "Removing a block from get_block_about deletes that thing; this "
+            "is refused while other statements still refer to it, unless "
+            "cascade is true, which removes those as well. Read "
+            "get_block_mentions first to see what a cascade would take with it."
+        ),
+        parameters=ProposeRemoveArguments,
+        handler=propose_remove_tool,
+    ),
+    Tool(
+        name="propose_replace",
+        group="proposals",
+        effect="propose",
+        description=(
+            "Propose to replace a block by a rewritten version of it. Take the "
+            "block first, edit its Turtle, and pass the whole edited Turtle "
+            "here. Only the difference between the block and your rewrite is "
+            "proposed. " + _ABOUT_PROPOSALS + "The rewrite may only make statements "
+            "about the things the block describes; new things go through "
+            "propose_add. It is refused if the ontology has changed since you "
+            "read the block; take the block again and redo the rewrite."
+        ),
+        parameters=ProposeReplaceArguments,
+        handler=propose_replace_tool,
+    ),
+    Tool(
+        name="show_proposal",
+        group="proposals",
+        effect="read",
+        description=(
+            "Return a proposal: which statements it takes out and puts in, "
+            "and whether it is still waiting, was accepted, or was rejected "
+            "and why."
+        ),
+        parameters=ShowProposalArguments,
+        handler=show_proposal,
+    ),
+    Tool(
+        name="list_proposals",
+        group="proposals",
+        effect="read",
+        description=(
+            "List the proposals kept in the workspace, oldest first: id, "
+            "status, ontology, kind of change, and the note of who made it."
+        ),
+        parameters=ListProposalsArguments,
+        handler=list_proposals,
+    ),
+]
