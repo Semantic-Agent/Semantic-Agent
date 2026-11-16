@@ -16,12 +16,14 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Protocol
 
+from semantic_agent.errors import SemanticAgentError
+
 # Only needed by the type checker, not when the program runs.
 if TYPE_CHECKING:
     from pathlib import Path
 
 
-class EndpointError(Exception):
+class EndpointError(SemanticAgentError):
     """Something went wrong with an endpoint: starting, stopping or loading.
 
     The message is written for the user and is shown as it is by the command line.

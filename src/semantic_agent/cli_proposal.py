@@ -32,8 +32,8 @@ from typing import TYPE_CHECKING, Annotated
 import typer
 from rdflib import Graph
 
-from semantic_agent.blocks import BlockError
 from semantic_agent.cli_common import WorkspaceDir, fail, load_workspace
+from semantic_agent.errors import SemanticAgentError
 from semantic_agent.ontology import OntologyError, read_turtle, statements_of
 from semantic_agent.proposals import (
     Proposal,
@@ -64,9 +64,11 @@ proposal_app = typer.Typer(
     no_args_is_help=True,
 )
 
-# Everything that can go wrong while making or deciding on a proposal. Each
-# of these carries a message written for the user.
-_ERRORS = (ProposalError, BlockError, OntologyError)
+# Everything that can go wrong while making or deciding on a proposal: a
+# block that is missing, Turtle that cannot be read, a proposal that is out
+# of date. These errors all derive from SemanticAgentError and carry a
+# message written for the user (see errors.py).
+_ERRORS = SemanticAgentError
 
 # Options and arguments that several commands share.
 BlockRef = Annotated[

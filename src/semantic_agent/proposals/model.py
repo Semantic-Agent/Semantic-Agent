@@ -20,10 +20,11 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict
 
+from semantic_agent.errors import SemanticAgentError
 from semantic_agent.ontology import Removal
 
 
-class ProposalError(Exception):
+class ProposalError(SemanticAgentError):
     """A proposal could not be made, found, accepted or rejected.
 
     The message is written for the user and is shown as it is by the command line.

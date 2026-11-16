@@ -37,6 +37,8 @@ from pydantic import (
     model_validator,
 )
 
+from semantic_agent.errors import SemanticAgentError
+
 # ---------------------------------------------------------------------------
 # Fixed names and defaults
 # ---------------------------------------------------------------------------
@@ -91,7 +93,7 @@ port = {DEFAULT_MANAGED_PORT}
 Name = Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9_-]*$", max_length=64)]
 
 
-class ManifestError(Exception):
+class ManifestError(SemanticAgentError):
     """The manifest is missing, cannot be read, or contains a mistake."""
 
 

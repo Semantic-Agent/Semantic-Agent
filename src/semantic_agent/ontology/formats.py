@@ -41,8 +41,10 @@ import pyhornedowl
 import pyhornedowl.model as model
 from rdflib import OWL, Graph, URIRef
 
+from semantic_agent.errors import SemanticAgentError
 
-class OntologyError(Exception):
+
+class OntologyError(SemanticAgentError):
     """An ontology file could not be read or converted."""
 
 

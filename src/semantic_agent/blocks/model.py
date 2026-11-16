@@ -19,10 +19,11 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict
 
+from semantic_agent.errors import SemanticAgentError
 from semantic_agent.ontology.records import short_name
 
 
-class BlockError(Exception):
+class BlockError(SemanticAgentError):
     """A block could not be found, fetched or stored.
 
     The message is written for the user and is shown as it is by the command line.
