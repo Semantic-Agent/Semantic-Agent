@@ -6,7 +6,9 @@ itself, and hand work to each other through reviewable artifacts.
 
 The design is in [semantic-agent-v0.4-design.md](semantic-agent-v0.4-design.md). How ontologies
 are changed, through recorded *blocks* and reviewed *proposals*, is in
-[semantic-agent-blocks-design.md](semantic-agent-blocks-design.md).
+[semantic-agent-blocks-design.md](semantic-agent-blocks-design.md). What agents will do, what a
+model is told, and the two memories are in
+[semantic-agent-agents-design.md](semantic-agent-agents-design.md).
 
 What works today:
 
@@ -18,6 +20,8 @@ What works today:
 - propose a change (add, remove or replace statements), review it, and accept or reject it
   (`propose`, `proposal`);
 - start a SPARQL endpoint and load the ontologies into it (`endpoint up`);
+- verify a block, which keeps it in the endpoint as long-term memory, and query that memory
+  (`block verify`, `memory`);
 - run any of the tools that agents will use, by hand (`tool`).
 
 Not built yet: the agents themselves (LLM providers and the agent loop).
@@ -184,6 +188,39 @@ to `my-workspace/history/changes.jsonl`. Proposals are kept in `my-workspace/pro
 
 A running endpoint keeps the old statements until you run `endpoint up` again.
 
+## Memory
+
+The workspace has two memories.
+
+- **Blocks are the short-term memory.** Take as many as you like; they are working material.
+- **The endpoint is the long-term memory.** It holds the ontologies and the blocks you have
+  *verified*. Nothing unverified is put there.
+
+Verify a block to keep it, and ask the memory with SPARQL:
+
+```bash
+uv run semantic-agent block verify b-0d0162bffa --by ann --workspace my-workspace
+uv run semantic-agent endpoint up --workspace my-workspace
+uv run semantic-agent memory query \
+    'SELECT ?title ?by WHERE { GRAPH <urn:semantic-agent:memory:records> {
+         ?block sa:title ?title ; sa:hasVersion ?v . ?v sa:verifiedBy ?by } }' \
+    --workspace my-workspace
+```
+
+`block verify` marks one version of a block (the latest, or `ID@VERSION`) as verified. If the
+endpoint is running it is updated at once; otherwise `endpoint up` loads the verified blocks
+after the ontologies. `block unverify` takes a version out again, and `memory sync` makes a
+running endpoint match the files.
+
+In the endpoint, each verified version is a graph of its own, and the graph
+`urn:semantic-agent:memory:records` describes the blocks: `sa:title`, `sa:about` (the terms a
+block describes), `sa:verifiedBy`, `sa:verifiedAt`, and `sa:statementsIn` (the graph holding
+the statements). The meaning of every term is loaded with them, in
+`urn:semantic-agent:vocabulary`. `memory query` accepts reading queries only, and the prefixes
+`sa:`, `rdf:`, `rdfs:`, `owl:`, `xsd:` and `skos:` need not be declared.
+
+The block files stay the truth. The endpoint's store can be deleted and is rebuilt from them.
+
 ## Tools
 
 A tool is something an agent can do: search an ontology, take a block, propose a change. Each
@@ -246,9 +283,11 @@ preferred over the compact one. Please keep new code in the same style.
 A good reading order: `workspace.py`, `cli.py`, then the `ontology/` folder (`records.py`,
 `formats.py`, `graph.py`, `loader.py`, `expressions.py`, `classes.py`, `snapshot.py`,
 `export.py`, `formulas.py`, `removals.py`, `changes.py`), then the `blocks/` folder (`model.py`,
-`select.py`, `fetch.py`, `store.py`, `show.py`), then the `proposals/` folder (`model.py`,
-`store.py`, `make.py`, `decide.py`, `show.py`), then the `tools/` folder (`registry.py`,
-`ontology_tools.py`, `block_tools.py`, `proposal_tools.py`), then the `endpoints/` folder
+`select.py`, `fetch.py`, `store.py`, `show.py`, `verify.py`), then the `proposals/` folder (`model.py`,
+`store.py`, `make.py`, `decide.py`, `show.py`), then the `memory/` folder (`vocabulary.py`, `records.py`, `sync.py`, `query.py`), then the
+`tools/` folder (`registry.py`,
+`ontology_tools.py`, `block_tools.py`, `proposal_tools.py`, `memory_tools.py`), then the
+`endpoints/` folder
 (`driver.py`, `oxigraph.py`, `process.py`).
-The commands for blocks, proposals and tools are in `cli_block.py`, `cli_proposal.py` and
-`cli_tool.py`. `errors.py` holds the base class of the errors meant for the user.
+The commands for blocks, proposals, memory and tools are in `cli_block.py`, `cli_proposal.py`,
+`cli_memory.py` and `cli_tool.py`. `errors.py` holds the base class of the errors meant for the user.

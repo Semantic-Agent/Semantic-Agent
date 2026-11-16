@@ -136,6 +136,11 @@ What each part is for:
 
 ## 5. Where blocks are kept
 
+Blocks are the workspace's short-term memory: working material that anyone may take at any
+time. A version that a person *verifies* (`block verify ID`) is also kept in the endpoint, the
+long-term memory, where it can be asked with SPARQL. See section 10 of
+[semantic-agent-agents-design.md](semantic-agent-agents-design.md).
+
 Blocks are permanent records, because proposals and the change log refer to them by id.
 
 ```
@@ -320,6 +325,8 @@ semantic-agent block combine ID ID …                 join blocks into one
 semantic-agent block show ID                         print a block and its record
 semantic-agent block list [--ontology NAME] [--about IRI]
 semantic-agent block refresh ID                      fetch it again; add a version if it changed
+semantic-agent block verify ID [--by NAME]           keep a version in long-term memory
+semantic-agent block unverify ID                     take it out again
 ```
 
 `block get` prints the block and saves its record. A thing can be named by its IRI, the last part

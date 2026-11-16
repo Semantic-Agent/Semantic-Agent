@@ -185,6 +185,7 @@ Built:
 | proposals | `propose_remove` | take a block out, optionally with what refers to it | propose |
 | proposals | `propose_replace` | replace a block by a rewritten version | propose |
 | proposals | `show_proposal`, `list_proposals` | read proposals and what became of them | read |
+| memory | `query_memory` | ask the endpoint, which holds the ontologies and the verified blocks | read |
 
 `search_entities` is a plain word match; a lexical index and an embedding retriever are later
 additions. SPARQL is available through `get_block_query`, which also records what was asked.
@@ -446,13 +447,27 @@ the overlay and the removed list, loads the ontology again and compares it with 
 intended, and puts the files back if they differ. `proposal reject` only records the decision.
 Both add a line to `history/changes.jsonl`. The original file is never modified.
 
-The toolbox is built (`tools/`, `cli_tool.py`). A `ToolRegistry` holds sixteen tools in three
-groups: looking at an ontology, taking blocks, and proposing changes (the table in §5). `tool
+The toolbox is built (`tools/`, `cli_tool.py`). A `ToolRegistry` holds seventeen tools in four
+groups: looking at an ontology, taking blocks, proposing changes, and reading long-term memory
+(the table in §5). `tool
 list`, `tool show` and `tool run` let a person see and run them exactly as an agent would. The
 text a tool returns for a block or a proposal is the text the `block` and `proposal` commands
 print (`blocks/show.py`, `proposals/show.py`). Errors meant for the user share one base class,
 `SemanticAgentError`, which is what the tool runner turns into an explanation for the model.
 Every tool call loads the ontology afresh; a cache keyed by fingerprint is a later addition.
+
+Long-term memory is built (`memory/`, `blocks/verify.py`, `cli_memory.py`). Blocks are the
+short-term memory: working material in files. The endpoint is the long-term memory: next to
+the ontologies it holds the block versions a person has verified with `block verify`, each as
+a named graph of its own, described in the graph `urn:semantic-agent:memory:records` with a
+small vocabulary that is loaded alongside. `sync_memory` asks the endpoint which version
+graphs it holds, adds the missing ones in one N-Quads upload, removes those no longer
+verified, and replaces the records graph; `endpoint up` runs it after loading the ontologies.
+`memory query` and the `query_memory` tool send reading queries only: the query is parsed
+first, and updates and `SERVICE` are refused. The driver gained `load_dataset`, `drop_graph`
+and `query`. The block files stay the truth, and a test deletes the store and rebuilds it.
+The design, and what comes next (written blocks), is in
+[semantic-agent-agents-design.md](semantic-agent-agents-design.md).
 
 Not built yet: following `owl:imports`, refreshing a running endpoint when a proposal is
 accepted (run `endpoint up` again), undo, and the agents themselves (LLM providers, the agent
