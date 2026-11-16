@@ -23,6 +23,7 @@ from pathlib import Path
 from semantic_agent.ontology.formats import OntologyError
 from semantic_agent.ontology.graph import load_graph, save_graph
 from semantic_agent.ontology.loader import load_ontology, read_records
+from semantic_agent.ontology.records import same_records
 
 
 def export_ontology(
@@ -71,15 +72,7 @@ def export_ontology(
     # graph gives directly. This catches a format that silently lost something.
     expected = read_records(graph, content_hash)
     written = load_ontology(target)
-    same = (
-        written.classes == expected.classes
-        and written.properties == expected.properties
-        and written.individuals == expected.individuals
-        and written.iri == expected.iri
-        and written.version_iri == expected.version_iri
-        and written.imports == expected.imports
-    )
-    if not same:
+    if not same_records(written, expected):
         target.unlink(missing_ok=True)
         msg = f"the export to {target} did not read back the same, so it was not kept"
         raise OntologyError(msg)

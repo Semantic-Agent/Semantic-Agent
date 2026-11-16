@@ -8,6 +8,7 @@ The files in this folder:
 * ``formulas.py``     helpers for formulas (statements on nameless nodes)
 * ``removals.py``     the list of removed statements, and applying it
 * ``graph.py``        combines an ontology's files into one graph; writes graphs
+* ``changes.py``      carries a change out on the overlay and the removed list
 * ``loader.py``       turns that graph into the records
 * ``classes.py``      builds Python classes from the records (the "class core")
 * ``snapshot.py``     holds the records and the classes of one ontology together
@@ -22,6 +23,7 @@ Other parts of the program import from here, for example::
         print(record.label())
 """
 
+from semantic_agent.ontology.changes import read_turtle, try_change, write_change
 from semantic_agent.ontology.classes import ClassCore, OntologyThing, build_class_core
 from semantic_agent.ontology.export import export_ontology
 from semantic_agent.ontology.formats import OntologyError, rdf_version_of
@@ -34,12 +36,14 @@ from semantic_agent.ontology.records import (
     Label,
     Ontology,
     PropertyRecord,
+    same_records,
 )
 from semantic_agent.ontology.removals import (
     Removal,
     apply_removals,
     read_removals,
     removals_for,
+    statements_of,
     write_removals,
 )
 from semantic_agent.ontology.snapshot import Snapshot, load_snapshot
@@ -66,7 +70,12 @@ __all__ = [
     "rdf_version_of",
     "read_records",
     "read_removals",
+    "read_turtle",
     "removals_for",
+    "same_records",
     "save_graph",
+    "statements_of",
+    "try_change",
+    "write_change",
     "write_removals",
 ]

@@ -325,3 +325,20 @@ def short_name(iri: str) -> str:
     if last_part:
         return last_part
     return iri
+
+
+def same_records(first: Ontology, second: Ontology) -> bool:
+    """Return True if two ontologies have exactly the same records.
+
+    Only the fingerprint is left out of the comparison. This is how we check
+    that an ontology written to disk reads back as what we meant to write.
+    """
+
+    return (
+        first.classes == second.classes
+        and first.properties == second.properties
+        and first.individuals == second.individuals
+        and first.iri == second.iri
+        and first.version_iri == second.version_iri
+        and first.imports == second.imports
+    )

@@ -319,3 +319,24 @@ def _as_n_triples(graph: Graph) -> str:
 
     lines = graph.serialize(format="nt").strip().splitlines()
     return "\n".join(sorted(lines)) + "\n"
+
+
+def statements_of(removals: list[Removal]) -> Graph:
+    """Return the statements that "statement" and "formula" entries name.
+
+    This is the opposite of ``removals_for``, and is used to show a person
+    what a list of entries takes out. "member" entries name no statements of
+    their own (they shorten a group) and are skipped.
+    """
+
+    statements = Graph()
+    for removal in removals:
+        if removal.kind == "statement":
+            statements.add(
+                (URIRef(removal.subject), URIRef(removal.predicate), text_to_term(removal.object))
+            )
+        elif removal.kind == "formula":
+            # Each call of `parse` gives the nameless nodes it reads new
+            # internal names, so two formulas never get mixed up.
+            statements.parse(data=removal.content, format="nt")
+    return statements
