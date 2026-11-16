@@ -20,6 +20,7 @@ Commands defined here::
     semantic-agent block ...             take, show and list blocks (see cli_block.py)
     semantic-agent propose ...           propose a change to an ontology (see cli_proposal.py)
     semantic-agent proposal ...          show, accept and reject proposals (see cli_proposal.py)
+    semantic-agent tool ...              list the tools agents use; run one (see cli_tool.py)
 
 We use the Typer library. With Typer, each command is an ordinary Python
 function, and the function's parameters become the command's options.
@@ -44,6 +45,7 @@ from semantic_agent.cli_common import (
     require_declared_ontology,
 )
 from semantic_agent.cli_proposal import proposal_app, propose_app
+from semantic_agent.cli_tool import tool_app
 from semantic_agent.endpoints import (
     EndpointDriver,
     EndpointError,
@@ -84,6 +86,9 @@ app.add_typer(block_app, name="block")
 # in cli_proposal.py.
 app.add_typer(propose_app, name="propose")
 app.add_typer(proposal_app, name="proposal")
+
+# The "semantic-agent tool ..." commands are defined in cli_tool.py.
+app.add_typer(tool_app, name="tool")
 
 
 # ---------------------------------------------------------------------------
