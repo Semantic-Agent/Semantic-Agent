@@ -51,7 +51,7 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
 
     from semantic_agent.agents.provider import Exchange, ToolAnswer, ToolSpec
-    from semantic_agent.workspace import ModelConfig
+    from semantic_agent.settings import ModelConfig
 
 # The beta feature that lets the API answer a declined request with another
 # Claude model. "default" lets Anthropic choose that model by the kind of refusal.

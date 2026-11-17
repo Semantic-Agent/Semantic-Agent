@@ -11,7 +11,7 @@ from semantic_agent.agents.openai_provider import OpenAIProvider
 # when the program runs.
 if TYPE_CHECKING:
     from semantic_agent.agents.provider import Provider
-    from semantic_agent.workspace import ModelConfig
+    from semantic_agent.settings import ModelConfig
 
 
 def provider_for(config: ModelConfig) -> Provider:

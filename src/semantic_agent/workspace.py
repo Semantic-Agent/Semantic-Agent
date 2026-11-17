@@ -9,7 +9,8 @@ A workspace is simply a directory. The file ``semantic-agent.toml`` inside it
 
 This module does four things:
 
-1. describes what a valid manifest looks like (the ``...Config`` classes),
+1. describes what a valid manifest looks like (the ``...Config`` classes;
+   those for models and agents are in ``settings.py``),
 2. reads and checks a manifest (``Workspace.load``),
 3. says where the files of each ontology are, and loads an ontology from
    them (``Workspace.load_graph``, ``Workspace.load_snapshot``),
@@ -30,21 +31,24 @@ Example manifest::
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Annotated, Any, Literal, Self
+from typing import Any, Literal, Self
 
-from pydantic import (
-    BaseModel,
-    ConfigDict,
-    Field,
-    StringConstraints,
-    ValidationError,
-    model_validator,
-)
+from pydantic import Field, ValidationError, model_validator
 from rdflib import Graph
 
 from semantic_agent.errors import SemanticAgentError
 from semantic_agent.ontology import Snapshot, load_graph, load_snapshot
 from semantic_agent.ontology.formats import write_safely
+from semantic_agent.settings import (
+    DEFAULT_MODEL,
+    DEFAULT_MODEL_ID,
+    DEFAULT_MODEL_NAME,
+    AgentsConfig,
+    ModelConfig,
+    Name,
+    StrictModel,
+    describe_problems,
+)
 
 # ---------------------------------------------------------------------------
 # Fixed names and defaults
@@ -64,10 +68,6 @@ MANAGED_HOST = "127.0.0.1"
 
 # The port Oxigraph uses when you do not choose one.
 DEFAULT_MANAGED_PORT = 7878
-
-# The model agents use when the manifest declares none.
-DEFAULT_MODEL_NAME = "claude"
-DEFAULT_MODEL_ID = "claude-opus-5-5"
 
 # The text that `semantic-agent init` writes into a new workspace.
 DEFAULT_MANIFEST = f"""\
@@ -109,47 +109,22 @@ port = {DEFAULT_MANAGED_PORT}
 # What a valid manifest looks like
 # ---------------------------------------------------------------------------
 #
-# These classes use the pydantic library. A pydantic class lists the fields a
-# piece of data may have and their types. When we hand it the data read from
-# the TOML file, pydantic checks every field and raises a ValidationError
-# that says exactly what is wrong.
-
-# The type of an ontology name or endpoint name, for example "people".
-#
-# `Annotated[str, ...]` means "a string, with extra rules". The rule here is a
-# pattern: the name must start with a lowercase letter or digit, and may then
-# contain lowercase letters, digits, "-" and "_". We are strict because names
-# end up inside graph IRIs and folder names, where spaces or slashes would
-# cause trouble.
-Name = Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9_-]*$", max_length=64)]
+# The tables for models and agents are described in ``settings.py``; the
+# tables for ontologies and endpoints, and the manifest as a whole, here.
 
 
 class ManifestError(SemanticAgentError):
     """The manifest is missing, cannot be read, or contains a mistake."""
 
 
-class _StrictModel(BaseModel):
-    """Base class for every manifest section.
-
-    Two settings apply to all sections:
-
-    * ``extra="forbid"``: a key we do not know is an error. Without this a
-      typing mistake such as ``prot = 7878`` would be silently ignored.
-    * ``frozen=True``: once loaded, the configuration cannot be changed by
-      accident from somewhere else in the program.
-    """
-
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-
-class OntologyConfig(_StrictModel):
+class OntologyConfig(StrictModel):
     """One ``[ontologies.<name>]`` table: where the ontology file is."""
 
     # Path of the file. If it is relative, it is relative to the workspace folder.
     source: Path
 
 
-class ManagedEndpointConfig(_StrictModel):
+class ManagedEndpointConfig(StrictModel):
     """One ``[endpoints.<name>]`` table: a SPARQL server we run ourselves.
 
     "Managed" means Semantic Agent starts the server, loads data into it and
@@ -172,75 +147,7 @@ class ManagedEndpointConfig(_StrictModel):
         return f"http://{MANAGED_HOST}:{self.port}"
 
 
-class ModelConfig(_StrictModel):
-    """One ``[models.<name>]`` table: a language model agents may use.
-
-    Keys are never written in the manifest, because it is shared and kept
-    under version control. They are read from the environment.
-    """
-
-    # Which protocol the model is reached with:
-    #   "anthropic"  Claude, through Anthropic's API
-    #   "openai"     the OpenAI protocol, which OpenAI and many servers that
-    #                run models locally (vLLM, Ollama) speak
-    provider: Literal["anthropic", "openai"]
-
-    # The model's name, as the provider knows it, e.g. "claude-opus-5-5".
-    model: str = Field(min_length=1)
-
-    # Where the provider is. Needed for a local server, such as
-    # "http://localhost:8000/v1"; leave out for Anthropic's or OpenAI's own.
-    base_url: str | None = None
-
-    # The environment variable that holds the key. Leave out for the usual
-    # one: ANTHROPIC_API_KEY or OPENAI_API_KEY. A local server often needs none.
-    api_key_env: str | None = None
-
-    # Anthropic only: how much effort Claude spends thinking. Leave out for
-    # the model's own default.
-    effort: Literal["low", "medium", "high", "xhigh", "max"] | None = None
-
-    # The most one reply may be, in tokens. Leave out for the usual choice:
-    # 32000 for Anthropic (Claude's thinking counts towards it), and the
-    # server's own limit for the OpenAI protocol. A local model with a small
-    # context refuses a request that asks for more than fits, so set this
-    # only when you know the model's limits.
-    max_tokens: int | None = Field(default=None, ge=256, le=128000)
-
-    # Anthropic only: if Claude's safety filter declines a request, let the
-    # API answer it with another Claude model instead of stopping. Every
-    # step of a run records which model answered.
-    fallback: bool = True
-
-    @model_validator(mode="after")
-    def _effort_is_for_anthropic(self) -> Self:
-        if self.effort is not None and self.provider != "anthropic":
-            msg = 'effort can only be set for provider = "anthropic"'
-            raise ValueError(msg)
-        return self
-
-
-class AgentsConfig(_StrictModel):
-    """The ``[agents]`` table: what agents use unless told otherwise."""
-
-    # The name of one of the [models] tables. Leave out if there is only one.
-    model: Name | None = None
-
-    # How long a run may go on: steps (one reply of the model each), and seconds.
-    max_steps: int = Field(default=24, ge=1, le=500)
-    max_seconds: float = Field(default=600, gt=0)
-
-    # How many lines of each ontology's class hierarchy an agent is shown
-    # before it starts. A hierarchy that fits is shown whole; a larger one is
-    # cut at the deepest level that fits. 0 shows no hierarchy at all.
-    outline_classes: int = Field(default=150, ge=0, le=5000)
-
-
-# The model agents use when the manifest declares none: Claude, through Anthropic.
-DEFAULT_MODEL = ModelConfig(provider="anthropic", model=DEFAULT_MODEL_ID, effort="medium")
-
-
-class WorkspaceConfig(_StrictModel):
+class WorkspaceConfig(StrictModel):
     """The whole manifest: ontologies, endpoints and models by name, and agent settings."""
 
     # `default_factory=dict` means: if the section is missing, use an empty dict.
@@ -374,7 +281,7 @@ class Workspace:
         try:
             config = WorkspaceConfig.model_validate(data)
         except ValidationError as error:
-            msg = f"{manifest} is not valid:\n{_describe_problems(error)}"
+            msg = f"{manifest} is not valid:\n{describe_problems(error)}"
             raise ManifestError(msg) from error
 
         return cls(root=root, config=config)
@@ -591,29 +498,7 @@ def save_settings(
     try:
         WorkspaceConfig.model_validate(document.unwrap())
     except ValidationError as error:
-        msg = (
-            f"these settings would make {workspace.manifest} invalid:\n{_describe_problems(error)}"
-        )
+        msg = f"these settings would make {workspace.manifest} invalid:\n{describe_problems(error)}"
         raise ManifestError(msg) from error
 
     write_safely(workspace.manifest, tomlkit.dumps(document).encode("utf-8"))
-
-
-def _describe_problems(error: ValidationError) -> str:
-    """Turn pydantic's error report into short lines a person can read.
-
-    Example output line::
-
-        endpoints.workspace.port: Input should be greater than or equal to 1024
-    """
-
-    lines = []
-    for problem in error.errors():
-        # `loc` is the path to the bad value, e.g. ("endpoints", "workspace", "port").
-        # We join the parts with dots. An empty path means the problem concerns
-        # the manifest as a whole.
-        location = ".".join(str(part) for part in problem["loc"])
-        if not location:
-            location = "(whole manifest)"
-        lines.append(f"  {location}: {problem['msg']}")
-    return "\n".join(lines)

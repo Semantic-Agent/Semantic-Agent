@@ -19,8 +19,9 @@ from semantic_agent.agents.scripted import ScriptedProvider, calls, says
 from semantic_agent.blocks import BlockStore
 from semantic_agent.cli import app
 from semantic_agent.proposals import ProposalStore
+from semantic_agent.settings import ModelConfig
 from semantic_agent.tools import Arguments, Tool, ToolContext, ToolRegistry, default_registry
-from semantic_agent.workspace import MANIFEST_NAME, ModelConfig, Workspace
+from semantic_agent.workspace import MANIFEST_NAME, Workspace
 
 runner = CliRunner()
 

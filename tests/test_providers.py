@@ -29,8 +29,9 @@ from semantic_agent.agents import (
 )
 from semantic_agent.agents.anthropic_provider import AnthropicProvider
 from semantic_agent.agents.openai_provider import UNREADABLE_CALL, OpenAIProvider
+from semantic_agent.settings import ModelConfig
 from semantic_agent.tools import default_registry
-from semantic_agent.workspace import MANIFEST_NAME, ModelConfig, Workspace
+from semantic_agent.workspace import MANIFEST_NAME, Workspace
 
 NS = "http://example.org/lib#"  # every name in the test ontology starts with this
 

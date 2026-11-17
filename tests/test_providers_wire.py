@@ -20,7 +20,8 @@ from semantic_agent.agents import ProviderError, ToolAnswer, ToolSpec
 from semantic_agent.agents.anthropic_provider import AnthropicProvider
 from semantic_agent.agents.openai_provider import OpenAIProvider
 from semantic_agent.cli import app
-from semantic_agent.workspace import MANIFEST_NAME, ModelConfig
+from semantic_agent.settings import ModelConfig
+from semantic_agent.workspace import MANIFEST_NAME
 from standin import StandIn, claude_stream, openai_answer
 
 runner = CliRunner()

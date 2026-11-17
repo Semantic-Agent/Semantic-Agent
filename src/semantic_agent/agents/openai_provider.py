@@ -41,7 +41,7 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
 
     from semantic_agent.agents.provider import Exchange, ToolAnswer, ToolSpec
-    from semantic_agent.workspace import ModelConfig
+    from semantic_agent.settings import ModelConfig
 
 # The name of a tool call whose arguments could not be read as JSON. The loop
 # finds no such tool and answers with an error, which the model reads.

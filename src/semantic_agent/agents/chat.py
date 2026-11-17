@@ -56,7 +56,7 @@ from semantic_agent.proposals import (
     reject_proposal,
 )
 from semantic_agent.tools import ToolContext, ToolRegistry
-from semantic_agent.workspace import ModelConfig, Workspace, save_settings
+from semantic_agent.workspace import Workspace, save_settings
 
 # Imports under TYPE_CHECKING are only used by the type checker (mypy), not
 # when the program runs.
@@ -66,6 +66,7 @@ if TYPE_CHECKING:
     from semantic_agent.agents.catalog import Agent
     from semantic_agent.agents.provider import Conversation, Provider
     from semantic_agent.agents.record import Run, StepRecord
+    from semantic_agent.settings import ModelConfig
 
 HELP = """\
 Type a message to talk with the assistant. Text pasted with line breaks arrives as one
