@@ -15,8 +15,8 @@ sent back exactly as they came.
 
 The other classes here are the plain pieces that travel across the
 interface: a tool the model may use (``ToolSpec``), a call the model makes
-(``ToolCall``), our answer to it (``ToolAnswer``), and how many tokens a
-reply cost (``Usage``).
+(``ToolCall``), our answer to it (``ToolAnswer``), how many tokens a reply
+cost (``Usage``), and one step of a past conversation (``Exchange``).
 """
 
 from __future__ import annotations
@@ -95,6 +95,27 @@ class Reply:
     usage: Usage = Usage()
 
 
+@dataclass(frozen=True)
+class Exchange:
+    """One step of a past conversation, in a form every provider understands.
+
+    A conversation normally lives inside its provider, in that provider's
+    own format. To hand a conversation to a provider again (to reopen a
+    chat, or to go on with another model), it is written as a list of
+    exchanges, and the provider turns them into its own format.
+
+    One exchange is: what we sent, and what the model replied.
+    """
+
+    # What we sent: the answers to the tool calls of the exchange before,
+    # and any text.
+    answers: tuple[ToolAnswer, ...] = ()
+    text: str = ""
+    # What the model replied: its words, and the tools it asked for.
+    reply: str = ""
+    calls: tuple[ToolCall, ...] = ()
+
+
 # A `Protocol` is a checklist of methods. Any class that has these methods
 # counts as a Conversation or a Provider; it does not need to inherit.
 class Conversation(Protocol):
@@ -128,6 +149,16 @@ class Provider(Protocol):
     # The name of the model, as it is written in records.
     model: str
 
-    def start(self, instructions: str, tools: Sequence[ToolSpec]) -> Conversation:
-        """Begin a conversation in which the model has these instructions and tools."""
+    def start(
+        self,
+        instructions: str,
+        tools: Sequence[ToolSpec],
+        history: Sequence[Exchange] = (),
+    ) -> Conversation:
+        """Begin a conversation in which the model has these instructions and tools.
+
+        ``history`` is an earlier conversation to go on from: the model is
+        shown it as if it had taken part. It must end at a point where
+        nothing is owed, that is, its last exchange has no tool calls.
+        """
         ...

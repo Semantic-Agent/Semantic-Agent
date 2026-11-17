@@ -192,7 +192,9 @@ def take_turn(
         # ends, and the caller decides what to answer.
         only_call = reply.calls[0] if len(reply.calls) == 1 else None
         if only_call is not None and only_call.name in ending_tools:
-            step.calls.append(CallRecord(name=only_call.name, arguments=only_call.arguments))
+            step.calls.append(
+                CallRecord(id=only_call.id, name=only_call.name, arguments=only_call.arguments)
+            )
             _report(step, on_step)
             return Turn(ended="ending", reply=reply, ending_call=only_call)
 
@@ -219,6 +221,7 @@ def take_turn(
             new_answers.append(ToolAnswer(call_id=call.id, ok=ok, text=answer))
             step.calls.append(
                 CallRecord(
+                    id=call.id,
                     name=call.name,
                     arguments=call.arguments,
                     ok=ok,

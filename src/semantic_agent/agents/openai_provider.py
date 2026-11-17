@@ -40,7 +40,7 @@ from semantic_agent.agents.provider import ProviderError, Reply, Stop, ToolCall,
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from semantic_agent.agents.provider import ToolAnswer, ToolSpec
+    from semantic_agent.agents.provider import Exchange, ToolAnswer, ToolSpec
     from semantic_agent.workspace import ModelConfig
 
 # The name of a tool call whose arguments could not be read as JSON. The loop
@@ -65,10 +65,18 @@ class OpenAIProvider:
         # The library's client. Made on first use; a test can pass its own.
         self._client = client
 
-    def start(self, instructions: str, tools: Sequence[ToolSpec]) -> OpenAIConversation:
-        """Begin a conversation in which the model has these instructions and tools."""
+    def start(
+        self,
+        instructions: str,
+        tools: Sequence[ToolSpec],
+        history: Sequence[Exchange] = (),
+    ) -> OpenAIConversation:
+        """Begin a conversation in which the model has these instructions and tools.
 
-        return OpenAIConversation(self._get_client(), self.config, instructions, tools)
+        ``history`` is an earlier conversation to go on from (see ``Exchange``).
+        """
+
+        return OpenAIConversation(self._get_client(), self.config, instructions, tools, history)
 
     def _get_client(self) -> Any:
         """Return the library's client, making it on first use."""
@@ -103,7 +111,12 @@ class OpenAIConversation:
     """One conversation with a model. It keeps every message sent so far."""
 
     def __init__(
-        self, client: Any, config: ModelConfig, instructions: str, tools: Sequence[ToolSpec]
+        self,
+        client: Any,
+        config: ModelConfig,
+        instructions: str,
+        tools: Sequence[ToolSpec],
+        history: Sequence[Exchange] = (),
     ) -> None:
         self._client = client
         self._config = config
@@ -120,6 +133,26 @@ class OpenAIConversation:
             for tool in tools
         ]
         self._messages: list[dict[str, Any]] = [{"role": "system", "content": instructions}]
+
+        # An earlier conversation to go on from is written into the list as
+        # if it had taken place here: our messages, then the model's reply.
+        for exchange in history:
+            self._messages.extend(_our_messages(exchange.text, exchange.answers))
+            entry: dict[str, Any] = {"role": "assistant", "content": exchange.reply}
+            if exchange.calls:
+                entry["tool_calls"] = [
+                    {
+                        "id": call.id,
+                        "type": "function",
+                        # The protocol carries the arguments as JSON text.
+                        "function": {
+                            "name": call.name,
+                            "arguments": json.dumps(call.arguments, ensure_ascii=False),
+                        },
+                    }
+                    for call in exchange.calls
+                ]
+            self._messages.append(entry)
 
     def send(self, text: str = "", answers: Sequence[ToolAnswer] = ()) -> Reply:
         """Send the next message and return the model's reply.
@@ -138,15 +171,7 @@ class OpenAIConversation:
         # Remember how long the history is, to be able to take this send back.
         length_before = len(self._messages)
 
-        # One message per answer to a tool call, then any text.
-        for answer in answers:
-            # The protocol has no field that marks a failed call, so the text says it.
-            content = answer.text if answer.ok else f"Error: {answer.text}"
-            self._messages.append(
-                {"role": "tool", "tool_call_id": answer.call_id, "content": content}
-            )
-        if text:
-            self._messages.append({"role": "user", "content": text})
+        self._messages.extend(_our_messages(text, answers))
 
         request: dict[str, Any] = {"model": self._config.model, "messages": self._messages}
         if self._tools:
@@ -183,6 +208,19 @@ class OpenAIConversation:
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+
+def _our_messages(text: str, answers: Sequence[ToolAnswer]) -> list[dict[str, Any]]:
+    """Build our messages for one step: one per answer to a tool call, then any text."""
+
+    messages: list[dict[str, Any]] = []
+    for answer in answers:
+        # The protocol has no field that marks a failed call, so the text says it.
+        content = answer.text if answer.ok else f"Error: {answer.text}"
+        messages.append({"role": "tool", "tool_call_id": answer.call_id, "content": content})
+    if text:
+        messages.append({"role": "user", "content": text})
+    return messages
 
 
 def _as_history(message: Any) -> dict[str, Any]:

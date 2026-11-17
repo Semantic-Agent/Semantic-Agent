@@ -59,6 +59,7 @@ class CallRecord(BaseModel):
     # An unknown field in a stored file is an error.
     model_config = ConfigDict(extra="forbid")
 
+    id: str = ""  # the id the model gave the call; our answer carried the same id
     name: str
     arguments: dict[str, Any]
     ok: bool | None = None  # None: the call was not answered (for example `finish`)
@@ -72,6 +73,10 @@ class StepRecord(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     sent: str  # the text sent to the model (the answers to tool calls are in the step before)
+    # In a chat: what the person typed, without what the program put in front
+    # of it (the briefing, notes about decisions). Empty for steps in which
+    # only tool answers were sent.
+    person: str = ""
     reply: str  # the model's words
     calls: list[CallRecord] = Field(default_factory=list)
     stop: str  # why the model stopped: tools, end, cut_off or refused

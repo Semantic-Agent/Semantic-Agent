@@ -40,6 +40,7 @@ Choices made here, following Anthropic's current guidance for Claude Opus 5.5
 from __future__ import annotations
 
 import os
+import re
 from typing import TYPE_CHECKING, Any
 
 from semantic_agent.agents.provider import ProviderError, Reply, Stop, ToolCall, Usage
@@ -49,7 +50,7 @@ from semantic_agent.agents.provider import ProviderError, Reply, Stop, ToolCall,
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from semantic_agent.agents.provider import ToolAnswer, ToolSpec
+    from semantic_agent.agents.provider import Exchange, ToolAnswer, ToolSpec
     from semantic_agent.workspace import ModelConfig
 
 # The beta feature that lets the API answer a declined request with another
@@ -84,10 +85,18 @@ class AnthropicProvider:
         # The library's client. Made on first use; a test can pass its own.
         self._client = client
 
-    def start(self, instructions: str, tools: Sequence[ToolSpec]) -> AnthropicConversation:
-        """Begin a conversation in which Claude has these instructions and tools."""
+    def start(
+        self,
+        instructions: str,
+        tools: Sequence[ToolSpec],
+        history: Sequence[Exchange] = (),
+    ) -> AnthropicConversation:
+        """Begin a conversation in which Claude has these instructions and tools.
 
-        return AnthropicConversation(self._get_client(), self.config, instructions, tools)
+        ``history`` is an earlier conversation to go on from (see ``Exchange``).
+        """
+
+        return AnthropicConversation(self._get_client(), self.config, instructions, tools, history)
 
     def _get_client(self) -> Any:
         """Return the library's client, making it on first use."""
@@ -112,7 +121,12 @@ class AnthropicConversation:
     """One conversation with Claude. It keeps every message sent so far."""
 
     def __init__(
-        self, client: Any, config: ModelConfig, instructions: str, tools: Sequence[ToolSpec]
+        self,
+        client: Any,
+        config: ModelConfig,
+        instructions: str,
+        tools: Sequence[ToolSpec],
+        history: Sequence[Exchange] = (),
     ) -> None:
         self._client = client
         self._config = config
@@ -125,6 +139,27 @@ class AnthropicConversation:
         ]
         self._messages: list[dict[str, Any]] = []
 
+        # An earlier conversation to go on from is written into the list as
+        # if it had taken place here: our message, then Claude's reply.
+        for exchange in history:
+            ours = _our_content(exchange.text, exchange.answers)
+            if ours:
+                self._messages.append({"role": "user", "content": ours})
+            theirs: list[dict[str, Any]] = []
+            if exchange.reply:
+                theirs.append({"type": "text", "text": exchange.reply})
+            for call in exchange.calls:
+                theirs.append(
+                    {
+                        "type": "tool_use",
+                        "id": _safe_id(call.id),
+                        "name": call.name,
+                        "input": call.arguments,
+                    }
+                )
+            if theirs:  # the API accepts no empty reply in the history
+                self._messages.append({"role": "assistant", "content": theirs})
+
     def send(self, text: str = "", answers: Sequence[ToolAnswer] = ()) -> Reply:
         """Send the next message and return Claude's reply.
 
@@ -135,19 +170,7 @@ class AnthropicConversation:
             ProviderError: if Claude cannot be reached or the request is refused.
         """
 
-        # The answers to Claude's tool calls come first, then any text.
-        content: list[dict[str, Any]] = [
-            {
-                "type": "tool_result",
-                "tool_use_id": answer.call_id,
-                "content": answer.text,
-                # Tells Claude the call failed, so that it can try something else.
-                "is_error": not answer.ok,
-            }
-            for answer in answers
-        ]
-        if text:
-            content.append({"type": "text", "text": text})
+        content = _our_content(text, answers)
         if not content:
             msg = "there is nothing to send"
             raise ValueError(msg)
@@ -210,6 +233,35 @@ class AnthropicConversation:
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+
+def _our_content(text: str, answers: Sequence[ToolAnswer]) -> list[dict[str, Any]]:
+    """Build the content of one message of ours: answers to tool calls, then any text."""
+
+    content: list[dict[str, Any]] = [
+        {
+            "type": "tool_result",
+            "tool_use_id": _safe_id(answer.call_id),
+            "content": answer.text,
+            # Tells Claude the call failed, so that it can try something else.
+            "is_error": not answer.ok,
+        }
+        for answer in answers
+    ]
+    if text:
+        content.append({"type": "text", "text": text})
+    return content
+
+
+def _safe_id(call_id: str) -> str:
+    """Return a tool call's id with only the characters Anthropic's API accepts.
+
+    Claude's own ids are fine as they are. An id that another provider made
+    up (when a conversation is carried over from another model) may hold
+    other characters; those are replaced by "_".
+    """
+
+    return re.sub(r"[^a-zA-Z0-9_-]", "_", call_id) or "call"
 
 
 def _reply_from(response: Any) -> Reply:

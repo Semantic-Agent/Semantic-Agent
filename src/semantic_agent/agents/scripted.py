@@ -15,7 +15,14 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from semantic_agent.agents.provider import ProviderError, Reply, ToolAnswer, ToolCall, ToolSpec
+from semantic_agent.agents.provider import (
+    Exchange,
+    ProviderError,
+    Reply,
+    ToolAnswer,
+    ToolCall,
+    ToolSpec,
+)
 
 # Imports under TYPE_CHECKING are only used by the type checker (mypy), not
 # when the program runs.
@@ -62,13 +69,20 @@ class ScriptedProvider:
     # Filled in while it is used, for tests to look at.
     instructions: str = ""
     tools: list[ToolSpec] = field(default_factory=list)
+    history: list[Exchange] = field(default_factory=list)  # the earlier conversation it was given
     sent: list[Sent] = field(default_factory=list)
 
-    def start(self, instructions: str, tools: Sequence[ToolSpec]) -> ScriptedProvider:
+    def start(
+        self,
+        instructions: str,
+        tools: Sequence[ToolSpec],
+        history: Sequence[Exchange] = (),
+    ) -> ScriptedProvider:
         """Begin the conversation. The provider is its own conversation."""
 
         self.instructions = instructions
         self.tools = list(tools)
+        self.history = list(history)
         return self
 
     def send(self, text: str = "", answers: Sequence[ToolAnswer] = ()) -> Reply:

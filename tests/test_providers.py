@@ -17,7 +17,16 @@ import pytest
 from anthropic.types.beta import BetaMessage
 from openai.types.chat import ChatCompletion
 
-from semantic_agent.agents import AGENTS, FINISH, ProviderError, ToolAnswer, ToolSpec, run_agent
+from semantic_agent.agents import (
+    AGENTS,
+    FINISH,
+    Exchange,
+    ProviderError,
+    ToolAnswer,
+    ToolCall,
+    ToolSpec,
+    run_agent,
+)
 from semantic_agent.agents.anthropic_provider import AnthropicProvider
 from semantic_agent.agents.openai_provider import UNREADABLE_CALL, OpenAIProvider
 from semantic_agent.tools import default_registry
@@ -641,3 +650,78 @@ def test_a_run_through_a_local_server(workspace: Workspace) -> None:
 
     assert run.outcome == "finished"
     assert "class  Book" in run.steps[0].calls[0].answer
+
+
+# ---------------------------------------------------------------------------
+# Going on from an earlier conversation
+# ---------------------------------------------------------------------------
+
+EARLIER = [
+    Exchange(
+        text="Find x.",
+        reply="Let me look.",
+        calls=(ToolCall("call.1", "search_entities", {"text": "x"}),),
+    ),
+    Exchange(answers=(ToolAnswer("call.1", True, "class X"),), reply="Found it."),
+]
+
+
+def test_claude_goes_on_from_an_earlier_conversation() -> None:
+    client = FakeAnthropic([claude_reply(text("Yes."))])
+
+    AnthropicProvider(CLAUDE, client).start("Be useful.", TOOLS, EARLIER).send("Are you sure?")
+
+    assert client.requests[0]["messages"] == [
+        {"role": "user", "content": [{"type": "text", "text": "Find x."}]},
+        {
+            "role": "assistant",
+            "content": [
+                {"type": "text", "text": "Let me look."},
+                # An id another provider made up is made safe for Anthropic's API.
+                {
+                    "type": "tool_use",
+                    "id": "call_1",
+                    "name": "search_entities",
+                    "input": {"text": "x"},
+                },
+            ],
+        },
+        {
+            "role": "user",
+            "content": [
+                {
+                    "type": "tool_result",
+                    "tool_use_id": "call_1",
+                    "content": "class X",
+                    "is_error": False,
+                }
+            ],
+        },
+        {"role": "assistant", "content": [{"type": "text", "text": "Found it."}]},
+        {"role": "user", "content": [{"type": "text", "text": "Are you sure?"}]},
+    ]
+
+
+def test_an_openai_style_model_goes_on_from_an_earlier_conversation() -> None:
+    client = FakeOpenAI([openai_reply("Yes.")])
+
+    OpenAIProvider(LOCAL, client).start("Be useful.", TOOLS, EARLIER).send("Are you sure?")
+
+    assert client.requests[0]["messages"] == [
+        {"role": "system", "content": "Be useful."},
+        {"role": "user", "content": "Find x."},
+        {
+            "role": "assistant",
+            "content": "Let me look.",
+            "tool_calls": [
+                {
+                    "id": "call.1",
+                    "type": "function",
+                    "function": {"name": "search_entities", "arguments": '{"text": "x"}'},
+                }
+            ],
+        },
+        {"role": "tool", "tool_call_id": "call.1", "content": "class X"},
+        {"role": "assistant", "content": "Found it."},
+        {"role": "user", "content": "Are you sure?"},
+    ]

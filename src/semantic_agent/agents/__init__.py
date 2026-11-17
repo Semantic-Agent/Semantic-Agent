@@ -16,6 +16,7 @@ The files in this folder:
 * ``catalog.py``   the agents that exist
 * ``record.py``    the record of a run, kept in the workspace's ``runs/`` folder
 * ``loop.py``      the loop: ``take_turn`` and ``run_agent``
+* ``history.py``   rebuilds a conversation from its record, to reopen it or change model
 * ``chat.py``      a chat: a person and the assistant, turn by turn
 
 Other parts of the program import from here, for example::
@@ -28,6 +29,7 @@ Other parts of the program import from here, for example::
 
 from semantic_agent.agents.catalog import AGENTS, Agent, Result, missing_tools
 from semantic_agent.agents.context import briefing, instructions_for, outline
+from semantic_agent.agents.history import history_of
 from semantic_agent.agents.loop import (
     FINISH,
     GIVE_UP,
@@ -38,6 +40,7 @@ from semantic_agent.agents.loop import (
 )
 from semantic_agent.agents.provider import (
     Conversation,
+    Exchange,
     Provider,
     ProviderError,
     Reply,
@@ -56,6 +59,7 @@ __all__ = [
     "GIVE_UP",
     "Agent",
     "Conversation",
+    "Exchange",
     "Limits",
     "Provider",
     "ProviderError",
@@ -71,6 +75,7 @@ __all__ = [
     "Turn",
     "Usage",
     "briefing",
+    "history_of",
     "instructions_for",
     "missing_tools",
     "outline",
