@@ -24,9 +24,11 @@ What works today:
 - verify a block, which keeps it in the endpoint as long-term memory, and query that memory
   (`block verify`, `memory`);
 - run any of the tools that agents will use, by hand (`tool`);
-- chat with your ontologies inside Claude Code (`mcp`).
+- chat with your ontologies inside Claude Code (`mcp`);
+- see the agents, what a model is told, and the records of past runs (`agent`, `run`).
 
-Not built yet: our own agents and chat (LLM providers and the agent loop).
+Not built yet: the connection to real models (Anthropic, and servers that speak the OpenAI
+protocol such as vLLM), and with it `agent run` and our own `chat`.
 
 ## Set up
 
@@ -280,6 +282,36 @@ Two things differ from our own agents, which are not built yet. The session is n
 by Semantic Agent. And because Claude Code can also run shell commands, whether it may run
 `proposal accept` itself is decided by Claude Code's permission prompts, not by us.
 
+## Agents
+
+An agent is a language model working with the tools until a task is done. Each agent is a
+short description: the tools it may use, the shape of its result, and a check that decides
+whether a result is accepted. One shared loop carries every agent out.
+
+```bash
+uv run semantic-agent agent list
+uv run semantic-agent agent show explorer --briefing --workspace my-workspace
+```
+
+`agent list` shows the agents and whether they can run yet; `explorer` (answers questions) and
+`editor` (turns a requested change into proposals) can, the others wait for their tools.
+`agent show` prints exactly what a model is told: the tools, the shape of the result, the
+instructions (Markdown files in `src/semantic_agent/prompts/`), and with `--briefing` the
+short outline of the workspace that goes in front of the goal. Write a `NOTES.md` in the
+workspace to add your own notes to every briefing.
+
+A run ends when the agent calls `finish` with a result that passes its check, or `give_up`
+with a reason, or at its step or time limit. Every run is kept in `my-workspace/runs/`, saved
+after each step, with what the model was told, every tool call and answer, tokens and time:
+
+```bash
+uv run semantic-agent run list --workspace my-workspace
+uv run semantic-agent run show r-3f9a1c0b72 --workspace my-workspace
+```
+
+Starting a run needs a model; `agent run` comes with that step. Until then, the loop is tested
+with a scripted model whose replies are written in the tests.
+
 ## Tools
 
 A tool is something an agent can do: search an ontology, take a block, propose a change. Each
@@ -344,10 +376,11 @@ A good reading order: `workspace.py`, `cli.py`, then the `ontology/` folder (`re
 `export.py`, `formulas.py`, `removals.py`, `changes.py`), then the `blocks/` folder (`model.py`,
 `select.py`, `fetch.py`, `store.py`, `show.py`, `verify.py`), then the `proposals/` folder (`model.py`,
 `store.py`, `make.py`, `decide.py`, `show.py`), then the `memory/` folder (`vocabulary.py`, `records.py`, `sync.py`, `query.py`), then the
+`agents/` folder (`provider.py`, `catalog.py`, `context.py`, `record.py`, `loop.py`), then the
 `tools/` folder (`registry.py`,
 `ontology_tools.py`, `block_tools.py`, `proposal_tools.py`, `memory_tools.py`), then the
 `endpoints/` folder
 (`driver.py`, `oxigraph.py`, `process.py`).
-The commands for blocks, proposals, memory and tools are in `cli_block.py`, `cli_proposal.py`,
-`cli_memory.py` and `cli_tool.py`. `mcp_server.py` offers the tools to chat programs, and the
+The commands for blocks, proposals, memory, tools and agents are in `cli_block.py`,
+`cli_proposal.py`, `cli_memory.py`, `cli_tool.py` and `cli_agent.py`. `mcp_server.py` offers the tools to chat programs, and the
 texts a model is given are in `prompts/`. `errors.py` holds the base class of the errors meant for the user.

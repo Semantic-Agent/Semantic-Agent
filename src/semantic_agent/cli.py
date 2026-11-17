@@ -23,6 +23,8 @@ Commands defined here::
     semantic-agent tool ...              list the tools agents use; run one (see cli_tool.py)
     semantic-agent memory ...            sync and query long-term memory (see cli_memory.py)
     semantic-agent mcp                   offer the tools to a chat program such as Claude Code
+    semantic-agent agent ...             list the agents and what they are told (see cli_agent.py)
+    semantic-agent run ...               read the records of agent runs (see cli_agent.py)
 
 We use the Typer library. With Typer, each command is an ordinary Python
 function, and the function's parameters become the command's options.
@@ -39,6 +41,7 @@ from typing import Annotated
 import typer
 
 from semantic_agent import __version__
+from semantic_agent.cli_agent import agent_app, run_app
 from semantic_agent.cli_block import block_app
 from semantic_agent.cli_common import (
     WorkspaceDir,
@@ -94,6 +97,10 @@ app.add_typer(tool_app, name="tool")
 
 # The "semantic-agent memory ..." commands are defined in cli_memory.py.
 app.add_typer(memory_app, name="memory")
+
+# "semantic-agent agent ..." and "semantic-agent run ..." are defined in cli_agent.py.
+app.add_typer(agent_app, name="agent")
+app.add_typer(run_app, name="run")
 
 
 # ---------------------------------------------------------------------------

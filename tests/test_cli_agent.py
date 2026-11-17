@@ -1,0 +1,120 @@
+"""Tests for the ``semantic-agent agent ...`` and ``semantic-agent run ...`` commands.
+
+The runs these tests read are made with the scripted model, so no real
+model is needed. What the loop does is tested in ``test_agents.py``; these
+tests are about what the commands print.
+"""
+
+from pathlib import Path
+
+import pytest
+from typer.testing import CliRunner
+
+from semantic_agent.agents import AGENTS, FINISH, run_agent
+from semantic_agent.agents.scripted import ScriptedProvider, calls
+from semantic_agent.cli import app
+from semantic_agent.tools import default_registry
+from semantic_agent.workspace import MANIFEST_NAME, Workspace
+
+runner = CliRunner()
+
+NS = "http://example.org/lib#"  # every name in the test ontology starts with this
+
+LIBRARY_TTL = """\
+@prefix : <http://example.org/lib#> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+
+:Book a owl:Class .
+:Novel a owl:Class ; rdfs:subClassOf :Book .
+"""
+
+
+@pytest.fixture
+def workspace(tmp_path: Path) -> Workspace:
+    """A workspace that declares the library ontology."""
+
+    (tmp_path / "library.ttl").write_text(LIBRARY_TTL, encoding="utf-8")
+    (tmp_path / MANIFEST_NAME).write_text(
+        '[ontologies.library]\nsource = "library.ttl"\n', encoding="utf-8"
+    )
+    return Workspace.load(tmp_path)
+
+
+def run(workspace: Workspace, *arguments: str) -> tuple[int, str]:
+    """Run ``semantic-agent <arguments>`` in the workspace; return exit code and output."""
+
+    result = runner.invoke(app, [*arguments, "--workspace", str(workspace.root)])
+    return result.exit_code, result.output
+
+
+def test_agent_list_says_which_agents_can_run() -> None:
+    result = runner.invoke(app, ["agent", "list"])
+
+    assert result.exit_code == 0
+    lines = result.output.splitlines()
+    assert [line.split()[0] for line in lines] == list(AGENTS)
+    assert "ready" in next(line for line in lines if line.startswith("explorer"))
+    assert "waits for" in next(line for line in lines if line.startswith("matcher"))
+
+
+def test_agent_show_prints_what_the_model_is_told(workspace: Workspace) -> None:
+    code, output = run(workspace, "agent", "show", "matcher", "--briefing")
+
+    assert code == 0
+    assert "  judge_pairs  (not built yet)" in output
+    assert "  finish  (hands in the result)" in output
+    assert "Instructions:" in output
+    assert "Briefing on the workspace" in output
+    assert "Ontology library" in output
+
+
+def test_agent_show_reports_an_unknown_agent() -> None:
+    result = runner.invoke(app, ["agent", "show", "poet"])
+
+    assert result.exit_code == 1
+    assert "there is no agent called 'poet'" in result.output
+
+
+def test_run_list_and_show(workspace: Workspace) -> None:
+    assert run(workspace, "run", "list")[1] == "No runs.\n"
+    model = ScriptedProvider(
+        [
+            calls(("search_entities", {"ontology": "library", "text": "novel"})),
+            calls((FINISH, {"answer": "Novel.", "terms": [NS + "Novel"]})),
+        ]
+    )
+    made = run_agent(AGENTS["explorer"], "Which books?", model, default_registry(), workspace)
+
+    code, listed = run(workspace, "run", "list")
+    assert code == 0
+    assert f"{made.id}" in listed
+    assert "explorer   finished     2 steps  Which books?" in listed
+
+    code, shown = run(workspace, "run", "show", made.id)
+    assert code == 0
+    assert f"Run {made.id}  (run)" in shown
+    assert "  goal:    Which books?" in shown
+    assert 'calls search_entities {"ontology": "library", "text": "novel"}' in shown
+    assert f"-> ok: class  Novel  <{NS}Novel>" in shown
+    assert "Outcome: finished" in shown
+    assert '"answer": "Novel."' in shown
+
+
+def test_run_show_shortens_long_texts_unless_asked(workspace: Workspace) -> None:
+    long_answer = "x" * 1000
+    model = ScriptedProvider([calls((FINISH, {"answer": long_answer, "terms": []}))])
+    made = run_agent(AGENTS["explorer"], "Say x.", model, default_registry(), workspace)
+
+    shortened = run(workspace, "run", "show", made.id)[1]
+    full = run(workspace, "run", "show", made.id, "--full")[1]
+
+    assert "more characters; --full shows all" in shortened
+    assert "--full shows all" not in full.split("Outcome:")[0]
+
+
+def test_run_show_reports_an_unknown_run(workspace: Workspace) -> None:
+    code, output = run(workspace, "run", "show", "r-0000000000")
+
+    assert code == 1
+    assert "no run 'r-0000000000'" in output
