@@ -19,6 +19,12 @@ The user's own files, the ontologies among them, stay where they are, and
 paths in the manifest stay valid: they are relative to the project folder,
 which is the same folder as before.
 
+One thing is copied, not moved: each ontology file. The earlier layout read
+your file every time. Now the tool works from a copy of its own, so that the
+project does not change when your file does (see ``state.py``)::
+
+    pizza.owl   (stays)   copy ->  .semantic-space/ontologies/pizza/base.owl
+
 It is done in two steps, so that the person can be shown everything before
 anything happens:
 
@@ -70,9 +76,11 @@ class Move:
     source: Path  # where it is now
     target: Path  # where it goes
 
-    # True if the source stays and the target is a copy of it. Needed when
-    # one file goes to two places (see `_change_file_moves`).
+    # True if the source stays and the target is a copy of it.
     copy: bool = False
+
+    # A few words for the person on why it is copied; empty for a plain move.
+    note: str = ""
 
 
 @dataclass(frozen=True)
@@ -124,6 +132,14 @@ def plan_migration(root: Path) -> Migration:
     sources = {name: root / ontology.source for name, ontology in config.ontologies.items()}
     moves.extend(_change_file_moves(sources, space, old_ending=".accepted.ttl", new="accepted.ttl"))
     moves.extend(_change_file_moves(sources, space, old_ending=".removed.json", new="removed.json"))
+
+    # The tool's own copy of each ontology file. Your file stays where it is.
+    for name in sorted(sources):
+        source = sources[name]
+        if source.is_file():
+            # `suffix` is the file's ending, with its dot: ".owl" for "pizza.owl".
+            base = space / "ontologies" / name / f"base{source.suffix}"
+            moves.append(Move(source, base, copy=True, note="the tool's own copy; yours stays"))
 
     # What can be deleted: the endpoints' stores, logs, the input history.
     old_state = root / OLD_STATE_DIR_NAME
@@ -178,7 +194,9 @@ def _change_file_moves(
     for old_file, names in names_using.items():
         for name in names:
             is_last = name == names[-1]
-            moves.append(Move(old_file, space / "ontologies" / name / new, copy=not is_last))
+            note = "" if is_last else "two ontologies shared this file"
+            target = space / "ontologies" / name / new
+            moves.append(Move(old_file, target, copy=not is_last, note=note))
     return moves
 
 

@@ -11,6 +11,7 @@ Commands defined here::
     semantic-agent --version
     semantic-agent init                  make a folder a project, with a starter manifest
     semantic-agent migrate               move a workspace of the earlier layout into place
+    semantic-agent add FILE              take an ontology file of yours into the project
     semantic-agent status                check the manifest and list its contents
     semantic-agent inspect NAME          list the classes and properties of an ontology
     semantic-agent schema NAME CLASS     show the JSON Schema generated for one class
@@ -73,6 +74,7 @@ from semantic_agent.ontology import (
     export_ontology,
 )
 from semantic_agent.ontology.records import short_name
+from semantic_agent.state import StateError, add_ontology, shown_path
 from semantic_agent.workspace import (
     ManifestError,
     Workspace,
@@ -266,8 +268,10 @@ def migrate(
     for move in migration.moves:
         source = move.source.relative_to(root)
         target = move.target.relative_to(root)
-        copied = "  (a copy; two ontologies shared this file)" if move.copy else ""
-        typer.echo(f"  {source}  ->  {target}{copied}")
+        if move.copy:
+            typer.echo(f"  {source}  copy ->  {target}  ({move.note})")
+        else:
+            typer.echo(f"  {source}  ->  {target}")
     typer.echo("Your own files, the ontologies among them, stay where they are.")
     for driver in migration.running:
         typer.echo(
@@ -282,6 +286,42 @@ def migrate(
 
     carry_out(migration)
     typer.echo(f"Done. The project's workspace is {space_dir(root).resolve()}")
+
+
+@app.command()
+def add(
+    file: Annotated[
+        Path,
+        typer.Argument(dir_okay=False, help="An ontology file of yours, in any common OWL format."),
+    ],
+    name: Annotated[
+        str | None,
+        typer.Option("--name", help="What to call the ontology. Without it: from the file's name."),
+    ] = None,
+    workspace: ProjectDir = None,
+) -> None:
+    """Take an ontology file of yours into the project.
+
+    The tool copies the file into the project's workspace and works from
+    that copy. Your file is only read: it stays yours, and you can edit,
+    move or delete it without changing the project.
+    """
+
+    ws = load_workspace(workspace)
+    try:
+        ws, name = add_ontology(ws, file, name)
+        ontology = ws.load_snapshot(name).ontology
+    except (StateError, OntologyError) as error:
+        fail(str(error))
+
+    typer.echo(
+        f"Added ontology '{name}': {len(ontology.classes)} classes, "
+        f"{len(ontology.properties)} properties, {len(ontology.individuals)} individuals."
+    )
+    typer.echo(f"  the tool's copy: {shown_path(ws.ontology_base(name), ws)}")
+    typer.echo(
+        f"  your file:       {shown_path(ws.ontology_origin(name), ws)}  (only read, never changed)"
+    )
 
 
 @app.command()
@@ -300,12 +340,16 @@ def status(workspace: ProjectDir = None) -> None:
     missing_files = 0
     typer.echo(f"Ontologies ({len(ws.config.ontologies)}):")
     for name in sorted(ws.config.ontologies):
+        # The file the ontology is read from: the tool's own copy if it
+        # has one, and your file otherwise.
         source = ws.ontology_source(name)
-        if source.is_file():
-            typer.echo(f"  {name}: {source}")
-        else:
+        if not source.is_file():
             typer.echo(f"  {name}: {source}  [file not found]")
             missing_files += 1
+        elif source == ws.ontology_base(name):
+            typer.echo(f"  {name}: {source}  (the tool's copy of {ws.ontology_origin(name)})")
+        else:
+            typer.echo(f"  {name}: {source}")
 
     # List the endpoints.
     typer.echo(f"Endpoints ({len(ws.config.endpoints)}):")
@@ -461,6 +505,11 @@ def export(
 
     ws = load_workspace(workspace)
     require_declared_ontology(ws, name)
+
+    # Your own file of the ontology is never written to, by this command either.
+    origin = ws.ontology_origin(name)
+    if origin.exists() and to.resolve() == origin.resolve():
+        fail(f"{to} is your own file of '{name}'; export to another file")
 
     try:
         statements = export_ontology(

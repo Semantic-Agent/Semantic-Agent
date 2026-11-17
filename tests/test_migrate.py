@@ -85,6 +85,7 @@ def test_the_plan_lists_every_piece_and_changes_nothing(old_workspace: Path) -> 
         (Path("history"), Path(".semantic-space/history")),
         (Path("runs"), Path(".semantic-space/runs")),
         (Path("library.accepted.ttl"), Path(".semantic-space/ontologies/library/accepted.ttl")),
+        (Path("library.ttl"), Path(".semantic-space/ontologies/library/base.ttl")),  # a copy
         (Path(".semantic-agent"), Path(".semantic-space/cache")),
         (Path("NOTES.md"), Path("AGENTS.md")),
     }
@@ -162,6 +163,9 @@ def test_migrating_moves_the_tools_files_and_leaves_yours(old_workspace: Path) -
     graph, fingerprint = workspace.load_graph("library")
     assert fingerprint == fingerprint_before
     assert len(graph) == 2  # Book, and Novel from the accepted change
+    # The tool now works from its own copy of your file.
+    assert workspace.ontology_source("library") == workspace.ontology_base("library")
+    assert workspace.ontology_base("library").read_text(encoding="utf-8") == LIBRARY_TTL
     assert (workspace.cache_dir / "chat-history").read_text(encoding="utf-8") == "hello\n"
     assert (workspace.blocks_dir / "b-0000000001.json").is_file()
 
@@ -216,6 +220,10 @@ def test_the_command_shows_the_plan_and_asks(old_workspace: Path) -> None:
     assert "library.accepted.ttl  ->  .semantic-space/ontologies/library/accepted.ttl" in (
         declined.output
     )
+    assert (
+        "library.ttl  copy ->  .semantic-space/ontologies/library/base.ttl  "
+        "(the tool's own copy; yours stays)"
+    ) in declined.output
     assert "Your own files, the ontologies among them, stay where they are." in declined.output
     assert "Nothing was changed." in declined.output
     assert (old_workspace / "semantic-agent.toml").is_file()

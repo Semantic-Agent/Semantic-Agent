@@ -15,6 +15,8 @@ This module is the single place where the files are combined:
 
 * ``load_graph`` reads the files and returns one rdflib ``Graph`` holding all
   the triples, together with the fingerprint of the files.
+* ``fingerprint_of`` returns that fingerprint alone. It only reads the bytes
+  of the files, which is fast, where ``load_graph`` has to understand them.
 * ``save_graph`` writes a graph to a file in the RDF format that the file's
   ending names.
 
@@ -65,17 +67,9 @@ def load_graph(
             a valid ontology file.
     """
 
-    # Step 1: read the bytes and compute the fingerprint. The fingerprint
-    # covers all three files, so a change to any of them gives a different
-    # fingerprint.
-    content = _read_bytes(source)
-    removed_content = b""
-    if removed is not None and removed.exists():
-        removed_content = _read_bytes(removed)
-    overlay_content = b""
-    if overlay is not None and overlay.exists():
-        overlay_content = _read_bytes(overlay)
-    content_hash = hashlib.sha256(content + removed_content + overlay_content).hexdigest()
+    # Step 1: read the bytes and compute the fingerprint.
+    content, removed_content, overlay_content = _read_files(source, overlay, removed)
+    content_hash = _fingerprint(content, removed_content, overlay_content)
 
     # Step 2: read the original file.
     # `rdf_version_of` gives us a file in an RDF format. For a file in an
@@ -112,6 +106,19 @@ def load_graph(
     return graph, content_hash
 
 
+def fingerprint_of(source: Path, overlay: Path | None = None, removed: Path | None = None) -> str:
+    """Return the fingerprint of an ontology's files, as ``load_graph`` would.
+
+    The files are not parsed, so this is quick even for a large ontology. It
+    answers one question: are the files the same as they were?
+
+    Raises:
+        OntologyError: if a file cannot be read.
+    """
+
+    return _fingerprint(*_read_files(source, overlay, removed))
+
+
 def save_graph(graph: Graph, target: Path) -> None:
     """Write a graph to the file ``target``.
 
@@ -138,6 +145,35 @@ def save_graph(graph: Graph, target: Path) -> None:
         raise OntologyError(msg) from error
 
     write_safely(target, content)
+
+
+def _read_files(
+    source: Path, overlay: Path | None, removed: Path | None
+) -> tuple[bytes, bytes, bytes]:
+    """Return the bytes of the original file, the removed list and the overlay.
+
+    A removed list or overlay that is not named, or does not exist, gives
+    empty bytes.
+    """
+
+    content = _read_bytes(source)
+    removed_content = b""
+    if removed is not None and removed.exists():
+        removed_content = _read_bytes(removed)
+    overlay_content = b""
+    if overlay is not None and overlay.exists():
+        overlay_content = _read_bytes(overlay)
+    return content, removed_content, overlay_content
+
+
+def _fingerprint(content: bytes, removed_content: bytes, overlay_content: bytes) -> str:
+    """Return the SHA-256 of the three files' bytes, as text.
+
+    The fingerprint covers all three files, so a change to any of them
+    gives a different fingerprint.
+    """
+
+    return hashlib.sha256(content + removed_content + overlay_content).hexdigest()
 
 
 def _read_bytes(path: Path) -> bytes:

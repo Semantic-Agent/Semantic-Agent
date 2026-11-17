@@ -9,7 +9,8 @@ it, the **project workspace**::
     ├── CIDOC_CRM_v7.1.3.owl        your files
     └── .semantic-space/            the project workspace: the tool's
         ├── config.toml             the manifest (see below)
-        ├── ontologies/crm/         the accepted changes to the ontology "crm"
+        ├── ontologies/crm/         what the tool keeps of the ontology "crm"
+        │   ├── base.owl                its own copy of your file, as it was when added
         │   ├── accepted.ttl            statements that were added
         │   └── removed.json            statements that were taken out
         ├── blocks/                 blocks
@@ -352,14 +353,41 @@ class Workspace:
 
         return cls(root=root, config=config, system=system)
 
-    def ontology_source(self, name: str) -> Path:
-        """Return the file path of the ontology called ``name``: the original, your file.
+    def ontology_origin(self, name: str) -> Path:
+        """Return the path of *your* file of the ontology called ``name``.
 
-        A relative path in the manifest is taken relative to the project
-        folder. (If ``source`` is an absolute path, ``/`` keeps it as it is.)
+        It is where the ontology came from. A relative path in the manifest
+        is taken relative to the project folder. (If ``source`` is an
+        absolute path, ``/`` keeps it as it is.)
         """
 
         return self.root / self.config.ontologies[name].source
+
+    def ontology_base(self, name: str) -> Path:
+        """Return the path of the tool's own copy of the ontology called ``name``.
+
+        ``semantic-agent add`` takes this copy, the *base*, when an ontology
+        joins the project. From then on the tool reads the base, so the
+        project stays the same whatever happens to your file. The base keeps
+        your file's ending (``base.owl`` for ``people.owl``), because the
+        ending helps to tell the format. An ontology that was only declared
+        in the manifest has no base; this method returns the path either way.
+        """
+
+        # `suffix` is the file's ending, with its dot: ".owl" for "people.owl".
+        return self.ontology_dir(name) / f"base{self.ontology_origin(name).suffix}"
+
+    def ontology_source(self, name: str) -> Path:
+        """Return the file the ontology called ``name`` is read from.
+
+        That is the tool's own copy if it has one (see ``ontology_base``),
+        and your file otherwise. Either way it is never modified.
+        """
+
+        base = self.ontology_base(name)
+        if base.is_file():
+            return base
+        return self.ontology_origin(name)
 
     def ontology_dir(self, name: str) -> Path:
         """Return the folder in the workspace that holds what we keep about one ontology."""

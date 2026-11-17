@@ -194,5 +194,5 @@ def test_export_command_reports_problems_without_a_traceback(tmp_path: Path) -> 
         app, ["export", "library", "--to", str(tmp_path / "library.ttl"), "--force", *arguments]
     )
     assert over_original.exit_code == 1
-    assert "own files" in over_original.output
+    assert "is your own file of 'library'" in over_original.output
     assert "Traceback" not in over_original.output
