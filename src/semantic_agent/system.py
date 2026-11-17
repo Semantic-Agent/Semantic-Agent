@@ -23,8 +23,10 @@ Example ``config.toml``::
     [agents]
     model = "local"
 
-The ``[models]`` and ``[agents]`` tables are the same as in a workspace's
-manifest (see ``settings.py``); a manifest's values win over these.
+The tables are the same as in a workspace's manifest (see ``settings.py``);
+a manifest's values win over these. A project can also turn the system
+workspace off for itself, with ``[system] system_workspace = false`` in its
+manifest; nothing in this folder is then read for it (see ``workspace.py``).
 
 Two things are never kept here: API keys (they stay in your shell), and the
 blocks, proposals and runs of a project (they stay in that project).
@@ -39,7 +41,7 @@ import tomllib
 from pathlib import Path
 from typing import Any, Self
 
-from pydantic import Field, ValidationError, model_validator
+from pydantic import ValidationError, model_validator
 
 from semantic_agent.errors import SemanticAgentError
 from semantic_agent.ontology.formats import write_safely
@@ -47,7 +49,6 @@ from semantic_agent.settings import (
     DEFAULT_MODEL_ID,
     ModelConfig,
     SettingsTables,
-    StrictModel,
     describe_problems,
     put_settings,
 )
@@ -100,18 +101,11 @@ class SystemConfigError(SemanticAgentError):
     """The system settings file cannot be read, or contains a mistake."""
 
 
-class YouConfig(StrictModel):
-    """The ``[you]`` table: who is at the keyboard."""
-
-    # Your name. It is written into what you accept, reject and verify.
-    # Leave out to use the name you are logged in with.
-    name: str | None = Field(default=None, min_length=1)
-
-
 class SystemConfig(SettingsTables):
-    """The whole system settings file: ``[you]``, and the models and agent settings."""
+    """The whole system settings file: ``[you]``, and the models and agent settings.
 
-    you: YouConfig = Field(default_factory=YouConfig)
+    These are exactly the tables of ``SettingsTables``; this class adds one rule.
+    """
 
     # A "model validator" is an extra check that pydantic runs after it has
     # checked every field on its own.

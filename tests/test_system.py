@@ -20,7 +20,13 @@ from semantic_agent.system import (
     system_config_path,
     system_dir,
 )
-from semantic_agent.workspace import ManifestError, Workspace, write_manifest
+from semantic_agent.workspace import (
+    ManifestError,
+    Workspace,
+    create_manifest,
+    manifest_path,
+    write_manifest,
+)
 
 runner = CliRunner()
 
@@ -191,6 +197,135 @@ def test_a_manifest_naming_an_unknown_model_says_where_models_are_declared(
     assert "agents.model is 'gpt'" in message
     assert str(system_config_path()) in message
     assert "(declared: local)" in message
+
+
+# ----- your name ----------------------------------------------------------------------
+
+
+def test_your_name_can_be_written_in_the_manifest(tmp_path: Path) -> None:
+    workspace = workspace_with(tmp_path, '[you]\nname = "Ann"\n')
+
+    assert workspace.settings.your_name == "Ann"
+    assert workspace.settings.origins["you.name"] == PROJECT
+
+
+def test_the_manifests_name_wins_over_the_systems(tmp_path: Path, system_home: Path) -> None:
+    write_system_config(system_home, '[you]\nname = "Ann"\n')
+
+    assert workspace_with(tmp_path, "").settings.your_name == "Ann"  # the system's
+    assert workspace_with(tmp_path, '[you]\nname = "Ada"\n').settings.your_name == "Ada"
+
+
+# ----- a project that does not use the system workspace -----------------------------------
+
+# What a manifest says to turn the system workspace off for its project.
+SYSTEM_OFF = "[system]\nsystem_workspace = false\n"
+
+# A system settings file with something in every table.
+FULL_SYSTEM = (
+    '[you]\nname = "Ann"\n' + LOCAL_MODEL + '[agents]\nmodel = "local"\nmax_steps = 40\n'
+)
+
+
+def test_a_project_uses_the_system_workspace_unless_it_says_otherwise(tmp_path: Path) -> None:
+    assert workspace_with(tmp_path, "").uses_system
+    assert workspace_with(tmp_path, "[system]\nsystem_workspace = true\n").uses_system
+    assert not workspace_with(tmp_path, SYSTEM_OFF).uses_system
+
+
+def test_with_the_system_workspace_off_nothing_of_it_is_read(
+    tmp_path: Path, system_home: Path
+) -> None:
+    write_system_config(system_home, FULL_SYSTEM)
+
+    settings = workspace_with(tmp_path, SYSTEM_OFF).settings
+
+    # Everything is as if there were no system settings file at all.
+    assert settings.your_name is None
+    assert list(settings.models) == ["claude"]  # the built-in model, not the system's "local"
+    assert settings.agents.max_steps == 24
+    assert set(settings.origins.values()) == {BUILT_IN}
+
+
+def test_such_a_project_keeps_everything_in_its_own_manifest(
+    tmp_path: Path, system_home: Path
+) -> None:
+    write_system_config(system_home, FULL_SYSTEM)
+
+    workspace = workspace_with(
+        tmp_path,
+        SYSTEM_OFF
+        + '[you]\nname = "Ada"\n'
+        + '[models.claude]\nprovider = "anthropic"\nmodel = "claude-opus-5-5"\n'
+        + "[agents]\nmax_steps = 10\n",
+    )
+
+    settings = workspace.settings
+    assert settings.your_name == "Ada"
+    assert workspace.model()[0] == "claude"
+    assert settings.agents.max_steps == 10
+    assert SYSTEM not in settings.origins.values()
+
+
+def test_a_mistake_in_the_system_file_does_not_stop_such_a_project(
+    tmp_path: Path, system_home: Path
+) -> None:
+    write_system_config(system_home, "[agents\n")  # not valid TOML
+
+    # The file is not even opened.
+    assert workspace_with(tmp_path, SYSTEM_OFF).settings.agents.max_steps == 24
+
+
+def test_such_a_project_cannot_name_a_model_of_the_system(
+    tmp_path: Path, system_home: Path
+) -> None:
+    write_system_config(system_home, LOCAL_MODEL)
+
+    with pytest.raises(ManifestError) as caught:
+        workspace_with(tmp_path, SYSTEM_OFF + '[agents]\nmodel = "local"\n')
+
+    assert "this project does not use the system workspace" in str(caught.value)
+    with pytest.raises(ManifestError, match="no model named 'local'"):
+        workspace_with(tmp_path, SYSTEM_OFF).model("local")
+
+
+def test_the_switch_takes_only_its_own_key(tmp_path: Path) -> None:
+    with pytest.raises(ManifestError, match=r"system\.workspace"):
+        workspace_with(tmp_path, "[system]\nworkspace = false\n")  # not the key's name
+
+
+def test_the_starter_manifest_explains_the_switch(tmp_path: Path) -> None:
+    create_manifest(tmp_path)
+
+    text = manifest_path(tmp_path).read_text(encoding="utf-8")
+
+    assert "# [system]\n# system_workspace = false\n" in text
+    assert Workspace.load(tmp_path).uses_system  # as written, it sets nothing
+
+
+def test_decisions_carry_the_manifests_name_in_such_a_project(
+    tmp_path: Path, system_home: Path
+) -> None:
+    write_system_config(system_home, '[you]\nname = "Ann"\n')
+    (tmp_path / "library.ttl").write_text(
+        "@prefix : <http://example.org/lib#> .\n@prefix owl: <http://www.w3.org/2002/07/owl#> .\n"
+        ":Book a owl:Class .\n",
+        encoding="utf-8",
+    )
+    write_manifest(
+        tmp_path,
+        SYSTEM_OFF + '[you]\nname = "Ada"\n[ontologies.library]\nsource = "library.ttl"\n',
+    )
+    project = ["--project", str(tmp_path)]
+    proposed = runner.invoke(
+        app, ["propose", "add", "library", "-", *project], input=":Essay a owl:Class .\n"
+    )
+    proposal_id = proposed.output.split()[1]  # the output starts with "Proposal p-..."
+
+    runner.invoke(app, ["proposal", "accept", proposal_id, *project])
+
+    shown = runner.invoke(app, ["proposal", "show", proposal_id, *project]).output
+    assert "Accepted by Ada" in shown
 
 
 # ----- on the command line ------------------------------------------------------------

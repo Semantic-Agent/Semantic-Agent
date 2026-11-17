@@ -1,6 +1,6 @@
 """Settings: which language models agents may use, and how long a run may take.
 
-Settings are written in TOML, in two tables::
+Settings are written in TOML. The two main tables are::
 
     [models.claude]                 # one table per model; "claude" is its name here
     provider = "anthropic"
@@ -11,7 +11,8 @@ Settings are written in TOML, in two tables::
     model = "claude"
     max_steps = 24
 
-The same two tables may be written in two files:
+A third, small table says who you are: ``[you]`` with ``name``. The same
+tables may be written in two files:
 
 * the **system** settings file, ``~/.semantic-agent/config.toml``, for
   everything you work on (see ``system.py``), and
@@ -20,8 +21,8 @@ The same two tables may be written in two files:
 
 This module does three things:
 
-1. it describes what the two tables may hold (``ModelConfig``,
-   ``AgentsConfig``, and ``SettingsTables`` for both together);
+1. it describes what the tables may hold (``YouConfig``, ``ModelConfig``,
+   ``AgentsConfig``, and ``SettingsTables`` for all together);
 2. it puts the two files together into the settings in use
    (``layer_settings``). The rule is: what the project says wins over what
    the system says, which wins over what is built in. ``Settings.origins``
@@ -168,13 +169,22 @@ def describe_model(config: ModelConfig) -> str:
     return text
 
 
+class YouConfig(StrictModel):
+    """The ``[you]`` table: who is at the keyboard."""
+
+    # Your name. It is written into what you accept, reject and verify.
+    # Leave out to use the name you are logged in with.
+    name: str | None = Field(default=None, min_length=1)
+
+
 class SettingsTables(StrictModel):
-    """The two tables a settings file may hold: models by name, and ``[agents]``.
+    """The tables a settings file may hold: ``[you]``, models by name, and ``[agents]``.
 
     The system settings file and a workspace's manifest both build on this
-    class, and each adds tables of its own.
+    class; the manifest adds tables of its own.
     """
 
+    you: YouConfig = Field(default_factory=YouConfig)
     # `default_factory=dict` means: if the table is missing, use an empty dict.
     models: dict[Name, ModelConfig] = Field(default_factory=dict)
     agents: AgentsConfig = Field(default_factory=AgentsConfig)
@@ -190,17 +200,19 @@ class SettingsTables(StrictModel):
 class Settings:
     """The settings in use: the system's and the project's, put together."""
 
+    your_name: str | None  # ``[you] name``; None if no file gives one
     models: dict[str, ModelConfig]  # every model that can be used, by name
     agents: AgentsConfig  # what agents use unless told otherwise
 
     # Where each value came from: BUILT_IN, SYSTEM or PROJECT. The keys are
-    # written as in the files: "models.claude", "agents.max_steps".
+    # written as in the files: "you.name", "models.claude", "agents.max_steps".
     origins: dict[str, str]
 
 
 def layer_settings(system: SettingsTables, project: SettingsTables) -> Settings:
     """Put the system's settings and a project's together.
 
+    * **Your name.** The project's, if it gives one; else the system's.
     * **Models.** Every model of both files can be used. If both declare a
       model of the same name, the project's table is taken as a whole. If
       neither declares any model, there is one: Claude, through Anthropic.
@@ -210,6 +222,17 @@ def layer_settings(system: SettingsTables, project: SettingsTables) -> Settings:
     """
 
     origins: dict[str, str] = {}
+
+    # Your name.
+    if project.you.name is not None:
+        your_name = project.you.name
+        origins["you.name"] = PROJECT
+    elif system.you.name is not None:
+        your_name = system.you.name
+        origins["you.name"] = SYSTEM
+    else:
+        your_name = None
+        origins["you.name"] = BUILT_IN
 
     # Models: the system's first, then the project's on top.
     models: dict[str, ModelConfig] = {}
@@ -240,7 +263,7 @@ def layer_settings(system: SettingsTables, project: SettingsTables) -> Settings:
     # Fields that are not in `written` get their built-in value here.
     agents = AgentsConfig.model_validate(written)
 
-    return Settings(models=models, agents=agents, origins=origins)
+    return Settings(your_name=your_name, models=models, agents=agents, origins=origins)
 
 
 # ---------------------------------------------------------------------------

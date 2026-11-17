@@ -85,6 +85,26 @@ def test_config_finds_the_project_you_are_in(
     assert line_about(result.output, "max_steps") == ["max_steps", "10", "project"]
 
 
+def test_config_says_when_the_system_workspace_is_turned_off(
+    tmp_path: Path, system_home: Path
+) -> None:
+    (system_home / "config.toml").write_text(
+        '[you]\nname = "Ann"\n[agents]\nmax_steps = 40\n', encoding="utf-8"
+    )
+    write_manifest(tmp_path, '[system]\nsystem_workspace = false\n[you]\nname = "Ada"\n')
+
+    output = config_of(tmp_path)
+
+    assert "  system   turned off for this project (system_workspace = false)" in output
+    assert line_about(output, "name") == ["name", "Ada", "project"]
+    assert line_about(output, "max_steps") == [
+        "max_steps",
+        "24",
+        "built",
+        "in",
+    ]  # not the system's 40
+
+
 def test_with_several_models_and_none_chosen_it_says_what_to_do(tmp_path: Path) -> None:
     write_manifest(
         tmp_path,

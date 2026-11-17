@@ -39,7 +39,7 @@ ByName = Annotated[
     typer.Option(
         "--by",
         help="Your name, written into what you accept, reject and verify. "
-        "Without it: the name under [you] in the system settings file.",
+        "Without it: the name under [you] in the manifest or the system settings file.",
     ),
 ]
 
@@ -110,11 +110,11 @@ def person_name(workspace: Workspace, by: str | None, otherwise: str) -> str:
     """Return the name to record for the person at the keyboard.
 
     It is looked for in this order: what ``--by`` says; then ``[you] name``
-    in the system settings file; then ``otherwise``, which each command
-    chooses for itself.
+    in the project's manifest; then ``[you] name`` in the system settings
+    file; then ``otherwise``, which each command chooses for itself.
     """
 
-    return by or workspace.system.you.name or otherwise
+    return by or workspace.settings.your_name or otherwise
 
 
 def require_declared_ontology(workspace: Workspace, name: str) -> None:

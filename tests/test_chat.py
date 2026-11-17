@@ -651,6 +651,26 @@ def test_save_says_when_the_manifest_still_wins(two_models: Workspace) -> None:
     assert Workspace.load(two_models.root).model()[0] == "claude"
 
 
+def test_save_stays_in_a_project_that_does_not_use_the_system_workspace(
+    workspace: Workspace,
+) -> None:
+    with manifest_path(workspace.root).open("a", encoding="utf-8") as manifest:
+        manifest.write("\n[system]\nsystem_workspace = false\n")
+    person = Person()
+    chat = start_chat(Workspace.load(workspace.root), ScriptedProvider([]), person)
+
+    chat.handle("/steps 40")
+    chat.handle("/save")  # not "/save project": there is nowhere else to save to
+
+    manifest_file = manifest_path(workspace.root).resolve()
+    assert person.shown[-1] == f"Saved to {manifest_file}: model 'claude', 40 steps per turn."
+    assert not system_config_path().exists()  # nothing was written for all your work
+    assert Workspace.load(workspace.root).settings.agents.max_steps == 40
+
+    chat.handle("/model")
+    assert "Models for all your work:     not used (system_workspace = false)" in person.shown
+
+
 def test_save_takes_only_project_as_a_word(workspace: Workspace) -> None:
     person = Person()
     chat = start_chat(workspace, ScriptedProvider([]), person)

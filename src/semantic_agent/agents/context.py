@@ -71,7 +71,9 @@ def briefing(workspace: Workspace) -> str:
     # 1. What the user wrote for the agents, if anything: first the notes
     #    for all their work, then the notes for this workspace. The more
     #    particular ones come last, so that they are what the model read last.
-    general = _notes_in(system_dir() / NOTES_FILE)
+    #    (A project that has turned the system workspace off gets only
+    #    its own.)
+    general = _notes_in(system_dir() / NOTES_FILE) if workspace.uses_system else ""
     if general:
         parts.append("Notes from the user, for all their work:\n" + general)
     particular = _notes_in(workspace.root / NOTES_FILE)

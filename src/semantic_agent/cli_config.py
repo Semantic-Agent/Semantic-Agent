@@ -2,7 +2,8 @@
 
 Settings can be written in two files: the system settings file, for all your
 work, and a workspace's manifest, for one project. What the manifest says
-wins; what neither says is built in (see ``settings.py``). With three
+wins; what neither says is built in (see ``settings.py``). A project that
+has turned the system workspace off has its manifest only. With three
 possible sources it is easy to lose track, so this command prints every
 setting with its source::
 
@@ -34,7 +35,6 @@ from semantic_agent.workspace import find_project, manifest_path
 # when the program runs.
 if TYPE_CHECKING:
     from semantic_agent.settings import Settings
-    from semantic_agent.system import SystemConfig
 
 # One line of the listing: the setting's name, its value, and where it comes from.
 Row = tuple[str, str, str]
@@ -63,12 +63,15 @@ def config(
     here = Path.cwd()
     project = workspace or find_project(here)
 
-    # Read the settings. In a project, both files count. Anywhere else,
-    # there are the system's settings only.
+    # Read the settings. In a project, both files count, unless the project
+    # has turned the system workspace off. Anywhere else, there are the
+    # system's settings only.
+    uses_system = True
     if project is not None and manifest_path(project).exists():
         ws = load_workspace(project)
-        system, settings = ws.system, ws.settings
+        settings = ws.settings
         manifest = ws.manifest
+        uses_system = ws.uses_system
     else:
         manifest = None
         try:
@@ -81,7 +84,9 @@ def config(
     # The two files.
     typer.echo("Settings files")
     system_path = system_config_path()
-    if system_path.exists():
+    if not uses_system:
+        typer.echo("  system   turned off for this project (system_workspace = false)")
+    elif system_path.exists():
         typer.echo(f"  system   {system_path}")
     else:
         typer.echo(f"  system   {system_path}  (not there yet; 'config --create' makes it)")
@@ -93,7 +98,7 @@ def config(
 
     # The settings, in three groups.
     groups = {
-        "You": _rows_about_you(system),
+        "You": _rows_about_you(settings),
         "Models": _rows_about_models(settings),
         "Agents": _rows_about_agents(settings),
     }
@@ -107,11 +112,11 @@ def config(
             typer.echo(f"  {name:<16} {value:<{width}}  {origin}")
 
 
-def _rows_about_you(system: SystemConfig) -> list[Row]:
-    """The ``[you]`` table. It can only be written in the system settings file."""
+def _rows_about_you(settings: Settings) -> list[Row]:
+    """The ``[you]`` table: your name."""
 
-    if system.you.name is not None:
-        return [("name", system.you.name, "system")]
+    if settings.your_name is not None:
+        return [("name", settings.your_name, settings.origins["you.name"])]
     return [("name", "not set (--by says who you are)", BUILT_IN)]
 
 

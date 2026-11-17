@@ -577,7 +577,10 @@ class ChatSession:
             self.io.show('  model = "the-name-the-server-uses"')
             self.io.show("")
         # Full paths, so that the files can be found.
-        self.io.show(f"Models for all your work:     {system_config_path()}")
+        if self.workspace.uses_system:
+            self.io.show(f"Models for all your work:     {system_config_path()}")
+        else:
+            self.io.show("Models for all your work:     not used (system_workspace = false)")
         self.io.show(f"Models for this workspace:    {self.workspace.manifest.resolve()}")
 
     def _use_model(self, name: str) -> None:
@@ -665,6 +668,8 @@ class ChatSession:
 
         ``where`` is what followed "/save": nothing, for the system settings
         file (all your work); or "project", for this workspace's manifest.
+        In a project that has turned the system workspace off, both mean
+        the manifest: such a project keeps everything itself.
         """
 
         if where not in ("", "project"):
@@ -673,6 +678,8 @@ class ChatSession:
                 "or /save project for this workspace only."
             )
             return
+        if not self.workspace.uses_system:
+            where = "project"
 
         try:
             if where == "project":

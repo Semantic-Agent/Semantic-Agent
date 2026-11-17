@@ -323,7 +323,7 @@ files:
 | File | Holds | For |
 |---|---|---|
 | `~/.semantic-agent/config.toml` | `[you]`, `[models.NAME]`, `[agents]` | all your work: the *system* settings |
-| `.semantic-space/config.toml` in a project, the manifest | `[models.NAME]`, `[agents]` (and the ontologies and endpoints) | that one *project* |
+| `.semantic-space/config.toml` in a project, the manifest | `[you]`, `[models.NAME]`, `[agents]` (and the ontologies and endpoints) | that one *project* |
 
 A project reads both. Every model of both files can be used; a model in the manifest
 replaces a system model of the same name. Each value of `[agents]` is taken from the manifest
@@ -353,6 +353,23 @@ model = "the-name-the-server-uses"
 [agents]
 model = "local"
 ```
+
+**A project that stands by itself.** A project can turn the system workspace off, in its
+manifest:
+
+```toml
+# my-project/.semantic-space/config.toml
+[system]
+system_workspace = false
+
+[you]
+name = "Ann"
+```
+
+Nothing in `~/.semantic-agent/` is then read for that project: no models, no limits, no name,
+no `AGENTS.md`. Everything comes from the manifest and the project folder, the chat's `/save`
+writes to the manifest, and `config` says that the system workspace is turned off. Such a
+project behaves the same on every machine.
 
 API keys are never written in either file; they stay in your shell. Notes for the agents go
 in a file called `AGENTS.md`, in `~/.semantic-agent/` for all your work and in a project folder

@@ -33,6 +33,15 @@ The last of these can also be written once for all projects, in the system
 settings file (see ``system.py``). A workspace reads both; where both say
 something, the manifest wins (``Workspace.settings``).
 
+A project can also stand by itself. With this in its manifest::
+
+    [system]
+    system_workspace = false
+
+nothing is read from the system workspace for it: no settings, no name, no
+notes for the agents. Everything then comes from the manifest and the
+project folder, so the project behaves the same on every machine.
+
 This module does four things:
 
 1. describes what a valid manifest looks like (the ``...Config`` classes;
@@ -151,6 +160,18 @@ port = {DEFAULT_MANAGED_PORT}
 # max_steps = 24
 # max_seconds = 600
 # outline_classes = 150 # how much of each class hierarchy agents are shown up front
+
+# Models, limits, your name and notes for the agents can also be written once
+# for all your projects, in ~/.semantic-agent/ (the system workspace). This
+# project reads them, and what is written here wins. To make the project
+# stand by itself, turn the system workspace off; everything then comes from
+# this file and from the project folder.
+#
+# [system]
+# system_workspace = false
+#
+# [you]
+# name = "Your Name"    # written into what you accept, reject and verify
 """
 
 # ---------------------------------------------------------------------------
@@ -195,15 +216,25 @@ class ManagedEndpointConfig(StrictModel):
         return f"http://{MANAGED_HOST}:{self.port}"
 
 
+class SystemSwitch(StrictModel):
+    """The ``[system]`` table: whether this project uses the system workspace."""
+
+    # True: the system workspace (``~/.semantic-agent/``) is read, and this
+    # manifest goes on top of it. False: nothing of it is read for this
+    # project; the manifest and the project folder hold everything.
+    system_workspace: bool = True
+
+
 class WorkspaceConfig(SettingsTables):
     """The whole manifest: ontologies and endpoints by name, and the settings tables.
 
-    The tables for models and agents come from ``SettingsTables``.
+    The tables ``[you]``, ``[models]`` and ``[agents]`` come from ``SettingsTables``.
     """
 
     # `default_factory=dict` means: if the section is missing, use an empty dict.
     ontologies: dict[Name, OntologyConfig] = Field(default_factory=dict)
     endpoints: dict[Name, ManagedEndpointConfig] = Field(default_factory=dict)
+    system: SystemSwitch = Field(default_factory=SystemSwitch)
 
     # A "model validator" is an extra check that pydantic runs after it has
     # checked every field on its own. We need it for a rule that involves
@@ -236,15 +267,25 @@ class Workspace:
     root: Path  # the project folder (yours); the workspace is the hidden folder in it
     config: WorkspaceConfig  # the contents of the manifest
 
-    # The contents of the system settings file (see ``system.py``). Without
-    # such a file this is empty, and only the manifest counts.
-    system: SystemConfig = field(default_factory=SystemConfig)
+    # The contents of the system settings file (see ``system.py``). It is
+    # empty if there is no such file, or if the project has turned the
+    # system workspace off; then only the manifest counts.
+    system_settings: SystemConfig = field(default_factory=SystemConfig)
+
+    @property
+    def uses_system(self) -> bool:
+        """True unless the manifest turns the system workspace off for this project."""
+
+        return self.config.system.system_workspace
 
     @property
     def settings(self) -> Settings:
-        """The models and agent settings in use: the manifest's on top of the system's."""
+        """Your name, the models and the agent settings in use.
 
-        return layer_settings(self.system, self.config)
+        They are the manifest's on top of the system's (see ``layer_settings``).
+        """
+
+        return layer_settings(self.system_settings, self.config)
 
     @property
     def space(self) -> Path:
@@ -338,8 +379,15 @@ class Workspace:
             msg = f"{manifest} is not valid:\n{describe_problems(error)}"
             raise ManifestError(msg) from error
 
-        # Step 3: read the settings shared by all workspaces.
-        system = load_system_config()
+        # Step 3: read the settings shared by all projects, unless this
+        # project has turned the system workspace off. An empty SystemConfig
+        # stands for "the system says nothing".
+        if config.system.system_workspace:
+            system = load_system_config()
+            elsewhere = f"here or in {system_config_path()}"
+        else:
+            system = SystemConfig()
+            elsewhere = "here (this project does not use the system workspace)"
 
         # Step 4: check a rule that involves both files. The model a manifest
         # names for agents must be declared, in the manifest or in the
@@ -350,11 +398,11 @@ class Workspace:
             msg = (
                 f"{manifest} is not valid:\n"
                 f"  agents.model is '{chosen}', but no [models.{chosen}] is declared, "
-                f"here or in {system_config_path()} (declared: {declared})"
+                f"{elsewhere} (declared: {declared})"
             )
             raise ManifestError(msg)
 
-        return cls(root=root, config=config, system=system)
+        return cls(root=root, config=config, system_settings=system)
 
     def ontology_origin(self, name: str) -> Path:
         """Return the path of *your* file of the ontology called ``name``.
@@ -459,9 +507,12 @@ class Workspace:
             chosen = next(iter(models))
 
         if chosen not in models:
+            where = str(self.manifest)
+            if self.uses_system:
+                where += f" and in {system_config_path()}"
             msg = (
                 f"no model named '{chosen}' (there is: {', '.join(sorted(models))}). "
-                f"Models are declared in {self.manifest} and in {system_config_path()}"
+                f"Models are declared in {where}"
             )
             raise ManifestError(msg)
         return chosen, models[chosen]
@@ -613,7 +664,7 @@ def save_settings(
         # Does the manifest need a table of its own for this model? Not if the
         # system settings file declares the model exactly as it is used now: a
         # copy here would hide later changes made there.
-        known_to_system = workspace.system.models.get(model_name) == model
+        known_to_system = workspace.system_settings.models.get(model_name) == model
 
         put_settings(
             document,

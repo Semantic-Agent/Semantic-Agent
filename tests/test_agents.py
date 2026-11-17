@@ -27,7 +27,7 @@ from semantic_agent.agents.scripted import ScriptedProvider, calls, says
 from semantic_agent.blocks import BlockStore
 from semantic_agent.proposals import ProposalStore, propose_add
 from semantic_agent.tools import default_registry
-from semantic_agent.workspace import Workspace, write_manifest
+from semantic_agent.workspace import Workspace, manifest_path, write_manifest
 
 NS = "http://example.org/lib#"  # every name in the test ontology starts with this
 
@@ -436,6 +436,20 @@ def test_the_briefing_has_the_notes_for_all_work_first(
         "Notes from the user, for all their work:\nCall me Ann.\n\n"
         "Notes from the user, for this workspace:\nAnswer in Chinese."
     )
+
+
+def test_a_project_without_the_system_workspace_gets_only_its_own_notes(
+    workspace: Workspace, system_home: Path
+) -> None:
+    (system_home / "AGENTS.md").write_text("Call me Ann.\n", encoding="utf-8")
+    (workspace.root / "AGENTS.md").write_text("Answer in Chinese.\n", encoding="utf-8")
+    with manifest_path(workspace.root).open("a", encoding="utf-8") as manifest:
+        manifest.write("\n[system]\nsystem_workspace = false\n")
+
+    text = briefing(Workspace.load(workspace.root))
+
+    assert text.startswith("Notes from the user, for this workspace:\nAnswer in Chinese.")
+    assert "Call me Ann." not in text
 
 
 def test_notes_md_is_no_longer_read(workspace: Workspace) -> None:
