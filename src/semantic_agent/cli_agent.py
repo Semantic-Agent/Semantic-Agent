@@ -6,10 +6,12 @@ a model is told, and what past runs did::
 
     semantic-agent agent list            the agents, and whether they can run yet
     semantic-agent agent show NAME       what a model is told when it runs as this agent
+    semantic-agent agent run NAME GOAL   run an agent on a goal, with a real model
     semantic-agent run list              the runs kept in the workspace
     semantic-agent run show ID           one run, step by step
 
-Running an agent needs a model; that command arrives with the providers.
+The model is chosen in the manifest's [models] and [agents] tables, or with
+--model. Without any, agents use Claude through Anthropic.
 """
 
 from __future__ import annotations
@@ -24,11 +26,14 @@ from semantic_agent.agents import (
     AGENTS,
     FINISH,
     GIVE_UP,
+    Limits,
     RunError,
     RunStore,
     briefing,
     instructions_for,
     missing_tools,
+    provider_for,
+    run_agent,
 )
 from semantic_agent.cli_common import WorkspaceDir, fail, load_workspace
 from semantic_agent.errors import SemanticAgentError
@@ -115,6 +120,71 @@ def agent_show(
         typer.echo(text)
 
 
+@agent_app.command("run")
+def agent_run(
+    name: Annotated[str, typer.Argument(help="The name of an agent, such as explorer.")],
+    goal: Annotated[str, typer.Argument(help="What the agent should do, in plain words.")],
+    model: Annotated[
+        str | None,
+        typer.Option("--model", help="One of the manifest's [models], by name."),
+    ] = None,
+    max_steps: Annotated[
+        int | None, typer.Option("--max-steps", min=1, help="At most this many steps.")
+    ] = None,
+    max_seconds: Annotated[
+        float | None, typer.Option("--max-seconds", min=1, help="At most this many seconds.")
+    ] = None,
+    workspace: WorkspaceDir = Path("."),
+) -> None:
+    """Run an agent on a goal, with a real model, and print each step as it happens.
+
+    The run is kept in the workspace's runs/ folder; "run show ID" prints it
+    again later. The exit code is 0 if the agent finished with a result
+    that passed its check, and 1 otherwise.
+    """
+
+    ws = load_workspace(workspace)
+    agent = _agent_called(name)
+    missing = missing_tools(agent, default_registry())
+    if missing:
+        fail(f"agent '{agent.name}' cannot run yet; it waits for these tools: {', '.join(missing)}")
+
+    try:
+        model_name, config = ws.model(model)
+    except SemanticAgentError as error:
+        fail(str(error))
+
+    # Say where the workspace's data is about to be sent, before anything is sent.
+    where = config.base_url or ("Anthropic" if config.provider == "anthropic" else "OpenAI")
+    typer.echo(f"Running {agent.name} with model '{model_name}' ({config.model}, at {where}).")
+    typer.echo("")
+
+    limits = Limits(
+        max_steps=max_steps or ws.config.agents.max_steps,
+        max_seconds=max_seconds or ws.config.agents.max_seconds,
+    )
+    counter = {"steps": 0}  # a dictionary, so that the function below can change it
+
+    def show_step(step: StepRecord) -> None:
+        counter["steps"] += 1
+        _print_live_step(counter["steps"], step)
+
+    record = run_agent(
+        agent,
+        goal,
+        provider_for(config),
+        default_registry(),
+        ws,
+        limits=limits,
+        on_step=show_step,
+    )
+
+    typer.echo("")
+    _print_outcome(record)
+    if record.outcome != "finished":
+        raise typer.Exit(code=1)
+
+
 # ---------------------------------------------------------------------------
 # "semantic-agent run ..." commands
 # ---------------------------------------------------------------------------
@@ -181,6 +251,48 @@ def _agent_called(name: str) -> Agent:
     if agent is None:
         fail(f"there is no agent called '{name}'; agents: " + ", ".join(AGENTS))
     return agent
+
+
+def _print_live_step(number: int, step: StepRecord) -> None:
+    """Print one step of a run as it happens, in a line or two."""
+
+    if step.reply:
+        typer.echo(f"{number:>3}  says: {_one_line(step.reply, 100)}")
+    for call in step.calls:
+        arguments = _one_line(json.dumps(call.arguments, ensure_ascii=False), 70)
+        if call.ok is None:
+            mark = ""  # finish or give_up: checked afterwards
+        else:
+            mark = "  ok" if call.ok else "  failed"
+        typer.echo(f"{number:>3}  {call.name} {arguments}{mark}")
+    if not step.reply and not step.calls:
+        typer.echo(f"{number:>3}  (no words and no tool calls; stop: {step.stop})")
+
+
+def _print_outcome(run: Run) -> None:
+    """Print how a run ended, its result, and what it cost."""
+
+    if run.outcome == "finished":
+        typer.echo("Finished.")
+    else:
+        typer.echo(f"Ended: {run.outcome}. {run.problem}".rstrip())
+
+    # The result, one field after the other.
+    for key, value in (run.result or {}).items():
+        if isinstance(value, list):
+            typer.echo(f"{key}:")
+            for item in value:
+                typer.echo(f"  - {item}")
+        else:
+            typer.echo(f"{key}: {value}")
+
+    input_tokens, output_tokens, cached_tokens = run.tokens()
+    typer.echo("")
+    typer.echo(
+        f"Run {run.id}: {len(run.steps)} steps; tokens: {input_tokens} in "
+        f"({cached_tokens} of them cached), {output_tokens} out."
+    )
+    typer.echo(f"To read it again: semantic-agent run show {run.id}")
 
 
 def _print_run_heading(run: Run) -> None:

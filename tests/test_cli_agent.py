@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
-from semantic_agent.agents import AGENTS, FINISH, run_agent
+from semantic_agent.agents import AGENTS, FINISH, GIVE_UP, run_agent
 from semantic_agent.agents.scripted import ScriptedProvider, calls
 from semantic_agent.cli import app
 from semantic_agent.tools import default_registry
@@ -118,3 +118,66 @@ def test_run_show_reports_an_unknown_run(workspace: Workspace) -> None:
 
     assert code == 1
     assert "no run 'r-0000000000'" in output
+
+
+# ----- agent run --------------------------------------------------------------------
+
+
+def test_agent_run_prints_each_step_and_the_result(
+    workspace: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    model = ScriptedProvider(
+        [
+            calls(("search_entities", {"ontology": "library", "text": "novel"})),
+            calls((FINISH, {"answer": "Novel is a kind of Book.", "terms": [NS + "Novel"]})),
+        ]
+    )
+    # The command would reach Claude; here it gets the scripted model instead.
+    monkeypatch.setattr("semantic_agent.cli_agent.provider_for", lambda _config: model)
+
+    code, output = run(workspace, "agent", "run", "explorer", "Which kinds of Book are there?")
+
+    assert code == 0
+    lines = output.splitlines()
+    # Before anything is sent, it says where the data goes.
+    assert lines[0] == "Running explorer with model 'claude' (claude-opus-5-5, at Anthropic)."
+    assert '  1  search_entities {"ontology": "library", "text": "novel"}  ok' in lines
+    assert "Finished." in lines
+    assert "answer: Novel is a kind of Book." in lines
+    assert f"  - {NS}Novel" in lines
+    assert any(line.startswith("To read it again: semantic-agent run show r-") for line in lines)
+
+
+def test_agent_run_exits_with_1_when_the_agent_did_not_finish(
+    workspace: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    model = ScriptedProvider([calls((GIVE_UP, {"reason": "Nothing about prices."}))])
+    monkeypatch.setattr("semantic_agent.cli_agent.provider_for", lambda _config: model)
+
+    code, output = run(workspace, "agent", "run", "explorer", "What do pizzas cost?")
+
+    assert code == 1
+    assert "Ended: gave up. Nothing about prices." in output
+
+
+def test_agent_run_uses_the_limits_given(
+    workspace: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    search = calls(("search_entities", {"ontology": "library", "text": "book"}))
+    model = ScriptedProvider([search] * 5)
+    monkeypatch.setattr("semantic_agent.cli_agent.provider_for", lambda _config: model)
+
+    code, output = run(workspace, "agent", "run", "explorer", "Loop.", "--max-steps", "2")
+
+    assert code == 1
+    assert "Ended: step limit. the run used all 2 steps" in output
+
+
+def test_agent_run_refuses_what_cannot_run(workspace: Workspace) -> None:
+    code, output = run(workspace, "agent", "run", "matcher", "Match them.")
+    assert code == 1
+    assert "cannot run yet; it waits for these tools" in output
+
+    code, output = run(workspace, "agent", "run", "explorer", "Hi.", "--model", "local")
+    assert code == 1
+    assert "no model named 'local'" in output

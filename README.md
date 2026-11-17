@@ -25,10 +25,10 @@ What works today:
   (`block verify`, `memory`);
 - run any of the tools that agents will use, by hand (`tool`);
 - chat with your ontologies inside Claude Code (`mcp`);
-- see the agents, what a model is told, and the records of past runs (`agent`, `run`).
+- run an agent on a goal with Claude, or with a model on a server that speaks the OpenAI
+  protocol such as vLLM, and read the record of every run (`agent`, `run`).
 
-Not built yet: the connection to real models (Anthropic, and servers that speak the OpenAI
-protocol such as vLLM), and with it `agent run` and our own `chat`.
+Not built yet: our own `chat` command.
 
 ## Set up
 
@@ -309,8 +309,54 @@ uv run semantic-agent run list --workspace my-workspace
 uv run semantic-agent run show r-3f9a1c0b72 --workspace my-workspace
 ```
 
-Starting a run needs a model; `agent run` comes with that step. Until then, the loop is tested
-with a scripted model whose replies are written in the tests.
+### Running an agent
+
+```bash
+uv run semantic-agent agent run explorer "Which pizzas have a spicy topping?" --workspace my-workspace
+uv run semantic-agent agent run editor "Margherita should use parmesan, not mozzarella." \
+    --workspace my-workspace
+```
+
+`agent run` first says which model and which service the workspace's data will be sent to,
+then prints each step as it happens, and ends with the result, the tokens used and the run id.
+It exits with status 1 if the agent did not finish. `--max-steps` and `--max-seconds` override
+the limits. The editor only *proposes*: accept or reject its proposals with `proposal accept`
+and `proposal reject`.
+
+Which model is used is set in the manifest. Without a `[models]` table, agents use Claude
+(`claude-opus-5-5`) through Anthropic, and need `ANTHROPIC_API_KEY` in your shell:
+
+```bash
+export ANTHROPIC_API_KEY=...
+```
+
+To use a model on a server that speaks the OpenAI protocol, such as vLLM, declare it:
+
+```toml
+[models.local]
+provider = "openai"
+base_url = "http://localhost:8000/v1"
+model = "the-name-the-server-uses"
+
+[agents]
+model = "local"        # the model agents use unless --model names another
+max_steps = 24
+max_seconds = 600
+```
+
+A vLLM server must be started with tool calling switched on, for example
+`vllm serve MODEL --enable-auto-tool-choice --tool-call-parser hermes` (the parser depends on
+the model). A local server needs no key; for OpenAI's own API set `OPENAI_API_KEY`, and for a
+server that wants one, name its variable with `api_key_env`. Several models can be declared
+side by side and chosen per run with `--model NAME`.
+
+For Claude, `effort` (`low` to `max`) sets how hard it thinks, and is `medium` by default. If
+Claude's safety filter declines a request, the API answers it with another Claude model
+instead of stopping; every step of a run records which model answered. Set `fallback = false`
+in the model's table to turn this off.
+
+The libraries are optional extras, installed by `uv sync` for development. A plain install
+needs `uv sync --extra anthropic` or `--extra openai`.
 
 ## Tools
 
