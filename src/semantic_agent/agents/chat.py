@@ -555,7 +555,20 @@ class ChatSession:
         for name in sorted(models):
             mark = "*" if name == self.model_name else " "
             self.io.show(f"  {mark} {name:<10} {_describe_model(models[name])}")
-        self.io.show("Go on with another one: /model NAME. Add models in semantic-agent.toml.")
+        if len(models) > 1:
+            self.io.show("Go on with another one: /model NAME.")
+        else:
+            # Nothing to switch to yet: say where and how a model is added.
+            self.io.show("This is the only model. To add one, for example a vLLM server, put")
+            self.io.show("these lines into the workspace's manifest and start the chat again:")
+            self.io.show("")
+            self.io.show("  [models.local]")
+            self.io.show('  provider = "openai"')
+            self.io.show('  base_url = "http://localhost:8000/v1"')
+            self.io.show('  model = "the-name-the-server-uses"')
+            self.io.show("")
+        # `resolve()` gives the full path, so the file can be found.
+        self.io.show(f"The manifest is {self.workspace.manifest.resolve()}")
 
     def _use_model(self, name: str) -> None:
         """Go on with another model. It is given the conversation so far."""
