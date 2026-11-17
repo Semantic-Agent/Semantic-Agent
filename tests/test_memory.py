@@ -279,7 +279,7 @@ def test_the_vocabulary_is_in_the_endpoint(workspace: Workspace, running: Endpoi
 
     answer = ask_memory(running, "SELECT ?c WHERE { GRAPH ?g { sa:Block rdfs:comment ?c } }")
 
-    assert "A recorded piece of an ontology" in answer
+    assert "A recorded piece of information" in answer
 
 
 def test_answers_come_as_text(workspace: Workspace, running: EndpointDriver) -> None:

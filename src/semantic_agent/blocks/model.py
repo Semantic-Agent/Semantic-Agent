@@ -53,10 +53,15 @@ class Selector(_Record):
                                                              file_fingerprint
     "query"      the result of a SPARQL query                query
     "union"      several selectors joined into one           parts
+    "written"    nothing: the block was written, not taken   key
     ===========  ==========================================  =====================
+
+    A "written" block holds something a person or an agent learned, such as
+    a lesson or a fact. There is no recipe that could get it again, so it
+    cannot be refreshed; its content only changes when someone revises it.
     """
 
-    kind: Literal["entity", "mentions", "statement", "lines", "query", "union"]
+    kind: Literal["entity", "mentions", "statement", "lines", "query", "union", "written"]
 
     # entity, mentions: the IRI of the named thing.
     iri: str = ""
@@ -81,6 +86,11 @@ class Selector(_Record):
     # union: the selectors that are joined.
     parts: tuple["Selector", ...] = ()
 
+    # written: a few random characters. A block's id is worked out from its
+    # recipe, and all written blocks have the same (empty) recipe, so this
+    # is what makes each of them a block of its own.
+    key: str = ""
+
     def describe(self) -> str:
         """Return the recipe in plain words, for showing to a person."""
 
@@ -94,7 +104,9 @@ class Selector(_Record):
         if self.kind == "lines":
             return f"lines {self.first_line} to {self.last_line} of {self.file}"
         if self.kind == "query":
-            return f"the result of the query: {_one_line(self.query)}"
+            return f"the result of the query: {one_line(self.query)}"
+        if self.kind == "written":
+            return "written, not taken from an ontology"
         # union
         return " + ".join(part.describe() for part in self.parts)
 
@@ -110,7 +122,9 @@ class Selector(_Record):
         if self.kind == "lines":
             return f"Lines {self.first_line}-{self.last_line} of {self.file}"
         if self.kind == "query":
-            return f"Query: {_one_line(self.query)}"
+            return f"Query: {one_line(self.query)}"
+        if self.kind == "written":
+            return "A written block"  # the writer normally gives a better title
         # union
         return " + ".join(part.title() for part in self.parts)
 
@@ -156,12 +170,19 @@ class Block(_Record):
     """A recorded piece of an ontology."""
 
     id: str  # e.g. "b-0d0162bffa"; see `block_id`
-    ontology: str  # name of the ontology in the workspace, e.g. "pizza"
+
+    # Name of the ontology in the workspace, e.g. "pizza". Empty for a
+    # written block that is about the workspace as a whole.
+    ontology: str
     selector: Selector  # how to get it again
     about: tuple[str, ...]  # IRIs of the named things the block describes
     title: str  # short description, e.g. "About Margherita"
     created_by: str  # a person, or an agent and its run
     note: str  # why the block was taken
+
+    # Written blocks only: the blocks this one rests on, each written
+    # "id@version". They are the evidence for what the block says.
+    based_on: tuple[str, ...] = ()
 
     # Every content the block has had, oldest first. A block is never
     # overwritten: when its content changes, a version is added.
@@ -202,7 +223,7 @@ def block_id(ontology: str, selector: Selector) -> str:
     return "b-" + hashlib.sha256(text.encode()).hexdigest()[:10]
 
 
-def _one_line(text: str, limit: int = 60) -> str:
+def one_line(text: str, limit: int = 60) -> str:
     """Squeeze ``text`` onto one line and shorten it to ``limit`` characters."""
 
     # `split()` with no argument cuts at any white space, including new lines.

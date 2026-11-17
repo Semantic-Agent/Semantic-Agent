@@ -8,7 +8,7 @@ needs to use it:
 * a description in plain words, which the model reads to decide when to use it;
 * its arguments, as a pydantic model, so that they are checked before the
   function runs and can be shown to the model as a JSON Schema;
-* its effect: does it only look, or does it propose a change?
+* its effect: does it only look, write working material, or propose a change?
 
 A tool that is defined once can be used in three ways:
 
@@ -45,11 +45,14 @@ if TYPE_CHECKING:
 
 # What a tool does to the workspace:
 #   "read"     it only looks. (Taking a block keeps a record of what was
-#              seen, but changes no ontology, so it counts as reading.)
+#              seen, but adds nothing of the caller's own.)
+#   "write"    it writes working material: a block that holds something the
+#              caller learned. That is short-term memory; it reaches
+#              long-term memory only if a person verifies it.
 #   "propose"  it writes a proposal, which changes nothing until a person
 #              accepts it.
-# No tool changes an ontology directly.
-Effect = Literal["read", "propose"]
+# No tool changes an ontology directly, and none verifies or accepts.
+Effect = Literal["read", "write", "propose"]
 
 
 class ToolError(SemanticAgentError):

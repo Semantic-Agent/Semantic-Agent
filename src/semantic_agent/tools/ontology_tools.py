@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING
 
 from pydantic import Field
 
+from semantic_agent.blocks import BlockStore, written_about
 from semantic_agent.ontology import (
     ClassRecord,
     IndividualRecord,
@@ -175,10 +176,33 @@ def describe_entity(context: ToolContext, arguments: DescribeEntityArguments) ->
     iri = find_one_thing(ontology, arguments.entity, arguments.ontology)
 
     if iri in ontology.classes:
-        return _describe_class(ontology.classes[iri], ontology)
-    if iri in ontology.properties:
-        return _describe_property(ontology.properties[iri])
-    return _describe_individual(ontology.individuals[iri])
+        text = _describe_class(ontology.classes[iri], ontology)
+    elif iri in ontology.properties:
+        text = _describe_property(ontology.properties[iri])
+    else:
+        text = _describe_individual(ontology.individuals[iri])
+
+    # Tell the reader what has been written about this thing before.
+    return text + notes_about(context, iri)
+
+
+def notes_about(context: ToolContext, iri: str) -> str:
+    """Return a few lines naming the written blocks about a thing, or "" if there are none.
+
+    This is how something written down in one session is met again in the
+    next: whoever looks at a thing is told what was written about it.
+    """
+
+    blocks = written_about(BlockStore(context.workspace.blocks_dir), iri)
+    if not blocks:
+        return ""
+
+    lines = ["Written about this (read one with show_block):"]
+    for block in blocks:
+        mark = "verified" if any(version.verified for version in block.versions) else "not verified"
+        lines.append(f"  {block.id}  {mark}  {block.title}")
+    # An empty line separates the notes from what came before.
+    return "\n\n" + "\n".join(lines)
 
 
 def _describe_class(record: ClassRecord, ontology: Ontology) -> str:

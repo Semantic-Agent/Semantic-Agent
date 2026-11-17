@@ -257,4 +257,5 @@ def test_no_tool_accepts_a_proposal() -> None:
     names = [tool.name for tool in default_registry().all()]
 
     assert not [name for name in names if "accept" in name or "reject" in name]
-    assert {tool.effect for tool in default_registry().all()} == {"read", "propose"}
+    # A tool reads, writes working material, or proposes. None does more.
+    assert {tool.effect for tool in default_registry().all()} == {"read", "write", "propose"}

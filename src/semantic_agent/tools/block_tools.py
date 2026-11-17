@@ -11,9 +11,13 @@ fit in a prompt, with an id it can refer to later.
 * ``combine_blocks``      join several blocks into one
 * ``show_block``          read a block that was taken before
 * ``list_blocks``         list the blocks that are kept
+* ``write_block``         record something learned: a lesson, or facts
+* ``revise_block``        give a written block a new version
 
 Taking a block keeps a record of it in the workspace, but changes no
-ontology, so all of these count as reading.
+ontology, so it counts as reading. Writing a block adds working material of
+the caller's own. Blocks are the short-term memory; none of these tools
+puts anything into long-term memory, which only a person can do.
 """
 
 from __future__ import annotations
@@ -29,9 +33,11 @@ from semantic_agent.blocks import (
     fetch_block,
     form_in_words,
     lines_selector,
+    revise_block,
+    write_block,
 )
 from semantic_agent.ontology import read_records
-from semantic_agent.tools.ontology_tools import find_one_thing
+from semantic_agent.tools.ontology_tools import find_one_thing, notes_about
 from semantic_agent.tools.registry import Arguments, Tool, ToolContext, ToolError
 
 # Imports under TYPE_CHECKING are only used by the type checker (mypy), not
@@ -110,7 +116,11 @@ def _entity_block(
     iri = find_one_thing(records, arguments.entity, arguments.ontology)
 
     selector = Selector(kind=kind, iri=iri)
-    return _fetch_as_text(context, arguments.ontology, graph, fingerprint, selector, arguments.note)
+    text = _fetch_as_text(context, arguments.ontology, graph, fingerprint, selector, arguments.note)
+    if kind == "entity":
+        # Tell the reader what has been written about this thing before.
+        text += notes_about(context, iri)
+    return text
 
 
 # ---------------------------------------------------------------------------
@@ -254,6 +264,99 @@ def list_blocks(context: ToolContext, arguments: ListBlocksArguments) -> str:
 
 
 # ---------------------------------------------------------------------------
+# write_block and revise_block
+# ---------------------------------------------------------------------------
+
+
+# Added to what the two tools return, so that the model knows where its
+# writing stands.
+_HOW_IT_IS_KEPT = (
+    "\n\nThis is working material. It is kept in long-term memory only if a person verifies it."
+)
+
+
+class WriteBlockArguments(Arguments):
+    text: str = Field(
+        default="",
+        description="What you learned, in plain words. Give this or 'statements', not both.",
+    )
+    statements: str = Field(
+        default="",
+        description=(
+            "Facts, as Turtle. The prefixes of the ontology may be used without "
+            "declaring them. Give this or 'text', not both."
+        ),
+    )
+    ontology: str = Field(
+        default="",
+        description="Name of the ontology it is about. Leave empty for the workspace as a whole.",
+    )
+    about: list[str] = Field(
+        default_factory=list,
+        description=(
+            "The things it is about: for each, its IRI, the last part of its IRI, or a "
+            "label. This is how the block is found again."
+        ),
+    )
+    based_on: list[str] = Field(
+        default_factory=list,
+        description="The blocks it rests on, by id or id@version: your evidence.",
+    )
+    note: str = Field(default="", description="Why you are writing this down.")
+
+
+def write_block_tool(context: ToolContext, arguments: WriteBlockArguments) -> str:
+    """Write a block that holds something learned."""
+
+    workspace = context.workspace
+    graph = None
+    about = list(arguments.about)
+    if arguments.ontology:
+        graph, fingerprint = workspace.load_graph(arguments.ontology)
+        # Turn each name into the IRI of the one thing it names.
+        records = read_records(graph, fingerprint)
+        about = [find_one_thing(records, name, arguments.ontology) for name in arguments.about]
+    elif about:
+        msg = "to say what a block is about, also name the ontology those things belong to"
+        raise ToolError(msg)
+
+    block = write_block(
+        BlockStore(workspace.blocks_dir),
+        about=about,
+        text=arguments.text,
+        statements=arguments.statements,
+        ontology=arguments.ontology,
+        graph=graph,
+        based_on=arguments.based_on,
+        created_by=context.caller,
+        note=arguments.note,
+    )
+    return block_as_text(block, block.latest, "written") + _HOW_IT_IS_KEPT
+
+
+class ReviseBlockArguments(Arguments):
+    block: str = Field(description="The id of a written block, such as b-7c1e22a0b4.")
+    text: str = Field(default="", description="The new content, in plain words; or give ...")
+    statements: str = Field(default="", description="... the new content as Turtle. Not both.")
+
+
+def revise_block_tool(context: ToolContext, arguments: ReviseBlockArguments) -> str:
+    """Give a written block a new version."""
+
+    workspace = context.workspace
+    store = BlockStore(workspace.blocks_dir)
+    stored = store.get(arguments.block.partition("@")[0])
+    graph = None
+    if stored.ontology:
+        graph, _fingerprint = workspace.load_graph(stored.ontology)
+
+    block = revise_block(
+        store, arguments.block, text=arguments.text, statements=arguments.statements, graph=graph
+    )
+    return block_as_text(block, block.latest, "new version") + _HOW_IT_IS_KEPT
+
+
+# ---------------------------------------------------------------------------
 # The tools of this file
 # ---------------------------------------------------------------------------
 
@@ -343,6 +446,35 @@ TOOLS = [
         ),
         parameters=ShowBlockArguments,
         handler=show_block,
+    ),
+    Tool(
+        name="write_block",
+        group="blocks",
+        effect="write",
+        description=(
+            "Write down something you learned, so that it is not lost when this "
+            "conversation ends: a lesson about working with the ontology, a fact "
+            "about the field, a preference of the user. Give plain words (text) or "
+            "facts as Turtle (statements), say which things it is about, and name "
+            "the blocks it rests on. The result is a block. It is working "
+            "material: anyone who later looks at those things is told it exists, "
+            "and a person can verify it to keep it in long-term memory. This does "
+            "not change the ontology; to change it, make a proposal."
+        ),
+        parameters=WriteBlockArguments,
+        handler=write_block_tool,
+    ),
+    Tool(
+        name="revise_block",
+        group="blocks",
+        effect="write",
+        description=(
+            "Give a written block a new version, when what it says turned out to "
+            "be incomplete or wrong. The earlier versions are kept. Only blocks "
+            "made with write_block can be revised."
+        ),
+        parameters=ReviseBlockArguments,
+        handler=revise_block_tool,
     ),
     Tool(
         name="list_blocks",

@@ -151,6 +151,23 @@ uv run semantic-agent block combine b-0d0162bffa b-1843dad7b1 --workspace my-wor
 added as a new version and the old one is kept. These commands only read the ontology. Keep the
 `blocks/` folder under version control together with the workspace.
 
+A block can also be *written* instead of taken. A written block holds what no ontology says: a
+lesson from working with it, a fact about the field, a preference of yours.
+
+```bash
+uv run semantic-agent block write --ontology people --about Author \
+    --text "Anonymous works are recorded under Person, not Author." \
+    --based-on b-0d0162bffa --workspace my-workspace
+uv run semantic-agent block revise b-7c1e22a0b4 --text "..." --workspace my-workspace
+```
+
+Give `--text` for plain words or `--statements FILE` for facts as Turtle. `--about` says which
+things the block is about, and that is how it is found again: `describe_entity` and
+`get_block_about` end with a list of what was written about the thing. `--based-on` names the
+blocks it rests on. A written block cannot be refreshed; `revise` gives it a new version and
+keeps the old one. Agents write blocks with the `write_block` tool. Like every block, a written
+one is working material until you verify it (see *Memory*).
+
 ## Changing an ontology
 
 Nothing changes an ontology directly. A change is first a *proposal*, which says exactly which
@@ -194,7 +211,8 @@ A running endpoint keeps the old statements until you run `endpoint up` again.
 
 The workspace has two memories.
 
-- **Blocks are the short-term memory.** Take as many as you like; they are working material.
+- **Blocks are the short-term memory.** Take or write as many as you like; they are working
+  material.
 - **The endpoint is the long-term memory.** It holds the ontologies and the blocks you have
   *verified*. Nothing unverified is put there.
 

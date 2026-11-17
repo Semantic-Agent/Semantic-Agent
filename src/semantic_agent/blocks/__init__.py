@@ -12,6 +12,7 @@ The files in this folder:
 * ``fetch.py``   the one operation: carry out a recipe, record and keep the result
 * ``show.py``    writes a block as text for a person or a model to read
 * ``verify.py``  marks a version as verified, which moves it into long-term memory
+* ``write.py``   writes a block that holds something learned, not taken from an ontology
 
 Other parts of the program import from here, for example::
 
@@ -30,6 +31,7 @@ from semantic_agent.blocks.select import file_fingerprint, mentions_of
 from semantic_agent.blocks.show import block_as_text, form_in_words, lines_selector
 from semantic_agent.blocks.store import BlockStore
 from semantic_agent.blocks.verify import unverify_block, verify_block
+from semantic_agent.blocks.write import revise_block, write_block, written_about
 
 # The names other parts of the program are meant to import from this package.
 __all__ = [
@@ -46,6 +48,9 @@ __all__ = [
     "form_in_words",
     "lines_selector",
     "mentions_of",
+    "revise_block",
     "unverify_block",
     "verify_block",
+    "write_block",
+    "written_about",
 ]

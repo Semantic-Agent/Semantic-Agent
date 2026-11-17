@@ -12,6 +12,8 @@ list them, and check whether they are still up to date::
     semantic-agent block show ID                      print a block and its record
     semantic-agent block list                         list the blocks that are kept
     semantic-agent block refresh ID                   fetch it again; add a version if it changed
+    semantic-agent block write --text "..."           write down something learned
+    semantic-agent block revise ID --text "..."       give a written block a new version
     semantic-agent block verify ID                    keep a version in long-term memory
     semantic-agent block unverify ID                  take it out of long-term memory again
 
@@ -37,8 +39,10 @@ from semantic_agent.blocks import (
     fetch_block,
     form_in_words,
     lines_selector,
+    revise_block,
     unverify_block,
     verify_block,
+    write_block,
 )
 from semantic_agent.cli_common import (
     WorkspaceDir,
@@ -241,6 +245,95 @@ def block_refresh(
     _fetch_and_print(ws, block.ontology, graph, fingerprint, block.selector, note="")
 
 
+# Options shared by "block write" and "block revise".
+TextOption = Annotated[str | None, typer.Option("--text", help="What was learned, in plain words.")]
+StatementsOption = Annotated[
+    Path | None,
+    typer.Option(
+        "--statements",
+        dir_okay=False,  # it must be a file, not a folder
+        help="A Turtle file holding facts. Give this or --text, not both.",
+    ),
+]
+
+
+@block_app.command("write")
+def block_write(
+    text: TextOption = None,
+    statements: StatementsOption = None,
+    ontology: Annotated[
+        str | None,
+        typer.Option("--ontology", help="The ontology it is about. Leave out for the workspace."),
+    ] = None,
+    about: Annotated[
+        list[str] | None,
+        typer.Option("--about", help="A thing it is about (IRI, short name or label). Repeatable."),
+    ] = None,
+    based_on: Annotated[
+        list[str] | None,
+        typer.Option("--based-on", help="A block it rests on, by id or id@version. Repeatable."),
+    ] = None,
+    note: Annotated[str, typer.Option("--note", help="Why this is written down.")] = "",
+    workspace: WorkspaceDir = Path("."),
+) -> None:
+    """Write a block: record something that was learned.
+
+    A written block holds what no ontology says: a lesson, a fact, a
+    preference. Give --text or --statements. It is working material until
+    it is verified with "block verify".
+    """
+
+    ws = load_workspace(workspace)
+
+    # With an ontology, each --about name is turned into the IRI it names.
+    graph = None
+    things = list(about or [])
+    if ontology is not None:
+        graph, _fingerprint, records = _load_ontology(ws, ontology)
+        things = [_find_one_thing(records, name, ontology) for name in things]
+    elif things:
+        fail("--about needs --ontology: say which ontology those things belong to")
+
+    try:
+        block = write_block(
+            BlockStore(ws.blocks_dir),
+            about=things,
+            text=text or "",
+            statements=_read_file(statements),
+            ontology=ontology or "",
+            graph=graph,
+            based_on=based_on or [],
+            note=note,
+        )
+    except BlockError as error:
+        fail(str(error))
+    typer.echo(block_as_text(block, block.latest, "written"))
+
+
+@block_app.command("revise")
+def block_revise(
+    block_id: Annotated[str, typer.Argument(help="The id of a written block.")],
+    text: TextOption = None,
+    statements: StatementsOption = None,
+    workspace: WorkspaceDir = Path("."),
+) -> None:
+    """Give a written block a new version. The earlier versions are kept."""
+
+    ws = load_workspace(workspace)
+    store = BlockStore(ws.blocks_dir)
+    try:
+        stored = store.get(block_id.partition("@")[0])
+        graph = None
+        if stored.ontology:
+            graph, _fingerprint, _records = _load_ontology(ws, stored.ontology)
+        block = revise_block(
+            store, block_id, text=text or "", statements=_read_file(statements), graph=graph
+        )
+    except BlockError as error:
+        fail(str(error))
+    typer.echo(block_as_text(block, block.latest, "new version"))
+
+
 @block_app.command("verify")
 def block_verify(
     block: Annotated[
@@ -293,6 +386,17 @@ def block_unverify(
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+
+def _read_file(path: Path | None) -> str:
+    """Return the text of a file, or "" if no file was named."""
+
+    if path is None:
+        return ""
+    try:
+        return path.read_text(encoding="utf-8")
+    except OSError as error:
+        fail(f"cannot read {path}: {error.strerror or error}")
 
 
 def _sync_and_report(workspace: Workspace) -> None:

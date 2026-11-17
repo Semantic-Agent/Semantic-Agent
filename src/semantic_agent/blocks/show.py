@@ -32,14 +32,20 @@ def block_as_text(block: Block, version: BlockVersion, outcome: str = "") -> str
     if outcome:
         heading += f"  ({outcome})"
 
-    lines = [
-        heading,
-        f"  title:    {block.title}",
-        f"  ontology: {block.ontology} (fingerprint {version.ontology_fingerprint[:12]})",
-        f"  recipe:   {block.selector.describe()}",
-    ]
+    lines = [heading, f"  title:    {block.title}"]
+    if not block.ontology:
+        lines.append("  ontology: none; the block is about the workspace as a whole")
+    elif version.ontology_fingerprint:
+        lines.append(
+            f"  ontology: {block.ontology} (fingerprint {version.ontology_fingerprint[:12]})"
+        )
+    else:
+        lines.append(f"  ontology: {block.ontology}")
+    lines.append(f"  recipe:   {block.selector.describe()}")
     if block.about:
         lines.append("  about:    " + ", ".join(block.about))
+    if block.based_on:
+        lines.append("  based on: " + ", ".join(block.based_on))
     lines.append(f"  form:     {form_in_words(version)}")
     if version.verified_at is not None:
         day = version.verified_at.strftime("%Y-%m-%d")

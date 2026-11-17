@@ -85,6 +85,12 @@ def select(graph: Graph, selector: Selector, workspace_root: Path) -> Selection:
         return _select_lines(graph, selector, workspace_root)
     if selector.kind == "query":
         return _select_query(graph, selector.query)
+    if selector.kind == "written":
+        msg = (
+            "a written block has no recipe, so it cannot be fetched again; "
+            "its content only changes when it is revised"
+        )
+        raise BlockError(msg)
     return _select_union(graph, selector, workspace_root)
 
 

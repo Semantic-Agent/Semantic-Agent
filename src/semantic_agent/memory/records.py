@@ -58,8 +58,9 @@ def describe_block(block: Block) -> Graph:
     # a boolean, a whole number an integer, and a datetime an xsd:dateTime.
     description.add((this_block, RDF.type, SA.Block))
     description.add((this_block, SA.id, Literal(block.id)))
-    description.add((this_block, SA.ontology, Literal(block.ontology)))
-    description.add((this_block, SA.ontologyGraph, URIRef(ontology_graph(block.ontology))))
+    if block.ontology:  # a written block may be about the workspace as a whole
+        description.add((this_block, SA.ontology, Literal(block.ontology)))
+        description.add((this_block, SA.ontologyGraph, URIRef(ontology_graph(block.ontology))))
     description.add((this_block, SA.kind, Literal(block.selector.kind)))
     description.add((this_block, SA.title, Literal(block.title)))
     description.add((this_block, SA.recipe, Literal(block.selector.describe())))
@@ -68,6 +69,11 @@ def describe_block(block: Block) -> Graph:
         description.add((this_block, SA.note, Literal(block.note)))
     for about in block.about:
         description.add((this_block, SA.about, URIRef(about)))
+    # The blocks a written block rests on. (They are described in the memory
+    # themselves only if they, too, have been verified.)
+    for reference in block.based_on:
+        other_id, _, other_version = reference.partition("@")
+        description.add((this_block, SA.basedOn, version_iri(other_id, other_version)))
 
     for version in verified:
         this_version = version_iri(block.id, version.version)

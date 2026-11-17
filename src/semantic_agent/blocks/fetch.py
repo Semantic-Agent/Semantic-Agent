@@ -59,7 +59,7 @@ def fetch_block(
 
     # Step 1 and 2: carry out the recipe and describe what it picked.
     selection = select(graph, selector, workspace_root)
-    version = _make_version(selection, graph, ontology_fingerprint)
+    version = make_version(selection, graph, ontology_fingerprint)
 
     # Step 3: compare with what is stored.
     identifier = block_id(ontology_name, selector)
@@ -89,8 +89,13 @@ def fetch_block(
     return block, "new"
 
 
-def _make_version(selection: Selection, graph: Graph, ontology_fingerprint: str) -> BlockVersion:
-    """Describe what was picked as a ``BlockVersion``."""
+def make_version(selection: Selection, graph: Graph, ontology_fingerprint: str) -> BlockVersion:
+    """Describe what was picked as a ``BlockVersion``.
+
+    ``graph`` is only used for its prefixes, so that statements are written
+    as Turtle with the same short names as the ontology. Also used by
+    ``write.py`` for blocks that are written, not picked.
+    """
 
     if selection.statements is None:
         # Plain text or a table: the content is the text, and its

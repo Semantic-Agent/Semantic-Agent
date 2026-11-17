@@ -18,7 +18,7 @@
 
 sa:Block a owl:Class ;
     rdfs:label "Block"@en ;
-    rdfs:comment "A recorded piece of an ontology: a set of statements together with a record of how to get them again."@en .
+    rdfs:comment "A recorded piece of information: either taken from an ontology, together with how to get it again, or written by a person or an agent to hold something learned."@en .
 
 sa:BlockVersion a owl:Class ;
     rdfs:label "Block version"@en ;
@@ -35,6 +35,11 @@ sa:statementsIn a owl:ObjectProperty ;
     rdfs:label "statements in"@en ;
     rdfs:comment "The graph in this endpoint that holds the statements of the version."@en ;
     rdfs:domain sa:BlockVersion .
+
+sa:basedOn a owl:ObjectProperty ;
+    rdfs:label "based on"@en ;
+    rdfs:comment "A block version that a written block rests on: the evidence for what it says."@en ;
+    rdfs:domain sa:Block ; rdfs:range sa:BlockVersion .
 
 sa:about a owl:ObjectProperty ;
     rdfs:label "about"@en ;
@@ -59,7 +64,7 @@ sa:ontology a owl:DatatypeProperty ;
 
 sa:kind a owl:DatatypeProperty ;
     rdfs:label "kind"@en ;
-    rdfs:comment "How the block is obtained: entity, mentions, statement, lines, query or union."@en ;
+    rdfs:comment "How the block is obtained: entity, mentions, statement, lines, query or union for a block taken from an ontology; written for a block that holds something learned."@en ;
     rdfs:domain sa:Block .
 
 sa:title a owl:DatatypeProperty ;
