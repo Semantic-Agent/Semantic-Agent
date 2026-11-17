@@ -11,9 +11,21 @@ Settings are written in TOML, in two tables::
     model = "claude"
     max_steps = 24
 
-This module describes what the two tables may hold (``ModelConfig`` and
-``AgentsConfig``). It says nothing about which file they are read from; that
-is the business of ``workspace.py``.
+The same two tables may be written in two files:
+
+* the **system** settings file, ``~/.semantic-agent/config.toml``, for
+  everything you work on (see ``system.py``), and
+* a workspace's manifest, ``semantic-agent.toml``, for that one **project**
+  (see ``workspace.py``).
+
+This module does two things:
+
+1. it describes what the two tables may hold (``ModelConfig``,
+   ``AgentsConfig``, and ``SettingsTables`` for both together);
+2. it puts the two files together into the settings in use
+   (``layer_settings``). The rule is: what the project says wins over what
+   the system says, which wins over what is built in. ``Settings.origins``
+   remembers where each value came from, so that it can be shown.
 
 The classes use the pydantic library. A pydantic class lists the fields a
 piece of data may have and their types. When we hand it the data read from a
@@ -22,7 +34,8 @@ exactly what is wrong. ``describe_problems`` turns that error into lines a
 person can read.
 """
 
-from typing import Annotated, Literal, Self
+from dataclasses import dataclass
+from typing import Annotated, Any, Literal, Self
 
 from pydantic import (
     BaseModel,
@@ -36,6 +49,11 @@ from pydantic import (
 # The model agents use when no file declares one.
 DEFAULT_MODEL_NAME = "claude"
 DEFAULT_MODEL_ID = "claude-opus-5-5"
+
+# Where a setting in use can come from. These words are shown to the user.
+BUILT_IN = "built in"
+SYSTEM = "system"
+PROJECT = "project"
 
 # The type of a name that a settings file gives to something: an ontology, an
 # endpoint, a model. For example "people".
@@ -133,6 +151,81 @@ class AgentsConfig(StrictModel):
 
 # The model agents use when no file declares one: Claude, through Anthropic.
 DEFAULT_MODEL = ModelConfig(provider="anthropic", model=DEFAULT_MODEL_ID, effort="medium")
+
+
+class SettingsTables(StrictModel):
+    """The two tables a settings file may hold: models by name, and ``[agents]``.
+
+    The system settings file and a workspace's manifest both build on this
+    class, and each adds tables of its own.
+    """
+
+    # `default_factory=dict` means: if the table is missing, use an empty dict.
+    models: dict[Name, ModelConfig] = Field(default_factory=dict)
+    agents: AgentsConfig = Field(default_factory=AgentsConfig)
+
+
+# ---------------------------------------------------------------------------
+# Putting the layers together
+# ---------------------------------------------------------------------------
+
+
+# `frozen=True` makes the object read-only after it is created.
+@dataclass(frozen=True)
+class Settings:
+    """The settings in use: the system's and the project's, put together."""
+
+    models: dict[str, ModelConfig]  # every model that can be used, by name
+    agents: AgentsConfig  # what agents use unless told otherwise
+
+    # Where each value came from: BUILT_IN, SYSTEM or PROJECT. The keys are
+    # written as in the files: "models.claude", "agents.max_steps".
+    origins: dict[str, str]
+
+
+def layer_settings(system: SettingsTables, project: SettingsTables) -> Settings:
+    """Put the system's settings and a project's together.
+
+    * **Models.** Every model of both files can be used. If both declare a
+      model of the same name, the project's table is taken as a whole. If
+      neither declares any model, there is one: Claude, through Anthropic.
+    * **Agent settings.** Each one is taken from the project if the project
+      wrote it, else from the system if the system wrote it, else it keeps
+      its built-in value.
+    """
+
+    origins: dict[str, str] = {}
+
+    # Models: the system's first, then the project's on top.
+    models: dict[str, ModelConfig] = {}
+    for name, model in system.models.items():
+        models[name] = model
+        origins[f"models.{name}"] = SYSTEM
+    for name, model in project.models.items():
+        models[name] = model
+        origins[f"models.{name}"] = PROJECT
+    if not models:
+        models[DEFAULT_MODEL_NAME] = DEFAULT_MODEL
+        origins[f"models.{DEFAULT_MODEL_NAME}"] = BUILT_IN
+
+    # Agent settings, one by one. `model_fields_set` is pydantic's list of
+    # the fields a file really wrote, as opposed to those left at their
+    # default. Without it we could not tell "the project says 24 steps" from
+    # "the project says nothing", and 24 is also the default.
+    written: dict[str, Any] = {}
+    for field in AgentsConfig.model_fields:
+        if field in project.agents.model_fields_set:
+            written[field] = getattr(project.agents, field)
+            origins[f"agents.{field}"] = PROJECT
+        elif field in system.agents.model_fields_set:
+            written[field] = getattr(system.agents, field)
+            origins[f"agents.{field}"] = SYSTEM
+        else:
+            origins[f"agents.{field}"] = BUILT_IN
+    # Fields that are not in `written` get their built-in value here.
+    agents = AgentsConfig.model_validate(written)
+
+    return Settings(models=models, agents=agents, origins=origins)
 
 
 def describe_problems(error: ValidationError) -> str:

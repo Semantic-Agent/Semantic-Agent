@@ -89,7 +89,8 @@ def chat(
             person=by or getpass.getuser(),
             model_name=model,
             limits=Limits(
-                max_steps=ws.config.agents.max_steps, max_seconds=ws.config.agents.max_seconds
+                max_steps=ws.settings.agents.max_steps,
+                max_seconds=ws.settings.agents.max_seconds,
             ),
             resume=earlier,
         )

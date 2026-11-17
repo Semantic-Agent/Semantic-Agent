@@ -1,0 +1,135 @@
+"""The system workspace: the folder ``~/.semantic-agent/``, shared by everything you work on.
+
+A project has a workspace of its own. The system workspace is the tool's:
+there is one per person and machine, and every project can read it. It holds
+what describes you and your machine rather than one project. Today that is
+the settings file::
+
+    ~/.semantic-agent/
+        config.toml        which models you can reach, the usual limits, your name
+
+Example ``config.toml``::
+
+    [you]
+    name = "Ann"
+
+    [models.local]
+    provider = "openai"
+    base_url = "http://localhost:8000/v1"
+    model = "the-name-the-server-uses"
+
+    [agents]
+    model = "local"
+
+The ``[models]`` and ``[agents]`` tables are the same as in a workspace's
+manifest (see ``settings.py``); a manifest's values win over these.
+
+Two things are never kept here: API keys (they stay in your shell), and the
+blocks, proposals and runs of a project (they stay in that project).
+
+The folder can be put elsewhere with the environment variable
+``SEMANTIC_AGENT_HOME``. The tests do that, so that they never touch the
+real one.
+"""
+
+import os
+import tomllib
+from pathlib import Path
+from typing import Self
+
+from pydantic import Field, ValidationError, model_validator
+
+from semantic_agent.errors import SemanticAgentError
+from semantic_agent.settings import SettingsTables, StrictModel, describe_problems
+
+# The folder, inside your home folder.
+SYSTEM_DIR_NAME = ".semantic-agent"
+
+# The environment variable that names another folder to use instead.
+HOME_VARIABLE = "SEMANTIC_AGENT_HOME"
+
+# The settings file inside the folder.
+SYSTEM_CONFIG_NAME = "config.toml"
+
+
+class SystemConfigError(SemanticAgentError):
+    """The system settings file cannot be read, or contains a mistake."""
+
+
+class YouConfig(StrictModel):
+    """The ``[you]`` table: who is at the keyboard."""
+
+    # Your name. It is written into what you accept, reject and verify.
+    # Leave out to use the name you are logged in with.
+    name: str | None = Field(default=None, min_length=1)
+
+
+class SystemConfig(SettingsTables):
+    """The whole system settings file: ``[you]``, and the models and agent settings."""
+
+    you: YouConfig = Field(default_factory=YouConfig)
+
+    # A "model validator" is an extra check that pydantic runs after it has
+    # checked every field on its own.
+    @model_validator(mode="after")
+    def _agents_use_a_declared_model(self) -> Self:
+        # This file is read by every project, so the model it names must be
+        # one it declares itself: it cannot count on a project's models.
+        chosen = self.agents.model
+        if chosen is not None and chosen not in self.models:
+            declared = ", ".join(sorted(self.models)) or "none"
+            msg = (
+                f"agents.model is '{chosen}', but no [models.{chosen}] is declared "
+                f"(declared: {declared})"
+            )
+            raise ValueError(msg)
+        return self
+
+
+def system_dir() -> Path:
+    """Return the folder of the system workspace. It may not exist yet."""
+
+    chosen = os.environ.get(HOME_VARIABLE)
+    if chosen:
+        return Path(chosen)
+    return Path.home() / SYSTEM_DIR_NAME
+
+
+def system_config_path() -> Path:
+    """Return the path of the system settings file. It may not exist yet."""
+
+    return system_dir() / SYSTEM_CONFIG_NAME
+
+
+def load_system_config() -> SystemConfig:
+    """Read and check the system settings file.
+
+    A missing file is not a mistake: it means "nothing is set", and every
+    setting keeps its built-in value.
+
+    Raises:
+        SystemConfigError: if the file is not valid TOML, or breaks one of
+            the rules described by the config classes.
+    """
+
+    path = system_config_path()
+
+    # Step 1: read the TOML file into plain Python dictionaries.
+    try:
+        with path.open("rb") as stream:
+            data = tomllib.load(stream)
+    except FileNotFoundError:
+        return SystemConfig()
+    except tomllib.TOMLDecodeError as error:
+        msg = f"{path} is not valid TOML: {error}"
+        raise SystemConfigError(msg) from error
+    except OSError as error:
+        msg = f"cannot read {path}: {error}"
+        raise SystemConfigError(msg) from error
+
+    # Step 2: let pydantic check the dictionaries against SystemConfig.
+    try:
+        return SystemConfig.model_validate(data)
+    except ValidationError as error:
+        msg = f"{path} is not valid:\n{describe_problems(error)}"
+        raise SystemConfigError(msg) from error

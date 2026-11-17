@@ -70,7 +70,7 @@ def briefing(workspace: Workspace) -> str:
     # 2. A short outline of each ontology.
     for name in sorted(workspace.config.ontologies):
         snapshot = workspace.load_snapshot(name)
-        parts.append(outline(snapshot.ontology, name, workspace.config.agents.outline_classes))
+        parts.append(outline(snapshot.ontology, name, workspace.settings.agents.outline_classes))
     if not workspace.config.ontologies:
         parts.append("The workspace has no ontologies yet.")
 

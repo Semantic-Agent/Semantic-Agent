@@ -19,7 +19,28 @@ import pytest
 
 from semantic_agent.endpoints import EndpointDriver, driver_for
 from semantic_agent.endpoints import oxigraph as oxigraph_module
+from semantic_agent.system import HOME_VARIABLE
 from semantic_agent.workspace import MANAGED_HOST, MANIFEST_NAME, Workspace
+
+
+# `autouse=True` means: every test gets this fixture, without asking for it.
+@pytest.fixture(autouse=True)
+def system_home(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """An empty system workspace, different for every test.
+
+    The real one is ``~/.semantic-agent/`` and belongs to the developer: a
+    test must neither read it (its result would depend on the machine) nor
+    write to it. So every test runs with the environment variable that puts
+    the system workspace elsewhere. Programs a test starts inherit it.
+
+    A test that wants system settings asks for this fixture and writes a
+    ``config.toml`` into the folder it returns.
+    """
+
+    home = tmp_path_factory.mktemp("system-home")
+    # `monkeypatch` sets the variable for this test only and restores it after.
+    monkeypatch.setenv(HOME_VARIABLE, str(home))
+    return home
 
 
 @pytest.fixture

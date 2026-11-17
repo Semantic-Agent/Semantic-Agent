@@ -172,8 +172,8 @@ def agent_run(
     typer.echo("")
 
     limits = Limits(
-        max_steps=max_steps or ws.config.agents.max_steps,
-        max_seconds=max_seconds or ws.config.agents.max_seconds,
+        max_steps=max_steps or ws.settings.agents.max_steps,
+        max_seconds=max_seconds or ws.settings.agents.max_seconds,
     )
     counter = {"steps": 0}  # a dictionary, so that the function below can change it
 

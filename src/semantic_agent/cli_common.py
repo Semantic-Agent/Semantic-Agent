@@ -11,6 +11,7 @@ from typing import Annotated, NoReturn
 
 import typer
 
+from semantic_agent.system import SystemConfigError
 from semantic_agent.workspace import ManifestError, Workspace
 
 # In Typer, `Annotated[<type>, typer.Option(...)]` describes a command-line
@@ -40,11 +41,14 @@ def fail(message: str) -> NoReturn:
 
 
 def load_workspace(root: Path) -> Workspace:
-    """Load the workspace, or stop with a readable error if the manifest is bad."""
+    """Load the workspace, or stop with a readable error if a settings file is bad.
+
+    Two files are read: the workspace's manifest, and the system settings file.
+    """
 
     try:
         return Workspace.load(root)
-    except ManifestError as error:
+    except (ManifestError, SystemConfigError) as error:
         fail(str(error))
 
 

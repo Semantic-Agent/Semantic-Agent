@@ -547,9 +547,8 @@ class ChatSession:
     def _list_models(self) -> None:
         """Print the models that can be used, with the one in use marked."""
 
-        declared = self.workspace.config.models
-        # With no [models] in the manifest there is one: the built-in default.
-        models = dict(declared) if declared else {self.model_name: self.config}
+        # A copy, because one entry is replaced on the next line.
+        models = dict(self.workspace.settings.models)
         models[self.model_name] = self.config  # as it is now, a changed effort included
 
         self.io.show("Models (the one in use is marked with *):")

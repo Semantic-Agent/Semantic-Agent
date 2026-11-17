@@ -7,6 +7,10 @@ A workspace is simply a directory. The file ``semantic-agent.toml`` inside it
 * which SPARQL endpoints Semantic Agent should run for it, and
 * which language models agents may use, and how long a run may take.
 
+The last of these can also be written once for all workspaces, in the system
+settings file (see ``system.py``). A workspace reads both; where both say
+something, the manifest wins (``Workspace.settings``).
+
 This module does four things:
 
 1. describes what a valid manifest looks like (the ``...Config`` classes;
@@ -29,7 +33,7 @@ Example manifest::
 """
 
 import tomllib
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal, Self
 
@@ -40,15 +44,16 @@ from semantic_agent.errors import SemanticAgentError
 from semantic_agent.ontology import Snapshot, load_graph, load_snapshot
 from semantic_agent.ontology.formats import write_safely
 from semantic_agent.settings import (
-    DEFAULT_MODEL,
     DEFAULT_MODEL_ID,
-    DEFAULT_MODEL_NAME,
-    AgentsConfig,
     ModelConfig,
     Name,
+    Settings,
+    SettingsTables,
     StrictModel,
     describe_problems,
+    layer_settings,
 )
+from semantic_agent.system import SystemConfig, load_system_config, system_config_path
 
 # ---------------------------------------------------------------------------
 # Fixed names and defaults
@@ -147,26 +152,15 @@ class ManagedEndpointConfig(StrictModel):
         return f"http://{MANAGED_HOST}:{self.port}"
 
 
-class WorkspaceConfig(StrictModel):
-    """The whole manifest: ontologies, endpoints and models by name, and agent settings."""
+class WorkspaceConfig(SettingsTables):
+    """The whole manifest: ontologies and endpoints by name, and the settings tables.
+
+    The tables for models and agents come from ``SettingsTables``.
+    """
 
     # `default_factory=dict` means: if the section is missing, use an empty dict.
     ontologies: dict[Name, OntologyConfig] = Field(default_factory=dict)
     endpoints: dict[Name, ManagedEndpointConfig] = Field(default_factory=dict)
-    models: dict[Name, ModelConfig] = Field(default_factory=dict)
-    agents: AgentsConfig = Field(default_factory=AgentsConfig)
-
-    @model_validator(mode="after")
-    def _agents_use_a_declared_model(self) -> Self:
-        chosen = self.agents.model
-        if chosen is not None and chosen not in self.models:
-            declared = ", ".join(sorted(self.models)) or "none"
-            msg = (
-                f"agents.model is '{chosen}', but no [models.{chosen}] is declared "
-                f"(declared: {declared})"
-            )
-            raise ValueError(msg)
-        return self
 
     # A "model validator" is an extra check that pydantic runs after it has
     # checked every field on its own. We need it for a rule that involves
@@ -194,10 +188,20 @@ class WorkspaceConfig(StrictModel):
 # `frozen=True` makes the object read-only after it is created.
 @dataclass(frozen=True)
 class Workspace:
-    """A workspace folder together with its checked manifest."""
+    """A workspace folder together with its checked manifest and the system's settings."""
 
     root: Path  # the workspace folder
     config: WorkspaceConfig  # the contents of its manifest
+
+    # The contents of the system settings file (see ``system.py``). Without
+    # such a file this is empty, and only the manifest counts.
+    system: SystemConfig = field(default_factory=SystemConfig)
+
+    @property
+    def settings(self) -> Settings:
+        """The models and agent settings in use: the manifest's on top of the system's."""
+
+        return layer_settings(self.system, self.config)
 
     @property
     def manifest(self) -> Path:
@@ -250,11 +254,12 @@ class Workspace:
 
     @classmethod
     def load(cls, root: Path) -> Self:
-        """Read and check the manifest in the folder ``root``.
+        """Read and check the manifest in the folder ``root``, and the system's settings.
 
         Raises:
             ManifestError: if the manifest is missing, is not valid TOML, or
                 breaks one of the rules described by the config classes.
+            SystemConfigError: if the system settings file has a mistake.
         """
 
         manifest = root / MANIFEST_NAME
@@ -284,7 +289,23 @@ class Workspace:
             msg = f"{manifest} is not valid:\n{describe_problems(error)}"
             raise ManifestError(msg) from error
 
-        return cls(root=root, config=config)
+        # Step 3: read the settings shared by all workspaces.
+        system = load_system_config()
+
+        # Step 4: check a rule that involves both files. The model a manifest
+        # names for agents must be declared, in the manifest or in the
+        # system settings file.
+        chosen = config.agents.model
+        if chosen is not None and chosen not in config.models and chosen not in system.models:
+            declared = ", ".join(sorted({*config.models, *system.models})) or "none"
+            msg = (
+                f"{manifest} is not valid:\n"
+                f"  agents.model is '{chosen}', but no [models.{chosen}] is declared, "
+                f"here or in {system_config_path()} (declared: {declared})"
+            )
+            raise ManifestError(msg)
+
+        return cls(root=root, config=config, system=system)
 
     def ontology_source(self, name: str) -> Path:
         """Return the file path of the ontology called ``name``.
@@ -337,36 +358,34 @@ class Workspace:
     def model(self, name: str | None = None) -> tuple[str, ModelConfig]:
         """Return the model agents should use, with its name.
 
-        ``name`` names one of the manifest's [models] tables. Without it, the
-        choice is: the model named in [agents]; else the only model declared;
-        else, if none is declared, Claude through Anthropic.
+        ``name`` names one of the models declared in the manifest or in the
+        system settings file. Without it, the choice is: the model named in
+        [agents]; else the only model there is. (With no model declared
+        anywhere, the only one is Claude, through Anthropic.)
 
         Raises:
-            ManifestError: if there is no model of that name, or several are
-                declared and none is chosen.
+            ManifestError: if there is no model of that name, or there are
+                several and none is chosen.
         """
 
-        models = self.config.models
-        if not models:
-            # Nothing declared: the built-in default, under its usual name.
-            if name is not None and name != DEFAULT_MODEL_NAME:
-                msg = f"no model named '{name}' in {self.manifest} (declared: none)"
-                raise ManifestError(msg)
-            return DEFAULT_MODEL_NAME, DEFAULT_MODEL
+        settings = self.settings
+        models = settings.models
 
-        chosen = name or self.config.agents.model
+        chosen = name or settings.agents.model
         if chosen is None:
             if len(models) > 1:
                 msg = (
-                    f"{self.manifest} declares several models; choose one with --model, "
+                    "there are several models; choose one with --model, "
                     "or set model in [agents]: " + ", ".join(sorted(models))
                 )
                 raise ManifestError(msg)
             chosen = next(iter(models))
 
         if chosen not in models:
-            declared = ", ".join(sorted(models))
-            msg = f"no model named '{chosen}' in {self.manifest} (declared: {declared})"
+            msg = (
+                f"no model named '{chosen}' (there is: {', '.join(sorted(models))}). "
+                f"Models are declared in {self.manifest} and in {system_config_path()}"
+            )
             raise ManifestError(msg)
         return chosen, models[chosen]
 
