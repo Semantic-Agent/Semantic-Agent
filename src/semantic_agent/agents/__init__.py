@@ -1,0 +1,67 @@
+"""Agents: a language model working with the tools until a task is done.
+
+An agent is a small description (which tools it may use, what its result
+looks like, how that result is checked), and one shared loop carries every
+agent out. The idea and the reasons behind it are in
+``semantic-agent-agents-design.md``.
+
+The files in this folder:
+
+* ``provider.py``  the interface to a model: Provider, Conversation, Reply
+* ``scripted.py``  a model whose replies are fixed in advance, for tests
+* ``context.py``   what a model is told: instructions, and a briefing on the workspace
+* ``catalog.py``   the agents that exist
+* ``record.py``    the record of a run, kept in the workspace's ``runs/`` folder
+* ``loop.py``      the loop: ``take_turn`` and ``run_agent``
+
+Other parts of the program import from here, for example::
+
+    from semantic_agent.agents import AGENTS, run_agent
+
+    run = run_agent(AGENTS["explorer"], "Which pizzas are spicy?", provider, registry, workspace)
+    print(run.outcome, run.result)
+"""
+
+from semantic_agent.agents.catalog import AGENTS, Agent, Result, missing_tools
+from semantic_agent.agents.context import briefing, instructions_for, outline
+from semantic_agent.agents.loop import FINISH, GIVE_UP, Limits, Turn, run_agent, take_turn
+from semantic_agent.agents.provider import (
+    Conversation,
+    Provider,
+    ProviderError,
+    Reply,
+    ToolAnswer,
+    ToolCall,
+    ToolSpec,
+    Usage,
+)
+from semantic_agent.agents.record import Run, RunError, RunStore, StepRecord
+
+# The names other parts of the program are meant to import from this package.
+__all__ = [
+    "AGENTS",
+    "FINISH",
+    "GIVE_UP",
+    "Agent",
+    "Conversation",
+    "Limits",
+    "Provider",
+    "ProviderError",
+    "Reply",
+    "Result",
+    "Run",
+    "RunError",
+    "RunStore",
+    "StepRecord",
+    "ToolAnswer",
+    "ToolCall",
+    "ToolSpec",
+    "Turn",
+    "Usage",
+    "briefing",
+    "instructions_for",
+    "missing_tools",
+    "outline",
+    "run_agent",
+    "take_turn",
+]

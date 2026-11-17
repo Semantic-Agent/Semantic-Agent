@@ -1,0 +1,415 @@
+"""Tests for the agent loop, with a scripted model.
+
+The scripted model (``agents/scripted.py``) replies with what each test
+gives it, and writes down everything it was sent. So these tests check the
+loop itself, with no real model: which tools a model may use, what it is
+told, how a result is checked, and how a run ends and is recorded.
+"""
+
+from pathlib import Path
+
+import pytest
+
+from semantic_agent.agents import (
+    AGENTS,
+    FINISH,
+    GIVE_UP,
+    Limits,
+    Reply,
+    Run,
+    RunStore,
+    briefing,
+    instructions_for,
+    missing_tools,
+    run_agent,
+)
+from semantic_agent.agents.scripted import ScriptedProvider, calls, says
+from semantic_agent.blocks import BlockStore
+from semantic_agent.proposals import ProposalStore, propose_add
+from semantic_agent.tools import default_registry
+from semantic_agent.workspace import MANIFEST_NAME, Workspace
+
+NS = "http://example.org/lib#"  # every name in the test ontology starts with this
+
+LIBRARY_TTL = """\
+@prefix : <http://example.org/lib#> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+
+:Person a owl:Class ; rdfs:label "Person"@en .
+:Author a owl:Class ; rdfs:subClassOf :Person .
+:Book a owl:Class .
+:Novel a owl:Class ; rdfs:subClassOf :Book .
+:writes a owl:ObjectProperty ; rdfs:domain :Author ; rdfs:range :Book .
+"""
+
+GOAL = "Which classes are kinds of Book?"
+
+# A correct result for the explorer.
+GOOD_ANSWER = {"answer": "Novel is the only kind of Book.", "terms": [NS + "Novel", NS + "Book"]}
+
+
+@pytest.fixture
+def workspace(tmp_path: Path) -> Workspace:
+    """A workspace that declares the library ontology."""
+
+    (tmp_path / "library.ttl").write_text(LIBRARY_TTL, encoding="utf-8")
+    (tmp_path / MANIFEST_NAME).write_text(
+        '[ontologies.library]\nsource = "library.ttl"\n', encoding="utf-8"
+    )
+    return Workspace.load(tmp_path)
+
+
+def explore(workspace: Workspace, model: ScriptedProvider, limits: Limits | None = None) -> Run:
+    """Run the explorer on GOAL with a scripted model."""
+
+    return run_agent(AGENTS["explorer"], GOAL, model, default_registry(), workspace, limits=limits)
+
+
+# ----- a run from start to finish ----------------------------------------------------
+
+
+def test_a_run_uses_tools_then_finishes(workspace: Workspace) -> None:
+    model = ScriptedProvider(
+        [
+            calls(("search_entities", {"ontology": "library", "text": "book"})),
+            calls((FINISH, GOOD_ANSWER)),
+        ]
+    )
+
+    run = explore(workspace, model)
+
+    assert run.outcome == "finished"
+    assert run.result == GOOD_ANSWER
+    assert run.problem == ""
+    assert len(run.steps) == 2
+    # The tool's answer was sent back to the model, with the id of its call.
+    (answer,) = model.sent[1].answers
+    assert answer.call_id == "call-1"
+    assert answer.ok
+    assert f"class  Book  <{NS}Book>" in answer.text
+    # The step records the call, its arguments and what came back.
+    (call,) = run.steps[0].calls
+    assert (call.name, call.arguments["text"], call.ok) == ("search_entities", "book", True)
+    assert "Book" in call.answer
+
+
+def test_the_model_is_told_where_it_is_and_what_to_do(workspace: Workspace) -> None:
+    model = ScriptedProvider([calls((FINISH, GOOD_ANSWER))])
+
+    explore(workspace, model)
+
+    assert model.instructions == instructions_for("explorer")
+    assert "You cannot change an ontology" in model.instructions  # the base text
+    assert "answer a question about the ontologies" in model.instructions  # the explorer's own
+    assert "call `finish`, on its own" in model.instructions  # how a run ends
+    # The first message: the briefing on the workspace, then the goal.
+    first = model.sent[0].text
+    assert first.startswith(briefing(workspace))
+    assert first.endswith(f"Your task:\n{GOAL}")
+    assert "Ontology library" in first
+
+
+def test_the_model_is_given_only_the_agents_tools(workspace: Workspace) -> None:
+    model = ScriptedProvider([calls((FINISH, GOOD_ANSWER))])
+
+    explore(workspace, model)
+
+    names = [tool.name for tool in model.tools]
+    assert names == [*AGENTS["explorer"].tools, FINISH, GIVE_UP]
+    assert "propose_add" not in names  # the explorer cannot propose changes
+    # The arguments of `finish` are the agent's result.
+    finish = next(tool for tool in model.tools if tool.name == FINISH)
+    assert finish.schema["required"] == ["answer", "terms"]
+
+
+def test_a_tool_the_agent_may_not_use_does_not_exist_for_it(workspace: Workspace) -> None:
+    model = ScriptedProvider(
+        [
+            calls(("propose_add", {"ontology": "library", "turtle": ":Essay a owl:Class ."})),
+            calls((FINISH, GOOD_ANSWER)),
+        ]
+    )
+
+    run = explore(workspace, model)
+
+    (answer,) = model.sent[1].answers
+    assert not answer.ok
+    assert "there is no tool called 'propose_add'" in answer.text
+    assert ProposalStore(workspace.proposals_dir).all() == []  # nothing was proposed
+    assert run.outcome == "finished"
+
+
+def test_a_failed_tool_call_is_sent_back_and_the_run_goes_on(workspace: Workspace) -> None:
+    model = ScriptedProvider(
+        [
+            calls(("describe_entity", {"ontology": "library", "entity": "Poem"})),
+            calls((FINISH, GOOD_ANSWER)),
+        ]
+    )
+
+    run = explore(workspace, model)
+
+    (answer,) = model.sent[1].answers
+    assert not answer.ok
+    assert "nothing is called 'Poem'" in answer.text
+    assert run.outcome == "finished"
+
+
+def test_several_calls_in_one_reply_are_answered_together(workspace: Workspace) -> None:
+    model = ScriptedProvider(
+        [
+            calls(
+                ("describe_entity", {"ontology": "library", "entity": "Book"}),
+                ("describe_entity", {"ontology": "library", "entity": "Novel"}),
+            ),
+            calls((FINISH, GOOD_ANSWER)),
+        ]
+    )
+
+    explore(workspace, model)
+
+    answers = model.sent[1].answers
+    assert [answer.call_id for answer in answers] == ["call-1", "call-2"]
+    assert answers[0].text.startswith("class Book")
+    assert answers[1].text.startswith("class Novel")
+
+
+# ----- checking the result -----------------------------------------------------------
+
+
+def test_a_result_that_fails_its_check_is_sent_back(workspace: Workspace) -> None:
+    wrong = {"answer": "Poems are books.", "terms": [NS + "Poem"]}
+    model = ScriptedProvider([calls((FINISH, wrong)), calls((FINISH, GOOD_ANSWER))])
+
+    run = explore(workspace, model)
+
+    # The model was told why, as the answer to its finish call.
+    (answer,) = model.sent[1].answers
+    assert not answer.ok
+    assert answer.text.startswith("Your result was not accepted:")
+    assert f"not in any ontology of the workspace: {NS}Poem" in answer.text
+    # It corrected itself, and the corrected result is the one kept.
+    assert run.outcome == "finished"
+    assert run.result == GOOD_ANSWER
+    assert run.steps[0].calls[0].ok is False
+
+
+def test_a_result_of_the_wrong_shape_is_sent_back(workspace: Workspace) -> None:
+    model = ScriptedProvider([calls((FINISH, {"answer": "Novel."})), calls((FINISH, GOOD_ANSWER))])
+
+    run = explore(workspace, model)
+
+    (answer,) = model.sent[1].answers
+    assert "does not have the right shape (terms: Field required)" in answer.text
+    assert run.outcome == "finished"
+
+
+def test_finish_together_with_other_calls_is_too_early(workspace: Workspace) -> None:
+    model = ScriptedProvider(
+        [
+            calls(
+                ("search_entities", {"ontology": "library", "text": "book"}),
+                (FINISH, GOOD_ANSWER),
+            ),
+            calls((FINISH, GOOD_ANSWER)),
+        ]
+    )
+
+    run = explore(workspace, model)
+
+    search, finish = model.sent[1].answers
+    assert search.ok
+    assert not finish.ok
+    assert "Call finish on its own" in finish.text
+    assert run.outcome == "finished"
+    assert len(run.steps) == 2
+
+
+# ----- other ways a run ends ------------------------------------------------------------
+
+
+def test_the_agent_may_give_up(workspace: Workspace) -> None:
+    model = ScriptedProvider(
+        [calls((GIVE_UP, {"reason": "The ontology says nothing about prices."}))]
+    )
+
+    run = explore(workspace, model)
+
+    assert run.outcome == "gave up"
+    assert run.problem == "The ontology says nothing about prices."
+    assert run.result is None
+
+
+def test_stopping_without_finish_brings_a_reminder(workspace: Workspace) -> None:
+    model = ScriptedProvider([says("Novel is a kind of Book."), calls((FINISH, GOOD_ANSWER))])
+
+    run = explore(workspace, model)
+
+    assert "call finish with your result" in model.sent[1].text
+    assert run.outcome == "finished"
+
+
+def test_a_run_ends_at_its_step_limit(workspace: Workspace) -> None:
+    search = calls(("search_entities", {"ontology": "library", "text": "book"}))
+    model = ScriptedProvider([search] * 10)
+
+    run = explore(workspace, model, Limits(max_steps=3))
+
+    assert run.outcome == "step limit"
+    assert len(run.steps) == 3
+    assert run.problem == "the run used all 3 steps"
+
+
+def test_a_model_that_never_finishes_ends_at_the_step_limit(workspace: Workspace) -> None:
+    model = ScriptedProvider([says("Hmm.")] * 10)
+
+    run = explore(workspace, model, Limits(max_steps=4))
+
+    assert run.outcome == "step limit"
+    assert len(run.steps) == 4
+
+
+def test_a_run_ends_at_its_time_limit(workspace: Workspace) -> None:
+    model = ScriptedProvider([calls((FINISH, GOOD_ANSWER))])
+
+    run = explore(workspace, model, Limits(max_seconds=0))
+
+    assert run.outcome == "time limit"
+
+
+def test_a_refusal_ends_the_run(workspace: Workspace) -> None:
+    model = ScriptedProvider([Reply(text="", calls=(), stop="refused", model="scripted")])
+
+    run = explore(workspace, model)
+
+    assert run.outcome == "refused"
+
+
+def test_a_model_that_cannot_be_reached_ends_the_run_with_an_error(workspace: Workspace) -> None:
+    model = ScriptedProvider([])  # it has nothing to say: like a model that is down
+
+    run = explore(workspace, model)
+
+    assert run.outcome == "error"
+    assert "no reply left" in run.problem
+
+
+# ----- the record ----------------------------------------------------------------------
+
+
+def test_a_run_is_kept_as_a_record(workspace: Workspace) -> None:
+    model = ScriptedProvider(
+        [
+            calls(("search_entities", {"ontology": "library", "text": "book"})),
+            calls((FINISH, GOOD_ANSWER)),
+        ]
+    )
+
+    run = explore(workspace, model)
+
+    kept = RunStore(workspace.runs_dir).get(run.id)
+    assert kept == run
+    assert kept.id.startswith("r-")
+    assert (kept.agent, kept.goal, kept.model) == ("explorer", GOAL, "scripted")
+    assert kept.instructions == instructions_for("explorer")
+    assert kept.ended_at is not None
+    assert RunStore(workspace.runs_dir).all() == [kept]
+
+
+def test_records_made_by_a_run_name_the_run(workspace: Workspace) -> None:
+    model = ScriptedProvider(
+        [
+            calls(("get_block_about", {"ontology": "library", "entity": "Book"})),
+            calls((FINISH, GOOD_ANSWER)),
+        ]
+    )
+
+    run = explore(workspace, model)
+
+    (block,) = BlockStore(workspace.blocks_dir).all()
+    assert block.created_by == f"agent explorer, run {run.id}"
+
+
+# ----- the editor -----------------------------------------------------------------------
+
+
+def test_the_editor_proposes_and_names_its_proposals(workspace: Workspace) -> None:
+    def finish_with_the_real_id() -> Reply:
+        # Worked out when its turn comes, after the proposal has been made.
+        made = ProposalStore(workspace.proposals_dir).all()[0]
+        return calls((FINISH, {"summary": "Added Essay.", "proposals": [made.id]}))
+
+    model = ScriptedProvider(
+        [
+            calls(("propose_add", {"ontology": "library", "turtle": ":Essay a owl:Class ."})),
+            calls((FINISH, {"summary": "Added Essay.", "proposals": ["p-0000000000"]})),
+            finish_with_the_real_id,
+        ]
+    )
+
+    run = run_agent(AGENTS["editor"], "Add a class Essay.", model, default_registry(), workspace)
+
+    # A made-up id is not accepted; the real one is.
+    assert "there is no proposal 'p-0000000000'" in model.sent[2].answers[0].text
+    assert run.outcome == "finished"
+    (proposal,) = ProposalStore(workspace.proposals_dir).all()
+    assert proposal.created_by == run.caller
+    assert proposal.status == "proposed"  # an agent proposes; a person decides
+
+
+def test_the_editor_cannot_claim_a_proposal_it_did_not_make(workspace: Workspace) -> None:
+    # A proposal made by someone else, before the run.
+    earlier = propose_add(workspace, "library", ":Essay a owl:Class .")
+    model = ScriptedProvider(
+        [calls((FINISH, {"summary": "Added Essay.", "proposals": [earlier.id]}))]
+    )
+
+    run = run_agent(
+        AGENTS["editor"],
+        "Add a class Essay.",
+        model,
+        default_registry(),
+        workspace,
+        limits=Limits(max_steps=1),
+    )
+
+    assert f"proposal {earlier.id} was not made in this run" in run.steps[0].calls[0].answer
+    assert run.outcome == "step limit"
+
+
+# ----- the catalogue and the context ------------------------------------------------------
+
+
+def test_agents_whose_tools_are_not_built_say_so() -> None:
+    registry = default_registry()
+
+    assert missing_tools(AGENTS["explorer"], registry) == []
+    assert missing_tools(AGENTS["editor"], registry) == []
+    assert "judge_pairs" in missing_tools(AGENTS["matcher"], registry)
+    assert "query_source" in missing_tools(AGENTS["querent"], registry)
+
+
+def test_every_agent_has_instructions() -> None:
+    for name in AGENTS:
+        assert instructions_for(name)  # raises if prompts/<name>.md is missing
+    for name in ("explorer", "editor"):  # the agents that can run have full instructions
+        assert len(instructions_for(name)) > 1500
+
+
+def test_the_briefing_includes_the_users_notes(workspace: Workspace) -> None:
+    (workspace.root / "NOTES.md").write_text("Answer in Chinese.\n", encoding="utf-8")
+
+    text = briefing(workspace)
+
+    assert text.startswith("Notes from the user:\nAnswer in Chinese.")
+
+
+def test_the_briefing_outlines_each_ontology(workspace: Workspace) -> None:
+    text = briefing(workspace)
+
+    assert "Ontology library" in text
+    assert "4 classes, 1 properties, 0 individuals" in text
+    assert "top classes: Book (1 below it), Person (1 below it)" in text
+    assert "properties: writes (Author to Book)" in text
+    assert "Short-term memory: 0 blocks" in text

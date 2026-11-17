@@ -1,0 +1,124 @@
+"""The interface between the agent loop and a language model.
+
+The loop never talks to a model's own library. It talks to two small
+interfaces defined here, and every model (Claude, an OpenAI-style server,
+the scripted model used in tests) is written to fit them:
+
+* a ``Provider`` starts a ``Conversation``, given the instructions and the
+  tools the model may use;
+* a ``Conversation`` takes what we want to say next (some text, and the
+  answers to the tool calls the model made) and returns the model's ``Reply``.
+
+The conversation object keeps the history itself, in whatever form its
+model needs. That matters because some models return parts that must be
+sent back exactly as they came.
+
+The other classes here are the plain pieces that travel across the
+interface: a tool the model may use (``ToolSpec``), a call the model makes
+(``ToolCall``), our answer to it (``ToolAnswer``), and how many tokens a
+reply cost (``Usage``).
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any, Literal, Protocol
+
+from semantic_agent.errors import SemanticAgentError
+
+# Imports under TYPE_CHECKING are only used by the type checker (mypy), not
+# when the program runs.
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+# Why a model stopped writing:
+#   "tools"    it asked for one or more tools and waits for the answers
+#   "end"      it finished what it wanted to say
+#   "cut_off"  it ran into the limit on the length of one reply
+#   "refused"  the model, or its provider's safety filter, declined
+Stop = Literal["tools", "end", "cut_off", "refused"]
+
+
+class ProviderError(SemanticAgentError):
+    """A model could not be reached or refused the request.
+
+    The message is written for the user: a missing key, an unknown model
+    name, a server that is not running.
+    """
+
+
+# `frozen=True` makes the objects read-only after they are created.
+@dataclass(frozen=True)
+class ToolSpec:
+    """What a model is told about one tool."""
+
+    name: str
+    description: str
+    schema: dict[str, Any]  # the JSON Schema of the tool's arguments
+
+
+@dataclass(frozen=True)
+class ToolCall:
+    """One tool call made by the model."""
+
+    id: str  # given by the model; our answer must carry the same id
+    name: str
+    arguments: dict[str, Any]
+
+
+@dataclass(frozen=True)
+class ToolAnswer:
+    """Our answer to one tool call."""
+
+    call_id: str  # the id of the call this answers
+    ok: bool  # False if the tool could not do what was asked
+    text: str
+
+
+@dataclass(frozen=True)
+class Usage:
+    """How many tokens one reply cost. (A token is roughly three quarters of a word.)"""
+
+    input_tokens: int = 0  # what we sent, counted in full
+    output_tokens: int = 0  # what the model wrote
+    cached_tokens: int = 0  # the part of what we sent that the provider had kept from before
+
+
+@dataclass(frozen=True)
+class Reply:
+    """What the model said in one step."""
+
+    text: str  # its words; may be empty when it only calls tools
+    calls: tuple[ToolCall, ...]  # the tools it asks for
+    stop: Stop
+    model: str  # the model that actually answered
+    usage: Usage = Usage()
+
+
+# A `Protocol` is a checklist of methods. Any class that has these methods
+# counts as a Conversation or a Provider; it does not need to inherit.
+class Conversation(Protocol):
+    """One conversation with a model. It remembers everything said so far."""
+
+    def send(self, text: str = "", answers: Sequence[ToolAnswer] = ()) -> Reply:
+        """Say the next thing to the model and return its reply.
+
+        ``answers`` are our answers to the tool calls of the model's last
+        reply; every call must be answered before the conversation can go
+        on. ``text`` is anything else we want to say.
+
+        Raises:
+            ProviderError: if the model cannot be reached or refuses the request.
+        """
+        ...
+
+
+class Provider(Protocol):
+    """A way to reach one model."""
+
+    # The name of the model, as it is written in records.
+    model: str
+
+    def start(self, instructions: str, tools: Sequence[ToolSpec]) -> Conversation:
+        """Begin a conversation in which the model has these instructions and tools."""
+        ...

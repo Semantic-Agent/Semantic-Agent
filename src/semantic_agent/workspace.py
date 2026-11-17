@@ -215,6 +215,15 @@ class Workspace:
         return self.root / "proposals"
 
     @property
+    def runs_dir(self) -> Path:
+        """Folder in which the records of agent runs are kept (see ``agents/record.py``).
+
+        A run cannot be made again, so its record is permanent, like blocks.
+        """
+
+        return self.root / "runs"
+
+    @property
     def change_log(self) -> Path:
         """The file that records every accepted and rejected proposal.
 

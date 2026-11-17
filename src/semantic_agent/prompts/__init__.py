@@ -3,8 +3,10 @@
 They are kept as plain Markdown files next to this one, so that they can be
 read, compared and changed like any other text:
 
-* ``base.md``  what every model is told: where it is, and how to work
-* ``mcp.md``   added when the tools are used from another chat program
+* ``base.md``        what every model is told: where it is, and how to work
+* ``mcp.md``         added when the tools are used from another chat program
+* ``ending-run.md``  added in a run: how to end it (finish or give_up)
+* ``<agent>.md``     one per agent: its task, and how to do it well
 
 ``read_prompt("base")`` returns the text of ``base.md``.
 """
