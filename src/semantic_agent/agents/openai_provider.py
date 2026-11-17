@@ -1,0 +1,236 @@
+"""Models reached with the OpenAI protocol: OpenAI itself, and local servers.
+
+Many servers that run models on your own machines (vLLM, Ollama, LM Studio)
+speak the same protocol as OpenAI's API, so one provider serves them all;
+only the address differs. This file fits the ``openai`` package (an
+optional extra: ``uv sync --extra openai``) to the interface in
+``provider.py``.
+
+How a conversation is kept
+--------------------------
+The API keeps no conversation: every request sends all of it again. The
+conversation object keeps the list of messages: first the instructions (a
+"system" message), then each reply of the model as it came, our answers to
+its tool calls (one "tool" message per call), and our text.
+
+What to expect from a local server
+----------------------------------
+* The server must be started with tool calling switched on. For vLLM that
+  means ``--enable-auto-tool-choice`` and a ``--tool-call-parser`` that fits
+  the model; without them, the model cannot use any tool.
+* Smaller models sometimes write the arguments of a call as text that is not
+  valid JSON. Such a call is answered with an error the model can read, and
+  it can try again.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from typing import TYPE_CHECKING, Any
+
+from semantic_agent.agents.provider import ProviderError, Reply, Stop, ToolCall, Usage
+
+# Imports under TYPE_CHECKING are only used by the type checker (mypy), not
+# when the program runs.
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+    from semantic_agent.agents.provider import ToolAnswer, ToolSpec
+    from semantic_agent.workspace import ModelConfig
+
+# The name of a tool call whose arguments could not be read as JSON. The loop
+# finds no such tool and answers with an error, which the model reads.
+UNREADABLE_CALL = "unreadable_tool_call"
+
+# Why the model stopped, in our words. Anything not listed is read as "end".
+_STOP = {
+    "tool_calls": "tools",
+    "function_call": "tools",
+    "length": "cut_off",
+    "content_filter": "refused",
+}
+
+
+class OpenAIProvider:
+    """A way to reach one model that speaks the OpenAI protocol."""
+
+    def __init__(self, config: ModelConfig, client: Any | None = None) -> None:
+        self.config = config
+        self.model = config.model
+        # The library's client. Made on first use; a test can pass its own.
+        self._client = client
+
+    def start(self, instructions: str, tools: Sequence[ToolSpec]) -> OpenAIConversation:
+        """Begin a conversation in which the model has these instructions and tools."""
+
+        return OpenAIConversation(self._get_client(), self.config, instructions, tools)
+
+    def _get_client(self) -> Any:
+        """Return the library's client, making it on first use."""
+
+        if self._client is None:
+            try:
+                # Imported here, not at the top, because the library is an
+                # optional extra: the rest of the program works without it.
+                import openai
+            except ImportError:
+                msg = "the openai library is not installed; run 'uv sync --extra openai'"
+                raise ProviderError(msg) from None
+
+            variable = self.config.api_key_env or "OPENAI_API_KEY"
+            key = os.environ.get(variable)
+            if not key:
+                if self.config.base_url is None:
+                    # OpenAI's own API always needs a key.
+                    msg = f"no OpenAI key found; set {variable} in your shell"
+                    raise ProviderError(msg)
+                if self.config.api_key_env is not None:
+                    msg = f"the environment variable {variable} is not set; it should hold the key"
+                    raise ProviderError(msg)
+                # A local server usually needs no key, but the library wants
+                # some text there, so it gets a placeholder.
+                key = "not-needed"
+            self._client = openai.OpenAI(api_key=key, base_url=self.config.base_url)
+        return self._client
+
+
+class OpenAIConversation:
+    """One conversation with a model. It keeps every message sent so far."""
+
+    def __init__(
+        self, client: Any, config: ModelConfig, instructions: str, tools: Sequence[ToolSpec]
+    ) -> None:
+        self._client = client
+        self._config = config
+        # The tools, in the shape the OpenAI protocol expects.
+        self._tools = [
+            {
+                "type": "function",
+                "function": {
+                    "name": tool.name,
+                    "description": tool.description,
+                    "parameters": tool.schema,
+                },
+            }
+            for tool in tools
+        ]
+        self._messages: list[dict[str, Any]] = [{"role": "system", "content": instructions}]
+
+    def send(self, text: str = "", answers: Sequence[ToolAnswer] = ()) -> Reply:
+        """Send the next message and return the model's reply.
+
+        Raises:
+            ProviderError: if the model cannot be reached or the request is refused.
+        """
+
+        # One message per answer to a tool call, then any text.
+        for answer in answers:
+            # The protocol has no field that marks a failed call, so the text says it.
+            content = answer.text if answer.ok else f"Error: {answer.text}"
+            self._messages.append(
+                {"role": "tool", "tool_call_id": answer.call_id, "content": content}
+            )
+        if text:
+            self._messages.append({"role": "user", "content": text})
+        if not answers and not text:
+            msg = "there is nothing to send"
+            raise ValueError(msg)
+
+        response = _call(
+            self._client.chat.completions.create,
+            {
+                "model": self._config.model,
+                "messages": self._messages,
+                "tools": self._tools,
+                "max_tokens": self._config.max_tokens,
+            },
+            self._config,
+        )
+        if not response.choices:
+            msg = f"the server sent no reply for model '{self._config.model}'"
+            raise ProviderError(msg)
+        choice = response.choices[0]
+        message = choice.message
+
+        # The model's reply goes into the history as it came, written out as
+        # plain data (`exclude_none` leaves out the fields it did not fill in).
+        self._messages.append(message.model_dump(exclude_none=True))
+        return _reply_from(response, choice, message)
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+
+def _reply_from(response: Any, choice: Any, message: Any) -> Reply:
+    """Turn the API's response into a ``Reply``."""
+
+    calls = []
+    for call in message.tool_calls or []:
+        try:
+            # The arguments arrive as JSON text.
+            arguments = json.loads(call.function.arguments or "{}")
+        except json.JSONDecodeError:
+            arguments = None
+        if not isinstance(arguments, dict):
+            # Not readable: a call under a name no tool has, so that the model
+            # is told and can write the call again.
+            calls.append(ToolCall(id=call.id, name=UNREADABLE_CALL, arguments={}))
+            continue
+        calls.append(ToolCall(id=call.id, name=call.function.name, arguments=arguments))
+
+    stop: Stop = _STOP.get(choice.finish_reason or "", "end")  # type: ignore[assignment]
+    if stop == "end" and calls:
+        stop = "tools"
+    if message.refusal:
+        stop = "refused"
+
+    usage = response.usage
+    cached = 0
+    if usage is not None and usage.prompt_tokens_details is not None:
+        cached = usage.prompt_tokens_details.cached_tokens or 0
+    return Reply(
+        text=message.content or "",
+        calls=tuple(calls),
+        stop=stop,
+        model=response.model or "",
+        usage=Usage(
+            input_tokens=usage.prompt_tokens if usage is not None else 0,
+            output_tokens=usage.completion_tokens if usage is not None else 0,
+            cached_tokens=cached,
+        ),
+    )
+
+
+def _call(create: Any, request: dict[str, Any], config: ModelConfig) -> Any:
+    """Make one request, turning the library's errors into readable ones.
+
+    The library already retries what is worth retrying a few times before
+    it gives up.
+    """
+
+    import openai
+
+    where = config.base_url or "OpenAI"
+    try:
+        return create(**request)
+    except openai.AuthenticationError:
+        msg = f"{where} did not accept the key; check {config.api_key_env or 'OPENAI_API_KEY'}"
+    except openai.NotFoundError:
+        msg = f"{where} does not know the model '{config.model}'; check the name in the manifest"
+    except openai.RateLimitError:
+        msg = f"the rate limit of {where} was reached; wait a minute and try again"
+    except openai.BadRequestError as error:
+        msg = f"{where} refused the request: {error.message}"
+        if "tool" in error.message.lower():
+            msg += (
+                ". If this is a vLLM server, it must be started with "
+                "--enable-auto-tool-choice and a --tool-call-parser"
+            )
+    except openai.APIStatusError as error:
+        msg = f"{where} answered with an error ({error.status_code}): {error.message}"
+    except openai.APIConnectionError:
+        msg = f"cannot reach {where}; is the server running?"
+    raise ProviderError(msg)

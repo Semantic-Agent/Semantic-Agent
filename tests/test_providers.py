@@ -1,0 +1,509 @@
+"""Tests for the providers: Claude through Anthropic, and the OpenAI protocol.
+
+No test here reaches the network. Each provider is given a fake client
+whose replies are built from the library's own types (``BetaMessage`` for
+Anthropic, ``ChatCompletion`` for OpenAI), so the provider reads exactly
+the shapes the real API sends. The fake client also keeps every request,
+so the tests can check what would have been sent.
+"""
+
+from pathlib import Path
+from typing import Any
+
+import anthropic
+import httpx2
+import openai
+import pytest
+from anthropic.types.beta import BetaMessage
+from openai.types.chat import ChatCompletion
+
+from semantic_agent.agents import AGENTS, FINISH, ProviderError, ToolAnswer, ToolSpec, run_agent
+from semantic_agent.agents.anthropic_provider import AnthropicProvider
+from semantic_agent.agents.openai_provider import UNREADABLE_CALL, OpenAIProvider
+from semantic_agent.tools import default_registry
+from semantic_agent.workspace import MANIFEST_NAME, ModelConfig, Workspace
+
+NS = "http://example.org/lib#"  # every name in the test ontology starts with this
+
+TOOLS = [
+    ToolSpec(
+        name="search_entities",
+        description="Find things by words.",
+        schema={"type": "object", "properties": {"text": {"type": "string"}}},
+    )
+]
+
+CLAUDE = ModelConfig(provider="anthropic", model="claude-opus-5-5", effort="medium")
+LOCAL = ModelConfig(provider="openai", model="qwen", base_url="http://localhost:8000/v1")
+
+
+# ---------------------------------------------------------------------------
+# Fake clients
+# ---------------------------------------------------------------------------
+
+
+class FakeAnthropic:
+    """Stands in for ``anthropic.Anthropic``: hands out prepared replies, keeps requests."""
+
+    def __init__(self, replies: list[dict[str, Any] | Exception]) -> None:
+        self.replies = replies
+        self.requests: list[dict[str, Any]] = []
+        # The provider calls `client.beta.messages.create(...)`.
+        self.beta = self
+        self.messages = self
+
+    def create(self, **request: Any) -> BetaMessage:
+        # Keep a copy: the provider goes on adding to the same message list.
+        self.requests.append({**request, "messages": list(request["messages"])})
+        reply = self.replies.pop(0)
+        if isinstance(reply, Exception):
+            raise reply
+        return BetaMessage.model_validate(reply)
+
+
+def claude_reply(
+    *blocks: dict[str, Any], stop: str = "end_turn", model: str = "claude-opus-5-5"
+) -> dict[str, Any]:
+    """A reply from Anthropic's API, as plain data."""
+
+    return {
+        "id": "msg_1",
+        "type": "message",
+        "role": "assistant",
+        "model": model,
+        "content": list(blocks),
+        "stop_reason": stop,
+        "stop_sequence": None,
+        "usage": {
+            "input_tokens": 100,
+            "output_tokens": 20,
+            "cache_read_input_tokens": 900,
+            "cache_creation_input_tokens": 0,
+        },
+    }
+
+
+def text(words: str) -> dict[str, Any]:
+    return {"type": "text", "text": words}
+
+
+def tool_use(call_id: str, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+    return {"type": "tool_use", "id": call_id, "name": name, "input": arguments}
+
+
+THINKING = {"type": "thinking", "thinking": "", "signature": "kept-as-it-came"}
+
+
+class FakeOpenAI:
+    """Stands in for ``openai.OpenAI``: hands out prepared replies, keeps requests."""
+
+    def __init__(self, replies: list[dict[str, Any] | Exception]) -> None:
+        self.replies = replies
+        self.requests: list[dict[str, Any]] = []
+        # The provider calls `client.chat.completions.create(...)`.
+        self.chat = self
+        self.completions = self
+
+    def create(self, **request: Any) -> ChatCompletion:
+        self.requests.append({**request, "messages": list(request["messages"])})
+        reply = self.replies.pop(0)
+        if isinstance(reply, Exception):
+            raise reply
+        return ChatCompletion.model_validate(reply)
+
+
+def openai_reply(
+    content: str | None = None,
+    calls: list[tuple[str, str, str]] = (),  # type: ignore[assignment]
+    finish: str = "stop",
+) -> dict[str, Any]:
+    """A reply in the OpenAI protocol, as plain data. Each call is (id, name, JSON text)."""
+
+    message: dict[str, Any] = {"role": "assistant", "content": content}
+    if calls:
+        message["tool_calls"] = [
+            {"id": call_id, "type": "function", "function": {"name": name, "arguments": arguments}}
+            for call_id, name, arguments in calls
+        ]
+    return {
+        "id": "c1",
+        "object": "chat.completion",
+        "created": 1,
+        "model": "qwen",
+        "choices": [{"index": 0, "finish_reason": finish, "message": message}],
+        "usage": {"prompt_tokens": 50, "completion_tokens": 7, "total_tokens": 57},
+    }
+
+
+def status_error(kind: type[Exception], status: int, message: str) -> Exception:
+    """An error as the library raises it for an HTTP answer with this status."""
+
+    request = httpx2.Request("POST", "https://example.org/v1")
+    return kind(message, response=httpx2.Response(status, request=request), body=None)  # type: ignore[call-arg]
+
+
+# ---------------------------------------------------------------------------
+# Anthropic
+# ---------------------------------------------------------------------------
+
+
+def test_claude_is_sent_the_instructions_tools_and_settings() -> None:
+    client = FakeAnthropic([claude_reply(text("Hello."))])
+    conversation = AnthropicProvider(CLAUDE, client).start("Be useful.", TOOLS)
+
+    conversation.send("Hi")
+
+    (request,) = client.requests
+    assert request["model"] == "claude-opus-5-5"
+    assert request["system"] == "Be useful."
+    assert request["tools"] == [
+        {
+            "name": "search_entities",
+            "description": "Find things by words.",
+            "input_schema": TOOLS[0].schema,
+        }
+    ]
+    assert request["messages"] == [{"role": "user", "content": [{"type": "text", "text": "Hi"}]}]
+    assert request["cache_control"] == {"type": "ephemeral"}  # cheaper to send again
+    assert request["output_config"] == {"effort": "medium"}
+    # Refusal fallback is on unless switched off in the manifest.
+    assert request["betas"] == ["server-side-fallback-2026-07-01"]
+    assert request["fallbacks"] == "default"
+
+
+def test_claudes_fallback_can_be_switched_off() -> None:
+    client = FakeAnthropic([claude_reply(text("Hello."))])
+    config = ModelConfig(provider="anthropic", model="claude-haiku-5-5", fallback=False)
+
+    AnthropicProvider(config, client).start("Be useful.", TOOLS).send("Hi")
+
+    assert "fallbacks" not in client.requests[0]
+    assert "betas" not in client.requests[0]
+    assert "output_config" not in client.requests[0]  # no effort set: the model's own
+
+
+def test_claudes_reply_is_read() -> None:
+    client = FakeAnthropic(
+        [
+            claude_reply(
+                THINKING,
+                text("Let me look."),
+                tool_use("toolu_1", "search_entities", {"text": "pizza"}),
+                stop="tool_use",
+            )
+        ]
+    )
+
+    reply = AnthropicProvider(CLAUDE, client).start("", TOOLS).send("Find pizzas.")
+
+    assert reply.text == "Let me look."
+    assert [(call.id, call.name, call.arguments) for call in reply.calls] == [
+        ("toolu_1", "search_entities", {"text": "pizza"})
+    ]
+    assert reply.stop == "tools"
+    assert reply.model == "claude-opus-5-5"
+    # The cached part is counted in what was sent, and reported on its own too.
+    assert (reply.usage.input_tokens, reply.usage.cached_tokens, reply.usage.output_tokens) == (
+        1000,
+        900,
+        20,
+    )
+
+
+def test_claudes_reply_is_kept_as_it_came_and_answers_follow() -> None:
+    first = claude_reply(
+        THINKING,
+        tool_use("toolu_1", "search_entities", {"text": "pizza"}),
+        tool_use("toolu_2", "search_entities", {"text": "poem"}),
+        stop="tool_use",
+    )
+    client = FakeAnthropic([first, claude_reply(text("Done."))])
+    conversation = AnthropicProvider(CLAUDE, client).start("", TOOLS)
+
+    conversation.send("Find things.")
+    conversation.send(
+        answers=[ToolAnswer("toolu_1", True, "class Pizza"), ToolAnswer("toolu_2", False, "none")]
+    )
+
+    messages = client.requests[1]["messages"]
+    # Claude's reply, thinking included, exactly as it came.
+    assert messages[1]["role"] == "assistant"
+    assert messages[1]["content"][0].type == "thinking"
+    assert messages[1]["content"][0].signature == "kept-as-it-came"
+    # Both answers in one message; a failed call is marked as an error.
+    assert messages[2] == {
+        "role": "user",
+        "content": [
+            {
+                "type": "tool_result",
+                "tool_use_id": "toolu_1",
+                "content": "class Pizza",
+                "is_error": False,
+            },
+            {"type": "tool_result", "tool_use_id": "toolu_2", "content": "none", "is_error": True},
+        ],
+    }
+
+
+@pytest.mark.parametrize(
+    ("stop_reason", "stop"),
+    [("refusal", "refused"), ("max_tokens", "cut_off"), ("end_turn", "end")],
+)
+def test_why_claude_stopped_is_read(stop_reason: str, stop: str) -> None:
+    client = FakeAnthropic([claude_reply(text("..."), stop=stop_reason)])
+
+    reply = AnthropicProvider(CLAUDE, client).start("", TOOLS).send("Hi")
+
+    assert reply.stop == stop
+
+
+def test_a_paused_reply_is_continued() -> None:
+    client = FakeAnthropic(
+        [claude_reply(text("Working"), stop="pause_turn"), claude_reply(text("Done."))]
+    )
+
+    reply = AnthropicProvider(CLAUDE, client).start("", TOOLS).send("Hi")
+
+    assert reply.text == "Done."
+    assert len(client.requests) == 2
+    assert client.requests[1]["messages"][-1]["role"] == "assistant"  # the paused reply
+
+
+def test_the_model_that_answered_is_reported() -> None:
+    # If Claude's safety filter declined, another Claude model may have answered.
+    client = FakeAnthropic([claude_reply(text("Hello."), model="claude-opus-4-8")])
+
+    reply = AnthropicProvider(CLAUDE, client).start("", TOOLS).send("Hi")
+
+    assert reply.model == "claude-opus-4-8"
+
+
+@pytest.mark.parametrize(
+    ("error", "message"),
+    [
+        (
+            status_error(anthropic.NotFoundError, 404, "no"),
+            "does not know the model 'claude-opus-5-5'",
+        ),
+        (status_error(anthropic.AuthenticationError, 401, "no"), "did not accept the key"),
+        (status_error(anthropic.RateLimitError, 429, "slow down"), "rate limit was reached"),
+        (
+            status_error(anthropic.BadRequestError, 400, "bad tools"),
+            "refused the request: bad tools",
+        ),
+        (
+            anthropic.APIConnectionError(request=httpx2.Request("POST", "https://x")),
+            "cannot reach Anthropic",
+        ),
+        (TypeError("Could not resolve authentication method."), "no Anthropic key found"),
+    ],
+)
+def test_claudes_errors_are_explained(error: Exception, message: str) -> None:
+    client = FakeAnthropic([error])
+
+    with pytest.raises(ProviderError, match=message):
+        AnthropicProvider(CLAUDE, client).start("", TOOLS).send("Hi")
+
+
+def test_any_other_type_error_is_not_hidden() -> None:
+    client = FakeAnthropic([TypeError("a real mistake")])
+
+    with pytest.raises(TypeError, match="a real mistake"):
+        AnthropicProvider(CLAUDE, client).start("", TOOLS).send("Hi")
+
+
+def test_a_named_key_variable_must_be_set(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("MY_CLAUDE_KEY", raising=False)
+    config = ModelConfig(provider="anthropic", model="claude-opus-5-5", api_key_env="MY_CLAUDE_KEY")
+
+    with pytest.raises(ProviderError, match="MY_CLAUDE_KEY is not set"):
+        AnthropicProvider(config).start("", TOOLS)
+
+
+# ---------------------------------------------------------------------------
+# The OpenAI protocol (OpenAI, vLLM, Ollama, ...)
+# ---------------------------------------------------------------------------
+
+
+def test_the_model_is_sent_the_instructions_and_tools() -> None:
+    client = FakeOpenAI([openai_reply("Hello.")])
+
+    OpenAIProvider(LOCAL, client).start("Be useful.", TOOLS).send("Hi")
+
+    (request,) = client.requests
+    assert request["model"] == "qwen"
+    assert request["messages"] == [
+        {"role": "system", "content": "Be useful."},
+        {"role": "user", "content": "Hi"},
+    ]
+    assert request["tools"] == [
+        {
+            "type": "function",
+            "function": {
+                "name": "search_entities",
+                "description": "Find things by words.",
+                "parameters": TOOLS[0].schema,
+            },
+        }
+    ]
+    assert request["max_tokens"] == 16000
+
+
+def test_the_models_reply_is_read() -> None:
+    client = FakeOpenAI(
+        [openai_reply(None, [("c1", "search_entities", '{"text": "pizza"}')], "tool_calls")]
+    )
+
+    reply = OpenAIProvider(LOCAL, client).start("", TOOLS).send("Find pizzas.")
+
+    assert [(call.id, call.name, call.arguments) for call in reply.calls] == [
+        ("c1", "search_entities", {"text": "pizza"})
+    ]
+    assert reply.stop == "tools"
+    assert reply.text == ""
+    assert (reply.usage.input_tokens, reply.usage.output_tokens) == (50, 7)
+
+
+def test_arguments_that_are_not_json_become_an_unreadable_call() -> None:
+    client = FakeOpenAI(
+        [openai_reply(None, [("c1", "search_entities", "{text: pizza")], "tool_calls")]
+    )
+
+    reply = OpenAIProvider(LOCAL, client).start("", TOOLS).send("Find pizzas.")
+
+    # No tool has this name, so the loop answers with an error the model can read.
+    assert reply.calls[0].name == UNREADABLE_CALL
+    assert default_registry().find(UNREADABLE_CALL) is None
+
+
+def test_answers_are_sent_as_tool_messages() -> None:
+    first = openai_reply(None, [("c1", "search_entities", '{"text": "x"}')], "tool_calls")
+    client = FakeOpenAI([first, openai_reply("Done.")])
+    conversation = OpenAIProvider(LOCAL, client).start("", TOOLS)
+
+    conversation.send("Find.")
+    conversation.send(answers=[ToolAnswer("c1", False, "nothing found")])
+
+    messages = client.requests[1]["messages"]
+    assert messages[2]["role"] == "assistant"
+    assert messages[2]["tool_calls"][0]["id"] == "c1"
+    # The protocol cannot mark a failed call, so the text says it.
+    assert messages[3] == {"role": "tool", "tool_call_id": "c1", "content": "Error: nothing found"}
+
+
+def test_a_reply_cut_short_is_read_as_cut_off() -> None:
+    client = FakeOpenAI([openai_reply("Half a", finish="length")])
+
+    reply = OpenAIProvider(LOCAL, client).start("", TOOLS).send("Hi")
+
+    assert reply.stop == "cut_off"
+
+
+@pytest.mark.parametrize(
+    ("error", "message"),
+    [
+        (
+            openai.APIConnectionError(request=httpx2.Request("POST", "http://localhost:8000")),
+            "cannot reach http://localhost:8000/v1; is the server running?",
+        ),
+        (status_error(openai.NotFoundError, 404, "no"), "does not know the model 'qwen'"),
+        (
+            status_error(openai.BadRequestError, 400, "tool choice is not enabled"),
+            "--enable-auto-tool-choice",
+        ),
+    ],
+)
+def test_the_protocols_errors_are_explained(error: Exception, message: str) -> None:
+    client = FakeOpenAI([error])
+
+    with pytest.raises(ProviderError, match=message):
+        OpenAIProvider(LOCAL, client).start("", TOOLS).send("Hi")
+
+
+def test_a_local_server_needs_no_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+
+    conversation = OpenAIProvider(LOCAL).start("", TOOLS)  # makes a real client; sends nothing
+
+    assert conversation._client.api_key == "not-needed"
+
+
+def test_openais_own_api_needs_a_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    config = ModelConfig(provider="openai", model="gpt-something")
+
+    with pytest.raises(ProviderError, match="set OPENAI_API_KEY"):
+        OpenAIProvider(config).start("", TOOLS)
+
+
+# ---------------------------------------------------------------------------
+# A whole run, through a provider
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def workspace(tmp_path: Path) -> Workspace:
+    (tmp_path / "library.ttl").write_text(
+        "@prefix : <http://example.org/lib#> .\n"
+        "@prefix owl: <http://www.w3.org/2002/07/owl#> .\n"
+        ":Book a owl:Class .\n",
+        encoding="utf-8",
+    )
+    (tmp_path / MANIFEST_NAME).write_text(
+        '[ontologies.library]\nsource = "library.ttl"\n', encoding="utf-8"
+    )
+    return Workspace.load(tmp_path)
+
+
+def test_a_run_through_claude(workspace: Workspace) -> None:
+    answer = {"answer": "There is one class, Book.", "terms": [NS + "Book"]}
+    client = FakeAnthropic(
+        [
+            claude_reply(
+                tool_use("toolu_1", "search_entities", {"ontology": "library", "text": "book"}),
+                stop="tool_use",
+            ),
+            claude_reply(
+                tool_use("toolu_2", FINISH, answer), stop="tool_use", model="claude-opus-4-8"
+            ),
+        ]
+    )
+
+    run = run_agent(
+        AGENTS["explorer"],
+        "What is there?",
+        AnthropicProvider(CLAUDE, client),
+        default_registry(),
+        workspace,
+    )
+
+    assert run.outcome == "finished"
+    assert run.result == answer
+    assert run.model == "claude-opus-5-5"  # the model asked for
+    assert [step.model for step in run.steps] == ["claude-opus-5-5", "claude-opus-4-8"]
+    assert run.steps[0].cached_tokens == 900
+
+
+def test_a_run_through_a_local_server(workspace: Workspace) -> None:
+    finish = '{"answer": "Book.", "terms": ["http://example.org/lib#Book"]}'
+    client = FakeOpenAI(
+        [
+            openai_reply(
+                None,
+                [("c1", "search_entities", '{"ontology": "library", "text": "book"}')],
+                "tool_calls",
+            ),
+            openai_reply(None, [("c2", FINISH, finish)], "tool_calls"),
+        ]
+    )
+
+    run = run_agent(
+        AGENTS["explorer"],
+        "What is there?",
+        OpenAIProvider(LOCAL, client),
+        default_registry(),
+        workspace,
+    )
+
+    assert run.outcome == "finished"
+    assert "class  Book" in run.steps[0].calls[0].answer

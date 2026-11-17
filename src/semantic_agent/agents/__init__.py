@@ -9,6 +9,9 @@ The files in this folder:
 
 * ``provider.py``  the interface to a model: Provider, Conversation, Reply
 * ``scripted.py``  a model whose replies are fixed in advance, for tests
+* ``anthropic_provider.py``  Claude, through Anthropic's API
+* ``openai_provider.py``     OpenAI, and local servers such as vLLM that speak its protocol
+* ``providers.py``  chooses the provider for a model named in the manifest
 * ``context.py``   what a model is told: instructions, and a briefing on the workspace
 * ``catalog.py``   the agents that exist
 * ``record.py``    the record of a run, kept in the workspace's ``runs/`` folder
@@ -35,6 +38,7 @@ from semantic_agent.agents.provider import (
     ToolSpec,
     Usage,
 )
+from semantic_agent.agents.providers import provider_for
 from semantic_agent.agents.record import Run, RunError, RunStore, StepRecord
 
 # The names other parts of the program are meant to import from this package.
@@ -62,6 +66,7 @@ __all__ = [
     "instructions_for",
     "missing_tools",
     "outline",
+    "provider_for",
     "run_agent",
     "take_turn",
 ]
