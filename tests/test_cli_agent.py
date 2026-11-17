@@ -69,6 +69,15 @@ def test_agent_show_prints_what_the_model_is_told(workspace: Workspace) -> None:
     assert "Ontology library" in output
 
 
+def test_agent_show_for_the_assistant_shows_chat_instructions() -> None:
+    result = runner.invoke(app, ["agent", "show", "assistant"])
+
+    assert result.exit_code == 0
+    assert "You are talking with a person in a terminal" in result.output
+    # It hands in no result, so it has no finish tool.
+    assert "finish  (hands in the result)" not in result.output
+
+
 def test_agent_show_reports_an_unknown_agent() -> None:
     result = runner.invoke(app, ["agent", "show", "poet"])
 
@@ -95,6 +104,7 @@ def test_run_list_and_show(workspace: Workspace) -> None:
     assert code == 0
     assert f"Run {made.id}  (run)" in shown
     assert "  goal:    Which books?" in shown
+    assert "Your task:\n        Which books?" in shown  # what the model was sent
     assert 'calls search_entities {"ontology": "library", "text": "novel"}' in shown
     assert f"-> ok: class  Novel  <{NS}Novel>" in shown
     assert "Outcome: finished" in shown
@@ -145,7 +155,9 @@ def test_agent_run_prints_each_step_and_the_result(
     assert "Finished." in lines
     assert "answer: Novel is a kind of Book." in lines
     assert f"  - {NS}Novel" in lines
-    assert any(line.startswith("To read it again: semantic-agent run show r-") for line in lines)
+    # It says exactly how to read the run again, workspace included.
+    assert lines[-1].startswith("To read it again: semantic-agent run show r-")
+    assert lines[-1].endswith(f"--workspace {workspace.root}")
 
 
 def test_agent_run_exits_with_1_when_the_agent_did_not_finish(

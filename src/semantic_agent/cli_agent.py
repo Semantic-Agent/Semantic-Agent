@@ -103,15 +103,20 @@ def agent_show(
     for tool_name in agent.tools:
         mark = "  (not built yet)" if tool_name in missing else ""
         typer.echo(f"  {tool_name}{mark}")
-    typer.echo(f"  {FINISH}  (hands in the result)")
-    typer.echo(f"  {GIVE_UP}  (ends without a result)")
-    typer.echo("")
-    typer.echo("Result (the arguments of finish):")
-    typer.echo(json.dumps(agent.result.model_json_schema(), indent=2, ensure_ascii=False))
+    if agent.chat_only:
+        # An agent for chats hands in no result: the conversation is what it gives.
+        instructions = instructions_for(agent.name, ending="chat")
+    else:
+        instructions = instructions_for(agent.name)
+        typer.echo(f"  {FINISH}  (hands in the result)")
+        typer.echo(f"  {GIVE_UP}  (ends without a result)")
+        typer.echo("")
+        typer.echo("Result (the arguments of finish):")
+        typer.echo(json.dumps(agent.result.model_json_schema(), indent=2, ensure_ascii=False))
     typer.echo("")
     typer.echo("Instructions:")
     typer.echo("")
-    typer.echo(instructions_for(agent.name))
+    typer.echo(instructions)
 
     if with_briefing:
         ws = load_workspace(workspace)
@@ -187,7 +192,7 @@ def agent_run(
     )
 
     typer.echo("")
-    _print_outcome(record)
+    _print_outcome(record, workspace)
     if record.outcome != "finished":
         raise typer.Exit(code=1)
 
@@ -276,8 +281,8 @@ def _print_live_step(number: int, step: StepRecord) -> None:
         typer.echo(f"{number:>3}  (no words and no tool calls; stop: {step.stop})")
 
 
-def _print_outcome(run: Run) -> None:
-    """Print how a run ended, its result, and what it cost."""
+def _print_outcome(run: Run, workspace: Path) -> None:
+    """Print how a run ended, its result, what it cost, and how to read it again."""
 
     if run.outcome == "finished":
         typer.echo("Finished.")
@@ -299,7 +304,7 @@ def _print_outcome(run: Run) -> None:
         f"Run {run.id}: {len(run.steps)} steps; tokens: {input_tokens} in "
         f"({cached_tokens} of them cached), {output_tokens} out."
     )
-    typer.echo(f"To read it again: semantic-agent run show {run.id}")
+    typer.echo(f"To read it again: semantic-agent run show {run.id} --workspace {workspace}")
 
 
 def _print_run_heading(run: Run) -> None:
@@ -320,6 +325,11 @@ def _print_step(number: int, step: StepRecord, full: bool) -> None:
     """Print one step: what the model said, and each tool it called with the answer."""
 
     typer.echo(f"Step {number}  ({step.model}, {step.seconds:g} s, stop: {step.stop})")
+    if step.sent:
+        # What the model was sent in words. The end matters most: in a chat
+        # it is what the person said, in a run it is the goal; what stands
+        # in front of it is the briefing on the workspace.
+        typer.echo("  sent: " + _shorten_start(step.sent, full).replace("\n", "\n        "))
     if step.reply:
         typer.echo("  says: " + _shorten(step.reply, full).replace("\n", "\n        "))
     for call in step.calls:
@@ -338,6 +348,14 @@ def _shorten(text: str, full: bool) -> str:
     if full or len(text) <= _SHORT:
         return text
     return text[:_SHORT] + f" ... ({len(text) - _SHORT} more characters; --full shows all)"
+
+
+def _shorten_start(text: str, full: bool) -> str:
+    """Return ``text``, with its beginning cut off unless ``full`` is set."""
+
+    if full or len(text) <= _SHORT:
+        return text
+    return f"({len(text) - _SHORT} earlier characters; --full shows all) ... " + text[-_SHORT:]
 
 
 def _one_line(text: str, limit: int) -> str:
