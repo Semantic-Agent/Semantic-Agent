@@ -117,6 +117,21 @@ def outline(ontology: Ontology, name: str) -> str:
     if alone:
         lines.append(f"  {alone} more classes have no parent and nothing below them")
 
+    # An ontology with a single root (CIDOC-CRM has E1 CRM Entity) says
+    # little by its top class alone, so the next level is shown as well.
+    if len(with_classes_below) == 1:
+        root = with_classes_below[0]
+        children = children_of[root]
+        size = {iri: _count_below(iri, children_of) for iri in children}
+        children.sort(key=lambda iri: (-size[iri], short_name(iri)))
+        shown = [
+            f"{short_name(iri)} ({size[iri]} below it)" if size[iri] else short_name(iri)
+            for iri in children[:_OUTLINE_ITEMS]
+        ]
+        lines.append(
+            f"  directly under {short_name(root)}: " + ", ".join(shown) + _and_more(len(children))
+        )
+
     # The properties that link classes, with where they lead from and to.
     links = []
     for prop in ontology.properties.values():
@@ -124,10 +139,14 @@ def outline(ontology: Ontology, name: str) -> str:
             domain = short_name(prop.domains[0])
             range_ = short_name(prop.ranges[0])
             links.append(f"{short_name(prop.iri)} ({domain} to {range_})")
-    if links:
+    if len(links) > _OUTLINE_ITEMS:
+        # Too many to list; a list of the first few by name would mislead.
         lines.append(
-            "  properties: " + ", ".join(sorted(links)[:_OUTLINE_ITEMS]) + _and_more(len(links))
+            f"  {len(links)} properties link classes; describe_entity on a class lists "
+            "the ones that start or end there"
         )
+    elif links:
+        lines.append("  properties: " + ", ".join(sorted(links)))
 
     return "\n".join(lines)
 

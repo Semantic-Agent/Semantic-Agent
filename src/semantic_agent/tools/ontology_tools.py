@@ -224,6 +224,23 @@ def _describe_class(record: ClassRecord, ontology: Ontology) -> str:
     _add_line(lines, "disjoint with", _names(record.disjoint_with))
     for key in record.keys:
         _add_line(lines, "key", _names(key))
+
+    # The properties that start at this class (it is their domain) and the
+    # ones that end at it (it is their range). Only those stated for this
+    # very class: what its parents have, it has too.
+    starting = []
+    ending = []
+    for prop in ontology.properties.values():
+        if record.iri in prop.domains:
+            target = ", ".join(_names(prop.ranges)) or "anything"
+            starting.append(f"{short_name(prop.iri)} (to {target})")
+        if record.iri in prop.ranges:
+            source = ", ".join(_names(prop.domains)) or "anything"
+            ending.append(f"{short_name(prop.iri)} (from {source})")
+    _add_line(lines, "properties from here", sorted(starting))
+    _add_line(lines, "properties to here", sorted(ending))
+    if record.parents and (starting or ending):
+        lines.append("  (the properties of its parents apply to it as well)")
     return "\n".join(lines)
 
 
@@ -357,9 +374,10 @@ TOOLS = [
         description=(
             "Describe one class, property or individual: its labels, "
             "definition, parents and children, the formulas it is a subclass "
-            "of or equivalent to, what it is disjoint with; for a property "
-            "its kind, domain and range. The formulas are written in a "
-            "readable form such as 'hasTopping some TomatoTopping'."
+            "of or equivalent to, what it is disjoint with, and the properties "
+            "that start or end at it; for a property its kind, domain and range. "
+            "The formulas are written in a readable form such as "
+            "'hasTopping some TomatoTopping'."
         ),
         parameters=DescribeEntityArguments,
         handler=describe_entity,

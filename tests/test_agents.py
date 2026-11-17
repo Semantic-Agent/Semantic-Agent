@@ -426,6 +426,31 @@ def test_the_briefing_includes_the_users_notes(workspace: Workspace) -> None:
     assert text.startswith("Notes from the user:\nAnswer in Chinese.")
 
 
+def test_the_outline_of_a_single_rooted_ontology_shows_the_next_level(tmp_path: Path) -> None:
+    # Like CIDOC-CRM: one class at the top, and many properties.
+    lines = [
+        "@prefix : <http://example.org/crm#> .",
+        "@prefix owl: <http://www.w3.org/2002/07/owl#> .",
+        "@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .",
+        ":Entity a owl:Class .",
+        ":Thing a owl:Class ; rdfs:subClassOf :Entity .",
+        ":Object a owl:Class ; rdfs:subClassOf :Thing .",
+        ":Event a owl:Class ; rdfs:subClassOf :Entity .",
+    ]
+    for number in range(12):
+        lines.append(f":p{number} a owl:ObjectProperty ; rdfs:domain :Event ; rdfs:range :Thing .")
+    (tmp_path / "crm.ttl").write_text("\n".join(lines), encoding="utf-8")
+    (tmp_path / MANIFEST_NAME).write_text(
+        '[ontologies.crm]\nsource = "crm.ttl"\n', encoding="utf-8"
+    )
+
+    text = briefing(Workspace.load(tmp_path))
+
+    assert "top classes: Entity (3 below it)" in text
+    assert "directly under Entity: Thing (1 below it), Event" in text
+    assert "12 properties link classes; describe_entity on a class lists" in text
+
+
 def test_long_notes_are_cut_in_the_briefing(workspace: Workspace) -> None:
     (workspace.root / "NOTES.md").write_text("word " * 5000, encoding="utf-8")
 

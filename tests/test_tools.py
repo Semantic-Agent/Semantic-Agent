@@ -226,6 +226,11 @@ def test_describe_a_class(context: ToolContext) -> None:
     ]
     assert "  parents: Person" in author
     assert "  subclass of: writes some Book" in author
+    # The properties that start at the class, and where they lead.
+    assert "  properties from here: writes (to Book)" in author
+    assert "  (the properties of its parents apply to it as well)" in author
+    book = run(context, "describe_entity", ontology="library", entity="Book").text
+    assert "  properties to here: writes (from Author)" in book
 
 
 def test_describe_a_property_and_an_individual(context: ToolContext) -> None:
