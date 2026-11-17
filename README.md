@@ -15,11 +15,11 @@ part of the repository yet:
 | [docs/semantic-agent-v0.4-design.md](docs/semantic-agent-v0.4-design.md) | the framework design |
 | [docs/semantic-agent-blocks-design.md](docs/semantic-agent-blocks-design.md) | blocks and proposals: how ontologies are changed |
 | [docs/semantic-agent-agents-design.md](docs/semantic-agent-agents-design.md) | agents, what a model is told, and the two memories |
-| [docs/semantic-agent-project-design.md](docs/semantic-agent-project-design.md) | planned: the folder you start in, and the hidden workspace that holds a project's state |
+| [docs/semantic-agent-project-design.md](docs/semantic-agent-project-design.md) | the project folder, the hidden workspace that holds a project's state, and the system workspace; partly built |
 
 What works today:
 
-- create and check a workspace (`init`, `status`);
+- make a folder a project and check it (`init`, `status`); settings for all your work (`config`);
 - read OWL 1 and OWL 2 ontologies in every common file format (`inspect`);
 - build a Python class, with a JSON Schema, for every ontology class (`schema`);
 - write an ontology and its accepted changes as one OWL file (`export`);
@@ -54,39 +54,77 @@ uv run semantic-agent --version
 uv run semantic-agent --help
 ```
 
-Create a workspace and check its manifest:
+**A project is a folder of yours.** Keep your ontology files, data and documents in it as you
+like. Make it a project once, from inside it:
 
 ```bash
-uv run semantic-agent init --workspace my-workspace
-uv run semantic-agent status --workspace my-workspace
+cd my-project
+uv run semantic-agent init
+uv run semantic-agent status
 ```
 
-`init` writes a starter `semantic-agent.toml` and refuses to replace an existing one unless
-`--force` is given. `status` validates the manifest, lists the declared ontologies and endpoints,
-and exits with status 1 if the manifest is invalid or an ontology file is missing. Both commands
-default to the current directory.
+`init` creates one hidden folder, `.semantic-space/`, the project's *workspace*. Everything
+Semantic Agent records about the project goes there, so your files and the tool's are never
+mixed, and the folder holds the state of the project: move or copy `my-project`, and it comes
+along.
+
+| In `my-project/` | Holds |
+|---|---|
+| your files | ontologies, data, documents; arranged as you like, never modified |
+| `.semantic-space/config.toml` | the *manifest*: which ontologies and endpoints, and settings that differ for this project |
+| `.semantic-space/ontologies/NAME/` | the accepted changes to each ontology |
+| `.semantic-space/blocks/`, `proposals/`, `history/`, `runs/` | blocks, proposals, the log of decisions, agent runs and chats |
+| `.semantic-space/cache/` | the endpoint's store, logs; can be deleted, and is left out of version control |
+
+Declare your ontologies in the manifest; paths are relative to the project folder:
+
+```toml
+# my-project/.semantic-space/config.toml
+[ontologies.people]
+source = "ontologies/people.ttl"
+```
+
+`init` refuses to replace an existing manifest unless `--force` is given. `status` validates the
+manifest, lists the declared ontologies and endpoints, and exits with status 1 if the manifest
+is invalid or an ontology file is missing.
+
+**Commands find the project.** A command looks for `.semantic-space/` in the folder you are in
+and then in each folder above it, as `git` does, so it works from anywhere inside a project. To
+work on a project from elsewhere, name its folder with `--project FOLDER` (or `-p`); the older
+spellings `--workspace` and `-w` still work. The examples below are run inside the project.
+
+**A workspace made by an earlier version** has a `semantic-agent.toml`, `blocks/`, `runs/` and
+so on among your files. Move it into place with:
+
+```bash
+cd my-old-workspace
+uv run semantic-agent migrate
+```
+
+`migrate` lists where each piece goes, asks, and then moves it. Your own files stay where they
+are, and blocks and proposals stay valid.
 
 List the classes and properties found in a declared ontology (no endpoint needed):
 
 ```bash
-uv run semantic-agent inspect people --workspace my-workspace
+uv run semantic-agent inspect people
 ```
 
 Show the JSON Schema of the Python class that is generated for one ontology class:
 
 ```bash
-uv run semantic-agent schema people Author --workspace my-workspace
+uv run semantic-agent schema people Author
 ```
 
-Start the workspace's SPARQL endpoint, query it, and stop it:
+Start the project's SPARQL endpoint, query it, and stop it:
 
 ```bash
-uv run semantic-agent endpoint up --workspace my-workspace
+uv run semantic-agent endpoint up
 curl -H 'Accept: application/sparql-results+json' \
      --data-urlencode 'query=SELECT (COUNT(*) AS ?n) WHERE { ?s ?p ?o }' \
      http://127.0.0.1:7878/query
-uv run semantic-agent endpoint status --workspace my-workspace
-uv run semantic-agent endpoint down --workspace my-workspace
+uv run semantic-agent endpoint status
+uv run semantic-agent endpoint down
 ```
 
 `endpoint up` also loads every ontology declared in the manifest, each into its own named graph
@@ -118,13 +156,13 @@ formats (Turtle saved as `.owl` works too). Imported ontologies (`owl:imports`) 
 ## Accepted changes
 
 Semantic Agent never modifies an ontology file. Changes that have been accepted are kept in two
-files next to it:
+files in the project's workspace, in a folder named after the ontology:
 
 | File | Holds |
 |---|---|
-| `ontologies/people.owl` | the original; never modified |
-| `ontologies/people.accepted.ttl` | the *overlay*: statements that were added, as Turtle |
-| `ontologies/people.removed.json` | the *removed list*: statements that were taken out |
+| `ontologies/people.owl` | the original, your file; never modified |
+| `.semantic-space/ontologies/people/accepted.ttl` | the *overlay*: statements that were added, as Turtle |
+| `.semantic-space/ontologies/people/removed.json` | the *removed list*: statements that were taken out |
 
 Every command reads the ontology as the original, minus the removed list, plus the overlay, and
 the fingerprint shown by `inspect` covers all three files. Deleting the two extra files undoes
@@ -139,27 +177,27 @@ A block is a recorded piece of an ontology: something small enough to read, cite
 Take one in any of four ways:
 
 ```bash
-uv run semantic-agent block get people --about Author       --workspace my-workspace
-uv run semantic-agent block get people --mentions Author    --workspace my-workspace
-uv run semantic-agent block get people --lines 12-20        --workspace my-workspace
-uv run semantic-agent block get people --query "SELECT ..." --workspace my-workspace
+uv run semantic-agent block get people --about Author
+uv run semantic-agent block get people --mentions Author
+uv run semantic-agent block get people --lines 12-20
+uv run semantic-agent block get people --query "SELECT ..."
 ```
 
 `--about` gives everything the ontology says about one thing, `--mentions` the statements
 elsewhere that refer to it, `--lines` a span of the ontology's file, and `--query` the result of
-a SPARQL query. Each block is printed and kept as a file in `my-workspace/blocks/`, with an id
+a SPARQL query. Each block is printed and kept as a file in `.semantic-space/blocks/`, with an id
 such as `b-0d0162bffa`. The same request always gives the same id.
 
 ```bash
-uv run semantic-agent block list             --workspace my-workspace
-uv run semantic-agent block show b-0d0162bffa --workspace my-workspace
-uv run semantic-agent block refresh b-0d0162bffa --workspace my-workspace
-uv run semantic-agent block combine b-0d0162bffa b-1843dad7b1 --workspace my-workspace
+uv run semantic-agent block list
+uv run semantic-agent block show b-0d0162bffa
+uv run semantic-agent block refresh b-0d0162bffa
+uv run semantic-agent block combine b-0d0162bffa b-1843dad7b1
 ```
 
 `refresh` fetches a block again; if the ontology now says something different, the new content is
-added as a new version and the old one is kept. These commands only read the ontology. Keep the
-`blocks/` folder under version control together with the workspace.
+added as a new version and the old one is kept. These commands only read the ontology. Keep
+`.semantic-space/` under version control together with the project; its cache is left out.
 
 A block can also be *written* instead of taken. A written block holds what no ontology says: a
 lesson from working with it, a fact about the field, a preference of yours.
@@ -167,8 +205,8 @@ lesson from working with it, a fact about the field, a preference of yours.
 ```bash
 uv run semantic-agent block write --ontology people --about Author \
     --text "Anonymous works are recorded under Person, not Author." \
-    --based-on b-0d0162bffa --workspace my-workspace
-uv run semantic-agent block revise b-7c1e22a0b4 --text "..." --workspace my-workspace
+    --based-on b-0d0162bffa
+uv run semantic-agent block revise b-7c1e22a0b4 --text "..."
 ```
 
 Give `--text` for plain words or `--statements FILE` for facts as Turtle. `--about` says which
@@ -185,9 +223,9 @@ statements would be taken out and which would be put in. You read it, then accep
 There are three ways to make one:
 
 ```bash
-uv run semantic-agent propose add people new-classes.ttl      --workspace my-workspace
-uv run semantic-agent propose remove b-0d0162bffa             --workspace my-workspace
-uv run semantic-agent propose replace b-0d0162bffa author.ttl --workspace my-workspace
+uv run semantic-agent propose add people new-classes.ttl
+uv run semantic-agent propose remove b-0d0162bffa
+uv run semantic-agent propose replace b-0d0162bffa author.ttl
 ```
 
 - `propose add` puts the statements of a Turtle file into the ontology. The ontology's prefixes
@@ -202,24 +240,24 @@ uv run semantic-agent propose replace b-0d0162bffa author.ttl --workspace my-wor
 Each command prints the proposal and changes nothing. Then:
 
 ```bash
-uv run semantic-agent proposal list                --workspace my-workspace
-uv run semantic-agent proposal show p-3f9a1c0b72   --workspace my-workspace
-uv run semantic-agent proposal accept p-3f9a1c0b72 --workspace my-workspace
-uv run semantic-agent proposal reject p-3f9a1c0b72 --reason "not needed" --workspace my-workspace
-uv run semantic-agent proposal history             --workspace my-workspace
+uv run semantic-agent proposal list
+uv run semantic-agent proposal show p-3f9a1c0b72
+uv run semantic-agent proposal accept p-3f9a1c0b72
+uv run semantic-agent proposal reject p-3f9a1c0b72 --reason "not needed"
+uv run semantic-agent proposal history
 ```
 
 `accept` writes the change to the overlay and the removed list, loads the ontology again, and
 checks that it reads back as intended; the original file is not modified. A proposal can only be
 accepted while the ontology still says what the proposal was made from. If something else changed
 the same block in the meantime, it is refused and has to be made again. Every decision is added
-to `my-workspace/history/changes.jsonl`. Proposals are kept in `my-workspace/proposals/`.
+to `.semantic-space/history/changes.jsonl`. Proposals are kept in `.semantic-space/proposals/`.
 
 A running endpoint keeps the old statements until you run `endpoint up` again.
 
 ## Memory
 
-The workspace has two memories.
+A project has two memories.
 
 - **Blocks are the short-term memory.** Take or write as many as you like; they are working
   material.
@@ -229,12 +267,11 @@ The workspace has two memories.
 Verify a block to keep it, and ask the memory with SPARQL:
 
 ```bash
-uv run semantic-agent block verify b-0d0162bffa --by ann --workspace my-workspace
-uv run semantic-agent endpoint up --workspace my-workspace
+uv run semantic-agent block verify b-0d0162bffa --by ann
+uv run semantic-agent endpoint up
 uv run semantic-agent memory query \
     'SELECT ?title ?by WHERE { GRAPH <urn:semantic-agent:memory:records> {
-         ?block sa:title ?title ; sa:hasVersion ?v . ?v sa:verifiedBy ?by } }' \
-    --workspace my-workspace
+         ?block sa:title ?title ; sa:hasVersion ?v . ?v sa:verifiedBy ?by } }'
 ```
 
 `block verify` marks one version of a block (the latest, or `ID@VERSION`) as verified. If the
@@ -259,7 +296,7 @@ uv run semantic-agent memory query \
     'SELECT ?class ?by ?why WHERE {
        GRAPH <urn:semantic-agent:memory:records> {
          ?p sa:status "accepted" ; sa:putsIn ?g ; sa:decidedBy ?by ; sa:note ?why }
-       GRAPH ?g { ?class a owl:Class } }' --workspace my-workspace
+       GRAPH ?g { ?class a owl:Class } }'
 ```
 
 When you accept or reject a proposal while an endpoint is running, the endpoint is brought up
@@ -275,22 +312,22 @@ files:
 | File | Holds | For |
 |---|---|---|
 | `~/.semantic-agent/config.toml` | `[you]`, `[models.NAME]`, `[agents]` | all your work: the *system* settings |
-| `semantic-agent.toml` in a workspace | `[models.NAME]`, `[agents]` (and the ontologies and endpoints) | that one *project* |
+| `.semantic-space/config.toml` in a project, the manifest | `[models.NAME]`, `[agents]` (and the ontologies and endpoints) | that one *project* |
 
-A workspace reads both. Every model of both files can be used; a model in the manifest
+A project reads both. Every model of both files can be used; a model in the manifest
 replaces a system model of the same name. Each value of `[agents]` is taken from the manifest
 if it is written there, else from the system file, else it keeps its built-in value. So a
-model server is declared once, in the system file, and a single workspace can still say
+model server is declared once, in the system file, and a single project can still say
 otherwise.
 
 ```bash
 uv run semantic-agent config --create                   # write a starter ~/.semantic-agent/config.toml
-uv run semantic-agent config --workspace my-workspace   # every setting in use, and where it comes from
+uv run semantic-agent config                            # every setting in use, and where it comes from
 ```
 
 `config --create` writes a file that sets nothing and explains, in comments, what can be set.
 `config` lists your name, the models and the agent settings, each with its source: `project`,
-`system` or `built in`. It also works in a folder that is not a workspace.
+`system` or `built in`. It also works in a folder that is not in a project.
 
 ```toml
 # ~/.semantic-agent/config.toml
@@ -307,15 +344,15 @@ model = "local"
 ```
 
 API keys are never written in either file; they stay in your shell. Notes for the agents go
-in a file called `AGENTS.md`, in `~/.semantic-agent/` for all your work and in a workspace for
-that project (see [Agents](#agents)). The folder `~/.semantic-agent/` can be put elsewhere
+in a file called `AGENTS.md`, in `~/.semantic-agent/` for all your work and in a project folder
+for that project (see [Agents](#agents)). The folder `~/.semantic-agent/` can be put elsewhere
 with the environment variable `SEMANTIC_AGENT_HOME`.
 
 ## Chat
 
 ```bash
 export ANTHROPIC_API_KEY=...
-uv run semantic-agent chat --workspace my-workspace
+uv run semantic-agent chat
 ```
 
 `chat` opens a conversation with the assistant, which can use every tool: it looks things up,
@@ -342,17 +379,17 @@ Lines that start with `/` are carried out by the program and never sent to the m
 | `/effort LEVEL` | how hard Claude thinks: `low`, `medium`, `high`, `xhigh` or `max` |
 | `/steps N` | how many steps the assistant may take per turn |
 | `/config` | show the settings in use |
-| `/save`, `/save project` | keep model, effort and steps as your defaults for all your work (`~/.semantic-agent/config.toml`); or for this workspace only (its manifest) |
+| `/save`, `/save project` | keep model, effort and steps as your defaults for all your work (`~/.semantic-agent/config.toml`); or for this project only (its manifest) |
 | `/file PATH` | attach a text file to your next message |
 | `/cost`, `/clear` | tokens used so far; start a fresh conversation |
 | `/resume`, `/resume ID` | list the earlier chats; reopen one |
 | `/help`, `/quit` | |
 
-**Continuing a conversation.** Every chat is kept in `runs/`, and can be reopened:
+**Continuing a conversation.** Every chat is kept in `.semantic-space/runs/`, and can be reopened:
 
 ```bash
-uv run semantic-agent chat --continue --workspace my-workspace           # the most recent chat
-uv run semantic-agent chat --resume r-3f9a1c0b72 --workspace my-workspace
+uv run semantic-agent chat --continue           # the most recent chat
+uv run semantic-agent chat --resume r-3f9a1c0b72
 ```
 
 The assistant is handed the earlier conversation, the last messages are shown to you, and new
@@ -369,11 +406,11 @@ turn, nothing is lost: what the model was still owed goes with your next message
 ## Chat in Claude Code
 
 The tools can be used from a chat program through MCP, the standard by which Claude Code and
-Claude Desktop use outside tools. Register the server once, naming your workspace:
+Claude Desktop use outside tools. Register the server once, naming your project folder:
 
 ```bash
 claude mcp add semantic-agent -- uv run --project /full/path/to/semantic_agent \
-    semantic-agent mcp --workspace /full/path/to/my-workspace
+    semantic-agent mcp --project /full/path/to/my-project
 ```
 
 Then start Claude Code and ask, for example, "Using semantic-agent, which pizzas have a spicy
@@ -397,14 +434,14 @@ whether a result is accepted. One shared loop carries every agent out.
 
 ```bash
 uv run semantic-agent agent list
-uv run semantic-agent agent show explorer --briefing --workspace my-workspace
+uv run semantic-agent agent show explorer --briefing
 ```
 
 `agent list` shows the agents and whether they can run yet; `explorer` (answers questions) and
 `editor` (turns a requested change into proposals) can, the others wait for their tools.
 `agent show` prints exactly what a model is told: the tools, the shape of the result, the
 instructions (Markdown files in `src/semantic_agent/prompts/`), and with `--briefing` the
-outline of the workspace that goes in front of the goal. Write an `AGENTS.md` in the workspace
+outline of the project that goes in front of the goal. Write an `AGENTS.md` in the project folder
 to add your own notes to every briefing there, and one in `~/.semantic-agent/` for notes that
 hold for all your work; both are passed on, the general one first.
 
@@ -415,23 +452,22 @@ that fits, and says how many classes are below each class it stops at. Change th
 the limit, an agent can ask for any part of the hierarchy in full with the `class_tree` tool.
 
 A run ends when the agent calls `finish` with a result that passes its check, or `give_up`
-with a reason, or at its step or time limit. Every run is kept in `my-workspace/runs/`, saved
+with a reason, or at its step or time limit. Every run is kept in `.semantic-space/runs/`, saved
 after each step, with what the model was told, every tool call and answer, tokens and time:
 
 ```bash
-uv run semantic-agent run list --workspace my-workspace
-uv run semantic-agent run show r-3f9a1c0b72 --workspace my-workspace
+uv run semantic-agent run list
+uv run semantic-agent run show r-3f9a1c0b72
 ```
 
 ### Running an agent
 
 ```bash
-uv run semantic-agent agent run explorer "Which pizzas have a spicy topping?" --workspace my-workspace
-uv run semantic-agent agent run editor "Margherita should use parmesan, not mozzarella." \
-    --workspace my-workspace
+uv run semantic-agent agent run explorer "Which pizzas have a spicy topping?"
+uv run semantic-agent agent run editor "Margherita should use parmesan, not mozzarella."
 ```
 
-`agent run` first says which model and which service the workspace's data will be sent to,
+`agent run` first says which model and which service the project's data will be sent to,
 then prints each step as it happens, and ends with the result, the tokens used and the run id.
 It exits with status 1 if the agent did not finish. `--max-steps` and `--max-seconds` override
 the limits. The editor only *proposes*: accept or reject its proposals with `proposal accept`
@@ -488,7 +524,7 @@ tool is defined once and can be run by hand, exactly as an agent would run it:
 uv run semantic-agent tool list
 uv run semantic-agent tool show search_entities
 uv run semantic-agent tool run search_entities \
-    --args '{"ontology": "people", "text": "author"}' --workspace my-workspace
+    --args '{"ontology": "people", "text": "author"}'
 ```
 
 `tool list` shows every tool with its group and effect. The effect is `read` (it only looks) or
@@ -502,7 +538,7 @@ tool could not do what was asked.
 To get the ontology and its accepted changes as one OWL file, for Protégé or to share:
 
 ```bash
-uv run semantic-agent export people --to people-full.ttl --workspace my-workspace
+uv run semantic-agent export people --to people-full.ttl
 ```
 
 The format follows the file ending: `.ttl` (Turtle), `.owl` or `.rdf` (RDF/XML), `.nt`, `.jsonld`.
@@ -516,7 +552,7 @@ something that is not a legal XML name (for example `.../property/123`).
 
 The endpoint is an [Oxigraph](https://github.com/oxigraph/oxigraph) server, installed by
 `uv sync`. It keeps running after `endpoint up` returns. Its store, pid file and log live in
-`my-workspace/.semantic-agent/endpoints/<name>/`, and the store is kept when the endpoint stops.
+`.semantic-space/cache/endpoints/<name>/`, and the store is kept when the endpoint stops.
 Linux and macOS only.
 
 ## Develop
@@ -538,7 +574,7 @@ The code is written to be read. Every file starts by saying what it is for and h
 together, each step has a comment explaining what it does and why, and the obvious construct is
 preferred over the compact one. Please keep new code in the same style.
 
-A good reading order: `workspace.py`, `cli.py`, then the `ontology/` folder (`records.py`,
+A good reading order: `workspace.py`, `settings.py`, `system.py`, `cli.py`, then the `ontology/` folder (`records.py`,
 `formats.py`, `graph.py`, `loader.py`, `expressions.py`, `classes.py`, `snapshot.py`,
 `export.py`, `formulas.py`, `removals.py`, `changes.py`), then the `blocks/` folder (`model.py`,
 `select.py`, `fetch.py`, `store.py`, `show.py`, `verify.py`), then the `proposals/` folder (`model.py`,
