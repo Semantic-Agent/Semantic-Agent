@@ -29,7 +29,7 @@ from semantic_agent.proposals import (
     read_change_log,
     reject_proposal,
 )
-from semantic_agent.workspace import MANIFEST_NAME, ManifestError, Workspace
+from semantic_agent.workspace import ManifestError, Workspace, write_manifest
 
 NS = "http://example.org/lib#"  # every name in the test ontology starts with this
 RDFS = "http://www.w3.org/2000/01/rdf-schema#"
@@ -60,9 +60,7 @@ def workspace(tmp_path: Path) -> Workspace:
     """A workspace that declares the library ontology."""
 
     (tmp_path / "library.ttl").write_text(LIBRARY_TTL, encoding="utf-8")
-    (tmp_path / MANIFEST_NAME).write_text(
-        '[ontologies.library]\nsource = "library.ttl"\n', encoding="utf-8"
-    )
+    write_manifest(tmp_path, '[ontologies.library]\nsource = "library.ttl"\n')
     return Workspace.load(tmp_path)
 
 

@@ -188,7 +188,7 @@ class ToolRegistry:
 
 
 def _without_full_paths(text: str, context: ToolContext) -> str:
-    """Replace the full path of the workspace folder in ``text`` by ``<workspace>``.
+    """Replace the full path of the project folder in ``text`` by ``<workspace>``.
 
     What a tool returns is sent to a language model, often on someone else's
     computer. Where the workspace sits on this machine (a path that usually

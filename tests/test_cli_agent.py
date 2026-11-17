@@ -14,7 +14,7 @@ from semantic_agent.agents import AGENTS, FINISH, GIVE_UP, run_agent
 from semantic_agent.agents.scripted import ScriptedProvider, calls
 from semantic_agent.cli import app
 from semantic_agent.tools import default_registry
-from semantic_agent.workspace import MANIFEST_NAME, Workspace
+from semantic_agent.workspace import Workspace, write_manifest
 
 runner = CliRunner()
 
@@ -35,9 +35,7 @@ def workspace(tmp_path: Path) -> Workspace:
     """A workspace that declares the library ontology."""
 
     (tmp_path / "library.ttl").write_text(LIBRARY_TTL, encoding="utf-8")
-    (tmp_path / MANIFEST_NAME).write_text(
-        '[ontologies.library]\nsource = "library.ttl"\n', encoding="utf-8"
-    )
+    write_manifest(tmp_path, '[ontologies.library]\nsource = "library.ttl"\n')
     return Workspace.load(tmp_path)
 
 

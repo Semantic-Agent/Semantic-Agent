@@ -39,7 +39,7 @@ from semantic_agent.memory import (
     vocabulary_text,
 )
 from semantic_agent.tools import ToolContext, ToolResult, default_registry
-from semantic_agent.workspace import MANIFEST_NAME, Workspace
+from semantic_agent.workspace import Workspace, write_manifest
 
 runner = CliRunner()
 
@@ -64,10 +64,10 @@ def workspace(tmp_path: Path, free_port: int) -> Workspace:
     """A workspace with the library ontology and one endpoint, "main", on a free port."""
 
     (tmp_path / "library.ttl").write_text(LIBRARY_TTL, encoding="utf-8")
-    (tmp_path / MANIFEST_NAME).write_text(
+    write_manifest(
+        tmp_path,
         '[ontologies.library]\nsource = "library.ttl"\n\n'
         f'[endpoints.main]\nkind = "managed"\nport = {free_port}\n',
-        encoding="utf-8",
     )
     return Workspace.load(tmp_path)
 
@@ -265,7 +265,7 @@ def test_the_memory_can_be_rebuilt_from_the_files(
 
     # Throw the endpoint's store away and start a fresh, empty server.
     running.stop()
-    for file in (workspace.state_dir / "endpoints" / "main" / "store").rglob("*"):
+    for file in (workspace.cache_dir / "endpoints" / "main" / "store").rglob("*"):
         if file.is_file():
             file.unlink()
     running.start()
@@ -429,7 +429,7 @@ def test_the_sync_report_can_be_read_back_as_json(
         "application/sparql-results+json",
     )
     in_endpoint = int(json.loads(answer)["results"]["bindings"][0]["n"]["value"])
-    on_disk = (workspace.state_dir / "graphs" / "memory-records.nt").read_text(encoding="utf-8")
+    on_disk = (workspace.cache_dir / "graphs" / "memory-records.nt").read_text(encoding="utf-8")
     assert in_endpoint == len(on_disk.strip().splitlines())
 
 

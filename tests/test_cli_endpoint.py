@@ -10,7 +10,7 @@ from typer.testing import CliRunner
 
 from semantic_agent.cli import app
 from semantic_agent.endpoints import EndpointDriver
-from semantic_agent.workspace import MANIFEST_NAME, Workspace
+from semantic_agent.workspace import Workspace, write_manifest
 
 runner = CliRunner()
 
@@ -45,7 +45,7 @@ def test_unknown_endpoint_name_is_rejected(endpoint_workspace: Workspace) -> Non
 
 
 def test_workspace_without_endpoints_is_reported(tmp_path: Path) -> None:
-    (tmp_path / MANIFEST_NAME).write_text("", encoding="utf-8")
+    write_manifest(tmp_path, "")
 
     result = runner.invoke(app, ["endpoint", "status", "--workspace", str(tmp_path)])
 

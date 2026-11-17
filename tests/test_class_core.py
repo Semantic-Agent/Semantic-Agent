@@ -16,7 +16,7 @@ from typer.testing import CliRunner
 
 from semantic_agent.cli import app
 from semantic_agent.ontology import ClassCore, OntologyThing, build_class_core, load_ontology
-from semantic_agent.workspace import MANIFEST_NAME
+from semantic_agent.workspace import write_manifest
 
 runner = CliRunner()
 
@@ -513,7 +513,7 @@ def make_workspace(root: Path) -> None:
     """Create a workspace in ``root`` that declares the library ontology."""
 
     write(root / "library.ttl", LIBRARY_TTL)
-    write(root / MANIFEST_NAME, '[ontologies.library]\nsource = "library.ttl"\n')
+    write_manifest(root, '[ontologies.library]\nsource = "library.ttl"\n')
 
 
 def test_schema_command_prints_the_json_schema_of_a_class(tmp_path: Path) -> None:

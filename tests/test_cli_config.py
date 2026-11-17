@@ -10,7 +10,7 @@ from typer.testing import CliRunner
 
 from semantic_agent.cli import app
 from semantic_agent.system import load_system_config, system_config_path
-from semantic_agent.workspace import MANIFEST_NAME
+from semantic_agent.workspace import manifest_path, write_manifest
 
 runner = CliRunner()
 
@@ -52,16 +52,16 @@ def test_each_setting_says_which_file_it_comes_from(tmp_path: Path, system_home:
         '[agents]\nmodel = "local"\nmax_steps = 40\n',
         encoding="utf-8",
     )
-    (tmp_path / MANIFEST_NAME).write_text(
+    write_manifest(
+        tmp_path,
         '[models.claude]\nprovider = "anthropic"\nmodel = "claude-opus-5-5"\n'
         "[agents]\nmax_steps = 10\n",
-        encoding="utf-8",
     )
 
     output = config_of(tmp_path)
 
     assert f"  system   {system_config_path()}\n" in output
-    assert f"  project  {(tmp_path / MANIFEST_NAME).resolve()}\n" in output
+    assert f"  project  {manifest_path(tmp_path).resolve()}\n" in output
     assert line_about(output, "name") == ["name", "Ann", "system"]
     assert line_about(output, "local")[-1] == "system"
     assert line_about(output, "claude")[-1] == "project"
@@ -71,10 +71,10 @@ def test_each_setting_says_which_file_it_comes_from(tmp_path: Path, system_home:
 
 
 def test_with_several_models_and_none_chosen_it_says_what_to_do(tmp_path: Path) -> None:
-    (tmp_path / MANIFEST_NAME).write_text(
+    write_manifest(
+        tmp_path,
         '[models.claude]\nprovider = "anthropic"\nmodel = "claude-opus-5-5"\n'
         '[models.local]\nprovider = "openai"\nmodel = "qwen"\n',
-        encoding="utf-8",
     )
 
     assert "not set (choose with --model)" in config_of(tmp_path)

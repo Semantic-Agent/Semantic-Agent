@@ -45,8 +45,8 @@ def driver_for(workspace: Workspace, name: str) -> EndpointDriver:
         msg = f"no endpoint named '{name}' in {workspace.manifest} (declared: {declared})"
         raise EndpointError(msg)
 
-    # Each endpoint gets its own folder: <workspace>/.semantic-agent/endpoints/<name>/
-    state_dir = workspace.state_dir / "endpoints" / name
+    # Each endpoint gets its own folder: .semantic-space/cache/endpoints/<name>/
+    state_dir = workspace.cache_dir / "endpoints" / name
 
     # Oxigraph is the only engine so far, so every endpoint gets an Oxigraph
     # driver. When a second engine is added, this is the place to choose

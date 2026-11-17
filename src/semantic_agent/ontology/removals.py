@@ -1,10 +1,11 @@
 """Removed statements: taking things out of an ontology without editing its file.
 
 The original ontology file is never modified. To delete something, we write
-down *what* is deleted in a second file next to it, the removed list::
+down *what* is deleted in a second file, the removed list, which the
+workspace keeps for the ontology::
 
-    ontologies/pizza.owl             the original; never modified
-    ontologies/pizza.removed.json    what has been taken out of it
+    pizza.owl                                      the original; never modified
+    .semantic-space/ontologies/pizza/removed.json  what has been taken out of it
 
 Every time the ontology is loaded, the removed list is applied to the
 statements read from the original file (see ``load_graph`` in ``graph.py``).

@@ -89,8 +89,8 @@ def lines_selector(
 
     return Selector(
         kind="lines",
-        # The recipe stores the file's path relative to the workspace folder,
-        # so that it still works when the workspace is moved or shared.
+        # The recipe stores the file's path relative to the project folder,
+        # so that it still works when the project is moved or shared.
         # `as_posix()` writes the path with "/" on every system.
         file=Path(os.path.relpath(source, workspace.root)).as_posix(),
         first_line=first_line,

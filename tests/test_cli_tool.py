@@ -11,7 +11,7 @@ import pytest
 from typer.testing import CliRunner
 
 from semantic_agent.cli import app
-from semantic_agent.workspace import MANIFEST_NAME
+from semantic_agent.workspace import write_manifest
 
 runner = CliRunner()
 
@@ -29,9 +29,7 @@ def workspace(tmp_path: Path) -> Path:
     """A workspace folder that declares the library ontology."""
 
     (tmp_path / "library.ttl").write_text(LIBRARY_TTL, encoding="utf-8")
-    (tmp_path / MANIFEST_NAME).write_text(
-        '[ontologies.library]\nsource = "library.ttl"\n', encoding="utf-8"
-    )
+    write_manifest(tmp_path, '[ontologies.library]\nsource = "library.ttl"\n')
     return tmp_path
 
 

@@ -20,7 +20,7 @@ from semantic_agent.system import (
     system_config_path,
     system_dir,
 )
-from semantic_agent.workspace import MANIFEST_NAME, ManifestError, Workspace
+from semantic_agent.workspace import ManifestError, Workspace, write_manifest
 
 runner = CliRunner()
 
@@ -39,7 +39,7 @@ def write_system_config(system_home: Path, text: str) -> None:
 def workspace_with(root: Path, manifest_text: str) -> Workspace:
     """Make ``root`` a workspace with this manifest, and load it."""
 
-    (root / MANIFEST_NAME).write_text(manifest_text, encoding="utf-8")
+    write_manifest(root, manifest_text)
     return Workspace.load(root)
 
 
@@ -197,7 +197,7 @@ def test_a_manifest_naming_an_unknown_model_says_where_models_are_declared(
 
 
 def test_a_command_reports_a_mistake_in_the_system_file(tmp_path: Path, system_home: Path) -> None:
-    (tmp_path / MANIFEST_NAME).write_text("", encoding="utf-8")
+    write_manifest(tmp_path, "")
     write_system_config(system_home, "[agents]\nmax_steps = 0\n")
 
     result = runner.invoke(app, ["status", "--workspace", str(tmp_path)])

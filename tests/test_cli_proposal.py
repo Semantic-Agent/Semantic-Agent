@@ -13,7 +13,7 @@ import pytest
 from typer.testing import CliRunner, Result
 
 from semantic_agent.cli import app
-from semantic_agent.workspace import MANIFEST_NAME
+from semantic_agent.workspace import write_manifest
 
 runner = CliRunner()
 
@@ -41,9 +41,7 @@ def workspace(tmp_path: Path) -> Path:
     """A workspace folder that declares the library ontology."""
 
     (tmp_path / "library.ttl").write_text(LIBRARY_TTL, encoding="utf-8")
-    (tmp_path / MANIFEST_NAME).write_text(
-        '[ontologies.library]\nsource = "library.ttl"\n', encoding="utf-8"
-    )
+    write_manifest(tmp_path, '[ontologies.library]\nsource = "library.ttl"\n')
     return tmp_path
 
 
@@ -90,7 +88,7 @@ def test_add_from_a_file_then_accept(workspace: Path) -> None:
     assert ":Essay a owl:Class" in made.output
     assert "Nothing has been changed yet." in made.output
     proposal_id = proposal_id_of(made)
-    assert (workspace / "proposals" / f"{proposal_id}.json").is_file()
+    assert (workspace / ".semantic-space" / "proposals" / f"{proposal_id}.json").is_file()
 
     # The ontology has not changed yet.
     assert "Essay" not in run(workspace, "inspect", "library").output
@@ -101,7 +99,7 @@ def test_add_from_a_file_then_accept(workspace: Path) -> None:
     accepted = run(workspace, "proposal", "accept", proposal_id)
     assert accepted.exit_code == 0
     assert f"Accepted {proposal_id}. Ontology 'library' has changed:" in accepted.output
-    assert "library.accepted.ttl" in accepted.output
+    assert ".semantic-space/ontologies/library/accepted.ttl" in accepted.output
 
     assert "Essay" in run(workspace, "inspect", "library").output
     assert (workspace / "library.ttl").read_text(encoding="utf-8") == LIBRARY_TTL
@@ -144,7 +142,7 @@ def test_remove_is_refused_without_cascade(workspace: Path) -> None:
     assert made.exit_code == 1
     assert "statements elsewhere still refer to" in made.output
     assert "--cascade" in made.output
-    assert not (workspace / "proposals").exists()
+    assert not (workspace / ".semantic-space" / "proposals").exists()
 
 
 def test_remove_with_cascade_shows_everything_that_goes(workspace: Path) -> None:
@@ -161,7 +159,7 @@ def test_remove_with_cascade_shows_everything_that_goes(workspace: Path) -> None
 
     accepted = run(workspace, "proposal", "accept", proposal_id_of(made))
     assert accepted.exit_code == 0
-    assert "library.removed.json" in accepted.output
+    assert ".semantic-space/ontologies/library/removed.json" in accepted.output
     assert "Book" not in run(workspace, "inspect", "library").output
 
 

@@ -20,7 +20,7 @@ import pytest
 from semantic_agent.endpoints import EndpointDriver, driver_for
 from semantic_agent.endpoints import oxigraph as oxigraph_module
 from semantic_agent.system import HOME_VARIABLE
-from semantic_agent.workspace import MANAGED_HOST, MANIFEST_NAME, Workspace
+from semantic_agent.workspace import MANAGED_HOST, Workspace, write_manifest
 
 
 # `autouse=True` means: every test gets this fixture, without asking for it.
@@ -64,7 +64,7 @@ def endpoint_workspace(tmp_path: Path, free_port: int) -> Workspace:
     """A temporary workspace with one endpoint, called "main", on a free port."""
 
     manifest_text = f'[endpoints.main]\nkind = "managed"\nport = {free_port}\n'
-    (tmp_path / MANIFEST_NAME).write_text(manifest_text, encoding="utf-8")
+    write_manifest(tmp_path, manifest_text)
     return Workspace.load(tmp_path)
 
 

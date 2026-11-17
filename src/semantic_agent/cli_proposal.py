@@ -245,7 +245,7 @@ def proposal_accept(
     """Accept a proposal: carry its change out on the ontology.
 
     Removed statements are recorded in the removed list and added ones in
-    the overlay, both next to the original file, which is not modified.
+    the overlay, both in the workspace. The original file is not modified.
     """
 
     ws = load_workspace(workspace)

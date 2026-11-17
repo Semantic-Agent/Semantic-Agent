@@ -13,7 +13,7 @@ import pytest
 
 from semantic_agent.proposals import ProposalStore, accept_proposal
 from semantic_agent.tools import ToolContext, ToolResult, default_registry
-from semantic_agent.workspace import MANIFEST_NAME, Workspace
+from semantic_agent.workspace import Workspace, write_manifest
 
 NS = "http://example.org/lib#"  # every name in the test ontology starts with this
 
@@ -38,9 +38,7 @@ def context(tmp_path: Path) -> ToolContext:
     """The context of an agent's tools, in a workspace holding the library ontology."""
 
     (tmp_path / "library.ttl").write_text(LIBRARY_TTL, encoding="utf-8")
-    (tmp_path / MANIFEST_NAME).write_text(
-        '[ontologies.library]\nsource = "library.ttl"\n', encoding="utf-8"
-    )
+    write_manifest(tmp_path, '[ontologies.library]\nsource = "library.ttl"\n')
     return ToolContext(workspace=Workspace.load(tmp_path), caller="agent tester, run 1")
 
 

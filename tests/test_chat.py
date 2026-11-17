@@ -22,7 +22,7 @@ from semantic_agent.proposals import ProposalStore
 from semantic_agent.settings import ModelConfig
 from semantic_agent.system import load_system_config, system_config_path
 from semantic_agent.tools import Arguments, Tool, ToolContext, ToolRegistry, default_registry
-from semantic_agent.workspace import MANIFEST_NAME, Workspace
+from semantic_agent.workspace import Workspace, manifest_path, write_manifest
 
 runner = CliRunner()
 
@@ -45,9 +45,7 @@ def workspace(tmp_path: Path) -> Workspace:
     """A workspace that declares the library ontology."""
 
     (tmp_path / "library.ttl").write_text(LIBRARY_TTL, encoding="utf-8")
-    (tmp_path / MANIFEST_NAME).write_text(
-        '[ontologies.library]\nsource = "library.ttl"\n', encoding="utf-8"
-    )
+    write_manifest(tmp_path, '[ontologies.library]\nsource = "library.ttl"\n')
     return Workspace.load(tmp_path)
 
 
@@ -427,7 +425,7 @@ TWO_MODELS = (
 def two_models(workspace: Workspace) -> Workspace:
     """The library workspace, with two models declared: claude (the usual one) and local."""
 
-    (workspace.root / MANIFEST_NAME).write_text(TWO_MODELS, encoding="utf-8")
+    write_manifest(workspace.root, TWO_MODELS)
     return Workspace.load(workspace.root)
 
 
@@ -500,7 +498,7 @@ def test_the_models_are_listed_with_the_one_in_use_marked(two_models: Workspace)
     assert "    local      qwen, at http://localhost:8000/v1  [project]" in person.shown
     assert "Go on with another one: /model NAME." in person.shown
     # It says where models are declared, with full paths.
-    manifest = (two_models.root / MANIFEST_NAME).resolve()
+    manifest = manifest_path(two_models.root).resolve()
     assert person.shown[-2] == f"Models for all your work:     {system_config_path()}"
     assert person.shown[-1] == f"Models for this workspace:    {manifest}"
 
@@ -598,7 +596,7 @@ def test_save_keeps_the_settings_for_all_your_work(
     workspace: Workspace, tmp_path_factory: pytest.TempPathFactory
 ) -> None:
     # This workspace declares no model, so agents use the built-in one.
-    manifest_before = (workspace.root / MANIFEST_NAME).read_text(encoding="utf-8")
+    manifest_before = manifest_path(workspace.root).read_text(encoding="utf-8")
     person = Person()
     chat = start_chat(workspace, ScriptedProvider([]), person)
 
@@ -615,9 +613,9 @@ def test_save_keeps_the_settings_for_all_your_work(
     assert (system.agents.model, system.agents.max_steps) == ("claude", 40)
     assert "# [you]" in system_config_path().read_text(encoding="utf-8")  # with its explanations
     # The manifest was not touched, and another workspace gets the same settings.
-    assert (workspace.root / MANIFEST_NAME).read_text(encoding="utf-8") == manifest_before
+    assert manifest_path(workspace.root).read_text(encoding="utf-8") == manifest_before
     elsewhere = tmp_path_factory.mktemp("elsewhere")  # another, empty workspace
-    (elsewhere / MANIFEST_NAME).write_text("", encoding="utf-8")
+    write_manifest(elsewhere, "")
     other = Workspace.load(elsewhere)
     assert other.model()[1].effort == "low"
     assert other.settings.agents.max_steps == 40
@@ -672,14 +670,14 @@ def test_save_project_keeps_the_settings_in_the_manifest(two_models: Workspace) 
     chat.handle("/steps 40")
     chat.handle("/save project")
 
-    manifest = (two_models.root / MANIFEST_NAME).resolve()
+    manifest = manifest_path(two_models.root).resolve()
     assert person.shown[-1] == f"Saved to {manifest}: model 'local', 40 steps per turn."
     assert not system_config_path().exists()  # nothing was written for all your work
     saved = Workspace.load(two_models.root)
     assert saved.model()[0] == "local"
     assert saved.config.agents.max_steps == 40
     # The rest of the manifest is as it was, comments included.
-    text = (two_models.root / MANIFEST_NAME).read_text(encoding="utf-8")
+    text = manifest_path(two_models.root).read_text(encoding="utf-8")
     assert "# my models" in text
     assert 'base_url = "http://localhost:8000/v1"' in text
 
@@ -709,7 +707,7 @@ def test_save_project_does_not_copy_a_model_of_the_system(
     chat.handle("/save project")
 
     # The manifest names the model; its table stays in the system file alone.
-    manifest = (workspace.root / MANIFEST_NAME).read_text(encoding="utf-8")
+    manifest = manifest_path(workspace.root).read_text(encoding="utf-8")
     assert 'model = "local"' in manifest
     assert "[models.local]" not in manifest
     assert Workspace.load(workspace.root).settings.origins["models.local"] == "system"

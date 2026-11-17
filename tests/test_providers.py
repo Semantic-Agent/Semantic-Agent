@@ -31,7 +31,7 @@ from semantic_agent.agents.anthropic_provider import AnthropicProvider
 from semantic_agent.agents.openai_provider import UNREADABLE_CALL, OpenAIProvider
 from semantic_agent.settings import ModelConfig
 from semantic_agent.tools import default_registry
-from semantic_agent.workspace import MANIFEST_NAME, Workspace
+from semantic_agent.workspace import Workspace, write_manifest
 
 NS = "http://example.org/lib#"  # every name in the test ontology starts with this
 
@@ -593,9 +593,7 @@ def workspace(tmp_path: Path) -> Workspace:
         ":Book a owl:Class .\n",
         encoding="utf-8",
     )
-    (tmp_path / MANIFEST_NAME).write_text(
-        '[ontologies.library]\nsource = "library.ttl"\n', encoding="utf-8"
-    )
+    write_manifest(tmp_path, '[ontologies.library]\nsource = "library.ttl"\n')
     return Workspace.load(tmp_path)
 
 

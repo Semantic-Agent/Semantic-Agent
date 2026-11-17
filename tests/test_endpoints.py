@@ -25,7 +25,7 @@ needs_oxigraph = pytest.mark.usefixtures("oxigraph_installed")
 def record_pid(workspace: Workspace, content: str) -> Path:
     """Write a pid file for the "main" endpoint, as an earlier run might have left it."""
 
-    recorded = workspace.state_dir / "endpoints" / "main" / "server.pid"
+    recorded = workspace.cache_dir / "endpoints" / "main" / "server.pid"
     recorded.parent.mkdir(parents=True)
     recorded.write_text(content, encoding="ascii")
     return recorded
@@ -179,7 +179,7 @@ def test_server_that_never_answers_is_stopped_and_reported(
     silent_driver = oxigraph_module.OxigraphDriver(
         name="main",
         config=endpoint_workspace.config.endpoints["main"],
-        state_dir=endpoint_workspace.state_dir / "endpoints" / "main",
+        state_dir=endpoint_workspace.cache_dir / "endpoints" / "main",
     )
 
     with pytest.raises(EndpointError, match=r"did not answer within 0\.5s"):

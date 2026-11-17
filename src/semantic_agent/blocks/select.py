@@ -69,7 +69,7 @@ def select(graph: Graph, selector: Selector, workspace_root: Path) -> Selection:
     """Carry out ``selector`` on the ontology ``graph``.
 
     ``workspace_root`` is needed for "lines" recipes, whose file path is
-    relative to the workspace folder.
+    relative to the project folder.
 
     Raises:
         BlockError: if the recipe cannot be carried out, or picks nothing.

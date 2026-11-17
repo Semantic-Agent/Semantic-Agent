@@ -12,7 +12,7 @@ from typer.testing import CliRunner
 
 from semantic_agent.cli import app
 from semantic_agent.ontology import OntologyError, export_ontology, load_ontology
-from semantic_agent.workspace import MANIFEST_NAME
+from semantic_agent.workspace import Workspace, write_manifest
 
 runner = CliRunner()
 
@@ -162,8 +162,11 @@ def make_workspace(root: Path) -> None:
     """Create a workspace in ``root`` with the library ontology and its overlay."""
 
     write(root / "library.ttl", LIBRARY_TTL)
-    write(root / "library.accepted.ttl", OVERLAY_TTL)
-    write(root / MANIFEST_NAME, '[ontologies.library]\nsource = "library.ttl"\n')
+    write_manifest(root, '[ontologies.library]\nsource = "library.ttl"\n')
+    # The overlay is kept in the workspace, in a folder named after the ontology.
+    overlay = Workspace.load(root).ontology_overlay("library")
+    overlay.parent.mkdir(parents=True)
+    write(overlay, OVERLAY_TTL)
 
 
 def test_export_command_writes_one_file(tmp_path: Path) -> None:

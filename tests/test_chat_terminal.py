@@ -18,7 +18,7 @@ from pathlib import Path
 
 import pytest
 
-from semantic_agent.workspace import MANIFEST_NAME
+from semantic_agent.workspace import write_manifest
 from standin import StandIn, openai_answer
 
 # A pseudo-terminal exists on Linux and macOS only.
@@ -60,10 +60,10 @@ def test_a_paste_is_one_message_and_the_answer_is_rendered(server: StandIn, tmp_
         ":Book a owl:Class .\n",
         encoding="utf-8",
     )
-    (tmp_path / MANIFEST_NAME).write_text(
+    write_manifest(
+        tmp_path,
         '[ontologies.library]\nsource = "library.ttl"\n\n'
         f'[models.local]\nprovider = "openai"\nmodel = "qwen"\nbase_url = "{server.url}/v1"\n',
-        encoding="utf-8",
     )
     server.answer_json(openai_answer(ANSWER))
 

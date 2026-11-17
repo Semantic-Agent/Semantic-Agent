@@ -9,7 +9,7 @@ command files are in ``cli_common.py``.
 Commands defined here::
 
     semantic-agent --version
-    semantic-agent init                  create a starter manifest
+    semantic-agent init                  make a folder a project, with a starter manifest
     semantic-agent status                check the manifest and list its contents
     semantic-agent inspect NAME          list the classes and properties of an ontology
     semantic-agent schema NAME CLASS     show the JSON Schema generated for one class
@@ -218,13 +218,18 @@ def init(
     workspace: WorkspaceDir = Path("."),  # "." means the current folder
     force: Annotated[bool, typer.Option("--force", help="Replace an existing manifest.")] = False,
 ) -> None:
-    """Create a starter workspace manifest."""
+    """Make a folder a project: create its hidden workspace, with a starter manifest.
+
+    Your own files in the folder are not touched. Everything Semantic Agent
+    records about the project goes into the hidden folder .semantic-space/.
+    """
 
     try:
         manifest = create_manifest(workspace, force=force)
     except ManifestError as error:
         fail(str(error))
     typer.echo(f"Created {manifest}")
+    typer.echo("Declare your ontologies in it; paths are relative to the project folder.")
 
 
 @app.command()
@@ -235,7 +240,9 @@ def status(workspace: WorkspaceDir = Path(".")) -> None:
     """
 
     ws = load_workspace(workspace)
-    typer.echo(f"Workspace: {ws.root.resolve()}")  # resolve() gives the full path
+    # resolve() gives the full path. The workspace is the hidden folder in the project.
+    typer.echo(f"Project:   {ws.root.resolve()}")
+    typer.echo(f"Workspace: {ws.space.resolve()}")
 
     # List the ontologies, and count the ones whose file does not exist.
     missing_files = 0

@@ -15,7 +15,7 @@ from mcp import Client, StdioServerParameters
 
 from semantic_agent.mcp_server import CALLER, build_server, instructions_for
 from semantic_agent.tools import default_registry
-from semantic_agent.workspace import MANIFEST_NAME, Workspace
+from semantic_agent.workspace import Workspace, write_manifest
 
 NS = "http://example.org/lib#"  # every name in the test ontology starts with this
 
@@ -34,9 +34,7 @@ def workspace(tmp_path: Path) -> Workspace:
     """A workspace that declares the library ontology."""
 
     (tmp_path / "library.ttl").write_text(LIBRARY_TTL, encoding="utf-8")
-    (tmp_path / MANIFEST_NAME).write_text(
-        '[ontologies.library]\nsource = "library.ttl"\n', encoding="utf-8"
-    )
+    write_manifest(tmp_path, '[ontologies.library]\nsource = "library.ttl"\n')
     return Workspace.load(tmp_path)
 
 
@@ -123,7 +121,7 @@ def test_results_do_not_reveal_where_the_workspace_is(workspace: Workspace) -> N
 
     text = anyio.run(scenario)
 
-    assert "no block 'b-0000000000' in <workspace>/blocks" in text
+    assert "no block 'b-0000000000' in <workspace>/.semantic-space/blocks" in text
     assert str(workspace.root) not in text
 
 

@@ -12,7 +12,7 @@ from semantic_agent.ontology import load_ontology
 from semantic_agent.ontology.records import Ontology
 from semantic_agent.ontology.tree import class_tree
 from semantic_agent.tools import ToolContext, default_registry
-from semantic_agent.workspace import MANIFEST_NAME, Workspace
+from semantic_agent.workspace import Workspace, write_manifest
 
 NS = "http://example.org/crm#"  # every name in the test ontology starts with this
 
@@ -38,9 +38,7 @@ CRM_TTL = """\
 @pytest.fixture
 def workspace(tmp_path: Path) -> Workspace:
     (tmp_path / "crm.ttl").write_text(CRM_TTL, encoding="utf-8")
-    (tmp_path / MANIFEST_NAME).write_text(
-        '[ontologies.crm]\nsource = "crm.ttl"\n', encoding="utf-8"
-    )
+    write_manifest(tmp_path, '[ontologies.crm]\nsource = "crm.ttl"\n')
     return Workspace.load(tmp_path)
 
 

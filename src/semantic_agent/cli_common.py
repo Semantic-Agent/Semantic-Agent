@@ -24,7 +24,7 @@ WorkspaceDir = Annotated[
         "--workspace",
         "-w",
         file_okay=False,  # it must be a folder, not a file
-        help="Workspace directory (the one holding semantic-agent.toml).",
+        help="The project folder (the one holding .semantic-space/).",
     ),
 ]
 

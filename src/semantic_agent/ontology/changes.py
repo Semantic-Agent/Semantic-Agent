@@ -1,11 +1,11 @@
 """Change an ontology: take statements out of it and put statements into it.
 
-The original ontology file is never modified. A change is carried out on the
-two files that sit next to it::
+The original ontology file is never modified. A change is carried out on
+two files that the workspace keeps for the ontology::
 
-    ontologies/pizza.owl             the original; never modified
-    ontologies/pizza.removed.json    what has been taken out   (``removals.py``)
-    ontologies/pizza.accepted.ttl    what has been put in      (the overlay)
+    pizza.owl                                      the original; never modified
+    .semantic-space/ontologies/pizza/removed.json  what has been taken out   (``removals.py``)
+    .semantic-space/ontologies/pizza/accepted.ttl  what has been put in      (the overlay)
 
 A change has two halves, and either may be empty:
 
@@ -145,7 +145,7 @@ def write_change(
     """Carry a change out on the files of an ontology.
 
     ``source`` is the original file, ``overlay`` and ``removed`` the two
-    files next to it that hold its changes. Only those two are written.
+    files that hold its changes. Only those two are written.
 
     Returns:
         The new fingerprint of the ontology.

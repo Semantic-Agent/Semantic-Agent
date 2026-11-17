@@ -32,7 +32,7 @@ from semantic_agent.proposals import (
     propose_remove,
     reject_proposal,
 )
-from semantic_agent.workspace import MANIFEST_NAME, Workspace, ontology_graph
+from semantic_agent.workspace import Workspace, ontology_graph, write_manifest
 
 runner = CliRunner()
 
@@ -56,10 +56,10 @@ def workspace(tmp_path: Path, free_port: int) -> Workspace:
     """A workspace with the library ontology and one endpoint, "main", on a free port."""
 
     (tmp_path / "library.ttl").write_text(LIBRARY_TTL, encoding="utf-8")
-    (tmp_path / MANIFEST_NAME).write_text(
+    write_manifest(
+        tmp_path,
         '[ontologies.library]\nsource = "library.ttl"\n\n'
         f'[endpoints.main]\nkind = "managed"\nport = {free_port}\n',
-        encoding="utf-8",
     )
     return Workspace.load(tmp_path)
 

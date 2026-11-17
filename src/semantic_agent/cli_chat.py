@@ -105,7 +105,7 @@ def chat(
         io.show(f"Reopened chat {earlier.id}.")
         session.show_recent()
 
-    history_file = ws.state_dir / "chat-history"
+    history_file = ws.cache_dir / "chat-history"
     _prepare_input(history_file)
     try:
         while True:

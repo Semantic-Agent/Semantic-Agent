@@ -94,7 +94,7 @@ def load_ontology_graph(workspace: Workspace, driver: EndpointDriver, name: str)
     # into the workspace's state folder; that file is what gets uploaded. The
     # endpoint then holds exactly the statements that every command sees.
     combined, _fingerprint = workspace.load_graph(name)
-    upload_file = workspace.state_dir / "graphs" / f"{name}.nt"
+    upload_file = workspace.cache_dir / "graphs" / f"{name}.nt"
     save_graph(combined, upload_file)
     return driver.load(ontology_graph(name), upload_file)
 
@@ -111,7 +111,7 @@ def sync_memory(workspace: Workspace, driver: EndpointDriver) -> SyncReport:
     """
 
     # The files we upload are written into the workspace's state folder first.
-    folder = workspace.state_dir / "graphs"
+    folder = workspace.cache_dir / "graphs"
 
     # Step 1: the vocabulary. `load` replaces the graph, so this is safe to repeat.
     vocabulary_file = folder / "memory-vocabulary.ttl"

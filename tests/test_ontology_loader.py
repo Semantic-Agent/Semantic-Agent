@@ -11,7 +11,7 @@ from typer.testing import CliRunner
 
 from semantic_agent.cli import app
 from semantic_agent.ontology import Label, OntologyError, load_ontology
-from semantic_agent.workspace import MANIFEST_NAME
+from semantic_agent.workspace import write_manifest
 
 runner = CliRunner()
 
@@ -165,7 +165,7 @@ def make_workspace(root: Path) -> None:
     """Create a workspace in ``root`` that declares the people ontology."""
 
     write(root / "people.ttl", PEOPLE_TTL)
-    write(root / MANIFEST_NAME, '[ontologies.people]\nsource = "people.ttl"\n')
+    write_manifest(root, '[ontologies.people]\nsource = "people.ttl"\n')
 
 
 def test_inspect_lists_classes_and_properties(tmp_path: Path) -> None:

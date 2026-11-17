@@ -25,7 +25,7 @@ from semantic_agent.ontology import (
     write_removals,
 )
 from semantic_agent.ontology.formulas import formula_triples
-from semantic_agent.workspace import MANIFEST_NAME, Workspace
+from semantic_agent.workspace import Workspace, manifest_path, write_manifest
 
 runner = CliRunner()
 
@@ -286,20 +286,21 @@ def make_workspace(root: Path) -> None:
     """Create a workspace in ``root`` with the library ontology and one removal."""
 
     (root / "library.ttl").write_text(LIBRARY_TTL, encoding="utf-8")
-    with (root / MANIFEST_NAME).open("a", encoding="utf-8") as manifest:
+    # "a" adds to a manifest that is there already, and makes one otherwise.
+    manifest_path(root).parent.mkdir(exist_ok=True)
+    with manifest_path(root).open("a", encoding="utf-8") as manifest:
         manifest.write('[ontologies.library]\nsource = "library.ttl"\n')
     write_removals(
-        root / "library.removed.json", [statement(NS + "Novel", SUBCLASS_OF, NS + "Book")]
+        Workspace.load(root).ontology_removed("library"),
+        [statement(NS + "Novel", SUBCLASS_OF, NS + "Book")],
     )
 
 
-def test_removed_list_sits_next_to_the_original_and_is_named_after_it(tmp_path: Path) -> None:
-    (tmp_path / MANIFEST_NAME).write_text(
-        '[ontologies.library]\nsource = "ontologies/library.owl"\n', encoding="utf-8"
-    )
+def test_removed_list_is_kept_in_the_workspace_under_the_ontologys_name(tmp_path: Path) -> None:
+    write_manifest(tmp_path, '[ontologies.library]\nsource = "ontologies/library.owl"\n')
 
     assert Workspace.load(tmp_path).ontology_removed("library") == (
-        tmp_path / "ontologies" / "library.removed.json"
+        tmp_path / ".semantic-space" / "ontologies" / "library" / "removed.json"
     )
 
 
@@ -328,7 +329,7 @@ def test_inspect_export_and_blocks_leave_out_what_was_removed(tmp_path: Path) ->
             "export",
             "library",
             "--to",
-            str(tmp_path / "library.removed.json"),
+            str(tmp_path / ".semantic-space" / "ontologies" / "library" / "removed.json"),
             "--force",
             *workspace,
         ],

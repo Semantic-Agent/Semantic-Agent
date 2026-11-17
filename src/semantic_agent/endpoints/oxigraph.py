@@ -16,7 +16,7 @@ site. The server offers two addresses that we use:
   "SPARQL Graph Store Protocol").
 
 Everything that belongs to one endpoint lives in one folder inside the
-workspace, ``.semantic-agent/endpoints/<name>/``::
+workspace's cache, ``.semantic-space/cache/endpoints/<name>/``::
 
     store/        Oxigraph's database files
     server.pid    the process id of the running server

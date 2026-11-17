@@ -1,13 +1,34 @@
-"""The workspace: a folder with a ``semantic-agent.toml`` file in it.
+"""The workspace of a project: the hidden folder ``.semantic-space/`` in a folder of yours.
 
-A workspace is simply a directory. The file ``semantic-agent.toml`` inside it
-(the "manifest") says:
+A **project folder** is any folder you work in. It is yours: it holds your
+ontology files, data and documents, arranged as you like. Everything
+Semantic Agent records about the project goes into one hidden folder inside
+it, the **project workspace**::
 
-* which ontology files belong to the workspace,
+    coins/                          the project folder: yours
+    ├── CIDOC_CRM_v7.1.3.owl        your files
+    └── .semantic-space/            the project workspace: the tool's
+        ├── config.toml             the manifest (see below)
+        ├── ontologies/crm/         the accepted changes to the ontology "crm"
+        │   ├── accepted.ttl            statements that were added
+        │   └── removed.json            statements that were taken out
+        ├── blocks/                 blocks
+        ├── proposals/              proposals
+        ├── history/changes.jsonl   every decision, in order
+        ├── runs/                   agent runs and chats
+        └── cache/                  can be deleted: the endpoint's store, logs
+
+So your files and the tool's are never mixed, and the hidden folder holds
+the state of the project: move or copy the project folder, and it comes
+along.
+
+The file ``config.toml`` in the workspace (the "manifest") says:
+
+* which ontology files belong to the project,
 * which SPARQL endpoints Semantic Agent should run for it, and
 * which language models agents may use, and how long a run may take.
 
-The last of these can also be written once for all workspaces, in the system
+The last of these can also be written once for all projects, in the system
 settings file (see ``system.py``). A workspace reads both; where both say
 something, the manifest wins (``Workspace.settings``).
 
@@ -16,15 +37,15 @@ This module does four things:
 1. describes what a valid manifest looks like (the ``...Config`` classes;
    those for models and agents are in ``settings.py``),
 2. reads and checks a manifest (``Workspace.load``),
-3. says where the files of each ontology are, and loads an ontology from
-   them (``Workspace.load_graph``, ``Workspace.load_snapshot``),
-4. writes a starter manifest for a new workspace (``create_manifest``), and
-   writes changed agent settings back into a manifest (``save_settings``).
+3. says where every file of the workspace is, and loads an ontology
+   (``Workspace.load_graph``, ``Workspace.load_snapshot``),
+4. writes a manifest: a starter one for a new project (``create_manifest``),
+   and changed agent settings into an existing one (``save_settings``).
 
 Example manifest::
 
     [ontologies.people]
-    source = "ontologies/people.ttl"
+    source = "ontologies/people.ttl"     # relative to the project folder
 
     [endpoints.workspace]
     kind = "managed"
@@ -60,13 +81,28 @@ from semantic_agent.system import SystemConfig, load_system_config, system_confi
 # Fixed names and defaults
 # ---------------------------------------------------------------------------
 
-# The manifest file that marks a directory as a workspace.
-MANIFEST_NAME = "semantic-agent.toml"
+# The hidden folder, inside a project folder, that is the project workspace.
+# The system workspace has another name (``.semantic-agent``, see
+# ``system.py``), so that the two are never taken for each other.
+SPACE_DIR_NAME = ".semantic-space"
 
-# A hidden folder inside the workspace for things Semantic Agent creates and
-# can always re-create: the endpoint's database, log files, caches.
+# The manifest file inside the project workspace. A folder is a project if
+# it has this file.
+MANIFEST_NAME = "config.toml"
+
+# A folder inside the project workspace for things Semantic Agent creates and
+# can always re-create: the endpoint's database, log files, input history.
 # It is safe to delete.
-STATE_DIR_NAME = ".semantic-agent"
+CACHE_DIR_NAME = "cache"
+
+# What `semantic-agent init` writes as `.gitignore` into a new project
+# workspace: the workspace is made to be kept under version control together
+# with the project, all of it except the cache.
+SPACE_GITIGNORE = f"""\
+# Semantic Agent: everything in this folder is the state of the project and
+# worth keeping, except the cache, which is rebuilt when needed.
+{CACHE_DIR_NAME}/
+"""
 
 # Managed servers only listen on this address. 127.0.0.1 means "this computer
 # only", so the server cannot be reached from the network.
@@ -75,11 +111,12 @@ MANAGED_HOST = "127.0.0.1"
 # The port Oxigraph uses when you do not choose one.
 DEFAULT_MANAGED_PORT = 7878
 
-# The text that `semantic-agent init` writes into a new workspace.
+# The text that `semantic-agent init` writes as the manifest of a new project.
 DEFAULT_MANIFEST = f"""\
-# Semantic Agent workspace manifest.
+# Semantic Agent: the manifest of this project.
 
-# Declare each ontology to load in its own table. Paths are relative to this file.
+# Declare each ontology to load in its own table. Paths are relative to the
+# project folder: the folder that holds {SPACE_DIR_NAME}/.
 #
 # [ontologies.example]
 # source = "ontologies/example.ttl"
@@ -126,7 +163,7 @@ class ManifestError(SemanticAgentError):
 class OntologyConfig(StrictModel):
     """One ``[ontologies.<name>]`` table: where the ontology file is."""
 
-    # Path of the file. If it is relative, it is relative to the workspace folder.
+    # Path of the file. If it is relative, it is relative to the project folder.
     source: Path
 
 
@@ -189,10 +226,10 @@ class WorkspaceConfig(SettingsTables):
 # `frozen=True` makes the object read-only after it is created.
 @dataclass(frozen=True)
 class Workspace:
-    """A workspace folder together with its checked manifest and the system's settings."""
+    """A project's workspace: its folder, its checked manifest, and the system's settings."""
 
-    root: Path  # the workspace folder
-    config: WorkspaceConfig  # the contents of its manifest
+    root: Path  # the project folder (yours); the workspace is the hidden folder in it
+    config: WorkspaceConfig  # the contents of the manifest
 
     # The contents of the system settings file (see ``system.py``). Without
     # such a file this is empty, and only the manifest counts.
@@ -205,26 +242,32 @@ class Workspace:
         return layer_settings(self.system, self.config)
 
     @property
+    def space(self) -> Path:
+        """The project workspace: the hidden folder that holds everything we record."""
+
+        return space_dir(self.root)
+
+    @property
     def manifest(self) -> Path:
         """Path of the manifest file."""
 
-        return self.root / MANIFEST_NAME
+        return manifest_path(self.root)
 
     @property
-    def state_dir(self) -> Path:
-        """Folder for things we create and can re-create (see STATE_DIR_NAME)."""
+    def cache_dir(self) -> Path:
+        """Folder for things we create and can re-create (see CACHE_DIR_NAME)."""
 
-        return self.root / STATE_DIR_NAME
+        return self.space / CACHE_DIR_NAME
 
     @property
     def blocks_dir(self) -> Path:
         """Folder in which blocks are kept (see ``blocks/store.py``).
 
-        Unlike ``state_dir``, this folder holds permanent records and belongs
-        under version control together with the workspace.
+        Unlike ``cache_dir``, this folder holds permanent records and belongs
+        under version control together with the project.
         """
 
-        return self.root / "blocks"
+        return self.space / "blocks"
 
     @property
     def proposals_dir(self) -> Path:
@@ -233,7 +276,7 @@ class Workspace:
         Like ``blocks_dir`` it holds permanent records.
         """
 
-        return self.root / "proposals"
+        return self.space / "proposals"
 
     @property
     def runs_dir(self) -> Path:
@@ -242,7 +285,7 @@ class Workspace:
         A run cannot be made again, so its record is permanent, like blocks.
         """
 
-        return self.root / "runs"
+        return self.space / "runs"
 
     @property
     def change_log(self) -> Path:
@@ -251,11 +294,11 @@ class Workspace:
         One line is added per decision; nothing in it is ever changed.
         """
 
-        return self.root / "history" / "changes.jsonl"
+        return self.space / "history" / "changes.jsonl"
 
     @classmethod
     def load(cls, root: Path) -> Self:
-        """Read and check the manifest in the folder ``root``, and the system's settings.
+        """Read and check the manifest of the project folder ``root``, and the system's settings.
 
         Raises:
             ManifestError: if the manifest is missing, is not valid TOML, or
@@ -263,7 +306,7 @@ class Workspace:
             SystemConfigError: if the system settings file has a mistake.
         """
 
-        manifest = root / MANIFEST_NAME
+        manifest = manifest_path(root)
 
         # Step 1: read the TOML file into plain Python dictionaries.
         try:
@@ -274,9 +317,9 @@ class Workspace:
             # already says everything the user needs.
             # `resolve()` gives the full path, which says more than ".".
             msg = (
-                f"no {MANIFEST_NAME} in {root.resolve()}, so it is not a workspace. "
-                "Name your workspace with --workspace FOLDER (or -w), "
-                "or run 'semantic-agent init' to make this folder one"
+                f"{root.resolve()} is not a project: it has no {SPACE_DIR_NAME}/{MANIFEST_NAME}. "
+                "Name your project folder with --workspace FOLDER (or -w), "
+                "or run 'semantic-agent init' to make this folder a project"
             )
             raise ManifestError(msg) from None
         except tomllib.TOMLDecodeError as error:
@@ -309,39 +352,40 @@ class Workspace:
         return cls(root=root, config=config, system=system)
 
     def ontology_source(self, name: str) -> Path:
-        """Return the file path of the ontology called ``name``.
+        """Return the file path of the ontology called ``name``: the original, your file.
 
-        A relative path in the manifest is taken relative to the workspace
+        A relative path in the manifest is taken relative to the project
         folder. (If ``source`` is an absolute path, ``/`` keeps it as it is.)
         """
 
         return self.root / self.config.ontologies[name].source
 
+    def ontology_dir(self, name: str) -> Path:
+        """Return the folder in the workspace that holds what we keep about one ontology."""
+
+        return self.space / "ontologies" / name
+
     def ontology_overlay(self, name: str) -> Path:
         """Return the path of the overlay file of the ontology called ``name``.
 
-        The overlay holds the accepted changes to an ontology. It sits next to
-        the original file and is named after it: ``people.owl`` has the
-        overlay ``people.accepted.ttl``. The file exists only once a change
-        has been accepted; this method returns its path either way.
+        The overlay holds the statements that accepted changes added to an
+        ontology. It is kept in the workspace, not beside your file. The file
+        exists only once a change has been accepted; this method returns its
+        path either way.
         """
 
-        source = self.ontology_source(name)
-        # `stem` is the file name without its ending: "people" for "people.owl".
-        return source.with_name(f"{source.stem}.accepted.ttl")
+        return self.ontology_dir(name) / "accepted.ttl"
 
     def ontology_removed(self, name: str) -> Path:
         """Return the path of the removed list of the ontology called ``name``.
 
-        The removed list names the statements that have been taken out of an
-        ontology. Like the overlay it sits next to the original file:
-        ``people.owl`` has the removed list ``people.removed.json``. The file
-        exists only once something has been removed; this method returns its
-        path either way.
+        The removed list names the statements that accepted changes took out
+        of an ontology. Like the overlay it is kept in the workspace. The
+        file exists only once something has been removed; this method returns
+        its path either way.
         """
 
-        source = self.ontology_source(name)
-        return source.with_name(f"{source.stem}.removed.json")
+        return self.ontology_dir(name) / "removed.json"
 
     def require_ontology(self, name: str) -> None:
         """Make sure the manifest declares an ontology called ``name``.
@@ -441,25 +485,51 @@ def ontology_graph(name: str) -> str:
     return f"urn:semantic-agent:ontology:{name}"
 
 
-def create_manifest(root: Path, *, force: bool = False) -> Path:
-    """Write a starter manifest into the folder ``root`` and return its path.
+def space_dir(root: Path) -> Path:
+    """Return the project workspace of the project folder ``root``. It may not exist yet."""
 
-    The folder is created if it does not exist yet.
+    return root / SPACE_DIR_NAME
+
+
+def manifest_path(root: Path) -> Path:
+    """Return the path of the manifest of the project folder ``root``. It may not exist yet."""
+
+    return space_dir(root) / MANIFEST_NAME
+
+
+def write_manifest(root: Path, text: str) -> Path:
+    """Write ``text`` as the manifest of the project folder ``root`` and return its path.
+
+    The project folder and the workspace inside it are created if they do
+    not exist yet. An existing manifest is replaced.
+    """
+
+    manifest = manifest_path(root)
+    # parents=True also creates missing parent folders;
+    # exist_ok=True means "no error if the folder is already there".
+    manifest.parent.mkdir(parents=True, exist_ok=True)
+    manifest.write_text(text, encoding="utf-8")
+    return manifest
+
+
+def create_manifest(root: Path, *, force: bool = False) -> Path:
+    """Make the folder ``root`` a project: write a starter manifest and return its path.
+
+    The workspace gets a ``.gitignore`` too, which leaves the cache out of
+    version control.
 
     Raises:
         ManifestError: if a manifest is already there and ``force`` is false.
             We refuse so that nobody loses their manifest by accident.
     """
 
-    manifest = root / MANIFEST_NAME
+    manifest = manifest_path(root)
     if manifest.exists() and not force:
         msg = f"{manifest} already exists; pass --force to replace it"
         raise ManifestError(msg)
 
-    # parents=True also creates missing parent folders;
-    # exist_ok=True means "no error if the folder is already there".
-    root.mkdir(parents=True, exist_ok=True)
-    manifest.write_text(DEFAULT_MANIFEST, encoding="utf-8")
+    write_manifest(root, DEFAULT_MANIFEST)
+    (space_dir(root) / ".gitignore").write_text(SPACE_GITIGNORE, encoding="utf-8")
     return manifest
 
 

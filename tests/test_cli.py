@@ -13,7 +13,7 @@ from typer.testing import CliRunner
 
 from semantic_agent import __version__
 from semantic_agent.cli import app
-from semantic_agent.workspace import MANIFEST_NAME
+from semantic_agent.workspace import manifest_path, write_manifest
 
 runner = CliRunner()
 
@@ -40,7 +40,7 @@ def test_help_describes_the_program() -> None:
 def test_init_creates_a_manifest_that_status_accepts(tmp_path: Path) -> None:
     created = runner.invoke(app, ["init", "--workspace", str(tmp_path)])
     assert created.exit_code == 0
-    assert (tmp_path / MANIFEST_NAME).is_file()
+    assert manifest_path(tmp_path).is_file()
 
     result = runner.invoke(app, ["status", "--workspace", str(tmp_path)])
 
@@ -66,9 +66,7 @@ def test_status_without_a_manifest_fails_with_a_hint(tmp_path: Path) -> None:
 
 
 def test_status_reports_an_invalid_manifest_without_a_traceback(tmp_path: Path) -> None:
-    (tmp_path / MANIFEST_NAME).write_text(
-        '[endpoints.main]\nkind = "managed"\nport = 80\n', encoding="utf-8"
-    )
+    write_manifest(tmp_path, '[endpoints.main]\nkind = "managed"\nport = 80\n')
 
     result = runner.invoke(app, ["status", "--workspace", str(tmp_path)])
 
@@ -79,10 +77,10 @@ def test_status_reports_an_invalid_manifest_without_a_traceback(tmp_path: Path) 
 
 def test_status_fails_when_an_ontology_file_is_missing(tmp_path: Path) -> None:
     (tmp_path / "present.ttl").write_text("", encoding="utf-8")
-    (tmp_path / MANIFEST_NAME).write_text(
+    write_manifest(
+        tmp_path,
         '[ontologies.present]\nsource = "present.ttl"\n'
         '[ontologies.absent]\nsource = "absent.ttl"\n',
-        encoding="utf-8",
     )
 
     result = runner.invoke(app, ["status", "--workspace", str(tmp_path)])

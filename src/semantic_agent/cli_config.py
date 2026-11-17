@@ -28,7 +28,7 @@ from semantic_agent.system import (
     load_system_config,
     system_config_path,
 )
-from semantic_agent.workspace import MANIFEST_NAME
+from semantic_agent.workspace import manifest_path
 
 # Imports under TYPE_CHECKING are only used by the type checker (mypy), not
 # when the program runs.
@@ -60,7 +60,7 @@ def config(
 
     # Read the settings. A folder with a manifest is a workspace: both files
     # count. Any other folder has the system's settings only.
-    manifest = workspace / MANIFEST_NAME
+    manifest = manifest_path(workspace)
     if manifest.exists():
         ws = load_workspace(workspace)
         system, settings = ws.system, ws.settings

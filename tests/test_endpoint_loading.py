@@ -12,7 +12,7 @@ from typer.testing import CliRunner
 
 from semantic_agent.cli import app
 from semantic_agent.endpoints import EndpointDriver, EndpointError
-from semantic_agent.workspace import MANIFEST_NAME, Workspace, ontology_graph
+from semantic_agent.workspace import Workspace, manifest_path, ontology_graph
 
 runner = CliRunner()
 
@@ -130,7 +130,7 @@ def test_graph_iri_that_could_escape_the_query_is_refused(
 def declare(workspace: Workspace, ontologies: dict[str, str]) -> None:
     """Append ontology declarations to the workspace manifest."""
 
-    with (workspace.root / MANIFEST_NAME).open("a", encoding="utf-8") as manifest:
+    with manifest_path(workspace.root).open("a", encoding="utf-8") as manifest:
         for name, source in ontologies.items():
             manifest.write(f'[ontologies.{name}]\nsource = "{source}"\n')
 

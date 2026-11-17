@@ -13,7 +13,7 @@ from typer.testing import CliRunner
 from semantic_agent.cli import app
 from semantic_agent.endpoints import EndpointDriver
 from semantic_agent.ontology import OntologyError, load_snapshot
-from semantic_agent.workspace import MANIFEST_NAME, Workspace
+from semantic_agent.workspace import Workspace, manifest_path, write_manifest
 
 runner = CliRunner()
 
@@ -109,12 +109,12 @@ def test_broken_overlay_is_reported_by_name(tmp_path: Path) -> None:
 # ----- where the overlay lives ----------------------------------------------------
 
 
-def test_overlay_sits_next_to_the_original_and_is_named_after_it(tmp_path: Path) -> None:
-    write(tmp_path / MANIFEST_NAME, '[ontologies.library]\nsource = "ontologies/library.owl"\n')
+def test_overlay_is_kept_in_the_workspace_under_the_ontologys_name(tmp_path: Path) -> None:
+    write_manifest(tmp_path, '[ontologies.library]\nsource = "ontologies/library.owl"\n')
     workspace = Workspace.load(tmp_path)
 
     assert workspace.ontology_overlay("library") == (
-        tmp_path / "ontologies" / "library.accepted.ttl"
+        tmp_path / ".semantic-space" / "ontologies" / "library" / "accepted.ttl"
     )
 
 
@@ -125,8 +125,9 @@ def make_workspace(root: Path) -> None:
     """Create a workspace in ``root`` with the library ontology and an overlay."""
 
     write(root / "library.ttl", LIBRARY_TTL)
-    write(root / "library.accepted.ttl", OVERLAY_TTL)
-    with (root / MANIFEST_NAME).open("a", encoding="utf-8") as manifest:
+    write(root / ".semantic-space" / "ontologies" / "library" / "accepted.ttl", OVERLAY_TTL)
+    # "a" adds to a manifest that is there already, and makes one otherwise.
+    with manifest_path(root).open("a", encoding="utf-8") as manifest:
         manifest.write('[ontologies.library]\nsource = "library.ttl"\n')
 
 

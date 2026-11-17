@@ -20,10 +20,11 @@ The files of an ontology
 An ontology in a workspace can consist of up to three files:
 
 * the original file, which Semantic Agent never modifies;
-* an optional *overlay*: a Turtle file next to it, holding the statements
-  that were added by accepted changes (for example a new class);
-* an optional *removed list*: a JSON file next to it, naming the statements
-  of the original that accepted changes took out (see ``removals.py``).
+* an optional *overlay*: a Turtle file kept in the workspace, holding the
+  statements that were added by accepted changes (for example a new class);
+* an optional *removed list*: a JSON file kept in the workspace, naming the
+  statements of the original that accepted changes took out (see
+  ``removals.py``).
 
 Loading combines them: the original, minus what was removed, plus what was
 added. The fingerprint covers all three files, so accepting a change gives

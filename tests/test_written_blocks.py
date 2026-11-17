@@ -28,7 +28,7 @@ from semantic_agent.endpoints import EndpointDriver, driver_for
 from semantic_agent.memory import RECORDS_GRAPH, ask_memory, sync_memory
 from semantic_agent.proposals import ProposalError, propose_remove
 from semantic_agent.tools import ToolContext, ToolResult, default_registry
-from semantic_agent.workspace import MANIFEST_NAME, Workspace
+from semantic_agent.workspace import Workspace, write_manifest
 
 runner = CliRunner()
 
@@ -53,10 +53,10 @@ def workspace(tmp_path: Path, free_port: int) -> Workspace:
     """A workspace with the library ontology and one endpoint, "main", on a free port."""
 
     (tmp_path / "library.ttl").write_text(LIBRARY_TTL, encoding="utf-8")
-    (tmp_path / MANIFEST_NAME).write_text(
+    write_manifest(
+        tmp_path,
         '[ontologies.library]\nsource = "library.ttl"\n\n'
         f'[endpoints.main]\nkind = "managed"\nport = {free_port}\n',
-        encoding="utf-8",
     )
     return Workspace.load(tmp_path)
 

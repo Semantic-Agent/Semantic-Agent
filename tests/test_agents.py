@@ -27,7 +27,7 @@ from semantic_agent.agents.scripted import ScriptedProvider, calls, says
 from semantic_agent.blocks import BlockStore
 from semantic_agent.proposals import ProposalStore, propose_add
 from semantic_agent.tools import default_registry
-from semantic_agent.workspace import MANIFEST_NAME, Workspace
+from semantic_agent.workspace import Workspace, write_manifest
 
 NS = "http://example.org/lib#"  # every name in the test ontology starts with this
 
@@ -54,9 +54,7 @@ def workspace(tmp_path: Path) -> Workspace:
     """A workspace that declares the library ontology."""
 
     (tmp_path / "library.ttl").write_text(LIBRARY_TTL, encoding="utf-8")
-    (tmp_path / MANIFEST_NAME).write_text(
-        '[ontologies.library]\nsource = "library.ttl"\n', encoding="utf-8"
-    )
+    write_manifest(tmp_path, '[ontologies.library]\nsource = "library.ttl"\n')
     return Workspace.load(tmp_path)
 
 
@@ -462,7 +460,7 @@ def test_the_briefing_shows_the_whole_class_hierarchy_when_it_fits(tmp_path: Pat
         lines.append(f":p{number} a owl:ObjectProperty ; rdfs:domain :Event ; rdfs:range :Thing .")
     (tmp_path / "crm.ttl").write_text("\n".join(lines), encoding="utf-8")
     manifest = '[ontologies.crm]\nsource = "crm.ttl"\n'
-    (tmp_path / MANIFEST_NAME).write_text(manifest, encoding="utf-8")
+    write_manifest(tmp_path, manifest)
 
     text = briefing(Workspace.load(tmp_path))
 
@@ -471,16 +469,12 @@ def test_the_briefing_shows_the_whole_class_hierarchy_when_it_fits(tmp_path: Pat
     assert "12 properties link classes; describe_entity on a class lists" in text
 
     # The manifest sets how much of the hierarchy is shown up front.
-    (tmp_path / MANIFEST_NAME).write_text(
-        manifest + "\n[agents]\noutline_classes = 3\n", encoding="utf-8"
-    )
+    write_manifest(tmp_path, manifest + "\n[agents]\noutline_classes = 3\n")
     cut = briefing(Workspace.load(tmp_path))
     assert "class hierarchy (the first 2 of 3 levels, 3 of 4 classes; class_tree shows" in cut
     assert "      Thing  (1 below it, not shown)" in cut
 
-    (tmp_path / MANIFEST_NAME).write_text(
-        manifest + "\n[agents]\noutline_classes = 0\n", encoding="utf-8"
-    )
+    write_manifest(tmp_path, manifest + "\n[agents]\noutline_classes = 0\n")
     assert "class hierarchy" not in briefing(Workspace.load(tmp_path))
 
 

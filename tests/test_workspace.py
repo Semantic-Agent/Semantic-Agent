@@ -1,4 +1,4 @@
-"""Tests for reading, checking and creating the workspace manifest.
+"""Tests for the project workspace: where its files are, and its manifest.
 
 ``tmp_path`` is a pytest fixture: a fresh, empty temporary folder for each test.
 """
@@ -6,21 +6,82 @@
 from pathlib import Path
 
 import pytest
+from typer.testing import CliRunner
 
+from semantic_agent.cli import app
 from semantic_agent.workspace import (
     DEFAULT_MANAGED_PORT,
-    MANIFEST_NAME,
     ManifestError,
     Workspace,
     create_manifest,
+    manifest_path,
     save_settings,
+    write_manifest,
 )
 
+runner = CliRunner()
 
-def write_manifest(root: Path, text: str) -> None:
-    """Write ``text`` as the manifest of the workspace folder ``root``."""
 
-    (root / MANIFEST_NAME).write_text(text, encoding="utf-8")
+# ----- where things are ---------------------------------------------------------------
+
+
+def test_everything_recorded_is_in_the_hidden_folder(tmp_path: Path) -> None:
+    write_manifest(tmp_path, '[ontologies.library]\nsource = "library.ttl"\n')
+
+    workspace = Workspace.load(tmp_path)
+
+    space = tmp_path / ".semantic-space"
+    assert workspace.space == space
+    assert workspace.manifest == space / "config.toml"
+    assert workspace.blocks_dir == space / "blocks"
+    assert workspace.proposals_dir == space / "proposals"
+    assert workspace.runs_dir == space / "runs"
+    assert workspace.change_log == space / "history" / "changes.jsonl"
+    assert workspace.cache_dir == space / "cache"
+    assert workspace.ontology_overlay("library") == space / "ontologies/library/accepted.ttl"
+    assert workspace.ontology_removed("library") == space / "ontologies/library/removed.json"
+    # Your own file is where you put it: in the project folder.
+    assert workspace.ontology_source("library") == tmp_path / "library.ttl"
+
+
+def test_working_on_a_project_leaves_your_folder_as_it_was(tmp_path: Path) -> None:
+    # A project folder with one file of yours.
+    (tmp_path / "library.ttl").write_text(
+        "@prefix : <http://example.org/lib#> .\n@prefix owl: <http://www.w3.org/2002/07/owl#> .\n"
+        ":Book a owl:Class .\n",
+        encoding="utf-8",
+    )
+    write_manifest(tmp_path, '[ontologies.library]\nsource = "library.ttl"\n')
+    project = ["--workspace", str(tmp_path)]
+
+    # Take a block, propose a change, accept it: each of these records something.
+    taken = runner.invoke(app, ["block", "get", "library", "--about", "Book", *project])
+    proposed = runner.invoke(
+        app, ["propose", "add", "library", "-", *project], input=":Essay a owl:Class .\n"
+    )
+    proposal_id = proposed.output.split()[1]  # the output starts with "Proposal p-..."
+    accepted = runner.invoke(app, ["proposal", "accept", proposal_id, *project])
+    assert (taken.exit_code, proposed.exit_code, accepted.exit_code) == (0, 0, 0)
+
+    # The only thing added to your folder is the hidden workspace.
+    assert sorted(entry.name for entry in tmp_path.iterdir()) == [".semantic-space", "library.ttl"]
+    assert sorted(entry.name for entry in (tmp_path / ".semantic-space").iterdir()) == [
+        "blocks",
+        "config.toml",
+        "history",
+        "ontologies",
+        "proposals",
+    ]
+
+
+def test_a_folder_without_the_hidden_folder_is_not_a_project(tmp_path: Path) -> None:
+    with pytest.raises(
+        ManifestError, match=r"is not a project: it has no \.semantic-space/config\.toml"
+    ):
+        Workspace.load(tmp_path)
+
+
+# ----- the manifest -------------------------------------------------------------------
 
 
 def test_starter_manifest_loads_with_one_managed_endpoint(tmp_path: Path) -> None:
@@ -40,7 +101,15 @@ def test_create_manifest_makes_missing_directories(tmp_path: Path) -> None:
 
     create_manifest(root)
 
-    assert (root / MANIFEST_NAME).is_file()
+    assert manifest_path(root).is_file()
+
+
+def test_a_new_workspace_keeps_its_cache_out_of_version_control(tmp_path: Path) -> None:
+    create_manifest(tmp_path)
+
+    ignored = (tmp_path / ".semantic-space" / ".gitignore").read_text(encoding="utf-8")
+
+    assert "cache/" in ignored.splitlines()
 
 
 def test_create_manifest_refuses_to_overwrite_without_force(tmp_path: Path) -> None:
@@ -48,10 +117,10 @@ def test_create_manifest_refuses_to_overwrite_without_force(tmp_path: Path) -> N
 
     with pytest.raises(ManifestError, match="already exists"):
         create_manifest(tmp_path)
-    assert (tmp_path / MANIFEST_NAME).read_text(encoding="utf-8") == "# mine\n"
+    assert manifest_path(tmp_path).read_text(encoding="utf-8") == "# mine\n"
 
     create_manifest(tmp_path, force=True)
-    assert "[endpoints.workspace]" in (tmp_path / MANIFEST_NAME).read_text(encoding="utf-8")
+    assert "[endpoints.workspace]" in manifest_path(tmp_path).read_text(encoding="utf-8")
 
 
 def test_managed_endpoint_defaults_engine_and_port(tmp_path: Path) -> None:
@@ -143,12 +212,12 @@ def test_an_ontology_is_loaded_with_its_accepted_changes(tmp_path: Path) -> None
         "@prefix : <http://example.org/lib#> .\n@prefix owl: <http://www.w3.org/2002/07/owl#> .\n"
     )
     (tmp_path / "library.ttl").write_text(prefixes + ":Book a owl:Class .\n", encoding="utf-8")
-    # The overlay sits next to the original and adds one class.
-    (tmp_path / "library.accepted.ttl").write_text(
-        prefixes + ":Novel a owl:Class .\n", encoding="utf-8"
-    )
     write_manifest(tmp_path, '[ontologies.library]\nsource = "library.ttl"\n')
     workspace = Workspace.load(tmp_path)
+    # The overlay is kept in the workspace, and adds one class.
+    overlay = workspace.ontology_overlay("library")
+    overlay.parent.mkdir(parents=True)
+    overlay.write_text(prefixes + ":Novel a owl:Class .\n", encoding="utf-8")
 
     graph, fingerprint = workspace.load_graph("library")
     snapshot = workspace.load_snapshot("library")
@@ -234,7 +303,7 @@ def test_effort_is_only_for_anthropic(tmp_path: Path) -> None:
 def test_the_starter_manifest_explains_models(tmp_path: Path) -> None:
     create_manifest(tmp_path)
 
-    text = (tmp_path / MANIFEST_NAME).read_text(encoding="utf-8")
+    text = manifest_path(tmp_path).read_text(encoding="utf-8")
 
     assert "# [models.claude]" in text
     assert "ANTHROPIC_API_KEY" in text
@@ -247,7 +316,7 @@ def test_the_starter_manifest_explains_models(tmp_path: Path) -> None:
 def test_settings_are_saved_and_the_rest_of_the_manifest_is_kept(tmp_path: Path) -> None:
     create_manifest(tmp_path)  # the starter manifest, with its comments
     workspace = Workspace.load(tmp_path)
-    before = (tmp_path / MANIFEST_NAME).read_text(encoding="utf-8")
+    before = manifest_path(tmp_path).read_text(encoding="utf-8")
     name, model = workspace.model()
 
     save_settings(
@@ -257,7 +326,7 @@ def test_settings_are_saved_and_the_rest_of_the_manifest_is_kept(tmp_path: Path)
         max_steps=40,
     )
 
-    after = (tmp_path / MANIFEST_NAME).read_text(encoding="utf-8")
+    after = manifest_path(tmp_path).read_text(encoding="utf-8")
     assert after.startswith(before.rstrip())  # everything that was there is still there
     saved = Workspace.load(tmp_path)
     assert saved.config.agents.model == "claude"
@@ -268,10 +337,10 @@ def test_settings_are_saved_and_the_rest_of_the_manifest_is_kept(tmp_path: Path)
 def test_settings_that_would_break_the_manifest_are_not_written(tmp_path: Path) -> None:
     write_manifest(tmp_path, '[models.local]\nprovider = "openai"\nmodel = "qwen"\n')
     workspace = Workspace.load(tmp_path)
-    before = (tmp_path / MANIFEST_NAME).read_text(encoding="utf-8")
+    before = manifest_path(tmp_path).read_text(encoding="utf-8")
     _name, model = workspace.model()
 
     with pytest.raises(ManifestError, match=r"would make .* invalid"):
         save_settings(workspace, model_name="local", model=model, max_steps=100000)
 
-    assert (tmp_path / MANIFEST_NAME).read_text(encoding="utf-8") == before
+    assert manifest_path(tmp_path).read_text(encoding="utf-8") == before

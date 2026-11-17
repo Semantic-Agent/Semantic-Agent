@@ -21,7 +21,7 @@ from semantic_agent.agents.anthropic_provider import AnthropicProvider
 from semantic_agent.agents.openai_provider import OpenAIProvider
 from semantic_agent.cli import app
 from semantic_agent.settings import ModelConfig
-from semantic_agent.workspace import MANIFEST_NAME
+from semantic_agent.workspace import write_manifest
 from standin import StandIn, claude_stream, openai_answer
 
 runner = CliRunner()
@@ -245,10 +245,10 @@ def test_agent_run_from_the_command_line_to_the_server_and_back(
         ":Book a owl:Class .\n",
         encoding="utf-8",
     )
-    (tmp_path / MANIFEST_NAME).write_text(
+    write_manifest(
+        tmp_path,
         '[ontologies.library]\nsource = "library.ttl"\n\n'
         f'[models.local]\nprovider = "openai"\nmodel = "qwen"\nbase_url = "{server.url}/v1"\n',
-        encoding="utf-8",
     )
     search = '{"ontology": "library", "text": "book"}'
     finish = json.dumps({"answer": "There is one class, Book.", "terms": [NS + "Book"]})
@@ -282,10 +282,10 @@ def test_a_chat_from_the_terminal_to_the_server_and_back(server: StandIn, tmp_pa
         ":Book a owl:Class .\n",
         encoding="utf-8",
     )
-    (tmp_path / MANIFEST_NAME).write_text(
+    write_manifest(
+        tmp_path,
         '[ontologies.library]\nsource = "library.ttl"\n\n'
         f'[models.local]\nprovider = "openai"\nmodel = "qwen"\nbase_url = "{server.url}/v1"\n',
-        encoding="utf-8",
     )
     propose = json.dumps({"ontology": "library", "turtle": ":Essay a owl:Class ."})
     server.answer_json(openai_answer(None, [("c1", "propose_add", propose)]))
@@ -305,7 +305,8 @@ def test_a_chat_from_the_terminal_to_the_server_and_back(server: StandIn, tmp_pa
     assert "Good, Essay is now in the ontology." in result.output
     assert "Chat kept as r-" in result.output
     # The accepted change is in the ontology's overlay; the original is untouched.
-    assert ":Essay a owl:Class" in (tmp_path / "library.accepted.ttl").read_text(encoding="utf-8")
+    overlay = tmp_path / ".semantic-space" / "ontologies" / "library" / "accepted.ttl"
+    assert ":Essay a owl:Class" in overlay.read_text(encoding="utf-8")
     # The model was told about the decision, in front of the person's next message.
     last_message = server.requests[2]["body"]["messages"][-1]
     assert last_message["role"] == "user"
@@ -325,10 +326,10 @@ def test_a_reopened_chat_sends_the_earlier_conversation(server: StandIn, tmp_pat
         ":Book a owl:Class .\n",
         encoding="utf-8",
     )
-    (tmp_path / MANIFEST_NAME).write_text(
+    write_manifest(
+        tmp_path,
         '[ontologies.library]\nsource = "library.ttl"\n\n'
         f'[models.local]\nprovider = "openai"\nmodel = "qwen"\nbase_url = "{server.url}/v1"\n',
-        encoding="utf-8",
     )
     search = '{"ontology": "library", "text": "book"}'
     server.answer_json(openai_answer(None, [("c1", "search_entities", search)]))
@@ -371,13 +372,13 @@ def test_a_chat_moves_from_a_local_model_to_claude(
         ":Book a owl:Class .\n",
         encoding="utf-8",
     )
-    (tmp_path / MANIFEST_NAME).write_text(
+    write_manifest(
+        tmp_path,
         '[ontologies.library]\nsource = "library.ttl"\n\n'
         f'[models.local]\nprovider = "openai"\nmodel = "qwen"\nbase_url = "{server.url}/v1"\n\n'
         f'[models.claude]\nprovider = "anthropic"\nmodel = "claude-opus-5-5"\n'
         f'base_url = "{server.url}"\napi_key_env = "TEST_CLAUDE_KEY"\n\n'
         '[agents]\nmodel = "local"\n',
-        encoding="utf-8",
     )
     search = '{"ontology": "library", "text": "book"}'
     server.answer_json(openai_answer(None, [("chatcmpl-tool.1", "search_entities", search)]))

@@ -13,7 +13,7 @@ are two parts, kept apart on purpose:
 
 The user's notes are files called ``AGENTS.md``. There can be two: one in
 the system workspace, for everything the user works on, and one in the
-workspace folder, for this project. Both are passed on, the general one
+project folder, for this project. Both are passed on, the general one
 first.
 
 The briefing has a size limit on purpose. The model can ask for more with
@@ -41,7 +41,7 @@ if TYPE_CHECKING:
 
 # The file the user may write for the agents: what the ontologies are for,
 # which language to answer in, house rules. It is looked for in the system
-# workspace and in the workspace folder. The name is the one other tools
+# workspace and in the project folder. The name is the one other tools
 # that work with agents use too.
 NOTES_FILE = "AGENTS.md"
 

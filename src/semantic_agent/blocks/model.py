@@ -71,7 +71,7 @@ class Selector(_Record):
     # example "Margherita"@en (with the quotes).
     statement: tuple[str, str, str] | None = None
 
-    # lines: the file (relative to the workspace folder), the first and last
+    # lines: the file (relative to the project folder), the first and last
     # line of the span (counting from 1, both included), and the fingerprint
     # of the file. Line numbers only mean something for one exact version of
     # a file, so the fingerprint is part of the recipe.

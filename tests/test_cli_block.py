@@ -12,7 +12,7 @@ import pytest
 from typer.testing import CliRunner, Result
 
 from semantic_agent.cli import app
-from semantic_agent.workspace import MANIFEST_NAME
+from semantic_agent.workspace import manifest_path, write_manifest
 
 runner = CliRunner()
 
@@ -39,9 +39,7 @@ def workspace(tmp_path: Path) -> Path:
     """A workspace folder that declares the library ontology."""
 
     (tmp_path / "library.ttl").write_text(LIBRARY_TTL, encoding="utf-8")
-    (tmp_path / MANIFEST_NAME).write_text(
-        '[ontologies.library]\nsource = "library.ttl"\n', encoding="utf-8"
-    )
+    write_manifest(tmp_path, '[ontologies.library]\nsource = "library.ttl"\n')
     return tmp_path
 
 
@@ -75,7 +73,7 @@ def test_get_about_prints_the_block_and_keeps_its_record(workspace: Path) -> Non
     assert ":Author a owl:Class" in result.output  # the content, as Turtle
 
     # The block is kept as one file in the workspace's blocks folder.
-    assert (workspace / "blocks" / f"{id_of(result)}.json").is_file()
+    assert (workspace / ".semantic-space" / "blocks" / f"{id_of(result)}.json").is_file()
 
 
 def test_getting_the_same_block_again_says_unchanged(workspace: Path) -> None:
@@ -84,7 +82,7 @@ def test_getting_the_same_block_again_says_unchanged(workspace: Path) -> None:
 
     assert "(unchanged)" in second.output
     assert id_of(second) == id_of(first)
-    assert len(list((workspace / "blocks").iterdir())) == 1
+    assert len(list((workspace / ".semantic-space" / "blocks").iterdir())) == 1
 
 
 def test_get_mentions_shows_what_refers_to_a_thing(workspace: Path) -> None:
@@ -203,7 +201,7 @@ def test_combine_joins_blocks_into_a_new_one(workspace: Path) -> None:
 
 def test_combine_refuses_blocks_of_different_ontologies(workspace: Path) -> None:
     # Declare the same file a second time under another name.
-    with (workspace / MANIFEST_NAME).open("a", encoding="utf-8") as manifest:
+    with manifest_path(workspace).open("a", encoding="utf-8") as manifest:
         manifest.write('[ontologies.archive]\nsource = "library.ttl"\n')
     from_library = id_of(run(workspace, "get", "library", "--about", "Author"))
     from_archive = id_of(run(workspace, "get", "archive", "--about", "Author"))
@@ -225,7 +223,9 @@ def test_refresh_adds_a_version_when_the_ontology_has_changed(workspace: Path) -
     assert "(unchanged)" in run(workspace, "refresh", block).output
 
     # The ontology gains an accepted change: a label for Author.
-    (workspace / "library.accepted.ttl").write_text(
+    overlay = workspace / ".semantic-space" / "ontologies" / "library" / "accepted.ttl"
+    overlay.parent.mkdir(parents=True)
+    overlay.write_text(
         f'<{NS}Author> <http://www.w3.org/2000/01/rdf-schema#label> "Author" .\n',
         encoding="utf-8",
     )

@@ -14,7 +14,7 @@ from semantic_agent.cli import app
 from semantic_agent.endpoints import EndpointDriver
 from semantic_agent.ontology import OntologyError, load_ontology, rdf_version_of
 from semantic_agent.ontology.formats import detect_format
-from semantic_agent.workspace import MANIFEST_NAME, Workspace
+from semantic_agent.workspace import Workspace, manifest_path
 
 runner = CliRunner()
 
@@ -158,7 +158,7 @@ def test_endpoint_up_loads_a_functional_syntax_file(
 ) -> None:
     root = endpoint_workspace.root
     write(root / "x.ofn", FUNCTIONAL)
-    with (root / MANIFEST_NAME).open("a", encoding="utf-8") as manifest:
+    with manifest_path(root).open("a", encoding="utf-8") as manifest:
         manifest.write('[ontologies.x]\nsource = "x.ofn"\n')
 
     result = runner.invoke(app, ["endpoint", "up", "--workspace", str(root)])
