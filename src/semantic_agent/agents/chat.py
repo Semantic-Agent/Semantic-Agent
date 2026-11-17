@@ -55,7 +55,8 @@ from semantic_agent.proposals import (
     proposal_as_text,
     reject_proposal,
 )
-from semantic_agent.system import save_system_settings
+from semantic_agent.settings import describe_model
+from semantic_agent.system import save_system_settings, system_config_path
 from semantic_agent.tools import ToolContext, ToolRegistry
 from semantic_agent.workspace import Workspace, save_settings
 
@@ -549,28 +550,32 @@ class ChatSession:
     def _list_models(self) -> None:
         """Print the models that can be used, with the one in use marked."""
 
+        settings = self.workspace.settings
         # A copy, because one entry is replaced on the next line.
-        models = dict(self.workspace.settings.models)
+        models = dict(settings.models)
         models[self.model_name] = self.config  # as it is now, a changed effort included
 
         self.io.show("Models (the one in use is marked with *):")
         for name in sorted(models):
             mark = "*" if name == self.model_name else " "
-            self.io.show(f"  {mark} {name:<10} {_describe_model(models[name])}")
+            # Where the model is declared: "system", "project" or "built in".
+            origin = settings.origins.get(f"models.{name}", "")
+            self.io.show(f"  {mark} {name:<10} {describe_model(models[name])}  [{origin}]")
         if len(models) > 1:
             self.io.show("Go on with another one: /model NAME.")
         else:
             # Nothing to switch to yet: say where and how a model is added.
             self.io.show("This is the only model. To add one, for example a vLLM server, put")
-            self.io.show("these lines into the workspace's manifest and start the chat again:")
+            self.io.show("these lines into one of the files below and start the chat again:")
             self.io.show("")
             self.io.show("  [models.local]")
             self.io.show('  provider = "openai"')
             self.io.show('  base_url = "http://localhost:8000/v1"')
             self.io.show('  model = "the-name-the-server-uses"')
             self.io.show("")
-        # `resolve()` gives the full path, so the file can be found.
-        self.io.show(f"The manifest is {self.workspace.manifest.resolve()}")
+        # Full paths, so that the files can be found.
+        self.io.show(f"Models for all your work:     {system_config_path()}")
+        self.io.show(f"Models for this workspace:    {self.workspace.manifest.resolve()}")
 
     def _use_model(self, name: str) -> None:
         """Go on with another model. It is given the conversation so far."""
@@ -582,7 +587,7 @@ class ChatSession:
             return
         if self._switch(name, config):
             self.io.show(
-                f"Now using '{name}': {_describe_model(config)}. "
+                f"Now using '{name}': {describe_model(config)}. "
                 "It has been given the conversation so far."
             )
 
@@ -636,7 +641,7 @@ class ChatSession:
     def _show_config(self) -> None:
         """Print the settings in use."""
 
-        self.io.show(f"  model:      {self.model_name}: {_describe_model(self.config)}")
+        self.io.show(f"  model:      {self.model_name}: {describe_model(self.config)}")
         if self.config.provider == "anthropic":
             state = "on" if self.config.fallback else "off"
             self.io.show(f"  fallback:   {state} (another Claude model answers a declined request)")
@@ -798,16 +803,6 @@ def _words_of_the_person(step: StepRecord) -> str:
     # Records made before `person` was kept: the person's words were the
     # last line of what was sent.
     return step.sent.splitlines()[-1] if step.sent else ""
-
-
-def _describe_model(config: ModelConfig) -> str:
-    """Describe a model in a few words: its name, where it is, and its effort."""
-
-    where = config.base_url or ("Anthropic" if config.provider == "anthropic" else "OpenAI")
-    text = f"{config.model}, at {where}"
-    if config.effort is not None:
-        text += f", effort {config.effort}"
-    return text
 
 
 def _short_arguments(arguments: dict[str, object]) -> str:

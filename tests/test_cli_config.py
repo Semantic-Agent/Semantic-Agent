@@ -1,0 +1,105 @@
+"""Tests for ``semantic-agent config``: the settings in use, and where each comes from.
+
+Every test runs with an empty system workspace of its own (the ``system_home``
+fixture in ``conftest.py``).
+"""
+
+from pathlib import Path
+
+from typer.testing import CliRunner
+
+from semantic_agent.cli import app
+from semantic_agent.system import load_system_config, system_config_path
+from semantic_agent.workspace import MANIFEST_NAME
+
+runner = CliRunner()
+
+
+def config_of(folder: Path, *options: str) -> str:
+    """Run ``semantic-agent config`` in a folder and return what it printed."""
+
+    result = runner.invoke(app, ["config", *options, "--workspace", str(folder)])
+    assert result.exit_code == 0, result.output
+    return result.output
+
+
+def line_about(output: str, name: str) -> list[str]:
+    """Return the words of the line that starts with the setting ``name``."""
+
+    for line in output.splitlines():
+        words = line.split()
+        if words and words[0] == name:
+            return words
+    raise AssertionError(f"no line about {name} in:\n{output}")
+
+
+def test_without_any_file_everything_is_built_in(tmp_path: Path) -> None:
+    output = config_of(tmp_path)  # an empty folder: not a workspace
+
+    assert (
+        f"  system   {system_config_path()}  (not there yet; 'config --create' makes it)" in output
+    )
+    assert f"  project  none: {tmp_path.resolve()} is not a workspace" in output
+    assert line_about(output, "claude")[-2:] == ["built", "in"]
+    assert "not set (claude is the only model)" in output
+    assert line_about(output, "max_steps")[1:] == ["24", "built", "in"]
+
+
+def test_each_setting_says_which_file_it_comes_from(tmp_path: Path, system_home: Path) -> None:
+    (system_home / "config.toml").write_text(
+        '[you]\nname = "Ann"\n'
+        '[models.local]\nprovider = "openai"\nmodel = "qwen"\n'
+        '[agents]\nmodel = "local"\nmax_steps = 40\n',
+        encoding="utf-8",
+    )
+    (tmp_path / MANIFEST_NAME).write_text(
+        '[models.claude]\nprovider = "anthropic"\nmodel = "claude-opus-5-5"\n'
+        "[agents]\nmax_steps = 10\n",
+        encoding="utf-8",
+    )
+
+    output = config_of(tmp_path)
+
+    assert f"  system   {system_config_path()}\n" in output
+    assert f"  project  {(tmp_path / MANIFEST_NAME).resolve()}\n" in output
+    assert line_about(output, "name") == ["name", "Ann", "system"]
+    assert line_about(output, "local")[-1] == "system"
+    assert line_about(output, "claude")[-1] == "project"
+    assert line_about(output, "model") == ["model", "local", "system"]
+    assert line_about(output, "max_steps") == ["max_steps", "10", "project"]
+    assert line_about(output, "max_seconds") == ["max_seconds", "600", "built", "in"]
+
+
+def test_with_several_models_and_none_chosen_it_says_what_to_do(tmp_path: Path) -> None:
+    (tmp_path / MANIFEST_NAME).write_text(
+        '[models.claude]\nprovider = "anthropic"\nmodel = "claude-opus-5-5"\n'
+        '[models.local]\nprovider = "openai"\nmodel = "qwen"\n',
+        encoding="utf-8",
+    )
+
+    assert "not set (choose with --model)" in config_of(tmp_path)
+
+
+def test_create_writes_a_starter_file_once(tmp_path: Path) -> None:
+    output = config_of(tmp_path, "--create")
+
+    assert f"Created {system_config_path()}" in output
+    text = system_config_path().read_text(encoding="utf-8")
+    assert "# [models.local]" in text  # it explains what can be set
+    assert load_system_config().models == {}  # and sets nothing
+
+    # A second time, the file is left alone.
+    system_config_path().write_text('[you]\nname = "Ann"\n', encoding="utf-8")
+    again = runner.invoke(app, ["config", "--create", "--workspace", str(tmp_path)])
+    assert again.exit_code == 1
+    assert "already exists" in again.output
+    assert load_system_config().you.name == "Ann"
+
+
+def test_a_mistake_in_a_settings_file_is_reported(tmp_path: Path, system_home: Path) -> None:
+    (system_home / "config.toml").write_text("[agents]\nmax_steps = 0\n", encoding="utf-8")
+
+    result = runner.invoke(app, ["config", "--workspace", str(tmp_path)])
+
+    assert result.exit_code == 1
+    assert "config.toml is not valid" in result.output

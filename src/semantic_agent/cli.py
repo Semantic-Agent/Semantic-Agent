@@ -26,6 +26,7 @@ Commands defined here::
     semantic-agent agent ...             list the agents and what they are told (see cli_agent.py)
     semantic-agent run ...               read the records of agent runs (see cli_agent.py)
     semantic-agent chat                  talk with the assistant (see cli_chat.py)
+    semantic-agent config                show the settings in use (see cli_config.py)
 
 We use the Typer library. With Typer, each command is an ordinary Python
 function, and the function's parameters become the command's options.
@@ -51,6 +52,7 @@ from semantic_agent.cli_common import (
     load_workspace,
     require_declared_ontology,
 )
+from semantic_agent.cli_config import config
 from semantic_agent.cli_memory import memory_app
 from semantic_agent.cli_proposal import proposal_app, propose_app
 from semantic_agent.cli_tool import tool_app
@@ -106,6 +108,9 @@ app.add_typer(run_app, name="run")
 
 # "semantic-agent chat" is defined in cli_chat.py.
 app.command()(chat)
+
+# "semantic-agent config" is defined in cli_config.py.
+app.command()(config)
 
 
 # ---------------------------------------------------------------------------

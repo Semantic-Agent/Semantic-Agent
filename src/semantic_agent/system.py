@@ -179,6 +179,30 @@ def load_system_config() -> SystemConfig:
         raise SystemConfigError(msg) from error
 
 
+def create_system_config() -> Path:
+    """Write a starter system settings file and return its path.
+
+    The file sets nothing: it explains, in comments, what can be set. The
+    folder is created if it does not exist yet.
+
+    Raises:
+        SystemConfigError: if there is a file already. We refuse so that
+            nobody loses their settings by accident.
+    """
+
+    path = system_config_path()
+    if path.exists():
+        msg = f"{path} already exists; open it in an editor to change your settings"
+        raise SystemConfigError(msg)
+
+    try:
+        write_safely(path, DEFAULT_SYSTEM_CONFIG.encode("utf-8"))
+    except OSError as error:
+        msg = f"cannot write {path}: {error}"
+        raise SystemConfigError(msg) from error
+    return path
+
+
 def save_system_settings(*, model_name: str, model: ModelConfig, max_steps: int) -> Path:
     """Write agent settings into the system settings file, as your defaults from now on.
 

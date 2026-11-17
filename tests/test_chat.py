@@ -495,11 +495,14 @@ def test_the_models_are_listed_with_the_one_in_use_marked(two_models: Workspace)
 
     chat.handle("/model")
 
-    assert "  * claude     claude-opus-5-5, at Anthropic" in person.shown
-    assert "    local      qwen, at http://localhost:8000/v1" in person.shown
+    # Each model says where it is declared.
+    assert "  * claude     claude-opus-5-5, at Anthropic  [project]" in person.shown
+    assert "    local      qwen, at http://localhost:8000/v1  [project]" in person.shown
     assert "Go on with another one: /model NAME." in person.shown
-    # It says where the manifest is, with its full path.
-    assert person.shown[-1] == f"The manifest is {(two_models.root / MANIFEST_NAME).resolve()}"
+    # It says where models are declared, with full paths.
+    manifest = (two_models.root / MANIFEST_NAME).resolve()
+    assert person.shown[-2] == f"Models for all your work:     {system_config_path()}"
+    assert person.shown[-1] == f"Models for this workspace:    {manifest}"
 
 
 def test_with_one_model_the_chat_says_how_to_add_another(workspace: Workspace) -> None:
@@ -508,10 +511,10 @@ def test_with_one_model_the_chat_says_how_to_add_another(workspace: Workspace) -
 
     chat.handle("/model")
 
-    assert "  * claude     claude-opus-5-5, at Anthropic, effort medium" in person.shown
+    assert "  * claude     claude-opus-5-5, at Anthropic, effort medium  [built in]" in person.shown
     assert "This is the only model. To add one, for example a vLLM server, put" in person.shown
     assert "  [models.local]" in person.shown
-    assert person.shown[-1] == f"The manifest is {(workspace.root / MANIFEST_NAME).resolve()}"
+    assert person.shown[-2] == f"Models for all your work:     {system_config_path()}"
 
 
 def test_a_model_that_cannot_be_used_leaves_the_chat_as_it_was(two_models: Workspace) -> None:

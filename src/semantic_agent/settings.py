@@ -155,6 +155,19 @@ class AgentsConfig(StrictModel):
 DEFAULT_MODEL = ModelConfig(provider="anthropic", model=DEFAULT_MODEL_ID, effort="medium")
 
 
+def describe_model(config: ModelConfig) -> str:
+    """Describe a model in a few words: its name, where it is, and its effort.
+
+    Example: ``claude-opus-5-5, at Anthropic, effort medium``.
+    """
+
+    where = config.base_url or ("Anthropic" if config.provider == "anthropic" else "OpenAI")
+    text = f"{config.model}, at {where}"
+    if config.effort is not None:
+        text += f", effort {config.effort}"
+    return text
+
+
 class SettingsTables(StrictModel):
     """The two tables a settings file may hold: models by name, and ``[agents]``.
 
