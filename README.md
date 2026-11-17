@@ -274,31 +274,50 @@ uv run semantic-agent chat --workspace my-workspace
 ```
 
 `chat` opens a conversation with the assistant, which can use every tool: it looks things up,
-answers, takes and writes blocks, and proposes changes. Which model it uses is set as for
-`agent run` (see *Running an agent*); `--model NAME` picks another. The first line says where
-the conversation will be sent.
+answers, takes and writes blocks, and proposes changes. The first line says which model is
+used and where the conversation will be sent.
 
-When the assistant proposes a change, the chat shows the proposal and asks: accept it, reject
-it (with an optional reason), or leave it for later. The assistant is told what you decided.
+- **Answers are rendered.** The assistant writes Markdown, and the chat shows it as headings,
+  bold, lists, tables and code. `--plain` prints the text as it came.
+- **Pasting is safe.** Text pasted with line breaks, such as a table, arrives as one message;
+  press Enter to send it. The up arrow recalls earlier messages.
+- **Proposals are put to you at once.** When the assistant proposes a change, the chat shows it
+  and asks: accept, reject (with an optional reason), or later. The assistant is told what you
+  decided.
+- **Ctrl-C stops the assistant's current turn**, and the chat goes on. Ctrl-D or `/quit` ends it.
+
 Lines that start with `/` are carried out by the program and never sent to the model:
 
 | Command | Does |
 |---|---|
-| `/proposals` | list the proposals waiting for a decision |
-| `/show ID` | print a proposal (`p-...`) or a block (`b-...`) |
+| `/proposals`, `/show ID` | list the proposals waiting; print a proposal (`p-...`) or a block (`b-...`) |
 | `/accept ID`, `/reject ID [reason]` | decide on a proposal |
 | `/verify ID` | keep a block in long-term memory |
-| `/cost` | tokens used so far |
-| `/clear` | start a fresh conversation |
+| `/model`, `/model NAME` | list the models; go on with another one, which is given the conversation so far |
+| `/effort LEVEL` | how hard Claude thinks: `low`, `medium`, `high`, `xhigh` or `max` |
+| `/steps N` | how many steps the assistant may take per turn |
+| `/config`, `/save` | show the settings in use; keep model, effort and steps in the manifest |
+| `/file PATH` | attach a text file to your next message |
+| `/cost`, `/clear` | tokens used so far; start a fresh conversation |
+| `/resume`, `/resume ID` | list the earlier chats; reopen one |
 | `/help`, `/quit` | |
 
-Ctrl-C stops the assistant's current turn and the chat goes on; Ctrl-D or `/quit` ends it. Your
-name, written into what you accept and verify, is your login name unless you give `--by NAME`.
-Every chat is kept in `runs/` like a run, and `run show ID` prints it; a chat in which the model
-never replied leaves no record.
+**Continuing a conversation.** Every chat is kept in `runs/`, and can be reopened:
 
-If the model cannot be reached in the middle of a conversation, or you stop a turn, nothing is
-lost: what the model was still owed (the answers to its tool calls) goes with your next message.
+```bash
+uv run semantic-agent chat --continue --workspace my-workspace           # the most recent chat
+uv run semantic-agent chat --resume r-3f9a1c0b72 --workspace my-workspace
+```
+
+The assistant is handed the earlier conversation, the last messages are shown to you, and new
+messages are added to the same record. A reopened chat is told that time has passed and which
+state the ontologies are in now. What is not carried over is the model's private reasoning;
+everything that was said and done is.
+
+Your name, written into what you accept and verify, is your login name unless you give
+`--by NAME`. `run show ID` prints a chat step by step. A chat in which the model never replied
+leaves no record. If the model cannot be reached in the middle of a conversation, or you stop a
+turn, nothing is lost: what the model was still owed goes with your next message.
 
 ## Chat in Claude Code
 
