@@ -1,20 +1,28 @@
-"""Bring the endpoint's long-term memory up to date with the workspace.
+"""Bring the endpoint up to date with the workspace.
 
-The truth about what is in long-term memory is on disk: the block files,
-each saying which of its versions a person has verified. The endpoint holds
-a copy that can be asked with SPARQL. ``sync_memory`` makes the copy match
-the files:
+The truth about a workspace is on disk: the ontology files with their
+accepted changes, the block files (each saying which of its versions a
+person has verified), and the proposal files (each saying whether a person
+has decided on it). The endpoint holds a copy that can be asked with SPARQL.
+
+Two functions make the copy match the files:
+
+* ``load_ontology_graph`` loads one ontology into its graph;
+* ``sync_memory`` loads the long-term memory: verified blocks and decided
+  proposals.
+
+``sync_memory`` works in five steps:
 
 1. Load the vocabulary (what the terms mean).
-2. Ask the endpoint which version graphs it holds.
-3. Add the graphs of versions that are verified but not there yet.
-4. Remove the graphs of versions that are there but no longer verified.
+2. Ask the endpoint which memory graphs it holds.
+3. Add the graphs that should be there but are not.
+4. Remove the graphs that are there but should not be.
 5. Replace the records graph with the current descriptions.
 
 Because the files are the truth, the copy can be thrown away and rebuilt at
 any time, and syncing twice changes nothing.
 
-Why step 2 is needed: a version graph, once written, never changes, so it
+Why step 2 is needed: a memory graph, once written, never changes, so it
 could simply be sent again each time. But a statement on a nameless node is
 added anew every time it is sent, and the formulas of a block would pile
 up. So only the graphs that are missing are sent.
@@ -28,15 +36,25 @@ from typing import TYPE_CHECKING
 
 from semantic_agent.blocks import BlockStore
 from semantic_agent.endpoints import driver_for
-from semantic_agent.memory.records import as_n_quads, describe_block, statements_of_version
+from semantic_agent.memory.records import (
+    as_n_quads,
+    describe_block,
+    describe_proposal,
+    statements_of_proposal,
+    statements_of_version,
+)
 from semantic_agent.memory.vocabulary import (
-    BLOCK_GRAPH_PREFIX,
+    MEMORY_PREFIX,
     RECORDS_GRAPH,
     VOCABULARY_GRAPH,
+    proposal_graph,
     version_graph,
     vocabulary_text,
 )
+from semantic_agent.ontology import save_graph
 from semantic_agent.ontology.formats import write_safely
+from semantic_agent.proposals import ProposalStore
+from semantic_agent.workspace import ontology_graph
 
 # Imports under TYPE_CHECKING are only used by the type checker (mypy), not
 # when the program runs.
@@ -51,19 +69,45 @@ class SyncReport:
     """What one run of ``sync_memory`` found and did."""
 
     verified: int  # how many verified block versions the workspace has
-    added: int  # how many version graphs were added to the endpoint
-    removed: int  # how many version graphs were removed from it
+    decided: int  # how many accepted or rejected proposals it has
+    added: int  # how many memory graphs were added to the endpoint
+    removed: int  # how many memory graphs were removed from it
     record_statements: int  # how many statements the records graph now holds
 
 
-def sync_memory(workspace: Workspace, driver: EndpointDriver) -> SyncReport:
-    """Make the endpoint's long-term memory match the workspace's verified blocks.
+def load_ontology_graph(workspace: Workspace, driver: EndpointDriver, name: str) -> int:
+    """Load the ontology called ``name``, as it is now, into its graph in the endpoint.
 
-    The endpoint must be running.
+    "As it is now" means the original file with its accepted changes. The
+    graph is replaced, so loading again after a change brings it up to date.
+
+    Returns:
+        How many statements the graph holds afterwards.
+
+    Raises:
+        ManifestError: if the manifest declares no such ontology.
+        OntologyError: if the ontology cannot be read.
+        EndpointError: if the endpoint is not running or refuses the upload.
+    """
+
+    # Combine the ontology's files into one graph and write it as N-Triples
+    # into the workspace's state folder; that file is what gets uploaded. The
+    # endpoint then holds exactly the statements that every command sees.
+    combined, _fingerprint = workspace.load_graph(name)
+    upload_file = workspace.state_dir / "graphs" / f"{name}.nt"
+    save_graph(combined, upload_file)
+    return driver.load(ontology_graph(name), upload_file)
+
+
+def sync_memory(workspace: Workspace, driver: EndpointDriver) -> SyncReport:
+    """Make the endpoint's long-term memory match the workspace.
+
+    Long-term memory is the verified block versions and the decided
+    proposals. The endpoint must be running.
 
     Raises:
         EndpointError: if the endpoint is not running or refuses something.
-        BlockError: if a block file cannot be read.
+        BlockError, ProposalError: if a record file cannot be read.
     """
 
     # The files we upload are written into the workspace's state folder first.
@@ -74,10 +118,12 @@ def sync_memory(workspace: Workspace, driver: EndpointDriver) -> SyncReport:
     write_safely(vocabulary_file, vocabulary_text().encode("utf-8"))
     driver.load(VOCABULARY_GRAPH, vocabulary_file)
 
-    # Work out what should be in the endpoint: the description of every block
-    # that has a verified version, and one graph per verified version.
+    # Work out what should be in the endpoint: a description of every
+    # verified block and every decided proposal (for the records graph),
+    # and the graphs that hold their statements.
     records_text = ""  # the records graph, as N-Triples
     wanted_graphs: dict[str, str] = {}  # graph name -> its statements, as N-Quads
+
     verified = 0
     for block in BlockStore(workspace.blocks_dir).all():
         records_text += describe_block(block).serialize(format="nt")
@@ -90,8 +136,20 @@ def sync_memory(workspace: Workspace, driver: EndpointDriver) -> SyncReport:
                 graph_name = version_graph(block.id, version.version)
                 wanted_graphs[graph_name] = as_n_quads(statements, graph_name)
 
-    # Step 2: which version graphs does the endpoint hold now?
-    held_graphs = _version_graphs_in(driver)
+    decided = 0
+    for proposal in ProposalStore(workspace.proposals_dir).all():
+        if proposal.status == "proposed":
+            continue  # nobody has decided yet: not long-term memory
+        decided += 1
+        records_text += describe_proposal(proposal).serialize(format="nt")
+        taken_out, put_in = statements_of_proposal(proposal)
+        for part, statements in (("removed", taken_out), ("added", put_in)):
+            if len(statements) > 0:
+                graph_name = proposal_graph(proposal.id, part)
+                wanted_graphs[graph_name] = as_n_quads(statements, graph_name)
+
+    # Step 2: which memory graphs does the endpoint hold now?
+    held_graphs = _memory_graphs_in(driver)
 
     # Step 3: add what is missing, all in one upload.
     missing = sorted(set(wanted_graphs) - held_graphs)
@@ -113,42 +171,53 @@ def sync_memory(workspace: Workspace, driver: EndpointDriver) -> SyncReport:
 
     return SyncReport(
         verified=verified,
+        decided=decided,
         added=len(missing),
         removed=len(extra),
         record_statements=record_statements,
     )
 
 
-def sync_running_endpoints(workspace: Workspace) -> dict[str, SyncReport]:
-    """Sync the memory of every endpoint of the workspace that is running.
+def refresh_running_endpoints(
+    workspace: Workspace, changed_ontology: str | None = None
+) -> dict[str, SyncReport]:
+    """Bring every running endpoint of the workspace up to date.
 
-    This is what a command calls after it has changed what is verified, so
-    that a running endpoint never lags behind. An endpoint that is not
-    running is skipped; it is brought up to date by ``endpoint up``.
+    This is what a command calls after it has changed something that
+    belongs in the endpoint: a block was verified, or a proposal decided.
+    If an ontology itself has changed (a proposal was accepted), name it as
+    ``changed_ontology`` and its graph is loaded again as well.
+
+    An endpoint that is not running is skipped; it is brought up to date by
+    ``endpoint up``.
 
     Returns:
-        The report of each endpoint that was synced, by endpoint name.
+        The report of each endpoint that was refreshed, by endpoint name.
     """
 
     reports = {}
     for name in sorted(workspace.config.endpoints):
         driver = driver_for(workspace, name)
-        if driver.status().running:
-            reports[name] = sync_memory(workspace, driver)
+        if not driver.status().running:
+            continue
+        if changed_ontology is not None:
+            load_ontology_graph(workspace, driver, changed_ontology)
+        reports[name] = sync_memory(workspace, driver)
     return reports
 
 
-def _version_graphs_in(driver: EndpointDriver) -> set[str]:
-    """Ask the endpoint for the names of the version graphs it holds."""
+def _memory_graphs_in(driver: EndpointDriver) -> set[str]:
+    """Ask the endpoint for the names of the memory graphs it holds, except the records graph."""
 
     # In an f-string, {{ and }} produce a single { and } in the result.
     query = (
         "SELECT DISTINCT ?g WHERE { GRAPH ?g { ?s ?p ?o } "
-        f'FILTER(STRSTARTS(STR(?g), "{BLOCK_GRAPH_PREFIX}")) }}'
+        f'FILTER(STRSTARTS(STR(?g), "{MEMORY_PREFIX}")) }}'
     )
     answer = driver.query(query, "application/sparql-results+json")
 
     # The JSON answer looks like this:
     #   {"results": {"bindings": [ {"g": {"type": "uri", "value": "urn:..."}}, ... ]}}
     rows = json.loads(answer)["results"]["bindings"]
-    return {row["g"]["value"] for row in rows}
+    # The records graph is replaced in step 5, not added or removed here.
+    return {row["g"]["value"] for row in rows} - {RECORDS_GRAPH}

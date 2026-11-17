@@ -36,6 +36,12 @@ VOCABULARY_GRAPH = "urn:semantic-agent:vocabulary"
 # The IRI that stands for a block (not a graph) starts with this.
 BLOCK_PREFIX = "urn:semantic-agent:block:"
 
+# The IRI that stands for a proposal starts with this.
+PROPOSAL_PREFIX = "urn:semantic-agent:proposal:"
+
+# The graphs that hold what a decided proposal takes out and puts in start with this.
+PROPOSAL_GRAPH_PREFIX = MEMORY_PREFIX + "proposal:"
+
 
 def block_iri(block_id: str) -> URIRef:
     """Return the IRI that stands for a block, e.g. urn:semantic-agent:block:b-0d0162bffa."""
@@ -60,6 +66,22 @@ def version_graph(block_id: str, version: str) -> str:
     """
 
     return f"{BLOCK_GRAPH_PREFIX}{block_id}@{version}"
+
+
+def proposal_iri(proposal_id: str) -> URIRef:
+    """Return the IRI that stands for a proposal, e.g. urn:semantic-agent:proposal:p-3f9a1c0b72."""
+
+    return URIRef(PROPOSAL_PREFIX + proposal_id)
+
+
+def proposal_graph(proposal_id: str, part: str) -> str:
+    """Return the name of a graph that holds one half of a decided proposal.
+
+    ``part`` is "removed" (what the proposal takes out) or "added" (what it
+    puts in). Example: urn:semantic-agent:memory:proposal:p-3f9a1c0b72:added.
+    """
+
+    return f"{PROPOSAL_GRAPH_PREFIX}{proposal_id}:{part}"
 
 
 def vocabulary_text() -> str:

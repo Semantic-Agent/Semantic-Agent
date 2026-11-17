@@ -33,6 +33,7 @@ import typer
 
 from semantic_agent.cli_common import WorkspaceDir, fail, load_workspace
 from semantic_agent.errors import SemanticAgentError
+from semantic_agent.memory import refresh_running_endpoints
 from semantic_agent.proposals import (
     Proposal,
     ProposalError,
@@ -259,7 +260,7 @@ def proposal_accept(proposal_id: ProposalId, workspace: WorkspaceDir = Path(".")
         typer.echo(f"  removed statements: {ws.ontology_removed(proposal.ontology)}")
     if proposal.additions:
         typer.echo(f"  added statements:   {ws.ontology_overlay(proposal.ontology)}")
-    typer.echo("A running endpoint still holds the old ontology; 'endpoint up' loads the new one.")
+    _refresh_and_report(ws, changed_ontology=proposal.ontology)
 
 
 @proposal_app.command("reject")
@@ -276,6 +277,7 @@ def proposal_reject(
     except _ERRORS as error:
         fail(str(error))
     typer.echo(f"Rejected {proposal.id}. Ontology '{proposal.ontology}' is unchanged.")
+    _refresh_and_report(ws)
 
 
 @proposal_app.command("history")
@@ -306,6 +308,26 @@ def proposal_history(workspace: WorkspaceDir = Path(".")) -> None:
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+
+def _refresh_and_report(workspace: Workspace, changed_ontology: str | None = None) -> None:
+    """Bring every running endpoint up to date after a decision, and say so.
+
+    A decided proposal is long-term memory, and an accepted one has changed
+    an ontology, so both have to reach the endpoint.
+    """
+
+    try:
+        reports = refresh_running_endpoints(workspace, changed_ontology)
+    except SemanticAgentError as error:
+        # The decision is saved; only the copy in the endpoint is behind.
+        typer.echo(f"The endpoint could not be updated ({error}); run 'endpoint up' later.")
+        return
+
+    if not reports:
+        typer.echo("No endpoint is running; it is brought up to date by 'endpoint up'.")
+    for name in reports:
+        typer.echo(f"Endpoint '{name}' is up to date.")
 
 
 def _read_text(file: str) -> str:

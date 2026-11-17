@@ -5,8 +5,9 @@ The workspace has two memories.
 * **Short-term: blocks.** Anyone can take or write a block at any time. They
   are working material, kept as files in ``blocks/``, and nothing depends on
   them being right.
-* **Long-term: the endpoint.** It holds the ontologies, and the blocks that
-  a person has *verified* (``blocks/verify.py``). It can be asked with SPARQL.
+* **Long-term: the endpoint.** It holds the ontologies, the blocks that a
+  person has *verified* (``blocks/verify.py``), and the proposals a person
+  has accepted or rejected. It can be asked with SPARQL.
 
 Nothing unverified is put into long-term memory. Its graphs all have names
 that start with ``urn:semantic-agent:memory:``, apart from the graphs of
@@ -19,7 +20,7 @@ The files in this folder:
 
 * ``vocabulary.ttl``  the terms used to describe a record, as a small ontology
 * ``vocabulary.py``   the same names for the program, and the names of the graphs
-* ``records.py``      turns verified blocks into statements
+* ``records.py``      turns verified blocks and decided proposals into statements
 * ``sync.py``         brings the endpoint up to date with the workspace
 * ``query.py``        asks the memory a question; only reading queries pass
 
@@ -32,8 +33,19 @@ Other parts of the program import from here, for example::
 """
 
 from semantic_agent.memory.query import MemoryQueryError, ask_memory
-from semantic_agent.memory.records import as_n_quads, describe_block, statements_of_version
-from semantic_agent.memory.sync import SyncReport, sync_memory, sync_running_endpoints
+from semantic_agent.memory.records import (
+    as_n_quads,
+    describe_block,
+    describe_proposal,
+    statements_of_proposal,
+    statements_of_version,
+)
+from semantic_agent.memory.sync import (
+    SyncReport,
+    load_ontology_graph,
+    refresh_running_endpoints,
+    sync_memory,
+)
 from semantic_agent.memory.vocabulary import (
     BLOCK_GRAPH_PREFIX,
     MEMORY_PREFIX,
@@ -41,6 +53,8 @@ from semantic_agent.memory.vocabulary import (
     SA,
     VOCABULARY_GRAPH,
     block_iri,
+    proposal_graph,
+    proposal_iri,
     version_graph,
     version_iri,
     vocabulary_text,
@@ -59,9 +73,14 @@ __all__ = [
     "ask_memory",
     "block_iri",
     "describe_block",
+    "describe_proposal",
+    "load_ontology_graph",
+    "proposal_graph",
+    "proposal_iri",
+    "refresh_running_endpoints",
+    "statements_of_proposal",
     "statements_of_version",
     "sync_memory",
-    "sync_running_endpoints",
     "version_graph",
     "version_iri",
     "vocabulary_text",

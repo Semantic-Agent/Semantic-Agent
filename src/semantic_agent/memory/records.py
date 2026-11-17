@@ -1,4 +1,4 @@
-"""Turn verified blocks into statements for the endpoint.
+"""Turn verified blocks and decided proposals into statements for the endpoint.
 
 A block on disk is a JSON file. A verified version of it is kept in the
 endpoint, written as RDF in two places:
@@ -31,12 +31,26 @@ Example, for the block "About Margherita" in the ontology "pizza"::
 
 A block is a set of statements with a record about them, and a named graph
 is exactly that, which is why blocks fit an endpoint so well.
+
+A proposal that a person has accepted or rejected is kept in the same way:
+its description in the records graph, and what it takes out and puts in as
+two graphs of their own. So the memory can answer "what changed, when, and
+why?" long after the conversation that led to it.
 """
 
 from rdflib import RDF, Graph, Literal, URIRef
 
 from semantic_agent.blocks import Block, BlockVersion
-from semantic_agent.memory.vocabulary import SA, block_iri, version_graph, version_iri
+from semantic_agent.memory.vocabulary import (
+    SA,
+    block_iri,
+    proposal_graph,
+    proposal_iri,
+    version_graph,
+    version_iri,
+)
+from semantic_agent.ontology import statements_of
+from semantic_agent.proposals import Proposal
 from semantic_agent.workspace import ontology_graph
 
 
@@ -98,6 +112,66 @@ def describe_block(block: Block) -> Graph:
             description.add((this_version, SA.text, Literal(version.content)))
 
     return description
+
+
+def describe_proposal(proposal: Proposal) -> Graph:
+    """Return the statements that describe a decided proposal.
+
+    These go into the records graph. A proposal nobody has decided on gives
+    no statements: only what a person accepted or rejected is long-term memory.
+    """
+
+    description = Graph()
+    if proposal.status == "proposed":
+        return description
+
+    this = proposal_iri(proposal.id)
+    description.add((this, RDF.type, SA.Proposal))
+    description.add((this, SA.id, Literal(proposal.id)))
+    description.add((this, SA.ontology, Literal(proposal.ontology)))
+    description.add((this, SA.ontologyGraph, URIRef(ontology_graph(proposal.ontology))))
+    description.add((this, SA.change, Literal(proposal.kind)))
+    description.add((this, SA.status, Literal(proposal.status)))
+    description.add((this, SA.madeBy, Literal(proposal.created_by)))
+    description.add((this, SA.madeAt, Literal(proposal.created_at)))
+    description.add((this, SA.decidedBy, Literal(proposal.decided_by)))
+    description.add((this, SA.decidedAt, Literal(proposal.decided_at)))
+    if proposal.note:
+        description.add((this, SA.note, Literal(proposal.note)))
+    if proposal.reason:
+        description.add((this, SA.reason, Literal(proposal.reason)))
+    if proposal.status == "accepted":
+        description.add((this, SA.fingerprintBefore, Literal(proposal.fingerprint_before)))
+        description.add((this, SA.fingerprintAfter, Literal(proposal.fingerprint_after)))
+
+    # The blocks the proposal was made from.
+    for reference in proposal.based_on:
+        block_id, _, version = reference.partition("@")
+        description.add((this, SA.basedOn, version_iri(block_id, version)))
+
+    # Where to find the statements it takes out and puts in.
+    taken_out, put_in = statements_of_proposal(proposal)
+    if len(taken_out) > 0:
+        description.add((this, SA.takesOut, URIRef(proposal_graph(proposal.id, "removed"))))
+    if len(put_in) > 0:
+        description.add((this, SA.putsIn, URIRef(proposal_graph(proposal.id, "added"))))
+    # A "member" entry takes a thing out of groups; it names no statements of its own.
+    for removal in proposal.removals:
+        if removal.kind == "member":
+            description.add((this, SA.takesOutOfGroups, URIRef(removal.member)))
+
+    return description
+
+
+def statements_of_proposal(proposal: Proposal) -> tuple[Graph, Graph]:
+    """Return the statements a proposal takes out, and the ones it puts in."""
+
+    taken_out = statements_of(list(proposal.removals))
+    put_in = Graph()
+    if proposal.additions:
+        # A proposal keeps its additions as Turtle that stands on its own.
+        put_in.parse(data=proposal.additions, format="turtle")
+    return taken_out, put_in
 
 
 def statements_of_version(version: BlockVersion) -> Graph | None:

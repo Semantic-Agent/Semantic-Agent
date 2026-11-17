@@ -50,7 +50,7 @@ from semantic_agent.cli_common import (
     load_workspace,
 )
 from semantic_agent.errors import SemanticAgentError
-from semantic_agent.memory import sync_running_endpoints
+from semantic_agent.memory import refresh_running_endpoints
 from semantic_agent.ontology import Ontology, read_records
 
 # Imports under TYPE_CHECKING are only used by the type checker (mypy), not
@@ -403,7 +403,7 @@ def _sync_and_report(workspace: Workspace) -> None:
     """Bring every running endpoint up to date, and say what happened."""
 
     try:
-        reports = sync_running_endpoints(workspace)
+        reports = refresh_running_endpoints(workspace)
     except SemanticAgentError as error:
         # The mark is saved; only the copy in the endpoint is behind.
         typer.echo(f"The endpoint could not be updated ({error}); run 'memory sync' later.")

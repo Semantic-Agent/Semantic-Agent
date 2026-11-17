@@ -1,7 +1,8 @@
 """Tools for reading long-term memory.
 
-Long-term memory is what the endpoint keeps: the ontologies, and the blocks
-a person has verified (see the ``memory/`` folder). An agent can read it:
+Long-term memory is what the endpoint keeps: the ontologies, the blocks a
+person has verified, and the proposals a person has decided on (see the
+``memory/`` folder). An agent can read it:
 
 * ``query_memory``  ask the memory a question, in SPARQL
 
@@ -54,12 +55,16 @@ TOOLS = [
         description=(
             "Ask the long-term memory a question in SPARQL. The memory is an "
             "endpoint that holds only checked material: each ontology of the "
-            f"workspace in the graph <{ontology_graph('NAME')}>, and the blocks a "
-            f"person has verified. Verified blocks are described in the graph "
-            f"<{RECORDS_GRAPH}> with terms such as sa:Block, sa:title, sa:about, "
-            "sa:hasVersion, sa:verifiedBy, sa:verifiedAt and sa:statementsIn; the "
-            "last one names the graph that holds a version's statements. SELECT "
-            "gives a table, ASK gives yes or no, CONSTRUCT and DESCRIBE give "
+            f"workspace in the graph <{ontology_graph('NAME')}>, the blocks a person "
+            "has verified, and the proposals a person has accepted or rejected. "
+            f"Blocks and proposals are described in the graph <{RECORDS_GRAPH}>. "
+            "For a block (sa:Block): sa:title, sa:about, sa:kind, sa:hasVersion; "
+            "for a version: sa:verifiedBy, sa:verifiedAt, sa:text, and "
+            "sa:statementsIn, which names the graph holding its statements. For a "
+            "proposal (sa:Proposal): sa:ontology, sa:change, sa:status, sa:note, "
+            "sa:reason, sa:decidedBy, sa:decidedAt, sa:basedOn, and sa:takesOut and "
+            "sa:putsIn, which name the graphs holding what it removed and added. "
+            "SELECT gives a table, ASK gives yes or no, CONSTRUCT and DESCRIBE give "
             "Turtle. Only reading queries are accepted. The endpoint has to be "
             "running; if it is not, a person starts it."
         ),

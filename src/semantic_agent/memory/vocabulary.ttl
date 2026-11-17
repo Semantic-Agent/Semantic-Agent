@@ -12,7 +12,7 @@
 
 <urn:semantic-agent:vocabulary> a owl:Ontology ;
     rdfs:label "Semantic Agent memory vocabulary"@en ;
-    rdfs:comment "Describes what Semantic Agent keeps in long-term memory: the blocks a person has verified."@en .
+    rdfs:comment "Describes what Semantic Agent keeps in long-term memory: the blocks a person has verified, and the proposals a person has decided on."@en .
 
 # ----- classes ---------------------------------------------------------------
 
@@ -23,6 +23,10 @@ sa:Block a owl:Class ;
 sa:BlockVersion a owl:Class ;
     rdfs:label "Block version"@en ;
     rdfs:comment "The content of a block at one moment, verified by a person."@en .
+
+sa:Proposal a owl:Class ;
+    rdfs:label "Proposal"@en ;
+    rdfs:comment "A proposed change to an ontology that a person has accepted or rejected."@en .
 
 # ----- links between things --------------------------------------------------
 
@@ -38,8 +42,23 @@ sa:statementsIn a owl:ObjectProperty ;
 
 sa:basedOn a owl:ObjectProperty ;
     rdfs:label "based on"@en ;
-    rdfs:comment "A block version that a written block rests on: the evidence for what it says."@en ;
-    rdfs:domain sa:Block ; rdfs:range sa:BlockVersion .
+    rdfs:comment "A block version that a written block or a proposal rests on: the evidence for it."@en ;
+    rdfs:range sa:BlockVersion .
+
+sa:takesOut a owl:ObjectProperty ;
+    rdfs:label "takes out"@en ;
+    rdfs:comment "The graph in this endpoint that holds the statements a proposal takes out of its ontology."@en ;
+    rdfs:domain sa:Proposal .
+
+sa:putsIn a owl:ObjectProperty ;
+    rdfs:label "puts in"@en ;
+    rdfs:comment "The graph in this endpoint that holds the statements a proposal puts into its ontology."@en ;
+    rdfs:domain sa:Proposal .
+
+sa:takesOutOfGroups a owl:ObjectProperty ;
+    rdfs:label "takes out of groups"@en ;
+    rdfs:comment "A named thing that a proposal takes out of every group it is a member of, such as a group of disjoint classes."@en ;
+    rdfs:domain sa:Proposal .
 
 sa:about a owl:ObjectProperty ;
     rdfs:label "about"@en ;
@@ -48,8 +67,7 @@ sa:about a owl:ObjectProperty ;
 
 sa:ontologyGraph a owl:ObjectProperty ;
     rdfs:label "ontology graph"@en ;
-    rdfs:comment "The graph in this endpoint that holds the ontology the block was taken from."@en ;
-    rdfs:domain sa:Block .
+    rdfs:comment "The graph in this endpoint that holds the ontology a block was taken from, or a proposal changes."@en .
 
 # ----- values: about a block -------------------------------------------------
 
@@ -59,8 +77,7 @@ sa:id a owl:DatatypeProperty ;
 
 sa:ontology a owl:DatatypeProperty ;
     rdfs:label "ontology"@en ;
-    rdfs:comment "The name of the ontology in the workspace, such as pizza."@en ;
-    rdfs:domain sa:Block .
+    rdfs:comment "The name of the ontology in the workspace, such as pizza."@en .
 
 sa:kind a owl:DatatypeProperty ;
     rdfs:label "kind"@en ;
@@ -83,6 +100,48 @@ sa:madeBy a owl:DatatypeProperty ;
 sa:note a owl:DatatypeProperty ;
     rdfs:label "note"@en ;
     rdfs:comment "Why the record was made."@en .
+
+# ----- values: about a proposal ----------------------------------------------
+
+sa:change a owl:DatatypeProperty ;
+    rdfs:label "change"@en ;
+    rdfs:comment "What sort of change a proposal is: add, remove or replace."@en ;
+    rdfs:domain sa:Proposal .
+
+sa:status a owl:DatatypeProperty ;
+    rdfs:label "status"@en ;
+    rdfs:comment "What a person decided: accepted or rejected."@en ;
+    rdfs:domain sa:Proposal .
+
+sa:madeAt a owl:DatatypeProperty ;
+    rdfs:label "made at"@en ;
+    rdfs:comment "When the proposal was made."@en ;
+    rdfs:domain sa:Proposal ; rdfs:range xsd:dateTime .
+
+sa:decidedBy a owl:DatatypeProperty ;
+    rdfs:label "decided by"@en ;
+    rdfs:comment "The person who accepted or rejected the proposal."@en ;
+    rdfs:domain sa:Proposal .
+
+sa:decidedAt a owl:DatatypeProperty ;
+    rdfs:label "decided at"@en ;
+    rdfs:comment "When the proposal was accepted or rejected."@en ;
+    rdfs:domain sa:Proposal ; rdfs:range xsd:dateTime .
+
+sa:reason a owl:DatatypeProperty ;
+    rdfs:label "reason"@en ;
+    rdfs:comment "Why a proposal was rejected, if a reason was given."@en ;
+    rdfs:domain sa:Proposal .
+
+sa:fingerprintBefore a owl:DatatypeProperty ;
+    rdfs:label "fingerprint before"@en ;
+    rdfs:comment "The fingerprint of the ontology just before an accepted proposal changed it."@en ;
+    rdfs:domain sa:Proposal .
+
+sa:fingerprintAfter a owl:DatatypeProperty ;
+    rdfs:label "fingerprint after"@en ;
+    rdfs:comment "The fingerprint of the ontology just after an accepted proposal changed it."@en ;
+    rdfs:domain sa:Proposal .
 
 # ----- values: about a version -----------------------------------------------
 

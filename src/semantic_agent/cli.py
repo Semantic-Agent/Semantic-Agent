@@ -39,7 +39,6 @@ from typing import Annotated
 import typer
 
 from semantic_agent import __version__
-from semantic_agent.blocks import BlockError
 from semantic_agent.cli_block import block_app
 from semantic_agent.cli_common import (
     WorkspaceDir,
@@ -56,13 +55,13 @@ from semantic_agent.endpoints import (
     EndpointStatus,
     driver_for,
 )
-from semantic_agent.memory import sync_memory
+from semantic_agent.errors import SemanticAgentError
+from semantic_agent.memory import load_ontology_graph, sync_memory
 from semantic_agent.ontology import (
     Expression,
     OntologyError,
     Snapshot,
     export_ontology,
-    save_graph,
 )
 from semantic_agent.ontology.records import short_name
 from semantic_agent.workspace import ManifestError, Workspace, create_manifest, ontology_graph
@@ -449,33 +448,23 @@ def endpoint_up(name: EndpointName = None, workspace: WorkspaceDir = Path(".")) 
     if missing:
         fail("ontology file(s) not found: " + ", ".join(missing))
 
-    # Work out what to upload for each ontology: the original file and its
-    # accepted changes, combined into one graph and written as N-Triples into
-    # the workspace's state folder. The server then holds exactly the same
-    # statements that `inspect` and the records see.
-    upload_file_of = {}  # ontology name -> path of the file to upload
-    for ontology in source_of:
-        upload_file = ws.state_dir / "graphs" / f"{ontology}.nt"
-        try:
-            combined, _fingerprint = ws.load_graph(ontology)
-            save_graph(combined, upload_file)
-        except OntologyError as error:
-            fail(str(error))
-        upload_file_of[ontology] = upload_file
-
-    # Start each endpoint, then load each ontology into its own graph.
+    # Start each endpoint, then load each ontology into its own graph, then
+    # the long-term memory.
     for driver in drivers:
         try:
             _print_status(driver.start())
-            for ontology, upload_file in upload_file_of.items():
-                graph = ontology_graph(ontology)
-                triples = driver.load(graph, upload_file)
-                typer.echo(f"  loaded {ontology}: {triples} triples in <{graph}>")
+            for ontology in source_of:
+                triples = load_ontology_graph(ws, driver, ontology)
+                typer.echo(
+                    f"  loaded {ontology}: {triples} triples in <{ontology_graph(ontology)}>"
+                )
 
-            # Long-term memory: the blocks a person has verified.
             report = sync_memory(ws, driver)
-            typer.echo(f"  long-term memory: {report.verified} verified block version(s)")
-        except (EndpointError, BlockError) as error:
+            typer.echo(
+                f"  long-term memory: {report.verified} verified block version(s), "
+                f"{report.decided} decided proposal(s)"
+            )
+        except SemanticAgentError as error:
             fail(str(error))
 
 

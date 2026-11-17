@@ -213,8 +213,8 @@ The workspace has two memories.
 
 - **Blocks are the short-term memory.** Take or write as many as you like; they are working
   material.
-- **The endpoint is the long-term memory.** It holds the ontologies and the blocks you have
-  *verified*. Nothing unverified is put there.
+- **The endpoint is the long-term memory.** It holds the ontologies, the blocks you have
+  *verified*, and the proposals you have accepted or rejected. Nothing undecided is put there.
 
 Verify a block to keep it, and ask the memory with SPARQL:
 
@@ -239,7 +239,23 @@ the statements). The meaning of every term is loaded with them, in
 `urn:semantic-agent:vocabulary`. `memory query` accepts reading queries only, and the prefixes
 `sa:`, `rdf:`, `rdfs:`, `owl:`, `xsd:` and `skos:` need not be declared.
 
-The block files stay the truth. The endpoint's store can be deleted and is rebuilt from them.
+Decisions are kept too. Every proposal you accept or reject is described in the records
+(`sa:Proposal`, with `sa:status`, `sa:note`, `sa:reason`, `sa:decidedBy`, `sa:decidedAt`), and
+what it took out and put in is held in two graphs named by `sa:takesOut` and `sa:putsIn`. So
+the memory can answer what changed, when, and why:
+
+```bash
+uv run semantic-agent memory query \
+    'SELECT ?class ?by ?why WHERE {
+       GRAPH <urn:semantic-agent:memory:records> {
+         ?p sa:status "accepted" ; sa:putsIn ?g ; sa:decidedBy ?by ; sa:note ?why }
+       GRAPH ?g { ?class a owl:Class } }' --workspace my-workspace
+```
+
+When you accept or reject a proposal while an endpoint is running, the endpoint is brought up
+to date at once, including the changed ontology.
+
+The files stay the truth. The endpoint's store can be deleted and is rebuilt from them.
 
 ## Chat in Claude Code
 
