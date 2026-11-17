@@ -267,6 +267,50 @@ to date at once, including the changed ontology.
 
 The files stay the truth. The endpoint's store can be deleted and is rebuilt from them.
 
+## Settings
+
+Which models agents may use, how long a run may take, and your name can be written in two
+files:
+
+| File | Holds | For |
+|---|---|---|
+| `~/.semantic-agent/config.toml` | `[you]`, `[models.NAME]`, `[agents]` | all your work: the *system* settings |
+| `semantic-agent.toml` in a workspace | `[models.NAME]`, `[agents]` (and the ontologies and endpoints) | that one *project* |
+
+A workspace reads both. Every model of both files can be used; a model in the manifest
+replaces a system model of the same name. Each value of `[agents]` is taken from the manifest
+if it is written there, else from the system file, else it keeps its built-in value. So a
+model server is declared once, in the system file, and a single workspace can still say
+otherwise.
+
+```bash
+uv run semantic-agent config --create                   # write a starter ~/.semantic-agent/config.toml
+uv run semantic-agent config --workspace my-workspace   # every setting in use, and where it comes from
+```
+
+`config --create` writes a file that sets nothing and explains, in comments, what can be set.
+`config` lists your name, the models and the agent settings, each with its source: `project`,
+`system` or `built in`. It also works in a folder that is not a workspace.
+
+```toml
+# ~/.semantic-agent/config.toml
+[you]
+name = "Ann"          # written into what you accept, reject and verify
+
+[models.local]
+provider = "openai"
+base_url = "http://localhost:8000/v1"
+model = "the-name-the-server-uses"
+
+[agents]
+model = "local"
+```
+
+API keys are never written in either file; they stay in your shell. Notes for the agents go
+in a file called `AGENTS.md`, in `~/.semantic-agent/` for all your work and in a workspace for
+that project (see [Agents](#agents)). The folder `~/.semantic-agent/` can be put elsewhere
+with the environment variable `SEMANTIC_AGENT_HOME`.
+
 ## Chat
 
 ```bash
@@ -297,7 +341,8 @@ Lines that start with `/` are carried out by the program and never sent to the m
 | `/model`, `/model NAME` | list the models; go on with another one, which is given the conversation so far |
 | `/effort LEVEL` | how hard Claude thinks: `low`, `medium`, `high`, `xhigh` or `max` |
 | `/steps N` | how many steps the assistant may take per turn |
-| `/config`, `/save` | show the settings in use; keep model, effort and steps in the manifest |
+| `/config` | show the settings in use |
+| `/save`, `/save project` | keep model, effort and steps as your defaults for all your work (`~/.semantic-agent/config.toml`); or for this workspace only (its manifest) |
 | `/file PATH` | attach a text file to your next message |
 | `/cost`, `/clear` | tokens used so far; start a fresh conversation |
 | `/resume`, `/resume ID` | list the earlier chats; reopen one |
@@ -315,8 +360,9 @@ messages are added to the same record. A reopened chat is told that time has pas
 state the ontologies are in now. What is not carried over is the model's private reasoning;
 everything that was said and done is.
 
-Your name, written into what you accept and verify, is your login name unless you give
-`--by NAME`. `run show ID` prints a chat step by step. A chat in which the model never replied
+Your name, written into what you accept and verify, is the one under `[you]` in
+`~/.semantic-agent/config.toml`; `--by NAME` says otherwise, and without either it is your
+login name. `run show ID` prints a chat step by step. A chat in which the model never replied
 leaves no record. If the model cannot be reached in the middle of a conversation, or you stop a
 turn, nothing is lost: what the model was still owed goes with your next message.
 
@@ -391,14 +437,16 @@ It exits with status 1 if the agent did not finish. `--max-steps` and `--max-sec
 the limits. The editor only *proposes*: accept or reject its proposals with `proposal accept`
 and `proposal reject`.
 
-Which model is used is set in the manifest. Without a `[models]` table, agents use Claude
+Which model is used is set in the system settings file or in the manifest (see
+[Settings](#settings)). Without a `[models]` table in either, agents use Claude
 (`claude-opus-5-5`) through Anthropic, and need `ANTHROPIC_API_KEY` in your shell:
 
 ```bash
 export ANTHROPIC_API_KEY=...
 ```
 
-To use a model on a server that speaks the OpenAI protocol, such as vLLM, declare it:
+To use a model on a server that speaks the OpenAI protocol, such as vLLM, declare it in
+either file:
 
 ```toml
 [models.local]
