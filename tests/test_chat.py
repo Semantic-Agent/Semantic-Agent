@@ -7,19 +7,20 @@ without a real model.
 """
 
 from pathlib import Path
+from typing import Any
 
 import pytest
 from pydantic import Field
 from typer.testing import CliRunner
 
-from semantic_agent.agents import AGENTS, Limits, ProviderError, Reply, RunStore
-from semantic_agent.agents.chat import ChatIO, ChatSession
+from semantic_agent.agents import AGENTS, FINISH, Limits, ProviderError, Reply, RunStore, run_agent
+from semantic_agent.agents.chat import EFFORTS, ChatIO, ChatSession, latest_chat
 from semantic_agent.agents.scripted import ScriptedProvider, calls, says
 from semantic_agent.blocks import BlockStore
 from semantic_agent.cli import app
 from semantic_agent.proposals import ProposalStore
 from semantic_agent.tools import Arguments, Tool, ToolContext, ToolRegistry, default_registry
-from semantic_agent.workspace import MANIFEST_NAME, Workspace
+from semantic_agent.workspace import MANIFEST_NAME, ModelConfig, Workspace
 
 runner = CliRunner()
 
@@ -79,10 +80,10 @@ def start_chat(
     return ChatSession(
         workspace,
         AGENTS["assistant"],
-        model,
         registry or default_registry(),
         ChatIO(show=person.show, ask=person.ask),
         person="ann",
+        make_provider=lambda _config: model,  # every model is the scripted one
         limits=limits,
     )
 
@@ -374,7 +375,7 @@ def test_a_refusal_leaves_the_chat_usable(workspace: Workspace) -> None:
 
 def test_the_chat_command(workspace: Workspace, monkeypatch: pytest.MonkeyPatch) -> None:
     model = ScriptedProvider([says("Hello, I can help with the library ontology.")])
-    monkeypatch.setattr("semantic_agent.cli_chat.provider_for", lambda _config: model)
+    monkeypatch.setattr("semantic_agent.agents.chat.provider_for", lambda _config: model)
 
     result = runner.invoke(
         app, ["chat", "--by", "ann", "--workspace", str(workspace.root)], input="Hi\n/quit\n"
@@ -393,3 +394,379 @@ def test_the_assistant_is_only_for_chat(workspace: Workspace) -> None:
 
     assert result.exit_code == 1
     assert "start it with 'semantic-agent chat'" in result.output
+
+
+# ----- settings: the model, effort, steps ---------------------------------------------
+
+TWO_MODELS = (
+    '[ontologies.library]\nsource = "library.ttl"\n\n'
+    "# my models\n"
+    '[models.claude]\nprovider = "anthropic"\nmodel = "claude-opus-5-5"\n\n'
+    '[models.local]\nprovider = "openai"\nmodel = "qwen"\nbase_url = "http://localhost:8000/v1"\n\n'
+    '[agents]\nmodel = "claude"\n'
+)
+
+
+@pytest.fixture
+def two_models(workspace: Workspace) -> Workspace:
+    """The library workspace, with two models declared: claude (the usual one) and local."""
+
+    (workspace.root / MANIFEST_NAME).write_text(TWO_MODELS, encoding="utf-8")
+    return Workspace.load(workspace.root)
+
+
+class Models:
+    """Stands in for the real providers: one scripted model per model name."""
+
+    def __init__(self, **scripted: ScriptedProvider) -> None:
+        self.scripted = scripted
+        self.configs: list[ModelConfig] = []  # every model that was asked for
+
+    def make(self, config: ModelConfig) -> ScriptedProvider:
+        self.configs.append(config)
+        name = "claude" if config.provider == "anthropic" else "local"
+        return self.scripted[name]
+
+
+def chat_with(workspace: Workspace, models: Models, person: Person, **more: Any) -> ChatSession:
+    return ChatSession(
+        workspace,
+        AGENTS["assistant"],
+        default_registry(),
+        ChatIO(show=person.show, ask=person.ask),
+        person="ann",
+        make_provider=models.make,
+        **more,
+    )
+
+
+def test_what_the_person_typed_is_kept_with_its_step(workspace: Workspace) -> None:
+    chat = start_chat(workspace, ScriptedProvider([says("Hello.")]), Person())
+
+    chat.handle("Hi there")
+
+    # Without the briefing that the program put in front of it.
+    assert chat.record.steps[0].person == "Hi there"
+    assert chat.record.steps[0].sent.endswith("Hi there")
+    assert chat.record.steps[0].sent != "Hi there"
+
+
+def test_another_model_is_given_the_conversation_so_far(two_models: Workspace) -> None:
+    claude = ScriptedProvider([says("Novel is a kind of Book.")])
+    local = ScriptedProvider([says("Yes, I agree.")])
+    person = Person()
+    chat = chat_with(two_models, Models(claude=claude, local=local), person)
+
+    chat.handle("Is there a class for novels?")
+    chat.handle("/model local")
+    chat.handle("Do you agree?")
+
+    assert "Now using 'local': qwen, at http://localhost:8000/v1." in person.screen
+    # The second model was handed the first exchange, and then got the question.
+    (earlier,) = local.history
+    assert earlier.text.endswith("Is there a class for novels?")
+    assert earlier.reply == "Novel is a kind of Book."
+    assert local.sent[0].text == "Do you agree?"
+    assert person.shown[-1] == "Yes, I agree."
+    # It is one conversation, in one record, which says who answered each step.
+    assert len(chat.record.steps) == 2
+    assert chat.record.model == "qwen"
+
+
+def test_the_models_are_listed_with_the_one_in_use_marked(two_models: Workspace) -> None:
+    person = Person()
+    chat = chat_with(two_models, Models(claude=ScriptedProvider([])), person)
+
+    chat.handle("/model")
+
+    assert "  * claude     claude-opus-5-5, at Anthropic" in person.shown
+    assert "    local      qwen, at http://localhost:8000/v1" in person.shown
+
+
+def test_a_model_that_cannot_be_used_leaves_the_chat_as_it_was(two_models: Workspace) -> None:
+    def unusable(config: ModelConfig) -> ScriptedProvider:
+        if config.provider == "openai":
+            msg = "the openai library is not installed"
+            raise ProviderError(msg)
+        return claude
+
+    claude = ScriptedProvider([says("Still here.")])
+    person = Person()
+    chat = ChatSession(
+        two_models,
+        AGENTS["assistant"],
+        default_registry(),
+        ChatIO(show=person.show, ask=person.ask),
+        person="ann",
+        make_provider=unusable,
+    )
+
+    chat.handle("/model local")
+    chat.handle("/model gpt")
+    chat.handle("Hello?")
+
+    assert "Error: the openai library is not installed" in person.shown
+    assert any("no model named 'gpt'" in line for line in person.shown)
+    assert chat.model_name == "claude"
+    assert person.shown[-1] == "Still here."
+
+
+def test_effort_is_changed_for_the_rest_of_the_chat(two_models: Workspace) -> None:
+    models = Models(claude=ScriptedProvider([]), local=ScriptedProvider([]))
+    person = Person()
+    chat = chat_with(two_models, models, person)
+
+    chat.handle("/effort high")
+    chat.handle("/effort enormous")
+
+    assert models.configs[-1].effort == "high"
+    assert "Effort is now high. /save keeps it for next time." in person.shown
+    assert "Effort is one of: low, medium, high, xhigh, max." in person.shown
+
+    chat.handle("/model local")
+    chat.handle("/effort high")
+    assert person.shown[-1] == "Effort can only be set for Claude; this model has no such setting."
+
+
+def test_every_effort_the_chat_offers_is_one_the_manifest_allows() -> None:
+    for level in EFFORTS:
+        ModelConfig(provider="anthropic", model="claude-opus-5-5", effort=level)
+
+
+def test_the_steps_per_turn_can_be_changed(workspace: Workspace) -> None:
+    search = calls(("search_entities", {"ontology": "library", "text": "book"}))
+    model = ScriptedProvider([search, search, says("Done.")])
+    person = Person()
+    chat = start_chat(workspace, model, person)
+
+    chat.handle("/steps 1")
+    chat.handle("Search a lot.")
+    chat.handle("/steps many")
+
+    assert "The assistant may now take 1 steps per turn." in person.shown
+    assert "used all 1 steps of this turn" in person.screen
+    assert person.shown[-1] == "Give a number of steps between 1 and 500, such as /steps 40."
+
+
+def test_config_shows_the_settings_in_use(two_models: Workspace) -> None:
+    person = Person()
+    chat = chat_with(two_models, Models(claude=ScriptedProvider([])), person)
+
+    chat.handle("/config")
+
+    assert "  model:      claude: claude-opus-5-5, at Anthropic" in person.shown
+    assert "  limits:     16 steps and 300 seconds per turn" in person.shown
+    assert "  you:        ann (written into what you accept and verify)" in person.shown
+    assert "  this chat:  not kept yet" in person.shown
+
+
+def test_save_keeps_the_settings_in_the_manifest(two_models: Workspace) -> None:
+    models = Models(claude=ScriptedProvider([]), local=ScriptedProvider([]))
+    person = Person()
+    chat = chat_with(two_models, models, person)
+
+    chat.handle("/model local")
+    chat.handle("/steps 40")
+    chat.handle("/save")
+
+    assert person.shown[-1] == "Saved to semantic-agent.toml: model 'local', 40 steps per turn."
+    saved = Workspace.load(two_models.root)
+    assert saved.model()[0] == "local"
+    assert saved.config.agents.max_steps == 40
+    # The rest of the manifest is as it was, comments included.
+    text = (two_models.root / MANIFEST_NAME).read_text(encoding="utf-8")
+    assert "# my models" in text
+    assert 'base_url = "http://localhost:8000/v1"' in text
+
+
+def test_save_writes_a_table_for_the_built_in_model(workspace: Workspace) -> None:
+    # This workspace declares no model, so agents use the built-in one.
+    person = Person()
+    chat = start_chat(workspace, ScriptedProvider([]), person)
+
+    chat.handle("/effort low")
+    chat.handle("/save")
+
+    name, config = Workspace.load(workspace.root).model()
+    assert (name, config.model, config.effort) == ("claude", "claude-opus-5-5", "low")
+
+
+# ----- attaching a file ------------------------------------------------------------------
+
+
+def test_a_file_is_attached_to_the_next_message(workspace: Workspace, tmp_path: Path) -> None:
+    record = tmp_path / "coin.txt"
+    record.write_text("Title\tModern coin\nMaterial\tsilver\n", encoding="utf-8")
+    model = ScriptedProvider([says("Hello."), says("A silver coin.")])
+    person = Person()
+    chat = start_chat(workspace, model, person)
+    chat.handle("Hi")
+
+    chat.handle(f"/file {record}")
+    chat.handle("What is this?")
+
+    assert "Attached coin.txt (34 characters). It goes with your next message." in person.shown
+    sent = model.sent[-1].text
+    assert "[The person attached the file 'coin.txt'. Its content:]" in sent
+    assert "Title\tModern coin\nMaterial\tsilver" in sent
+    assert sent.endswith("What is this?")
+    assert str(tmp_path) not in sent  # only the file's name is passed on
+    assert chat.record.steps[-1].person == "What is this?"
+
+
+def test_a_file_that_cannot_be_attached_is_explained(workspace: Workspace, tmp_path: Path) -> None:
+    person = Person()
+    chat = start_chat(workspace, ScriptedProvider([]), person)
+    (tmp_path / "picture.bin").write_bytes(b"\xff\xfe\x00\x01")
+
+    chat.handle(f"/file {tmp_path / 'nothing.txt'}")
+    chat.handle(f"/file {tmp_path / 'picture.bin'}")
+
+    assert person.shown[0].startswith("Error: cannot read")
+    assert person.shown[1].endswith("is not a text file.")
+    assert chat.pending_text.count("attached") == 0
+
+
+# ----- reopening a chat ---------------------------------------------------------------------
+
+
+def test_a_closed_chat_can_be_reopened(workspace: Workspace) -> None:
+    first = start_chat(workspace, ScriptedProvider([says("Novel is a kind of Book.")]), Person())
+    first.handle("Is there a class for novels?")
+    record = first.close()
+    assert record is not None
+
+    model = ScriptedProvider([says("Book has no parent.")])
+    person = Person()
+    reopened = ChatSession(
+        workspace,
+        AGENTS["assistant"],
+        default_registry(),
+        ChatIO(show=person.show, ask=person.ask),
+        person="ann",
+        make_provider=lambda _config: model,
+        resume=RunStore(workspace.runs_dir).get(record.id),
+    )
+    reopened.show_recent()
+    reopened.handle("And what is Book a kind of?")
+
+    # The model was handed the earlier conversation.
+    (earlier,) = model.history
+    assert earlier.reply == "Novel is a kind of Book."
+    # It was told that time has passed, in front of the new message.
+    sent = model.sent[0].text
+    assert sent.startswith("[Note from the program: this conversation was reopened on ")
+    assert "The ontologies now have these fingerprints: library " in sent
+    assert sent.endswith("And what is Book a kind of?")
+    # The person was shown where they were.
+    assert "you> Is there a class for novels?" in person.shown
+    assert "Novel is a kind of Book." in person.shown
+    # New steps are added to the same record.
+    kept = reopened.close()
+    assert kept is not None
+    assert kept.id == record.id
+    assert [step.person for step in kept.steps] == [
+        "Is there a class for novels?",
+        "And what is Book a kind of?",
+    ]
+
+
+def test_earlier_chats_are_listed_and_reopened_from_inside_a_chat(workspace: Workspace) -> None:
+    first = start_chat(workspace, ScriptedProvider([says("One.")]), Person())
+    first.handle("The first chat")
+    earlier = first.close()
+    assert earlier is not None
+    assert latest_chat(workspace) == earlier
+
+    model = ScriptedProvider([says("Two."), says("Three.")])
+    person = Person()
+    chat = start_chat(workspace, model, person)
+    chat.handle("The second chat")
+
+    chat.handle("/resume")
+    assert any(earlier.id in line and "The first chat" in line for line in person.shown)
+    assert any("(this chat)" in line for line in person.shown)
+
+    chat.handle(f"/resume {earlier.id}")
+    assert f"Reopened {earlier.id}. The chat you were in is kept as " in person.screen
+    assert chat.record.id == earlier.id
+    assert model.history[0].reply == "One."
+
+    chat.handle("/resume r-0000000000")
+    assert "Error: no run 'r-0000000000'" in person.shown[-1]
+
+
+def test_a_run_of_an_agent_is_not_a_chat_to_reopen(workspace: Workspace) -> None:
+    finish = calls((FINISH, {"answer": "Novel.", "terms": [NS + "Novel"]}))
+    run = run_agent(
+        AGENTS["explorer"], "Which?", ScriptedProvider([finish]), default_registry(), workspace
+    )
+    person = Person()
+    chat = start_chat(workspace, ScriptedProvider([]), person)
+
+    chat.handle(f"/resume {run.id}")
+
+    assert person.shown[-1] == f"{run.id} is a run of the agent 'explorer', not a chat."
+    assert latest_chat(workspace) is None
+
+
+# ----- the command: continuing ---------------------------------------------------------------
+
+
+def test_the_chat_command_continues_the_most_recent_chat(
+    workspace: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    model = ScriptedProvider([says("Hello, I can help."), says("We were talking about Book.")])
+    monkeypatch.setattr("semantic_agent.agents.chat.provider_for", lambda _config: model)
+    command = ["chat", "--by", "ann", "--plain", "--workspace", str(workspace.root)]
+
+    first = runner.invoke(app, command, input="Tell me about Book\n/quit\n")
+    second = runner.invoke(app, [*command, "--continue"], input="Where were we?\n/quit\n")
+
+    assert first.exit_code == 0
+    assert "To go on with it later: semantic-agent chat --resume r-" in first.output
+    assert second.exit_code == 0
+    assert "Reopened chat r-" in second.output
+    assert "you> Tell me about Book" in second.output  # where the conversation stood
+    assert "We were talking about Book." in second.output
+    assert len(RunStore(workspace.runs_dir).all()) == 1  # one conversation, one record
+
+
+def test_the_chat_command_explains_what_cannot_be_reopened(workspace: Workspace) -> None:
+    def run_chat(*options: str) -> tuple[int, str]:
+        result = runner.invoke(app, ["chat", *options, "--workspace", str(workspace.root)])
+        return result.exit_code, result.output
+
+    assert run_chat("--continue") == (
+        1,
+        "Error: there is no earlier chat in this workspace to go on with\n",
+    )
+    code, output = run_chat("--resume", "r-0000000000")
+    assert code == 1
+    assert "no run 'r-0000000000'" in output
+    code, output = run_chat("--continue", "--resume", "r-0000000000")
+    assert code == 1
+    assert "either --continue or --resume" in output
+
+
+def test_the_chat_command_renders_markdown_unless_told_not_to(
+    workspace: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    answer = "**Novel** is a kind of `Book`.\n\n| Class | Parent |\n|---|---|\n| Novel | Book |\n"
+    command = ["chat", "--workspace", str(workspace.root)]
+
+    monkeypatch.setattr(
+        "semantic_agent.agents.chat.provider_for", lambda _config: ScriptedProvider([says(answer)])
+    )
+    rendered = runner.invoke(app, command, input="Hi\n/quit\n").output
+    monkeypatch.setattr(
+        "semantic_agent.agents.chat.provider_for", lambda _config: ScriptedProvider([says(answer)])
+    )
+    plain = runner.invoke(app, [*command, "--plain"], input="Hi\n/quit\n").output
+
+    # Rendered: the marks of Markdown are gone, and the table is drawn.
+    assert "**Novel**" not in rendered
+    assert "Novel is a kind of Book." in rendered
+    assert "|---|" not in rendered
+    # Plain: the text is printed as the model wrote it.
+    assert "**Novel** is a kind of `Book`." in plain

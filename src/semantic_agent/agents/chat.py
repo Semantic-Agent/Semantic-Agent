@@ -7,10 +7,11 @@ in a run the program does, in a chat the person does.
 
 What a chat adds
 ----------------
-* **Lines that start with "/" are for the program**, not the model:
-  /accept, /reject, /verify, /show, /proposals, /cost, /clear, /help, /quit.
-  This is how deciding stays with the person: the model has no tool that
-  accepts a proposal or verifies a block.
+* **Lines that start with "/" are for the program**, not the model. They
+  decide (/accept, /reject, /verify), look (/show, /proposals, /cost), change
+  settings (/model, /effort, /steps, /config, /save) and manage the
+  conversation (/file, /clear, /resume). This is how deciding stays with the
+  person: the model has no tool that accepts a proposal or verifies a block.
 * **Proposals are put to the person at once.** After every turn, each new
   proposal the model made is shown, with the question "accept this?"
   (yes / no / later).
@@ -21,22 +22,29 @@ What a chat adds
   goes with the person's next message, so the conversation can always go on.
 * **A chat is kept as a record** in ``runs/``, like a run, from its first
   reply on. A chat in which the model never replied leaves no record.
+* **A chat can be reopened, and its model changed.** Both rebuild the
+  conversation from the record (``history.py``) and hand it to a provider:
+  the same one for reopening, another one for a change of model.
 
-The session talks to the terminal only through two functions it is given,
-``show`` (print text) and ``ask`` (print a question, return the answer).
-That is how the tests drive a whole conversation without a terminal.
+The session talks to the terminal only through the functions of a
+``ChatIO``. That is how the tests drive a whole conversation without a
+terminal.
 """
 
 from __future__ import annotations
 
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from pathlib import Path
 from time import monotonic
 from typing import TYPE_CHECKING
 
 from semantic_agent.agents.context import briefing, instructions_for
+from semantic_agent.agents.history import history_of
 from semantic_agent.agents.loop import Limits, take_turn
-from semantic_agent.agents.provider import ToolAnswer, ToolSpec
+from semantic_agent.agents.provider import Exchange, ToolAnswer, ToolSpec
+from semantic_agent.agents.providers import provider_for
 from semantic_agent.agents.record import RunStore, new_run
 from semantic_agent.blocks import BlockStore, block_as_text, verify_block
 from semantic_agent.errors import SemanticAgentError
@@ -48,6 +56,7 @@ from semantic_agent.proposals import (
     reject_proposal,
 )
 from semantic_agent.tools import ToolContext, ToolRegistry
+from semantic_agent.workspace import ModelConfig, Workspace, save_settings
 
 # Imports under TYPE_CHECKING are only used by the type checker (mypy), not
 # when the program runs.
@@ -57,30 +66,62 @@ if TYPE_CHECKING:
     from semantic_agent.agents.catalog import Agent
     from semantic_agent.agents.provider import Conversation, Provider
     from semantic_agent.agents.record import Run, StepRecord
-    from semantic_agent.workspace import Workspace
 
 HELP = """\
-Type a message to talk with the assistant. Lines that start with / are for the program:
+Type a message to talk with the assistant. Text pasted with line breaks arrives as one
+message. Lines that start with / are for the program:
 
+Deciding
   /proposals             the proposals waiting for a decision
   /show ID               print a proposal (p-...) or a block (b-...)
   /accept ID             accept a proposal: the ontology changes
   /reject ID [reason]    reject a proposal
   /verify ID             keep a block in long-term memory
+
+Settings
+  /model                 the models you can use; the one in use is marked
+  /model NAME            go on with another model; it is given the conversation so far
+  /effort LEVEL          how hard Claude thinks: low, medium, high, xhigh or max
+  /steps N               how many steps the assistant may take per turn
+  /config                the settings in use
+  /save                  keep the model, effort and steps as the workspace's defaults
+
+The conversation
+  /file PATH             attach a file to your next message
   /cost                  tokens used so far in this chat
   /clear                 start a fresh conversation
+  /resume                the earlier chats of this workspace
+  /resume ID             close this chat and reopen that one
   /help                  this text
   /quit                  end the chat (Ctrl-D does the same)
 
 Ctrl-C stops the assistant's current turn; the chat goes on."""
 
+# The largest file /file attaches, in characters. Everything attached is
+# sent to the model with every later message, so it has to stay modest.
+_FILE_LIMIT = 200_000
+
+# The levels of effort Claude knows (the same as ModelConfig.effort allows).
+EFFORTS = ("low", "medium", "high", "xhigh", "max")
+
 
 @dataclass
 class ChatIO:
-    """How the session reaches the person."""
+    """How the session reaches the person.
 
-    show: Callable[[str], None]  # print text
+    Only ``show`` and ``ask`` are required. The others have plain defaults,
+    which the tests use; the terminal gives nicer ones (``cli_chat.py``).
+    """
+
+    show: Callable[[str], None]  # print text of the program
     ask: Callable[[str], str]  # print a question, return what the person typed
+
+    # Print the assistant's words. They are Markdown; a terminal renders them.
+    reply: Callable[[str], None] | None = None
+    # Print a minor line, such as a tool the assistant used. A terminal dims it.
+    quiet: Callable[[str], None] | None = None
+    # Show that the assistant is working, for as long as a "with" block lasts.
+    working: Callable[[], AbstractContextManager[object]] | None = None
 
 
 class ChatSession:
@@ -90,69 +131,114 @@ class ChatSession:
         self,
         workspace: Workspace,
         agent: Agent,
-        provider: Provider,
         registry: ToolRegistry,
         io: ChatIO,
         *,
         person: str,
+        model_name: str | None = None,
+        make_provider: Callable[[ModelConfig], Provider] | None = None,
         limits: Limits | None = None,
+        resume: Run | None = None,
     ) -> None:
+        """Start a chat, or reopen one.
+
+        ``model_name`` names one of the manifest's models; without it, the
+        workspace's usual one is used. ``make_provider`` turns a model's
+        settings into a provider; by default the real ones (the tests pass a
+        scripted one). ``resume`` is the record of an earlier chat to go on
+        with.
+
+        Raises:
+            ManifestError: if there is no model of that name.
+            SemanticAgentError: if the workspace's ontologies cannot be read.
+        """
+
         self.workspace = workspace
         self.agent = agent
-        self.provider = provider
         self.io = io
         self.person = person  # written into decisions the person makes here
+        self.make_provider = make_provider if make_provider is not None else provider_for
         # Per turn: how many steps the assistant may take, and for how long.
         self.limits = limits if limits is not None else Limits()
+
+        # The model in use: its name in the manifest, and its settings.
+        self.model_name, self.config = workspace.model(model_name)
+        self.provider = self.make_provider(self.config)
 
         # The agent may only use the tools it names.
         self.tools = ToolRegistry(
             [tool for name in agent.tools if (tool := registry.find(name)) is not None]
         )
+        self.specs = [
+            ToolSpec(tool.name, tool.description, tool.schema()) for tool in self.tools.all()
+        ]
+        self.instructions = instructions_for(agent.name, ending="chat")
         self.store = RunStore(workspace.runs_dir)
 
-        # Set by `_begin`, again on /clear.
+        # Set by `_begin`, again on /clear and /resume.
         self.record: Run
         self.conversation: Conversation
         self.context: ToolContext
         # What goes in front of the person's next message: the briefing at
-        # first, later notes about decisions.
+        # first, later notes about decisions and attached files.
         self.pending_text = ""
         # Answers the model is still owed, after a turn was stopped.
         self.pending_answers: list[ToolAnswer] = []
         # Proposals already put to the person, so each is asked about once.
         self.asked: set[str] = set()
-        self._begin()
+        self._begin(resume)
 
-    # ----- the conversation -------------------------------------------------
+    # ----- beginning, reopening, closing ------------------------------------
 
-    def _begin(self) -> None:
-        """Start a fresh conversation, with a record of its own."""
+    def _begin(self, resume: Run | None = None) -> None:
+        """Start a fresh conversation, or go on with the one in ``resume``."""
 
-        instructions = instructions_for(self.agent.name, ending="chat")
-        specs = [ToolSpec(tool.name, tool.description, tool.schema()) for tool in self.tools.all()]
-        self.record = new_run(
-            self.agent.name, "(chat)", self.provider.model, instructions, [s.name for s in specs]
-        )
-        self.record.kind = "chat"
-        self.context = ToolContext(workspace=self.workspace, caller=self.record.caller)
-        self.conversation = self.provider.start(instructions, specs)
-        self.pending_text = briefing(self.workspace)
+        history: list[Exchange] = []
+        if resume is None:
+            self.record = new_run(
+                self.agent.name,
+                "(chat)",
+                self.config.model,
+                self.instructions,
+                [spec.name for spec in self.specs],
+            )
+            self.record.kind = "chat"
+            self.pending_text = briefing(self.workspace)
+            # The record is first saved when the model has replied once: a
+            # chat in which nothing was said is not worth keeping.
+        else:
+            # Go on with the same record: new steps are added to it.
+            self.record = resume
+            self.record.outcome = "running"
+            self.record.ended_at = None
+            self.record.model = self.config.model
+            history = history_of(resume)
+            self.pending_text = self._reopening_note()
+
         self.pending_answers = []
-        # The record is first saved when the model has replied once: a chat
-        # in which nothing was said is not worth keeping.
+        self.context = ToolContext(workspace=self.workspace, caller=self.record.caller)
+        self.conversation = self.provider.start(self.instructions, self.specs, history)
 
-    def handle(self, line: str) -> bool:
-        """Handle one line the person typed. Returns False when the chat should end."""
+    def _reopening_note(self) -> str:
+        """Write the note that tells the model a conversation was reopened.
 
-        line = line.strip()
-        if not line:
-            return True
-        if line.startswith("/"):
-            return self._command(line)
-        self._talk(line)
-        self._put_new_proposals()
-        return True
+        Time has passed, and the ontologies may have changed. The note says
+        which state they are in now, by their fingerprints.
+        """
+
+        states = []
+        for name in sorted(self.workspace.config.ontologies):
+            try:
+                _graph, fingerprint = self.workspace.load_graph(name)
+            except SemanticAgentError:
+                continue  # it cannot be read just now; the tools will say so
+            states.append(f"{name} {fingerprint[:8]}")
+        today = datetime.now(UTC).strftime("%Y-%m-%d")
+        return (
+            f"[Note from the program: this conversation was reopened on {today}. "
+            f"The ontologies now have these fingerprints: {', '.join(states) or 'none'}. "
+            "They may have changed since; take blocks again before you rely on them.]"
+        )
 
     def close(self) -> Run | None:
         """End the chat and keep its record.
@@ -169,6 +255,41 @@ class ChatSession:
         self.store.save(self.record)
         return self.record
 
+    def show_recent(self, turns: int = 2) -> None:
+        """Print the last few turns of the conversation, for a chat that was reopened."""
+
+        # Put the steps together into turns: what the person said, and the
+        # last thing the assistant said in reply.
+        said: list[tuple[str, str]] = []
+        for step in self.record.steps:
+            person = _words_of_the_person(step)
+            if person:
+                said.append((person, step.reply))
+            elif said and step.reply:
+                said[-1] = (said[-1][0], step.reply)
+
+        if not said:
+            return
+        self._quiet(f"Earlier in this conversation ({len(said)} messages; here are the last):")
+        for person, reply in said[-turns:]:
+            self._quiet(f"you> {person}")
+            if reply:
+                self._reply(reply)
+
+    # ----- talking ----------------------------------------------------------
+
+    def handle(self, line: str) -> bool:
+        """Handle one line the person typed. Returns False when the chat should end."""
+
+        line = line.strip()
+        if not line:
+            return True
+        if line.startswith("/"):
+            return self._command(line)
+        self._talk(line)
+        self._put_new_proposals()
+        return True
+
     def _talk(self, line: str) -> None:
         """Send what the person said, and let the assistant take its turn."""
 
@@ -176,20 +297,21 @@ class ChatSession:
         # later notes about what they decided.
         prefix = self.pending_text
         text = f"{prefix}\n\n{line}" if prefix else line
-        answers = self.pending_answers
+        first_new_step = len(self.record.steps)
 
-        self.io.show("(working…)")
-        turn = take_turn(
-            self.conversation,
-            self.tools,
-            self.context,
-            self.record,
-            text=text,
-            answers=answers,
-            max_steps=len(self.record.steps) + self.limits.max_steps,
-            deadline=monotonic() + self.limits.max_seconds,
-            on_step=self._show_step,
-        )
+        working = self.io.working or nullcontext
+        with working():
+            turn = take_turn(
+                self.conversation,
+                self.tools,
+                self.context,
+                self.record,
+                text=text,
+                answers=self.pending_answers,
+                max_steps=len(self.record.steps) + self.limits.max_steps,
+                deadline=monotonic() + self.limits.max_seconds,
+                on_step=self._show_step,
+            )
 
         # Whatever the model has not received yet goes with the next message.
         self.pending_answers = list(turn.unsent)
@@ -197,6 +319,9 @@ class ChatSession:
         # sent; their own words are not repeated, they will type again.
         self.pending_text = prefix if turn.unsent_text else ""
 
+        # Keep what the person typed with the step it was sent in.
+        if len(self.record.steps) > first_new_step:
+            self.record.steps[first_new_step].person = line
         if turn.ended == "error":
             self.record.problem = turn.problem  # the record keeps the last error
         if self.record.steps:
@@ -216,7 +341,7 @@ class ChatSession:
         elif turn.ended in ("step_limit", "time_limit"):
             self.io.show(
                 f"(The assistant used all {self.limits.max_steps} steps of this turn. "
-                "Type 'continue' to let it go on.)"
+                "Type 'continue' to let it go on, or raise the limit with /steps.)"
             )
 
     def _show_step(self, step: StepRecord) -> None:
@@ -224,9 +349,19 @@ class ChatSession:
 
         for call in step.calls:
             mark = "ok" if call.ok else "failed"
-            self.io.show(f"  · {call.name} {_short_arguments(call.arguments)}  {mark}")
+            self._quiet(f"  · {call.name} {_short_arguments(call.arguments)}  {mark}")
         if step.reply:
-            self.io.show(step.reply)
+            self._reply(step.reply)
+
+    def _reply(self, text: str) -> None:
+        """Print the assistant's words."""
+
+        (self.io.reply or self.io.show)(text)
+
+    def _quiet(self, text: str) -> None:
+        """Print a minor line."""
+
+        (self.io.quiet or self.io.show)(text)
 
     # ----- proposals: put to the person at once --------------------------------
 
@@ -292,8 +427,12 @@ class ChatSession:
     def _note(self, text: str) -> None:
         """Add a note for the model, sent in front of the person's next message."""
 
-        note = f"[Note from the program: {text}]"
-        self.pending_text = f"{self.pending_text}\n{note}" if self.pending_text else note
+        self._add_to_next_message(f"[Note from the program: {text}]")
+
+    def _add_to_next_message(self, text: str) -> None:
+        """Put ``text`` in front of the person's next message."""
+
+        self.pending_text = f"{self.pending_text}\n{text}" if self.pending_text else text
 
     # ----- the person's commands ------------------------------------------------
 
@@ -305,6 +444,8 @@ class ChatSession:
 
         if word in ("quit", "exit", "q"):
             return False
+
+        # Deciding and looking.
         if word == "help":
             self.io.show(HELP)
         elif word == "proposals":
@@ -320,14 +461,40 @@ class ChatSession:
             self._verify(rest)
         elif word == "cost":
             self._cost()
+
+        # Settings.
+        elif word == "model":
+            if rest:
+                self._use_model(rest)
+            else:
+                self._list_models()
+        elif word == "effort" and rest:
+            self._set_effort(rest)
+        elif word == "steps" and rest:
+            self._set_steps(rest)
+        elif word == "config":
+            self._show_config()
+        elif word == "save":
+            self._save_settings()
+
+        # The conversation.
+        elif word == "file" and rest:
+            self._attach(rest)
         elif word == "clear":
             kept = self.close()
             self._begin()
             was_kept = f" The earlier one is kept as {kept.id}." if kept is not None else ""
             self.io.show(f"Started a fresh conversation.{was_kept}")
+        elif word == "resume":
+            if rest:
+                self._resume(rest)
+            else:
+                self._list_chats()
         else:
             self.io.show(f"Not a command I know: {line}. Type /help.")
         return True
+
+    # -- deciding and looking --
 
     def _list_proposals(self) -> None:
         waiting = [
@@ -374,10 +541,233 @@ class ChatSession:
             "/clear starts afresh."
         )
 
+    # -- settings --
+
+    def _list_models(self) -> None:
+        """Print the models that can be used, with the one in use marked."""
+
+        declared = self.workspace.config.models
+        # With no [models] in the manifest there is one: the built-in default.
+        models = dict(declared) if declared else {self.model_name: self.config}
+        models[self.model_name] = self.config  # as it is now, a changed effort included
+
+        self.io.show("Models (the one in use is marked with *):")
+        for name in sorted(models):
+            mark = "*" if name == self.model_name else " "
+            self.io.show(f"  {mark} {name:<10} {_describe_model(models[name])}")
+        self.io.show("Go on with another one: /model NAME. Add models in semantic-agent.toml.")
+
+    def _use_model(self, name: str) -> None:
+        """Go on with another model. It is given the conversation so far."""
+
+        try:
+            name, config = self.workspace.model(name)
+        except SemanticAgentError as error:
+            self.io.show(f"Error: {error}")
+            return
+        if self._switch(name, config):
+            self.io.show(
+                f"Now using '{name}': {_describe_model(config)}. "
+                "It has been given the conversation so far."
+            )
+
+    def _set_effort(self, level: str) -> None:
+        """Set how hard Claude thinks, for the rest of the chat."""
+
+        if self.config.provider != "anthropic":
+            self.io.show("Effort can only be set for Claude; this model has no such setting.")
+            return
+        if level not in EFFORTS:
+            self.io.show(f"Effort is one of: {', '.join(EFFORTS)}.")
+            return
+        # `model_copy(update=...)` makes a copy with one setting replaced.
+        config = self.config.model_copy(update={"effort": level})
+        if self._switch(self.model_name, config):
+            self.io.show(f"Effort is now {level}. /save keeps it for next time.")
+
+    def _switch(self, name: str, config: ModelConfig) -> bool:
+        """Go on with the model ``config`` describes. Returns False if that failed.
+
+        The conversation so far is rebuilt from the record and handed to
+        the new provider, so the model sees everything said and done.
+        """
+
+        try:
+            provider = self.make_provider(config)
+            conversation = provider.start(self.instructions, self.specs, history_of(self.record))
+        except SemanticAgentError as error:
+            self.io.show(f"Error: {error}")  # the chat goes on with the model it had
+            return False
+
+        if self.pending_answers:
+            # The rebuilt conversation ends where nothing is owed, so the
+            # tool calls these answers belonged to are not in it.
+            self.pending_answers = []
+            self._note("The tool calls you made last were not carried over; make them again.")
+        self.model_name, self.config = name, config
+        self.provider, self.conversation = provider, conversation
+        self.record.model = config.model
+        return True
+
+    def _set_steps(self, text: str) -> None:
+        """Set how many steps the assistant may take per turn."""
+
+        if not text.isdigit() or not 1 <= int(text) <= 500:
+            self.io.show("Give a number of steps between 1 and 500, such as /steps 40.")
+            return
+        self.limits = Limits(max_steps=int(text), max_seconds=self.limits.max_seconds)
+        self.io.show(f"The assistant may now take {text} steps per turn.")
+
+    def _show_config(self) -> None:
+        """Print the settings in use."""
+
+        self.io.show(f"  model:      {self.model_name}: {_describe_model(self.config)}")
+        if self.config.provider == "anthropic":
+            state = "on" if self.config.fallback else "off"
+            self.io.show(f"  fallback:   {state} (another Claude model answers a declined request)")
+        limit = self.config.max_tokens or "the usual"
+        self.io.show(f"  max tokens: {limit} per reply")
+        self.io.show(
+            f"  limits:     {self.limits.max_steps} steps and "
+            f"{self.limits.max_seconds:g} seconds per turn"
+        )
+        self.io.show(f"  you:        {self.person} (written into what you accept and verify)")
+        ontologies = ", ".join(sorted(self.workspace.config.ontologies)) or "none"
+        self.io.show(f"  ontologies: {ontologies}")
+        kept = self.record.id if self.record.steps else "not kept yet"
+        self.io.show(f"  this chat:  {kept}")
+
+    def _save_settings(self) -> None:
+        """Keep the model, effort and steps as the workspace's defaults."""
+
+        try:
+            save_settings(
+                self.workspace,
+                model_name=self.model_name,
+                model=self.config,
+                max_steps=self.limits.max_steps,
+            )
+            # Read the manifest again, so that the session sees what it wrote.
+            self.workspace = Workspace.load(self.workspace.root)
+        except SemanticAgentError as error:
+            self.io.show(f"Error: {error}")
+            return
+        self.context = ToolContext(workspace=self.workspace, caller=self.record.caller)
+        self.io.show(
+            f"Saved to {self.workspace.manifest.name}: model '{self.model_name}', "
+            f"{self.limits.max_steps} steps per turn."
+        )
+
+    # -- the conversation --
+
+    def _attach(self, path_text: str) -> None:
+        """Attach a file's text to the person's next message."""
+
+        path = Path(path_text).expanduser()
+        try:
+            text = path.read_text(encoding="utf-8")
+        except OSError as error:
+            self.io.show(f"Error: cannot read {path}: {error.strerror or error}")
+            return
+        except UnicodeDecodeError:
+            self.io.show(f"Error: {path} is not a text file.")
+            return
+        if len(text) > _FILE_LIMIT:
+            self.io.show(
+                f"Error: {path.name} has {len(text)} characters; "
+                f"at most {_FILE_LIMIT} can be attached."
+            )
+            return
+
+        # Only the file's name is passed on, not where it is on this machine.
+        self._add_to_next_message(
+            f"[The person attached the file '{path.name}'. Its content:]\n"
+            f"{text.rstrip()}\n[End of the file '{path.name}'.]"
+        )
+        self.io.show(
+            f"Attached {path.name} ({len(text)} characters). It goes with your next message."
+        )
+
+    def _list_chats(self) -> None:
+        """Print the earlier chats of the workspace, most recent first."""
+
+        chats = [run for run in self.store.all() if run.kind == "chat" and run.steps]
+        chats.sort(key=lambda run: run.started_at, reverse=True)
+        for run in chats[:15]:
+            day = run.started_at.strftime("%Y-%m-%d %H:%M")
+            first = next((_words_of_the_person(step) for step in run.steps), "")
+            current = "  (this chat)" if run.id == self.record.id else ""
+            self.io.show(
+                f"  {run.id}  {day}  {len(run.steps):>3} steps  {_one_line(first)}{current}"
+            )
+        if not chats:
+            self.io.show("No earlier chats in this workspace.")
+        else:
+            self.io.show("Reopen one with /resume ID.")
+
+    def _resume(self, run_id: str) -> None:
+        """Close this chat and reopen an earlier one."""
+
+        if run_id == self.record.id:
+            self.io.show("That is the chat you are in.")
+            return
+        try:
+            earlier = self.store.get(run_id)
+        except SemanticAgentError as error:
+            self.io.show(f"Error: {error}")
+            return
+        if earlier.kind != "chat":
+            self.io.show(f"{run_id} is a run of the agent '{earlier.agent}', not a chat.")
+            return
+
+        kept = self.close()
+        self._begin(earlier)
+        was_kept = f" The chat you were in is kept as {kept.id}." if kept is not None else ""
+        self.io.show(f"Reopened {earlier.id}.{was_kept}")
+        self.show_recent()
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+
+def latest_chat(workspace: Workspace) -> Run | None:
+    """Return the most recent chat of a workspace that has something in it, or None."""
+
+    chats = [run for run in RunStore(workspace.runs_dir).all() if run.kind == "chat" and run.steps]
+    return chats[-1] if chats else None  # `all()` gives them oldest first
+
+
+def _words_of_the_person(step: StepRecord) -> str:
+    """Return what the person typed in a step, or "" if the step sent only tool answers."""
+
+    if step.person:
+        return step.person
+    # Records made before `person` was kept: the person's words were the
+    # last line of what was sent.
+    return step.sent.splitlines()[-1] if step.sent else ""
+
+
+def _describe_model(config: ModelConfig) -> str:
+    """Describe a model in a few words: its name, where it is, and its effort."""
+
+    where = config.base_url or ("Anthropic" if config.provider == "anthropic" else "OpenAI")
+    text = f"{config.model}, at {where}"
+    if config.effort is not None:
+        text += f", effort {config.effort}"
+    return text
+
 
 def _short_arguments(arguments: dict[str, object]) -> str:
     """Write a tool call's arguments in one short line."""
 
     parts = [f"{key}={value!r}" for key, value in arguments.items()]
-    text = " ".join(parts)
-    return text if len(text) <= 80 else text[:79] + "…"
+    return _one_line(" ".join(parts), 80)
+
+
+def _one_line(text: str, limit: int = 60) -> str:
+    """Squeeze ``text`` onto one line and shorten it to ``limit`` characters."""
+
+    squeezed = " ".join(text.split())
+    return squeezed if len(squeezed) <= limit else squeezed[: limit - 1] + "…"

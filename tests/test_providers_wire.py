@@ -9,9 +9,7 @@ real errors are read correctly. No request leaves this machine.
 """
 
 import json
-import threading
 from collections.abc import Iterator
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
@@ -23,6 +21,7 @@ from semantic_agent.agents.anthropic_provider import AnthropicProvider
 from semantic_agent.agents.openai_provider import OpenAIProvider
 from semantic_agent.cli import app
 from semantic_agent.workspace import MANIFEST_NAME, ModelConfig
+from standin import StandIn, claude_stream, openai_answer
 
 runner = CliRunner()
 
@@ -38,52 +37,8 @@ TOOLS = [
 
 
 # ---------------------------------------------------------------------------
-# The stand-in server
+# The stand-in server (see standin.py)
 # ---------------------------------------------------------------------------
-
-
-class StandIn:
-    """A small HTTP server that hands out prepared answers and keeps the requests."""
-
-    def __init__(self) -> None:
-        self.answers: list[tuple[int, str, bytes]] = []  # status, content type, body
-        self.requests: list[dict[str, Any]] = []  # each: path, headers, body (parsed JSON)
-        stand_in = self
-
-        class Handler(BaseHTTPRequestHandler):
-            def do_POST(self) -> None:
-                length = int(self.headers.get("Content-Length", "0"))
-                body = json.loads(self.rfile.read(length) or b"{}")
-                # Header names are kept in lower case, whatever way they were sent.
-                headers = {name.lower(): value for name, value in self.headers.items()}
-                stand_in.requests.append({"path": self.path, "headers": headers, "body": body})
-                status, content_type, answer = stand_in.answers.pop(0)
-                self.send_response(status)
-                self.send_header("Content-Type", content_type)
-                self.send_header("Content-Length", str(len(answer)))
-                self.end_headers()
-                self.wfile.write(answer)
-
-            def log_message(self, *_arguments: object) -> None:
-                pass  # keep the test output quiet
-
-        # Port 0 lets the operating system pick a free port.
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
-
-    def answer_json(self, data: dict[str, Any], status: int = 200) -> None:
-        self.answers.append((status, "application/json", json.dumps(data).encode()))
-
-    def answer_stream(self, events: list[dict[str, Any]]) -> None:
-        """Prepare a streamed answer: one event after the other, as Anthropic sends them."""
-
-        text = "".join(f"event: {event['type']}\ndata: {json.dumps(event)}\n\n" for event in events)
-        self.answers.append((200, "text/event-stream", text.encode()))
-
-    def stop(self) -> None:
-        self.server.shutdown()
-        self.server.server_close()
 
 
 @pytest.fixture
@@ -91,76 +46,6 @@ def server() -> Iterator[StandIn]:
     stand_in = StandIn()
     yield stand_in
     stand_in.stop()
-
-
-def claude_stream(*blocks: dict[str, Any], stop: str = "end_turn") -> list[dict[str, Any]]:
-    """The events of one streamed reply from Anthropic's API, holding these content blocks."""
-
-    events: list[dict[str, Any]] = [
-        {
-            "type": "message_start",
-            "message": {
-                "id": "msg_1",
-                "type": "message",
-                "role": "assistant",
-                "model": "claude-opus-5-5",
-                "content": [],
-                "stop_reason": None,
-                "stop_sequence": None,
-                "usage": {
-                    "input_tokens": 40,
-                    "output_tokens": 1,
-                    "cache_read_input_tokens": 500,
-                    "cache_creation_input_tokens": 0,
-                },
-            },
-        }
-    ]
-    for index, block in enumerate(blocks):
-        start: dict[str, Any]
-        delta: dict[str, Any]
-        if block["type"] == "text":
-            start = {"type": "text", "text": ""}
-            delta = {"type": "text_delta", "text": block["text"]}
-        elif block["type"] == "thinking":
-            start = {"type": "thinking", "thinking": "", "signature": ""}
-            delta = {"type": "signature_delta", "signature": block["signature"]}
-        else:  # tool_use: the arguments arrive as pieces of JSON text
-            start = {"type": "tool_use", "id": block["id"], "name": block["name"], "input": {}}
-            delta = {"type": "input_json_delta", "partial_json": json.dumps(block["input"])}
-        events.append({"type": "content_block_start", "index": index, "content_block": start})
-        events.append({"type": "content_block_delta", "index": index, "delta": delta})
-        events.append({"type": "content_block_stop", "index": index})
-    events.append(
-        {
-            "type": "message_delta",
-            "delta": {"stop_reason": stop, "stop_sequence": None},
-            "usage": {"output_tokens": 25},
-        }
-    )
-    events.append({"type": "message_stop"})
-    return events
-
-
-def openai_answer(content: str | None, calls: list[tuple[str, str, str]] = ()) -> dict[str, Any]:  # type: ignore[assignment]
-    """One reply of an OpenAI-style server. Each call is (id, name, JSON text)."""
-
-    message: dict[str, Any] = {"role": "assistant", "content": content}
-    if calls:
-        message["tool_calls"] = [
-            {"id": call_id, "type": "function", "function": {"name": name, "arguments": arguments}}
-            for call_id, name, arguments in calls
-        ]
-    return {
-        "id": "c1",
-        "object": "chat.completion",
-        "created": 1,
-        "model": "qwen",
-        "choices": [
-            {"index": 0, "finish_reason": "tool_calls" if calls else "stop", "message": message}
-        ],
-        "usage": {"prompt_tokens": 50, "completion_tokens": 7, "total_tokens": 57},
-    }
 
 
 # ---------------------------------------------------------------------------
@@ -425,3 +310,99 @@ def test_a_chat_from_the_terminal_to_the_server_and_back(server: StandIn, tmp_pa
     assert last_message["role"] == "user"
     assert "The person accepted proposal p-" in last_message["content"]
     assert last_message["content"].endswith("Thanks.")
+
+
+# ---------------------------------------------------------------------------
+# Reopening a chat, and changing its model, over the wire
+# ---------------------------------------------------------------------------
+
+
+def test_a_reopened_chat_sends_the_earlier_conversation(server: StandIn, tmp_path: Path) -> None:
+    (tmp_path / "library.ttl").write_text(
+        "@prefix : <http://example.org/lib#> .\n"
+        "@prefix owl: <http://www.w3.org/2002/07/owl#> .\n"
+        ":Book a owl:Class .\n",
+        encoding="utf-8",
+    )
+    (tmp_path / MANIFEST_NAME).write_text(
+        '[ontologies.library]\nsource = "library.ttl"\n\n'
+        f'[models.local]\nprovider = "openai"\nmodel = "qwen"\nbase_url = "{server.url}/v1"\n',
+        encoding="utf-8",
+    )
+    search = '{"ontology": "library", "text": "book"}'
+    server.answer_json(openai_answer(None, [("c1", "search_entities", search)]))
+    server.answer_json(openai_answer("There is one class, Book."))
+    server.answer_json(openai_answer("It has no parent."))
+    command = ["chat", "--plain", "--workspace", str(tmp_path)]
+
+    first = runner.invoke(app, command, input="What is there?\n/quit\n")
+    second = runner.invoke(app, [*command, "--continue"], input="And its parent?\n/quit\n")
+
+    assert first.exit_code == 0, first.output
+    assert second.exit_code == 0, second.output
+    assert "It has no parent." in second.output
+    # The request of the reopened chat carries the whole earlier conversation:
+    # the question, the tool call, its answer, and the reply.
+    messages = server.requests[2]["body"]["messages"]
+    assert [message["role"] for message in messages] == [
+        "system",
+        "user",
+        "assistant",
+        "tool",
+        "assistant",
+        "user",
+    ]
+    assert messages[1]["content"].endswith("What is there?")
+    assert messages[2]["tool_calls"][0]["function"]["name"] == "search_entities"
+    assert "class  Book" in messages[3]["content"]
+    assert messages[4]["content"] == "There is one class, Book."
+    assert "this conversation was reopened" in messages[5]["content"]
+    assert messages[5]["content"].endswith("And its parent?")
+
+
+def test_a_chat_moves_from_a_local_model_to_claude(
+    server: StandIn, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("TEST_CLAUDE_KEY", "not-a-real-key")
+    (tmp_path / "library.ttl").write_text(
+        "@prefix : <http://example.org/lib#> .\n"
+        "@prefix owl: <http://www.w3.org/2002/07/owl#> .\n"
+        ":Book a owl:Class .\n",
+        encoding="utf-8",
+    )
+    (tmp_path / MANIFEST_NAME).write_text(
+        '[ontologies.library]\nsource = "library.ttl"\n\n'
+        f'[models.local]\nprovider = "openai"\nmodel = "qwen"\nbase_url = "{server.url}/v1"\n\n'
+        f'[models.claude]\nprovider = "anthropic"\nmodel = "claude-opus-5-5"\n'
+        f'base_url = "{server.url}"\napi_key_env = "TEST_CLAUDE_KEY"\n\n'
+        '[agents]\nmodel = "local"\n',
+        encoding="utf-8",
+    )
+    search = '{"ontology": "library", "text": "book"}'
+    server.answer_json(openai_answer(None, [("chatcmpl-tool.1", "search_entities", search)]))
+    server.answer_json(openai_answer("There is one class, Book."))
+    server.answer_stream(claude_stream({"type": "text", "text": "Yes, only Book."}))
+
+    typed = "What is there?\n/model claude\nIs that all?\n/quit\n"
+    result = runner.invoke(app, ["chat", "--plain", "--workspace", str(tmp_path)], input=typed)
+
+    assert result.exit_code == 0, result.output
+    assert "Now using 'claude': claude-opus-5-5" in result.output
+    assert "Yes, only Book." in result.output
+    # Claude was sent the conversation the local model had, in Anthropic's form.
+    request = server.requests[2]
+    assert request["path"].startswith("/v1/messages")
+    messages = request["body"]["messages"]
+    assert [message["role"] for message in messages] == [
+        "user",
+        "assistant",
+        "user",
+        "assistant",
+        "user",
+    ]
+    call = messages[1]["content"][0]
+    assert (call["type"], call["name"]) == ("tool_use", "search_entities")
+    assert call["id"] == "chatcmpl-tool_1"  # the local model's id, made safe for Anthropic
+    assert messages[2]["content"][0]["tool_use_id"] == "chatcmpl-tool_1"
+    assert messages[3]["content"] == [{"type": "text", "text": "There is one class, Book."}]
+    assert messages[4]["content"][-1]["text"] == "Is that all?"

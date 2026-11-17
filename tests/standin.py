@@ -1,0 +1,130 @@
+"""A stand-in for a model's server, shared by the tests that need one.
+
+It is a small HTTP server on this machine that hands out prepared answers
+and keeps every request it receives. With it, the real ``anthropic`` and
+``openai`` libraries can be used in tests: only the server at the other end
+is a stand-in, and no request leaves this machine.
+
+* ``StandIn``        the server
+* ``claude_stream``  the events of one streamed reply, as Anthropic's API sends them
+* ``openai_answer``  one reply of an OpenAI-style server
+"""
+
+import json
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any
+
+
+class StandIn:
+    """A small HTTP server that hands out prepared answers and keeps the requests."""
+
+    def __init__(self) -> None:
+        self.answers: list[tuple[int, str, bytes]] = []  # status, content type, body
+        self.requests: list[dict[str, Any]] = []  # each: path, headers, body (parsed JSON)
+        stand_in = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self) -> None:
+                length = int(self.headers.get("Content-Length", "0"))
+                body = json.loads(self.rfile.read(length) or b"{}")
+                # Header names are kept in lower case, whatever way they were sent.
+                headers = {name.lower(): value for name, value in self.headers.items()}
+                stand_in.requests.append({"path": self.path, "headers": headers, "body": body})
+                status, content_type, answer = stand_in.answers.pop(0)
+                self.send_response(status)
+                self.send_header("Content-Type", content_type)
+                self.send_header("Content-Length", str(len(answer)))
+                self.end_headers()
+                self.wfile.write(answer)
+
+            def log_message(self, *_arguments: object) -> None:
+                pass  # keep the test output quiet
+
+        # Port 0 lets the operating system pick a free port.
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def answer_json(self, data: dict[str, Any], status: int = 200) -> None:
+        self.answers.append((status, "application/json", json.dumps(data).encode()))
+
+    def answer_stream(self, events: list[dict[str, Any]]) -> None:
+        """Prepare a streamed answer: one event after the other, as Anthropic sends them."""
+
+        text = "".join(f"event: {event['type']}\ndata: {json.dumps(event)}\n\n" for event in events)
+        self.answers.append((200, "text/event-stream", text.encode()))
+
+    def stop(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+
+
+def claude_stream(*blocks: dict[str, Any], stop: str = "end_turn") -> list[dict[str, Any]]:
+    """The events of one streamed reply from Anthropic's API, holding these content blocks."""
+
+    events: list[dict[str, Any]] = [
+        {
+            "type": "message_start",
+            "message": {
+                "id": "msg_1",
+                "type": "message",
+                "role": "assistant",
+                "model": "claude-opus-5-5",
+                "content": [],
+                "stop_reason": None,
+                "stop_sequence": None,
+                "usage": {
+                    "input_tokens": 40,
+                    "output_tokens": 1,
+                    "cache_read_input_tokens": 500,
+                    "cache_creation_input_tokens": 0,
+                },
+            },
+        }
+    ]
+    for index, block in enumerate(blocks):
+        start: dict[str, Any]
+        delta: dict[str, Any]
+        if block["type"] == "text":
+            start = {"type": "text", "text": ""}
+            delta = {"type": "text_delta", "text": block["text"]}
+        elif block["type"] == "thinking":
+            start = {"type": "thinking", "thinking": "", "signature": ""}
+            delta = {"type": "signature_delta", "signature": block["signature"]}
+        else:  # tool_use: the arguments arrive as pieces of JSON text
+            start = {"type": "tool_use", "id": block["id"], "name": block["name"], "input": {}}
+            delta = {"type": "input_json_delta", "partial_json": json.dumps(block["input"])}
+        events.append({"type": "content_block_start", "index": index, "content_block": start})
+        events.append({"type": "content_block_delta", "index": index, "delta": delta})
+        events.append({"type": "content_block_stop", "index": index})
+    events.append(
+        {
+            "type": "message_delta",
+            "delta": {"stop_reason": stop, "stop_sequence": None},
+            "usage": {"output_tokens": 25},
+        }
+    )
+    events.append({"type": "message_stop"})
+    return events
+
+
+def openai_answer(content: str | None, calls: list[tuple[str, str, str]] = ()) -> dict[str, Any]:  # type: ignore[assignment]
+    """One reply of an OpenAI-style server. Each call is (id, name, JSON text)."""
+
+    message: dict[str, Any] = {"role": "assistant", "content": content}
+    if calls:
+        message["tool_calls"] = [
+            {"id": call_id, "type": "function", "function": {"name": name, "arguments": arguments}}
+            for call_id, name, arguments in calls
+        ]
+    return {
+        "id": "c1",
+        "object": "chat.completion",
+        "created": 1,
+        "model": "qwen",
+        "choices": [
+            {"index": 0, "finish_reason": "tool_calls" if calls else "stop", "message": message}
+        ],
+        "usage": {"prompt_tokens": 50, "completion_tokens": 7, "total_tokens": 57},
+    }
