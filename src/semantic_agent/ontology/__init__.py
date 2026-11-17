@@ -24,7 +24,7 @@ Other parts of the program import from here, for example::
         print(record.label())
 """
 
-from semantic_agent.ontology.changes import read_turtle, try_change, write_change
+from semantic_agent.ontology.changes import carry_out, read_turtle, try_change, write_change
 from semantic_agent.ontology.classes import ClassCore, OntologyThing, build_class_core
 from semantic_agent.ontology.export import export_ontology
 from semantic_agent.ontology.formats import OntologyError, rdf_version_of
@@ -64,6 +64,7 @@ __all__ = [
     "Snapshot",
     "apply_removals",
     "build_class_core",
+    "carry_out",
     "export_ontology",
     "fingerprint_of",
     "load_graph",

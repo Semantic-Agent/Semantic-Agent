@@ -12,6 +12,7 @@ Commands defined here::
     semantic-agent init                  make a folder a project, with a starter manifest
     semantic-agent add FILE              take an ontology file of yours into the project
     semantic-agent status                check the manifest and list its contents
+    semantic-agent check                 check that the files say what the records say
     semantic-agent inspect NAME          list the classes and properties of an ontology
     semantic-agent schema NAME CLASS     show the JSON Schema generated for one class
     semantic-agent export NAME --to FILE write an ontology and its accepted changes as one file
@@ -44,6 +45,7 @@ from typing import Annotated
 import typer
 
 from semantic_agent import __version__
+from semantic_agent.check import check_ontology
 from semantic_agent.cli_agent import agent_app, run_app
 from semantic_agent.cli_block import block_app
 from semantic_agent.cli_chat import chat
@@ -307,6 +309,38 @@ def status(workspace: ProjectDir = None) -> None:
     # Report failure at the very end, so the user still sees the full listing.
     if missing_files > 0:
         fail(f"{missing_files} ontology file(s) not found")
+
+
+@app.command()
+def check(workspace: ProjectDir = None) -> None:
+    """Check that every ontology's files say what the project's records say.
+
+    For each ontology, every accepted proposal is carried out again in
+    memory, starting from the file the ontology is read from, and the
+    result is compared with the removed list and the overlay on disk, and
+    with state.json. Nothing is changed.
+
+    Exits with status 1 if something differs.
+    """
+
+    ws = load_workspace(workspace)
+    if not ws.config.ontologies:
+        typer.echo("The project has no ontologies yet.")
+        return
+
+    problems = 0
+    for name in sorted(ws.config.ontologies):
+        typer.echo(name)
+        for finding in check_ontology(ws, name):
+            mark = "ok     " if finding.ok else "PROBLEM"
+            typer.echo(f"  {mark}  {finding.text}")
+            if not finding.ok:
+                problems += 1
+
+    # Report failure at the very end, so the user still sees the full listing.
+    if problems > 0:
+        fail(f"{problems} problem(s) found; nothing was changed")
+    typer.echo("Everything is as recorded.")
 
 
 @app.command()

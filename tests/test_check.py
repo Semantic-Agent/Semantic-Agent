@@ -1,0 +1,195 @@
+"""Tests for ``semantic-agent check``: do the files say what the records say?
+
+The check carries every accepted proposal out again in memory and compares
+the result with the removed list, the overlay and ``state.json``. It only
+looks; nothing is changed.
+"""
+
+from pathlib import Path
+
+import pytest
+from typer.testing import CliRunner
+
+from semantic_agent.blocks import BlockStore, Selector, fetch_block
+from semantic_agent.check import check_ontology, replay
+from semantic_agent.cli import app
+from semantic_agent.ontology import read_removals
+from semantic_agent.proposals import accept_proposal, propose_add, propose_remove
+from semantic_agent.state import add_ontology
+from semantic_agent.workspace import Workspace, create_manifest
+
+runner = CliRunner()
+
+NS = "http://example.org/lib#"
+
+LIBRARY_TTL = """\
+@prefix : <http://example.org/lib#> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+
+:Book a owl:Class .
+:Novel a owl:Class ; rdfs:subClassOf :Book .
+:Pamphlet a owl:Class .
+"""
+
+
+@pytest.fixture
+def project(tmp_path: Path) -> Workspace:
+    """A project with the library ontology added, and two accepted changes.
+
+    The first change puts the class Essay in; the second takes Pamphlet out.
+    """
+
+    create_manifest(tmp_path)
+    (tmp_path / "library.ttl").write_text(LIBRARY_TTL, encoding="utf-8")
+    workspace, _name = add_ontology(Workspace.load(tmp_path), tmp_path / "library.ttl")
+
+    added = propose_add(workspace, "library", ":Essay a owl:Class .")
+    accept_proposal(workspace, added.id)
+
+    graph, fingerprint = workspace.load_graph("library")
+    block, _outcome = fetch_block(
+        BlockStore(workspace.blocks_dir),
+        "library",
+        graph,
+        fingerprint,
+        Selector(kind="entity", iri=NS + "Pamphlet"),
+        workspace.root,
+    )
+    removed = propose_remove(workspace, block.id)
+    accept_proposal(workspace, removed.id)
+    return workspace
+
+
+def problems_of(workspace: Workspace) -> list[str]:
+    """Return the problems the check finds in the library ontology, in words."""
+
+    return [finding.text for finding in check_ontology(workspace, "library") if not finding.ok]
+
+
+def test_a_project_nobody_touched_is_as_recorded(project: Workspace) -> None:
+    findings = check_ontology(project, "library")
+
+    assert [finding.ok for finding in findings] == [True, True, True]
+    texts = [finding.text for finding in findings]
+    assert texts[0] == (
+        "read from the tool's own copy, .semantic-space/ontologies/library/base.ttl"
+    )
+    assert texts[1].startswith("2 accepted change(s); carried out again, they give exactly")
+    assert texts[2] == "as recorded in state.json"
+
+
+def test_the_changes_can_be_worked_out_again_from_the_record(project: Workspace) -> None:
+    removed_list, added, troubles = replay(project, "library")
+
+    assert troubles == []
+    # The same as what is on disk.
+    assert removed_list == read_removals(project.ontology_removed("library"))
+    assert len(added) == 1  # the class Essay
+
+
+def test_the_check_changes_nothing(project: Workspace) -> None:
+    space = project.root / ".semantic-space"
+    # Every file of the workspace, with its contents. (The lock file is in the cache.)
+    before = {
+        path: path.read_bytes()
+        for path in space.rglob("*")
+        if path.is_file() and "cache" not in path.parts
+    }
+
+    check_ontology(project, "library")
+
+    after = {
+        path: path.read_bytes()
+        for path in space.rglob("*")
+        if path.is_file() and "cache" not in path.parts
+    }
+    assert after == before
+
+
+def test_a_statement_added_to_the_overlay_by_hand_is_found(project: Workspace) -> None:
+    overlay = project.ontology_overlay("library")
+    overlay.write_text(
+        overlay.read_text(encoding="utf-8")
+        + f"<{NS}Poem> a <http://www.w3.org/2002/07/owl#Class> .\n",
+        encoding="utf-8",
+    )
+
+    assert problems_of(project) == [
+        "the overlay holds 2 statement(s); the accepted proposals give 1, "
+        "and they are not the same statements",
+        "its removed list or overlay is not as recorded in state.json",
+    ]
+
+
+def test_a_removed_list_emptied_by_hand_is_found(project: Workspace) -> None:
+    project.ontology_removed("library").write_text('{"removals": []}\n', encoding="utf-8")
+
+    assert problems_of(project) == [
+        "the removed list lacks 1 entry that accepted proposals call for",
+        "its removed list or overlay is not as recorded in state.json",
+    ]
+
+
+def test_a_missing_record_is_found(project: Workspace) -> None:
+    # The record of one accepted proposal is lost.
+    first = sorted(project.proposals_dir.glob("p-*.json"))[0]
+    first.unlink()
+
+    problems = problems_of(project)
+
+    assert any("cannot be read" in problem for problem in problems)
+
+
+def test_a_changed_copy_is_found(project: Workspace) -> None:
+    base = project.ontology_base("library")
+    base.write_text(LIBRARY_TTL + ":Leaflet a owl:Class .\n", encoding="utf-8")
+
+    assert "the file it is read from is not the one recorded in state.json" in problems_of(project)
+
+
+def test_an_ontology_that_was_only_declared_has_nothing_recorded(tmp_path: Path) -> None:
+    (tmp_path / "library.ttl").write_text(LIBRARY_TTL, encoding="utf-8")
+    create_manifest(tmp_path)
+    manifest = tmp_path / ".semantic-space" / "config.toml"
+    with manifest.open("a", encoding="utf-8") as stream:
+        stream.write('\n[ontologies.library]\nsource = "library.ttl"\n')
+
+    findings = check_ontology(Workspace.load(tmp_path), "library")
+
+    assert [finding.ok for finding in findings] == [True, True, True]
+    assert findings[0].text.startswith("read from your file library.ttl directly")
+    assert findings[2].text == "nothing is recorded about it in state.json yet"
+
+
+# ----- the command ----------------------------------------------------------------------
+
+
+def test_the_check_command_reports_and_succeeds(project: Workspace) -> None:
+    result = runner.invoke(app, ["check", "--project", str(project.root)])
+
+    assert result.exit_code == 0
+    assert "library\n  ok       read from the tool's own copy" in result.output
+    assert "  ok       as recorded in state.json" in result.output
+    assert "Everything is as recorded." in result.output
+
+
+def test_the_check_command_fails_when_something_differs(project: Workspace) -> None:
+    project.ontology_removed("library").write_text('{"removals": []}\n', encoding="utf-8")
+
+    result = runner.invoke(app, ["check", "--project", str(project.root)])
+
+    assert result.exit_code == 1
+    assert "  PROBLEM  the removed list lacks 1 entry that accepted proposals call for" in (
+        result.output
+    )
+    assert "2 problem(s) found; nothing was changed" in result.output
+
+
+def test_the_check_command_in_an_empty_project(tmp_path: Path) -> None:
+    create_manifest(tmp_path)
+
+    result = runner.invoke(app, ["check", "--project", str(tmp_path)])
+
+    assert result.exit_code == 0
+    assert "The project has no ontologies yet." in result.output

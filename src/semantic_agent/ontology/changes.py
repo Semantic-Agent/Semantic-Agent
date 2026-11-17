@@ -12,7 +12,7 @@ A change has two halves, and either may be empty:
 * ``removals``: entries for the removed list, saying what goes;
 * ``additions``: the statements that come in.
 
-This module has three functions:
+This module has four functions:
 
 * ``read_turtle``  reads Turtle text, written by a person or a language
   model, into statements.
@@ -21,6 +21,9 @@ This module has three functions:
 * ``write_change`` carries a change out for real, then loads the ontology
   again to make sure the files say what was intended. If they do not, the
   files are put back as they were.
+* ``carry_out``    is the middle of ``write_change``: it works out what the
+  removed list and the overlay hold after a change. ``check.py`` uses it to
+  carry every accepted change out again, in memory.
 
 Deciding *whether* a change should be made is not done here; that is the job
 of proposals (``proposals/``).
@@ -166,21 +169,10 @@ def write_change(
     added = _read_overlay(overlay, current)
     removed_list = read_removals(removed)
 
-    # Step 3: take things out. A statement can be in the original file, in
-    # the overlay, or in both.
-    #   * In the overlay: delete it there. That file is ours to edit.
-    #   * In the original: add an entry to the removed list.
-    for removal in removals:
-        apply_removals(added, [removal])
-        still_in_original = not apply_removals(original, [removal])
-        if still_in_original:
-            removed_list.append(removal)
+    # Step 3: work out what the removed list and the overlay hold afterwards.
+    carry_out(original, added, removed_list, removals, additions)
 
-    # Step 4: put things in. They always go to the overlay.
-    for triple in additions:
-        added.add(triple)
-
-    # Step 5: write the two files, then load the ontology again and compare
+    # Step 4: write the two files, then load the ontology again and compare
     # it with what we expected. Remember the old contents first, so that we
     # can put them back if anything goes wrong.
     old_contents = {overlay: _contents_of(overlay), removed: _contents_of(removed)}
@@ -204,6 +196,46 @@ def write_change(
         raise  # pass the same error on to the caller
 
     return fingerprint
+
+
+def carry_out(
+    original: Graph,
+    added: Graph,
+    removed_list: list[Removal],
+    removals: list[Removal],
+    additions: Graph,
+) -> list[Removal]:
+    """Carry a change out on the parts of an ontology, in memory.
+
+    The three parts are changed in place:
+
+    * ``original``      the statements of the original file that are still
+      in the ontology (the file minus what was removed so far);
+    * ``added``         the statements of the overlay;
+    * ``removed_list``  the entries of the removed list.
+
+    Returns:
+        The removals that matched nothing, in the original or in the overlay.
+    """
+
+    # Take things out. A statement can be in the original file, in the
+    # overlay, or in both.
+    #   * In the overlay: delete it there. That file is ours to edit.
+    #   * In the original: add an entry to the removed list.
+    matched_nothing = []
+    for removal in removals:
+        in_overlay = not apply_removals(added, [removal])
+        in_original = not apply_removals(original, [removal])
+        if in_original:
+            removed_list.append(removal)
+        if not in_overlay and not in_original:
+            matched_nothing.append(removal)
+
+    # Put things in. They always go to the overlay.
+    for triple in additions:
+        added.add(triple)
+
+    return matched_nothing
 
 
 # ---------------------------------------------------------------------------
