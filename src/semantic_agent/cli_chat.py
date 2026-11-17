@@ -32,7 +32,7 @@ from rich.markdown import Markdown
 
 from semantic_agent.agents import AGENTS, Limits, RunStore
 from semantic_agent.agents.chat import ChatIO, ChatSession, latest_chat
-from semantic_agent.cli_common import WorkspaceDir, fail, load_workspace
+from semantic_agent.cli_common import ByName, WorkspaceDir, fail, load_workspace, person_name
 from semantic_agent.errors import SemanticAgentError
 from semantic_agent.tools import default_registry
 
@@ -59,10 +59,7 @@ def chat(
         str | None,
         typer.Option("--resume", help="Go on with the chat of this id, such as r-3f9a1c0b72."),
     ] = None,
-    by: Annotated[
-        str | None,
-        typer.Option("--by", help="Your name, written into what you accept and verify."),
-    ] = None,
+    by: ByName = None,
     plain: Annotated[
         bool,
         typer.Option("--plain", help="Print plain text: no rendering of Markdown, no colours."),
@@ -86,7 +83,8 @@ def chat(
             AGENTS["assistant"],
             default_registry(),
             io,
-            person=by or getpass.getuser(),
+            # Without a name anywhere: the name the person is logged in with.
+            person=person_name(ws, by, otherwise=getpass.getuser()),
             model_name=model,
             limits=Limits(
                 max_steps=ws.settings.agents.max_steps,

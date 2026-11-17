@@ -2,8 +2,8 @@
 
 The commands are spread over several files (``cli.py`` for the main ones,
 ``cli_block.py`` for the ``block`` commands). This file holds what they
-share: the ``--workspace`` option, and the helpers that stop the program
-with a readable error.
+share: the ``--workspace`` and ``--by`` options, and the helpers that stop
+the program with a readable error.
 """
 
 from pathlib import Path
@@ -25,6 +25,16 @@ WorkspaceDir = Annotated[
         "-w",
         file_okay=False,  # it must be a folder, not a file
         help="Workspace directory (the one holding semantic-agent.toml).",
+    ),
+]
+
+# --by : who is at the keyboard. Used by the commands that record a decision.
+ByName = Annotated[
+    str | None,
+    typer.Option(
+        "--by",
+        help="Your name, written into what you accept, reject and verify. "
+        "Without it: the name under [you] in the system settings file.",
     ),
 ]
 
@@ -50,6 +60,17 @@ def load_workspace(root: Path) -> Workspace:
         return Workspace.load(root)
     except (ManifestError, SystemConfigError) as error:
         fail(str(error))
+
+
+def person_name(workspace: Workspace, by: str | None, otherwise: str) -> str:
+    """Return the name to record for the person at the keyboard.
+
+    It is looked for in this order: what ``--by`` says; then ``[you] name``
+    in the system settings file; then ``otherwise``, which each command
+    chooses for itself.
+    """
+
+    return by or workspace.system.you.name or otherwise
 
 
 def require_declared_ontology(workspace: Workspace, name: str) -> None:

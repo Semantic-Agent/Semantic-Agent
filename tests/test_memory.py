@@ -365,6 +365,15 @@ def test_verify_without_a_running_endpoint_says_what_happens_next(workspace: Wor
     assert "verified: by command line" in run(workspace, "block", "show", block.id)[1]
 
 
+def test_verifying_carries_your_name(workspace: Workspace, system_home: Path) -> None:
+    (system_home / "config.toml").write_text('[you]\nname = "Ann"\n', encoding="utf-8")
+    block = take(workspace, "Author")
+
+    run(workspace, "block", "verify", block.id)
+
+    assert "verified: by Ann" in run(workspace, "block", "show", block.id)[1]
+
+
 def test_verify_updates_a_running_endpoint_at_once(
     workspace: Workspace, running: EndpointDriver
 ) -> None:

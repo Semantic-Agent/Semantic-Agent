@@ -243,6 +243,23 @@ def test_reject_and_list(workspace: Path) -> None:
     assert "already rejected" in again.output
 
 
+def test_a_decision_carries_your_name(workspace: Path, system_home: Path) -> None:
+    # Your name is written once, in the system settings file.
+    (system_home / "config.toml").write_text('[you]\nname = "Ann"\n', encoding="utf-8")
+    first = proposal_id_of(
+        run(workspace, "propose", "add", "library", "-", typed=":Essay a owl:Class .")
+    )
+    second = proposal_id_of(
+        run(workspace, "propose", "add", "library", "-", typed=":Letter a owl:Class .")
+    )
+
+    run(workspace, "proposal", "accept", first)
+    run(workspace, "proposal", "reject", second, "--by", "Ada")  # --by says otherwise
+
+    assert "Accepted by Ann" in run(workspace, "proposal", "show", first).output
+    assert "Rejected by Ada" in run(workspace, "proposal", "show", second).output
+
+
 def test_show_reports_an_unknown_proposal(workspace: Path) -> None:
     shown = run(workspace, "proposal", "show", "p-0000000000")
 

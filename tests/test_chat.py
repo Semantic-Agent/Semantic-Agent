@@ -388,6 +388,20 @@ def test_the_chat_command(workspace: Workspace, monkeypatch: pytest.MonkeyPatch)
     assert "Chat kept as r-" in result.output
 
 
+def test_the_chat_takes_your_name_from_the_system_settings(
+    workspace: Workspace, system_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (system_home / "config.toml").write_text('[you]\nname = "Ann"\n', encoding="utf-8")
+    model = ScriptedProvider([])
+    monkeypatch.setattr("semantic_agent.agents.chat.provider_for", lambda _config: model)
+
+    result = runner.invoke(
+        app, ["chat", "--plain", "--workspace", str(workspace.root)], input="/config\n/quit\n"
+    )
+
+    assert "you:        Ann" in result.output
+
+
 def test_the_assistant_is_only_for_chat(workspace: Workspace) -> None:
     result = runner.invoke(
         app, ["agent", "run", "assistant", "Hi.", "--workspace", str(workspace.root)]

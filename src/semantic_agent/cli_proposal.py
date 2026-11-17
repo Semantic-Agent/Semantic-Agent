@@ -31,7 +31,7 @@ from typing import TYPE_CHECKING, Annotated
 
 import typer
 
-from semantic_agent.cli_common import WorkspaceDir, fail, load_workspace
+from semantic_agent.cli_common import ByName, WorkspaceDir, fail, load_workspace, person_name
 from semantic_agent.errors import SemanticAgentError
 from semantic_agent.memory import refresh_running_endpoints
 from semantic_agent.proposals import (
@@ -239,7 +239,9 @@ def proposal_show(proposal_id: ProposalId, workspace: WorkspaceDir = Path(".")) 
 
 
 @proposal_app.command("accept")
-def proposal_accept(proposal_id: ProposalId, workspace: WorkspaceDir = Path(".")) -> None:
+def proposal_accept(
+    proposal_id: ProposalId, by: ByName = None, workspace: WorkspaceDir = Path(".")
+) -> None:
     """Accept a proposal: carry its change out on the ontology.
 
     Removed statements are recorded in the removed list and added ones in
@@ -248,7 +250,8 @@ def proposal_accept(proposal_id: ProposalId, workspace: WorkspaceDir = Path(".")
 
     ws = load_workspace(workspace)
     try:
-        proposal = accept_proposal(ws, proposal_id)
+        who = person_name(ws, by, otherwise="command line")
+        proposal = accept_proposal(ws, proposal_id, decided_by=who)
     except _ERRORS as error:
         fail(str(error))
 
@@ -267,13 +270,15 @@ def proposal_accept(proposal_id: ProposalId, workspace: WorkspaceDir = Path(".")
 def proposal_reject(
     proposal_id: ProposalId,
     reason: Annotated[str, typer.Option("--reason", help="Why it is turned down.")] = "",
+    by: ByName = None,
     workspace: WorkspaceDir = Path("."),
 ) -> None:
     """Reject a proposal. The ontology is not touched."""
 
     ws = load_workspace(workspace)
     try:
-        proposal = reject_proposal(ws, proposal_id, reason=reason)
+        who = person_name(ws, by, otherwise="command line")
+        proposal = reject_proposal(ws, proposal_id, decided_by=who, reason=reason)
     except _ERRORS as error:
         fail(str(error))
     typer.echo(f"Rejected {proposal.id}. Ontology '{proposal.ontology}' is unchanged.")

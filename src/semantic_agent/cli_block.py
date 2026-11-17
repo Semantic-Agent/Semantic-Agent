@@ -45,9 +45,11 @@ from semantic_agent.blocks import (
     write_block,
 )
 from semantic_agent.cli_common import (
+    ByName,
     WorkspaceDir,
     fail,
     load_workspace,
+    person_name,
 )
 from semantic_agent.errors import SemanticAgentError
 from semantic_agent.memory import refresh_running_endpoints
@@ -340,7 +342,7 @@ def block_verify(
         str,
         typer.Argument(help="The id of a block, or id@version. Without a version: the latest."),
     ],
-    by: Annotated[str, typer.Option("--by", help="Who verifies; your name.")] = "command line",
+    by: ByName = None,
     workspace: WorkspaceDir = Path("."),
 ) -> None:
     """Verify a block: keep this version of it in long-term memory.
@@ -352,7 +354,8 @@ def block_verify(
 
     ws = load_workspace(workspace)
     try:
-        verified, version = verify_block(BlockStore(ws.blocks_dir), block, by=by)
+        who = person_name(ws, by, otherwise="command line")
+        verified, version = verify_block(BlockStore(ws.blocks_dir), block, by=who)
     except BlockError as error:
         fail(str(error))
 
