@@ -1,0 +1,21 @@
+"""The texts a language model is given as instructions.
+
+They are kept as plain Markdown files next to this one, so that they can be
+read, compared and changed like any other text:
+
+* ``base.md``  what every model is told: where it is, and how to work
+* ``mcp.md``   added when the tools are used from another chat program
+
+``read_prompt("base")`` returns the text of ``base.md``.
+"""
+
+from importlib import resources
+
+
+def read_prompt(name: str) -> str:
+    """Return the text of the prompt file ``<name>.md``."""
+
+    # `resources.files` finds a file that is shipped inside the package,
+    # wherever the package happens to be installed.
+    text = resources.files("semantic_agent.prompts").joinpath(f"{name}.md").read_text("utf-8")
+    return text.strip()

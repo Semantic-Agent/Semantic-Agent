@@ -18,12 +18,18 @@ dependencies = [
 [project.scripts]
 semantic-agent = "semantic_agent.cli:app"
 
+[project.optional-dependencies]
+mcp = [
+    "mcp>=1.2",
+]
+
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [dependency-groups]
 dev = [
+    "mcp>=1.2",
     "mypy>=1.17.0",
     "pytest>=8.4.0",
     "pytest-cov>=6.2.0",

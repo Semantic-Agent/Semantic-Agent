@@ -1,0 +1,122 @@
+"""Offer the tools to other chat programs, through MCP.
+
+MCP (the Model Context Protocol) is a standard way for a chat program, such
+as Claude Code or Claude Desktop, to use tools from outside. This file is a
+small adapter: it offers every tool of the registry (``tools/``) through
+that standard. A person can then talk to their ontologies inside a chat
+program they already use, with that program's own access to a model.
+
+What the adapter does is short, because a tool already has the four things
+MCP asks for: a name, a description, the schema of its arguments, and a
+function that returns text.
+
+What it does not do: the other program owns the conversation, so there is
+no record of the session here, no limit on steps, and no check of results.
+For those, see the agent loop (planned).
+
+How it is started::
+
+    semantic-agent mcp --workspace my-workspace
+
+The server then speaks MCP on standard input and standard output. Nothing
+else may be printed there, or the chat program could not read the answers.
+"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any
+
+import anyio
+import mcp.types as types
+from mcp.server.lowlevel import Server
+from mcp.server.stdio import stdio_server
+
+from semantic_agent import __version__
+from semantic_agent.prompts import read_prompt
+from semantic_agent.tools import ToolContext, ToolRegistry, default_registry
+
+# Imports under TYPE_CHECKING are only used by the type checker (mypy), not
+# when the program runs.
+if TYPE_CHECKING:
+    from semantic_agent.workspace import Workspace
+
+# Who is written into the records (blocks, proposals) that tools create here.
+CALLER = "a chat program, through MCP"
+
+
+def build_server(workspace: Workspace, registry: ToolRegistry | None = None) -> Server[Any]:
+    """Build an MCP server that offers the tools for one workspace.
+
+    ``registry`` holds the tools to offer; by default, every tool of the program.
+    """
+
+    tools = registry if registry is not None else default_registry()
+    context = ToolContext(workspace=workspace, caller=CALLER)
+
+    # The MCP library calls these two functions: one when the chat program
+    # asks which tools exist, one each time the model wants to use a tool.
+    # (`async def` functions can wait for something without blocking the
+    # program; the library requires its handlers to be written this way.)
+
+    async def list_tools(_request: Any, _params: Any) -> types.ListToolsResult:
+        return types.ListToolsResult(
+            tools=[
+                types.Tool(name=tool.name, description=tool.description, input_schema=tool.schema())
+                for tool in tools.all()
+            ]
+        )
+
+    async def call_tool(_request: Any, params: types.CallToolRequestParams) -> types.CallToolResult:
+        # `registry.run` never raises for something the caller got wrong: an
+        # unknown tool, bad arguments and a refused request all come back as
+        # a result with `ok` set to False and an explanation.
+        # A tool may take a moment (it reads the ontology), so it runs in a
+        # worker thread and the server stays able to answer meanwhile.
+        result = await anyio.to_thread.run_sync(
+            tools.run, context, params.name, params.arguments or {}
+        )
+        return types.CallToolResult(
+            content=[types.TextContent(type="text", text=result.text)],
+            # `is_error` tells the chat program that the call failed. The
+            # text is still shown to the model, which can then try again.
+            is_error=not result.ok,
+        )
+
+    return Server(
+        "semantic-agent",
+        version=__version__,
+        instructions=instructions_for(workspace),
+        on_list_tools=list_tools,
+        on_call_tool=call_tool,
+    )
+
+
+def instructions_for(workspace: Workspace) -> str:
+    """Return the text that tells the model how to work with this workspace.
+
+    A chat program shows a server's instructions to its model. Ours are the
+    base text every model gets, the part about deciding, and the names of
+    the workspace's ontologies.
+    """
+
+    names = ", ".join(sorted(workspace.config.ontologies)) or "none yet"
+    return "\n\n".join(
+        [
+            read_prompt("base"),
+            read_prompt("mcp"),
+            f"The ontologies of this workspace: {names}.",
+        ]
+    )
+
+
+def serve(workspace: Workspace) -> None:
+    """Run the MCP server on standard input and output until the chat program closes it."""
+
+    server = build_server(workspace)
+
+    async def run() -> None:
+        # `stdio_server` connects the server to standard input and output.
+        async with stdio_server() as (read_stream, write_stream):
+            await server.run(read_stream, write_stream, server.create_initialization_options())
+
+    anyio.run(run)

@@ -1,0 +1,162 @@
+"""Tests for the MCP adapter: the tools, offered to other chat programs.
+
+The MCP library has a client that can talk to a server inside the same
+program, so most tests need no separate process. The last test starts the
+real command, ``semantic-agent mcp``, and talks to it over standard input
+and output, exactly as Claude Code would.
+"""
+
+import sys
+from pathlib import Path
+
+import anyio
+import pytest
+from mcp import Client, StdioServerParameters
+
+from semantic_agent.mcp_server import CALLER, build_server, instructions_for
+from semantic_agent.tools import default_registry
+from semantic_agent.workspace import MANIFEST_NAME, Workspace
+
+NS = "http://example.org/lib#"  # every name in the test ontology starts with this
+
+LIBRARY_TTL = """\
+@prefix : <http://example.org/lib#> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+
+:Book a owl:Class ; rdfs:label "Book"@en .
+:Novel a owl:Class ; rdfs:subClassOf :Book .
+"""
+
+
+@pytest.fixture
+def workspace(tmp_path: Path) -> Workspace:
+    """A workspace that declares the library ontology."""
+
+    (tmp_path / "library.ttl").write_text(LIBRARY_TTL, encoding="utf-8")
+    (tmp_path / MANIFEST_NAME).write_text(
+        '[ontologies.library]\nsource = "library.ttl"\n', encoding="utf-8"
+    )
+    return Workspace.load(tmp_path)
+
+
+def text_of(result: object) -> str:
+    """Return the text of what a tool call gave back."""
+
+    return "\n".join(part.text for part in result.content)  # type: ignore[attr-defined]
+
+
+# The MCP library is written with "async" functions, which have to be run by
+# an event loop. Each test defines one such function and runs it with anyio.
+
+
+def test_every_tool_of_the_registry_is_offered(workspace: Workspace) -> None:
+    async def scenario() -> list[str]:
+        async with Client(build_server(workspace)) as client:
+            listed = await client.list_tools()
+            # Each tool carries its description and the schema of its arguments.
+            search = next(tool for tool in listed.tools if tool.name == "search_entities")
+            assert search.description is not None
+            assert "Find classes, properties and individuals" in search.description
+            assert search.input_schema["required"] == ["ontology", "text"]
+            return [tool.name for tool in listed.tools]
+
+    names = anyio.run(scenario)
+
+    assert names == [tool.name for tool in default_registry().all()]
+
+
+def test_a_tool_can_be_called(workspace: Workspace) -> None:
+    async def scenario() -> tuple[bool, str]:
+        async with Client(build_server(workspace)) as client:
+            result = await client.call_tool(
+                "search_entities", {"ontology": "library", "text": "novel"}
+            )
+            return result.is_error, text_of(result)
+
+    is_error, text = anyio.run(scenario)
+
+    assert not is_error
+    assert text == f"class  Novel  <{NS}Novel>"
+
+
+def test_a_failed_call_comes_back_as_an_explanation(workspace: Workspace) -> None:
+    async def scenario() -> list[tuple[bool, str]]:
+        async with Client(build_server(workspace)) as client:
+            unknown_ontology = await client.call_tool(
+                "search_entities", {"ontology": "films", "text": "x"}
+            )
+            bad_arguments = await client.call_tool("search_entities", {"ontology": "library"})
+            unknown_tool = await client.call_tool("fly", {})
+            return [
+                (result.is_error, text_of(result))
+                for result in (unknown_ontology, bad_arguments, unknown_tool)
+            ]
+
+    unknown_ontology, bad_arguments, unknown_tool = anyio.run(scenario)
+
+    assert unknown_ontology[0]
+    assert "no ontology named 'films'" in unknown_ontology[1]
+    assert bad_arguments[0]
+    assert "text: Field required" in bad_arguments[1]
+    assert unknown_tool[0]
+    assert "there is no tool called 'fly'" in unknown_tool[1]
+
+
+def test_records_say_they_were_made_through_mcp(workspace: Workspace) -> None:
+    async def scenario() -> None:
+        async with Client(build_server(workspace)) as client:
+            await client.call_tool("get_block_about", {"ontology": "library", "entity": "Book"})
+
+    anyio.run(scenario)
+
+    (block_file,) = workspace.blocks_dir.glob("b-*.json")
+    assert f'"created_by": "{CALLER}"' in block_file.read_text(encoding="utf-8")
+
+
+def test_results_do_not_reveal_where_the_workspace_is(workspace: Workspace) -> None:
+    async def scenario() -> str:
+        async with Client(build_server(workspace)) as client:
+            # This error message names the folder the block was looked for in.
+            result = await client.call_tool("show_block", {"block": "b-0000000000"})
+            return text_of(result)
+
+    text = anyio.run(scenario)
+
+    assert "no block 'b-0000000000' in <workspace>/blocks" in text
+    assert str(workspace.root) not in text
+
+
+def test_the_model_is_told_how_to_work(workspace: Workspace) -> None:
+    instructions = instructions_for(workspace)
+
+    assert "You cannot change an ontology" in instructions
+    assert "Only the person" in instructions  # deciding is not for the model
+    assert "The ontologies of this workspace: library." in instructions
+
+    async def scenario() -> str | None:
+        async with Client(build_server(workspace)) as client:
+            return client.instructions
+
+    # The chat program receives the same text when it connects.
+    assert anyio.run(scenario) == instructions
+
+
+def test_the_real_command_speaks_mcp(workspace: Workspace) -> None:
+    # Start "python -m semantic_agent mcp" as a separate program, the way a
+    # chat program would, and use one tool through it.
+    command = StdioServerParameters(
+        command=sys.executable,
+        args=["-m", "semantic_agent", "mcp", "--workspace", str(workspace.root)],
+    )
+
+    async def scenario() -> tuple[int, str]:
+        async with Client(command) as client:
+            listed = await client.list_tools()
+            result = await client.call_tool("list_ontologies", {})
+            return len(listed.tools), text_of(result)
+
+    count, text = anyio.run(scenario)
+
+    assert count == len(default_registry().all())
+    assert text.startswith("library: 2 classes")

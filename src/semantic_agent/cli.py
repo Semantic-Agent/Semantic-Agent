@@ -22,6 +22,7 @@ Commands defined here::
     semantic-agent proposal ...          show, accept and reject proposals (see cli_proposal.py)
     semantic-agent tool ...              list the tools agents use; run one (see cli_tool.py)
     semantic-agent memory ...            sync and query long-term memory (see cli_memory.py)
+    semantic-agent mcp                   offer the tools to a chat program such as Claude Code
 
 We use the Typer library. With Typer, each command is an ordinary Python
 function, and the function's parameters become the command's options.
@@ -397,6 +398,27 @@ def export(
     except OntologyError as error:
         fail(str(error))
     typer.echo(f"Exported {name}: {statements} statements to {to}")
+
+
+@app.command()
+def mcp(workspace: WorkspaceDir = Path(".")) -> None:
+    """Offer the tools to a chat program, such as Claude Code, through MCP.
+
+    This command is not meant to be typed by hand. A chat program starts it
+    and talks to it over standard input and output. To register it in
+    Claude Code, run once:
+
+        claude mcp add semantic-agent -- semantic-agent mcp --workspace FOLDER
+    """
+
+    ws = load_workspace(workspace)
+    try:
+        # Imported here, not at the top of the file, because the MCP library
+        # is an optional extra: the other commands must work without it.
+        from semantic_agent.mcp_server import serve
+    except ImportError:
+        fail("the MCP library is not installed; run 'uv sync --extra mcp'")
+    serve(ws)
 
 
 # ---------------------------------------------------------------------------

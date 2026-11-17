@@ -179,9 +179,23 @@ class ToolRegistry:
         except SemanticAgentError as error:
             # An error meant for the user: hand its message back.
             # Any other error is a bug and is not caught.
-            return ToolResult(ok=False, text=str(error))
+            return ToolResult(ok=False, text=_without_full_paths(str(error), context))
 
-        return ToolResult(ok=True, text=text)
+        return ToolResult(ok=True, text=_without_full_paths(text, context))
+
+
+def _without_full_paths(text: str, context: ToolContext) -> str:
+    """Replace the full path of the workspace folder in ``text`` by ``<workspace>``.
+
+    What a tool returns is sent to a language model, often on someone else's
+    computer. Where the workspace sits on this machine (a path that usually
+    holds the user's name) is none of the model's business, and it does not
+    need it: every tool takes names, not paths.
+    """
+
+    for folder in (context.workspace.root, context.workspace.root.resolve()):
+        text = text.replace(str(folder), "<workspace>")
+    return text
 
 
 def _describe_problems(error: ValidationError) -> str:
