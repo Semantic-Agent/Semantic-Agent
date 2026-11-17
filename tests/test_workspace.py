@@ -168,3 +168,73 @@ def test_loading_an_undeclared_ontology_names_the_declared_ones(tmp_path: Path) 
         workspace.load_graph("films")
     with pytest.raises(ManifestError, match="no ontology named 'films'"):
         workspace.load_snapshot("films")
+
+
+# ----- choosing a model -------------------------------------------------------------
+
+
+def test_without_models_agents_use_claude(tmp_path: Path) -> None:
+    write_manifest(tmp_path, "")
+    workspace = Workspace.load(tmp_path)
+
+    name, config = workspace.model()
+
+    assert name == "claude"
+    assert (config.provider, config.model) == ("anthropic", "claude-opus-5-5")
+    with pytest.raises(ManifestError, match="no model named 'local'"):
+        workspace.model("local")
+
+
+def test_the_only_model_declared_is_used(tmp_path: Path) -> None:
+    write_manifest(
+        tmp_path,
+        '[models.local]\nprovider = "openai"\nmodel = "qwen"\n'
+        'base_url = "http://localhost:8000/v1"\n',
+    )
+
+    name, config = Workspace.load(tmp_path).model()
+
+    assert name == "local"
+    assert config.base_url == "http://localhost:8000/v1"
+
+
+def test_with_several_models_one_must_be_chosen(tmp_path: Path) -> None:
+    models = (
+        '[models.claude]\nprovider = "anthropic"\nmodel = "claude-opus-5-5"\n'
+        '[models.local]\nprovider = "openai"\nmodel = "qwen"\n'
+    )
+    write_manifest(tmp_path, models)
+    workspace = Workspace.load(tmp_path)
+
+    with pytest.raises(ManifestError, match="several models; choose one with --model"):
+        workspace.model()
+    assert workspace.model("local")[0] == "local"
+
+    write_manifest(tmp_path, models + '[agents]\nmodel = "claude"\n')
+    assert Workspace.load(tmp_path).model()[0] == "claude"
+
+
+def test_agents_must_name_a_declared_model(tmp_path: Path) -> None:
+    write_manifest(tmp_path, '[agents]\nmodel = "gpt"\n')
+
+    with pytest.raises(ManifestError, match=r"no \[models.gpt\] is declared"):
+        Workspace.load(tmp_path)
+
+
+def test_effort_is_only_for_anthropic(tmp_path: Path) -> None:
+    write_manifest(
+        tmp_path, '[models.local]\nprovider = "openai"\nmodel = "qwen"\neffort = "high"\n'
+    )
+
+    with pytest.raises(ManifestError, match="effort can only be set"):
+        Workspace.load(tmp_path)
+
+
+def test_the_starter_manifest_explains_models(tmp_path: Path) -> None:
+    create_manifest(tmp_path)
+
+    text = (tmp_path / MANIFEST_NAME).read_text(encoding="utf-8")
+
+    assert "# [models.claude]" in text
+    assert "ANTHROPIC_API_KEY" in text
+    assert Workspace.load(tmp_path).model()[0] == "claude"  # still valid as written

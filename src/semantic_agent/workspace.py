@@ -3,8 +3,9 @@
 A workspace is simply a directory. The file ``semantic-agent.toml`` inside it
 (the "manifest") says:
 
-* which ontology files belong to the workspace, and
-* which SPARQL endpoints Semantic Agent should run for it.
+* which ontology files belong to the workspace,
+* which SPARQL endpoints Semantic Agent should run for it, and
+* which language models agents may use, and how long a run may take.
 
 This module does four things:
 
@@ -62,6 +63,10 @@ MANAGED_HOST = "127.0.0.1"
 # The port Oxigraph uses when you do not choose one.
 DEFAULT_MANAGED_PORT = 7878
 
+# The model agents use when the manifest declares none.
+DEFAULT_MODEL_NAME = "claude"
+DEFAULT_MODEL_ID = "claude-opus-5-5"
+
 # The text that `semantic-agent init` writes into a new workspace.
 DEFAULT_MANIFEST = f"""\
 # Semantic Agent workspace manifest.
@@ -76,6 +81,25 @@ DEFAULT_MANIFEST = f"""\
 kind = "managed"
 engine = "oxigraph"
 port = {DEFAULT_MANAGED_PORT}
+
+# The language models agents may use. Keys are never written here: they are
+# read from the environment (ANTHROPIC_API_KEY, OPENAI_API_KEY). Without any
+# [models] table, agents use Claude ({DEFAULT_MODEL_ID}) through Anthropic.
+#
+# [models.claude]
+# provider = "anthropic"
+# model = "{DEFAULT_MODEL_ID}"
+# effort = "medium"
+#
+# [models.local]
+# provider = "openai"                     # vLLM and Ollama speak this protocol too
+# base_url = "http://localhost:8000/v1"   # where the server listens
+# model = "the-name-the-server-uses"
+#
+# [agents]
+# model = "claude"      # which of the models above agents use unless told otherwise
+# max_steps = 24
+# max_seconds = 600
 """
 
 # ---------------------------------------------------------------------------
@@ -145,12 +169,85 @@ class ManagedEndpointConfig(_StrictModel):
         return f"http://{MANAGED_HOST}:{self.port}"
 
 
+class ModelConfig(_StrictModel):
+    """One ``[models.<name>]`` table: a language model agents may use.
+
+    Keys are never written in the manifest, because it is shared and kept
+    under version control. They are read from the environment.
+    """
+
+    # Which protocol the model is reached with:
+    #   "anthropic"  Claude, through Anthropic's API
+    #   "openai"     the OpenAI protocol, which OpenAI and many servers that
+    #                run models locally (vLLM, Ollama) speak
+    provider: Literal["anthropic", "openai"]
+
+    # The model's name, as the provider knows it, e.g. "claude-opus-5-5".
+    model: str = Field(min_length=1)
+
+    # Where the provider is. Needed for a local server, such as
+    # "http://localhost:8000/v1"; leave out for Anthropic's or OpenAI's own.
+    base_url: str | None = None
+
+    # The environment variable that holds the key. Leave out for the usual
+    # one: ANTHROPIC_API_KEY or OPENAI_API_KEY. A local server often needs none.
+    api_key_env: str | None = None
+
+    # Anthropic only: how much effort Claude spends thinking. Leave out for
+    # the model's own default.
+    effort: Literal["low", "medium", "high", "xhigh", "max"] | None = None
+
+    # The most one reply may be, in tokens.
+    max_tokens: int = Field(default=16000, ge=256, le=128000)
+
+    # Anthropic only: if Claude's safety filter declines a request, let the
+    # API answer it with another Claude model instead of stopping. Every
+    # step of a run records which model answered.
+    fallback: bool = True
+
+    @model_validator(mode="after")
+    def _effort_is_for_anthropic(self) -> Self:
+        if self.effort is not None and self.provider != "anthropic":
+            msg = 'effort can only be set for provider = "anthropic"'
+            raise ValueError(msg)
+        return self
+
+
+class AgentsConfig(_StrictModel):
+    """The ``[agents]`` table: what agents use unless told otherwise."""
+
+    # The name of one of the [models] tables. Leave out if there is only one.
+    model: Name | None = None
+
+    # How long a run may go on: steps (one reply of the model each), and seconds.
+    max_steps: int = Field(default=24, ge=1, le=500)
+    max_seconds: float = Field(default=600, gt=0)
+
+
+# The model agents use when the manifest declares none: Claude, through Anthropic.
+DEFAULT_MODEL = ModelConfig(provider="anthropic", model=DEFAULT_MODEL_ID, effort="medium")
+
+
 class WorkspaceConfig(_StrictModel):
-    """The whole manifest: all ontologies and all endpoints, by name."""
+    """The whole manifest: ontologies, endpoints and models by name, and agent settings."""
 
     # `default_factory=dict` means: if the section is missing, use an empty dict.
     ontologies: dict[Name, OntologyConfig] = Field(default_factory=dict)
     endpoints: dict[Name, ManagedEndpointConfig] = Field(default_factory=dict)
+    models: dict[Name, ModelConfig] = Field(default_factory=dict)
+    agents: AgentsConfig = Field(default_factory=AgentsConfig)
+
+    @model_validator(mode="after")
+    def _agents_use_a_declared_model(self) -> Self:
+        chosen = self.agents.model
+        if chosen is not None and chosen not in self.models:
+            declared = ", ".join(sorted(self.models)) or "none"
+            msg = (
+                f"agents.model is '{chosen}', but no [models.{chosen}] is declared "
+                f"(declared: {declared})"
+            )
+            raise ValueError(msg)
+        return self
 
     # A "model validator" is an extra check that pydantic runs after it has
     # checked every field on its own. We need it for a rule that involves
@@ -312,6 +409,42 @@ class Workspace:
             declared = ", ".join(sorted(self.config.ontologies)) or "none"
             msg = f"no ontology named '{name}' in {self.manifest} (declared: {declared})"
             raise ManifestError(msg)
+
+    def model(self, name: str | None = None) -> tuple[str, ModelConfig]:
+        """Return the model agents should use, with its name.
+
+        ``name`` names one of the manifest's [models] tables. Without it, the
+        choice is: the model named in [agents]; else the only model declared;
+        else, if none is declared, Claude through Anthropic.
+
+        Raises:
+            ManifestError: if there is no model of that name, or several are
+                declared and none is chosen.
+        """
+
+        models = self.config.models
+        if not models:
+            # Nothing declared: the built-in default, under its usual name.
+            if name is not None and name != DEFAULT_MODEL_NAME:
+                msg = f"no model named '{name}' in {self.manifest} (declared: none)"
+                raise ManifestError(msg)
+            return DEFAULT_MODEL_NAME, DEFAULT_MODEL
+
+        chosen = name or self.config.agents.model
+        if chosen is None:
+            if len(models) > 1:
+                msg = (
+                    f"{self.manifest} declares several models; choose one with --model, "
+                    "or set model in [agents]: " + ", ".join(sorted(models))
+                )
+                raise ManifestError(msg)
+            chosen = next(iter(models))
+
+        if chosen not in models:
+            declared = ", ".join(sorted(models))
+            msg = f"no model named '{chosen}' in {self.manifest} (declared: {declared})"
+            raise ManifestError(msg)
+        return chosen, models[chosen]
 
     def load_graph(self, name: str) -> tuple[Graph, str]:
         """Read the ontology called ``name`` as it is now, as one graph of statements.
