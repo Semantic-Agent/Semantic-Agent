@@ -53,6 +53,11 @@ def build_server(workspace: Workspace, registry: ToolRegistry | None = None) -> 
     tools = registry if registry is not None else default_registry()
     context = ToolContext(workspace=workspace, caller=CALLER)
 
+    # A chat program may ask for several tools at the same moment. Two tools
+    # writing the same record file at once could spoil it, so they take
+    # turns: whoever holds the lock runs, the others wait.
+    one_at_a_time = anyio.Lock()
+
     # The MCP library calls these two functions: one when the chat program
     # asks which tools exist, one each time the model wants to use a tool.
     # (`async def` functions can wait for something without blocking the
@@ -72,9 +77,10 @@ def build_server(workspace: Workspace, registry: ToolRegistry | None = None) -> 
         # a result with `ok` set to False and an explanation.
         # A tool may take a moment (it reads the ontology), so it runs in a
         # worker thread and the server stays able to answer meanwhile.
-        result = await anyio.to_thread.run_sync(
-            tools.run, context, params.name, params.arguments or {}
-        )
+        async with one_at_a_time:
+            result = await anyio.to_thread.run_sync(
+                tools.run, context, params.name, params.arguments or {}
+            )
         return types.CallToolResult(
             content=[types.TextContent(type="text", text=result.text)],
             # `is_error` tells the chat program that the call failed. The

@@ -22,6 +22,7 @@ from semantic_agent.blocks import (
     fetch_block,
     unverify_block,
     verify_block,
+    write_block,
 )
 from semantic_agent.cli import app
 from semantic_agent.endpoints import EndpointDriver, EndpointError, driver_for
@@ -301,6 +302,34 @@ def test_answers_come_as_text(workspace: Workspace, running: EndpointDriver) -> 
         f"<urn:semantic-agent:block:{author.id}>\t<{NS}Author>",
     ]
     assert '"About Author"' in statements  # CONSTRUCT gives Turtle
+
+
+def test_a_value_with_a_line_break_stays_on_one_row(
+    workspace: Workspace, running: EndpointDriver
+) -> None:
+    store = BlockStore(workspace.blocks_dir)
+    lesson = write_block(store, text="first line\nsecond line", ontology="library")
+    verify_block(store, lesson.id, by="ann")
+    sync_memory(workspace, running)
+
+    answer = ask_memory(
+        running, f"SELECT ?t WHERE {{ GRAPH <{RECORDS_GRAPH}> {{ ?v sa:text ?t }} }}"
+    )
+
+    assert answer.splitlines() == ["t", "first line\\nsecond line"]
+
+
+def test_an_unreadable_query_is_explained_without_a_misleading_position(
+    workspace: Workspace,
+) -> None:
+    driver = driver_for(workspace, "main")
+
+    with pytest.raises(MemoryQueryError) as caught:
+        ask_memory(driver, "SELECT ?x WHERE { ?x a }")
+
+    # The position rdflib reports counts our prefix lines, so it is left out.
+    assert "at char" not in str(caught.value)
+    assert "could not be read as one" in str(caught.value)
 
 
 def test_a_long_answer_is_cut_and_says_so(workspace: Workspace, running: EndpointDriver) -> None:

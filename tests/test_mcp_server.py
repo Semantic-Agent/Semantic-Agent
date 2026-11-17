@@ -127,6 +127,28 @@ def test_results_do_not_reveal_where_the_workspace_is(workspace: Workspace) -> N
     assert str(workspace.root) not in text
 
 
+def test_tool_calls_made_at_the_same_moment_take_turns(workspace: Workspace) -> None:
+    # A chat program may ask for several tools at once. Here eight calls
+    # write the same block file; without taking turns they could spoil it.
+    async def scenario() -> list[bool]:
+        async with Client(build_server(workspace)) as client:
+            failed: list[bool] = []
+
+            async def one_call() -> None:
+                result = await client.call_tool(
+                    "get_block_about", {"ontology": "library", "entity": "Book"}
+                )
+                failed.append(result.is_error)
+
+            async with anyio.create_task_group() as group:
+                for _ in range(8):
+                    group.start_soon(one_call)
+            return failed
+
+    assert anyio.run(scenario) == [False] * 8
+    assert len(list(workspace.blocks_dir.glob("b-*.json"))) == 1
+
+
 def test_the_model_is_told_how_to_work(workspace: Workspace) -> None:
     instructions = instructions_for(workspace)
 

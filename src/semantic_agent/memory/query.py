@@ -156,10 +156,19 @@ def _cell_text(cell: dict[str, str]) -> str:
         return f"<{value}>"
     if cell["type"] == "bnode":
         return f"_:{value}"
-    return value  # a literal: its text
+    # A literal: its text. A table has one row per line and tabs between the
+    # columns, so a line break or a tab inside a value is written as the two
+    # characters \n or \t.
+    return value.replace("\\", "\\\\").replace("\n", "\\n").replace("\t", "\\t")
 
 
 def _first_line(text: str) -> str:
-    """Return the first line of ``text``, which is enough for an error message."""
+    """Return the first line of an error message, without the position in the query.
 
-    return text.strip().splitlines()[0] if text.strip() else text
+    The position rdflib reports ("at char 294, line 7") counts the prefix
+    declarations we put in front of the query, so it would point at the
+    wrong place in what the person wrote.
+    """
+
+    first = text.strip().splitlines()[0] if text.strip() else text
+    return re.sub(r"\s*\(at char \d+\), \(line:\d+, col:\d+\)", "", first)
