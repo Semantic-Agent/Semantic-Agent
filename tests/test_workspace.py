@@ -13,6 +13,7 @@ from semantic_agent.workspace import (
     ManifestError,
     Workspace,
     create_manifest,
+    save_settings,
 )
 
 
@@ -238,3 +239,39 @@ def test_the_starter_manifest_explains_models(tmp_path: Path) -> None:
     assert "# [models.claude]" in text
     assert "ANTHROPIC_API_KEY" in text
     assert Workspace.load(tmp_path).model()[0] == "claude"  # still valid as written
+
+
+# ----- writing settings back into the manifest ---------------------------------------
+
+
+def test_settings_are_saved_and_the_rest_of_the_manifest_is_kept(tmp_path: Path) -> None:
+    create_manifest(tmp_path)  # the starter manifest, with its comments
+    workspace = Workspace.load(tmp_path)
+    before = (tmp_path / MANIFEST_NAME).read_text(encoding="utf-8")
+    name, model = workspace.model()
+
+    save_settings(
+        workspace,
+        model_name=name,
+        model=model.model_copy(update={"effort": "high"}),
+        max_steps=40,
+    )
+
+    after = (tmp_path / MANIFEST_NAME).read_text(encoding="utf-8")
+    assert after.startswith(before.rstrip())  # everything that was there is still there
+    saved = Workspace.load(tmp_path)
+    assert saved.config.agents.model == "claude"
+    assert saved.config.agents.max_steps == 40
+    assert saved.model()[1].effort == "high"
+
+
+def test_settings_that_would_break_the_manifest_are_not_written(tmp_path: Path) -> None:
+    write_manifest(tmp_path, '[models.local]\nprovider = "openai"\nmodel = "qwen"\n')
+    workspace = Workspace.load(tmp_path)
+    before = (tmp_path / MANIFEST_NAME).read_text(encoding="utf-8")
+    _name, model = workspace.model()
+
+    with pytest.raises(ManifestError, match=r"would make .* invalid"):
+        save_settings(workspace, model_name="local", model=model, max_steps=100000)
+
+    assert (tmp_path / MANIFEST_NAME).read_text(encoding="utf-8") == before

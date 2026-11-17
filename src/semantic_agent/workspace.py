@@ -13,7 +13,8 @@ This module does four things:
 2. reads and checks a manifest (``Workspace.load``),
 3. says where the files of each ontology are, and loads an ontology from
    them (``Workspace.load_graph``, ``Workspace.load_snapshot``),
-4. writes a starter manifest for a new workspace (``create_manifest``).
+4. writes a starter manifest for a new workspace (``create_manifest``), and
+   writes changed agent settings back into a manifest (``save_settings``).
 
 Example manifest::
 
@@ -29,7 +30,7 @@ Example manifest::
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Annotated, Literal, Self
+from typing import Annotated, Any, Literal, Self
 
 from pydantic import (
     BaseModel,
@@ -43,6 +44,7 @@ from rdflib import Graph
 
 from semantic_agent.errors import SemanticAgentError
 from semantic_agent.ontology import Snapshot, load_graph, load_snapshot
+from semantic_agent.ontology.formats import write_safely
 
 # ---------------------------------------------------------------------------
 # Fixed names and defaults
@@ -532,6 +534,69 @@ def create_manifest(root: Path, *, force: bool = False) -> Path:
     root.mkdir(parents=True, exist_ok=True)
     manifest.write_text(DEFAULT_MANIFEST, encoding="utf-8")
     return manifest
+
+
+def save_settings(
+    workspace: Workspace, *, model_name: str, model: ModelConfig, max_steps: int
+) -> None:
+    """Write agent settings into the manifest, as the defaults for next time.
+
+    Three things are written: which model agents use (``[agents] model``),
+    how many steps they may take (``[agents] max_steps``), and, if the model
+    has one, its effort. A model the manifest does not declare yet (the
+    built-in default) gets a ``[models.<name>]`` table.
+
+    Everything else in the manifest stays as it is, comments and layout
+    included. That is what the ``tomlkit`` library is for: it changes single
+    values of a TOML file and leaves the rest untouched.
+
+    Raises:
+        ManifestError: if the manifest cannot be read, or would not be valid
+            afterwards. In both cases it is left as it was.
+    """
+
+    import tomlkit
+    from tomlkit.exceptions import TOMLKitError
+
+    # tomlkit's own types are loose, so the document is treated as `Any`:
+    # it behaves like nested dictionaries.
+    document: Any
+    try:
+        document = tomlkit.parse(workspace.manifest.read_text(encoding="utf-8"))
+    except (OSError, TOMLKitError) as error:
+        msg = f"cannot read {workspace.manifest}: {error}"
+        raise ManifestError(msg) from error
+
+    # The model's own table.
+    if "models" not in document:
+        document["models"] = tomlkit.table(is_super_table=True)
+    if model_name not in document["models"]:
+        entry = tomlkit.table()
+        entry["provider"] = model.provider
+        entry["model"] = model.model
+        if model.base_url is not None:
+            entry["base_url"] = model.base_url
+        document["models"][model_name] = entry
+    if model.effort is not None:
+        document["models"][model_name]["effort"] = model.effort
+
+    # What agents use unless told otherwise.
+    if "agents" not in document:
+        document["agents"] = tomlkit.table()
+    document["agents"]["model"] = model_name
+    document["agents"]["max_steps"] = max_steps
+
+    # Check the result before writing it: a manifest we cannot load again
+    # would lock the user out of their workspace.
+    try:
+        WorkspaceConfig.model_validate(document.unwrap())
+    except ValidationError as error:
+        msg = (
+            f"these settings would make {workspace.manifest} invalid:\n{_describe_problems(error)}"
+        )
+        raise ManifestError(msg) from error
+
+    write_safely(workspace.manifest, tomlkit.dumps(document).encode("utf-8"))
 
 
 def _describe_problems(error: ValidationError) -> str:

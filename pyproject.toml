@@ -12,6 +12,8 @@ dependencies = [
     "py-horned-owl>=1.0",
     "pydantic>=2.11.0",
     "rdflib>=7.1.4",
+    "rich>=13",
+    "tomlkit>=0.12",
     "typer>=0.16.0",
 ]
 
