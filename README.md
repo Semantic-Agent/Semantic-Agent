@@ -23,9 +23,10 @@ What works today:
 - start a SPARQL endpoint and load the ontologies into it (`endpoint up`);
 - verify a block, which keeps it in the endpoint as long-term memory, and query that memory
   (`block verify`, `memory`);
-- run any of the tools that agents will use, by hand (`tool`).
+- run any of the tools that agents will use, by hand (`tool`);
+- chat with your ontologies inside Claude Code (`mcp`).
 
-Not built yet: the agents themselves (LLM providers and the agent loop).
+Not built yet: our own agents and chat (LLM providers and the agent loop).
 
 ## Set up
 
@@ -222,6 +223,29 @@ the statements). The meaning of every term is loaded with them, in
 
 The block files stay the truth. The endpoint's store can be deleted and is rebuilt from them.
 
+## Chat in Claude Code
+
+The tools can be used from a chat program through MCP, the standard by which Claude Code and
+Claude Desktop use outside tools. Register the server once, naming your workspace:
+
+```bash
+claude mcp add semantic-agent -- uv run --project /full/path/to/semantic_agent \
+    semantic-agent mcp --workspace /full/path/to/my-workspace
+```
+
+Then start Claude Code and ask, for example, "Using semantic-agent, which pizzas have a spicy
+topping?" or "Propose that Margherita uses parmesan instead of mozzarella." Claude looks things
+up with the tools and can make proposals. It cannot accept them: when it makes one, it gives
+you the command to run yourself, such as `semantic-agent proposal accept p-...`. The same goes
+for verifying a block.
+
+`claude mcp list` shows whether the server is connected, and `claude mcp remove semantic-agent`
+takes it out again. The MCP library is installed by `uv sync`.
+
+Two things differ from our own agents, which are not built yet. The session is not recorded
+by Semantic Agent. And because Claude Code can also run shell commands, whether it may run
+`proposal accept` itself is decided by Claude Code's permission prompts, not by us.
+
 ## Tools
 
 A tool is something an agent can do: search an ontology, take a block, propose a change. Each
@@ -291,4 +315,5 @@ A good reading order: `workspace.py`, `cli.py`, then the `ontology/` folder (`re
 `endpoints/` folder
 (`driver.py`, `oxigraph.py`, `process.py`).
 The commands for blocks, proposals, memory and tools are in `cli_block.py`, `cli_proposal.py`,
-`cli_memory.py` and `cli_tool.py`. `errors.py` holds the base class of the errors meant for the user.
+`cli_memory.py` and `cli_tool.py`. `mcp_server.py` offers the tools to chat programs, and the
+texts a model is given are in `prompts/`. `errors.py` holds the base class of the errors meant for the user.
