@@ -161,7 +161,7 @@ def test_endpoint_up_loads_a_functional_syntax_file(
     with manifest_path(root).open("a", encoding="utf-8") as manifest:
         manifest.write('[ontologies.x]\nsource = "x.ofn"\n')
 
-    result = runner.invoke(app, ["endpoint", "up", "--workspace", str(root)])
+    result = runner.invoke(app, ["endpoint", "up", "--project", str(root)])
 
     assert result.exit_code == 0
     assert "loaded x: " in result.output

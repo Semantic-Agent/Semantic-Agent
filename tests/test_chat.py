@@ -378,7 +378,7 @@ def test_the_chat_command(workspace: Workspace, monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setattr("semantic_agent.agents.chat.provider_for", lambda _config: model)
 
     result = runner.invoke(
-        app, ["chat", "--by", "ann", "--workspace", str(workspace.root)], input="Hi\n/quit\n"
+        app, ["chat", "--by", "ann", "--project", str(workspace.root)], input="Hi\n/quit\n"
     )
 
     assert result.exit_code == 0
@@ -395,7 +395,7 @@ def test_the_chat_takes_your_name_from_the_system_settings(
     monkeypatch.setattr("semantic_agent.agents.chat.provider_for", lambda _config: model)
 
     result = runner.invoke(
-        app, ["chat", "--plain", "--workspace", str(workspace.root)], input="/config\n/quit\n"
+        app, ["chat", "--plain", "--project", str(workspace.root)], input="/config\n/quit\n"
     )
 
     assert "you:        Ann" in result.output
@@ -403,7 +403,7 @@ def test_the_chat_takes_your_name_from_the_system_settings(
 
 def test_the_assistant_is_only_for_chat(workspace: Workspace) -> None:
     result = runner.invoke(
-        app, ["agent", "run", "assistant", "Hi.", "--workspace", str(workspace.root)]
+        app, ["agent", "run", "assistant", "Hi.", "--project", str(workspace.root)]
     )
 
     assert result.exit_code == 1
@@ -840,7 +840,7 @@ def test_the_chat_command_continues_the_most_recent_chat(
 ) -> None:
     model = ScriptedProvider([says("Hello, I can help."), says("We were talking about Book.")])
     monkeypatch.setattr("semantic_agent.agents.chat.provider_for", lambda _config: model)
-    command = ["chat", "--by", "ann", "--plain", "--workspace", str(workspace.root)]
+    command = ["chat", "--by", "ann", "--plain", "--project", str(workspace.root)]
 
     first = runner.invoke(app, command, input="Tell me about Book\n/quit\n")
     second = runner.invoke(app, [*command, "--continue"], input="Where were we?\n/quit\n")
@@ -856,7 +856,7 @@ def test_the_chat_command_continues_the_most_recent_chat(
 
 def test_the_chat_command_explains_what_cannot_be_reopened(workspace: Workspace) -> None:
     def run_chat(*options: str) -> tuple[int, str]:
-        result = runner.invoke(app, ["chat", *options, "--workspace", str(workspace.root)])
+        result = runner.invoke(app, ["chat", *options, "--project", str(workspace.root)])
         return result.exit_code, result.output
 
     assert run_chat("--continue") == (
@@ -875,7 +875,7 @@ def test_the_chat_command_renders_markdown_unless_told_not_to(
     workspace: Workspace, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     answer = "**Novel** is a kind of `Book`.\n\n| Class | Parent |\n|---|---|\n| Novel | Book |\n"
-    command = ["chat", "--workspace", str(workspace.root)]
+    command = ["chat", "--project", str(workspace.root)]
 
     monkeypatch.setattr(
         "semantic_agent.agents.chat.provider_for", lambda _config: ScriptedProvider([says(answer)])

@@ -19,7 +19,7 @@ runner = CliRunner()
 def config_of(folder: Path, *options: str) -> str:
     """Run ``semantic-agent config`` in a folder and return what it printed."""
 
-    result = runner.invoke(app, ["config", *options, "--workspace", str(folder)])
+    result = runner.invoke(app, ["config", *options, "--project", str(folder)])
     assert result.exit_code == 0, result.output
     return result.output
 
@@ -105,7 +105,7 @@ def test_create_writes_a_starter_file_once(tmp_path: Path) -> None:
 
     # A second time, the file is left alone.
     system_config_path().write_text('[you]\nname = "Ann"\n', encoding="utf-8")
-    again = runner.invoke(app, ["config", "--create", "--workspace", str(tmp_path)])
+    again = runner.invoke(app, ["config", "--create", "--project", str(tmp_path)])
     assert again.exit_code == 1
     assert "already exists" in again.output
     assert load_system_config().you.name == "Ann"
@@ -114,7 +114,7 @@ def test_create_writes_a_starter_file_once(tmp_path: Path) -> None:
 def test_a_mistake_in_a_settings_file_is_reported(tmp_path: Path, system_home: Path) -> None:
     (system_home / "config.toml").write_text("[agents]\nmax_steps = 0\n", encoding="utf-8")
 
-    result = runner.invoke(app, ["config", "--workspace", str(tmp_path)])
+    result = runner.invoke(app, ["config", "--project", str(tmp_path)])
 
     assert result.exit_code == 1
     assert "config.toml is not valid" in result.output

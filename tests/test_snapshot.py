@@ -134,13 +134,13 @@ def make_workspace(root: Path) -> None:
 def test_inspect_and_schema_include_accepted_changes(tmp_path: Path) -> None:
     make_workspace(tmp_path)
 
-    inspected = runner.invoke(app, ["inspect", "library", "--workspace", str(tmp_path)])
+    inspected = runner.invoke(app, ["inspect", "library", "--project", str(tmp_path)])
     assert inspected.exit_code == 0
     assert "library: 3 classes" in inspected.output
     assert "Added statements: " in inspected.output
     assert f"  Novel  <{NS}Novel>\n      parents: Book\n" in inspected.output
 
-    schema = runner.invoke(app, ["schema", "library", "Novel", "--workspace", str(tmp_path)])
+    schema = runner.invoke(app, ["schema", "library", "Novel", "--project", str(tmp_path)])
     assert schema.exit_code == 0
     assert '"title": "Novel"' in schema.output
 
@@ -150,7 +150,7 @@ def test_endpoint_up_loads_the_overlay_into_the_same_graph(
     driver: EndpointDriver, endpoint_workspace: Workspace
 ) -> None:
     make_workspace(endpoint_workspace.root)
-    arguments = ["endpoint", "up", "--workspace", str(endpoint_workspace.root)]
+    arguments = ["endpoint", "up", "--project", str(endpoint_workspace.root)]
 
     first = runner.invoke(app, arguments)
     assert first.exit_code == 0

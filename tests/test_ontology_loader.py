@@ -171,7 +171,7 @@ def make_workspace(root: Path) -> None:
 def test_inspect_lists_classes_and_properties(tmp_path: Path) -> None:
     make_workspace(tmp_path)
 
-    result = runner.invoke(app, ["inspect", "people", "--workspace", str(tmp_path)])
+    result = runner.invoke(app, ["inspect", "people", "--project", str(tmp_path)])
 
     assert result.exit_code == 0
     assert "people: 2 classes, 3 properties, 0 individuals" in result.output
@@ -187,7 +187,7 @@ def test_inspect_lists_classes_and_properties(tmp_path: Path) -> None:
 def test_inspect_rejects_a_name_that_is_not_in_the_manifest(tmp_path: Path) -> None:
     make_workspace(tmp_path)
 
-    result = runner.invoke(app, ["inspect", "papers", "--workspace", str(tmp_path)])
+    result = runner.invoke(app, ["inspect", "papers", "--project", str(tmp_path)])
 
     assert result.exit_code == 1
     assert "no ontology named 'papers'" in result.output

@@ -174,7 +174,7 @@ def test_export_command_writes_one_file(tmp_path: Path) -> None:
     target = tmp_path / "out" / "library-full.owl"  # the folder does not exist yet
 
     result = runner.invoke(
-        app, ["export", "library", "--to", str(target), "--workspace", str(tmp_path)]
+        app, ["export", "library", "--to", str(target), "--project", str(tmp_path)]
     )
 
     assert result.exit_code == 0
@@ -184,7 +184,7 @@ def test_export_command_writes_one_file(tmp_path: Path) -> None:
 
 def test_export_command_reports_problems_without_a_traceback(tmp_path: Path) -> None:
     make_workspace(tmp_path)
-    arguments = ["--workspace", str(tmp_path)]
+    arguments = ["--project", str(tmp_path)]
 
     unknown = runner.invoke(app, ["export", "papers", "--to", "x.ttl", *arguments])
     assert unknown.exit_code == 1

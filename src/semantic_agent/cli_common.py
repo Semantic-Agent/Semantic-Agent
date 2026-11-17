@@ -21,15 +21,12 @@ from semantic_agent.workspace import SPACE_DIR_NAME, ManifestError, Workspace, f
 #
 # --project / -p : which project to work on. Used by every command. The
 # value is None when the option is not given; the project is then found from
-# the folder the command is run in (see `load_workspace`). The spellings
-# --workspace and -w, used before, still work.
+# the folder the command is run in (see `load_workspace`).
 ProjectDir = Annotated[
     Path | None,
     typer.Option(
         "--project",
         "-p",
-        "--workspace",
-        "-w",
         file_okay=False,  # it must be a folder, not a file
         help="The project folder (the one holding .semantic-space/). "
         "Without it: the folder you are in, or the nearest folder above it that is a project.",

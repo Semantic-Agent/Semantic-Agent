@@ -53,7 +53,7 @@ def test_working_on_a_project_leaves_your_folder_as_it_was(tmp_path: Path) -> No
         encoding="utf-8",
     )
     write_manifest(tmp_path, '[ontologies.library]\nsource = "library.ttl"\n')
-    project = ["--workspace", str(tmp_path)]
+    project = ["--project", str(tmp_path)]
 
     # Take a block, propose a change, accept it: each of these records something.
     taken = runner.invoke(app, ["block", "get", "library", "--about", "Book", *project])

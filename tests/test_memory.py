@@ -348,7 +348,7 @@ def test_a_long_answer_is_cut_and_says_so(workspace: Workspace, running: Endpoin
 def run(workspace: Workspace, *arguments: str) -> tuple[int, str]:
     """Run ``semantic-agent <arguments>`` in the workspace; return exit code and output."""
 
-    result = runner.invoke(app, [*arguments, "--workspace", str(workspace.root)])
+    result = runner.invoke(app, [*arguments, "--project", str(workspace.root)])
     return result.exit_code, result.output
 
 

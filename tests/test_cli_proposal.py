@@ -51,7 +51,7 @@ def run(workspace: Path, *arguments: str, typed: str | None = None) -> Result:
     ``typed`` is the text the command reads from standard input, if any.
     """
 
-    return runner.invoke(app, [*arguments, "--workspace", str(workspace)], input=typed)
+    return runner.invoke(app, [*arguments, "--project", str(workspace)], input=typed)
 
 
 def proposal_id_of(result: Result) -> str:

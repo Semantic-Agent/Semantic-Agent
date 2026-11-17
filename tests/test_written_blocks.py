@@ -196,7 +196,7 @@ def test_a_written_block_is_not_part_of_an_ontology(
     # It cannot be fetched again, and it cannot be taken out of the ontology.
     assert (
         runner.invoke(
-            app, ["block", "refresh", block.id, "--workspace", str(workspace.root)]
+            app, ["block", "refresh", block.id, "--project", str(workspace.root)]
         ).exit_code
         == 1
     )
@@ -352,7 +352,7 @@ def test_verified_facts_can_be_asked_as_statements(
 def run(workspace: Workspace, *arguments: str) -> tuple[int, str]:
     """Run ``semantic-agent block <arguments>``; return exit code and output."""
 
-    result = runner.invoke(app, ["block", *arguments, "--workspace", str(workspace.root)])
+    result = runner.invoke(app, ["block", *arguments, "--project", str(workspace.root)])
     return result.exit_code, result.output
 
 

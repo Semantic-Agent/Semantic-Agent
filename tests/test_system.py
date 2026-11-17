@@ -200,7 +200,7 @@ def test_a_command_reports_a_mistake_in_the_system_file(tmp_path: Path, system_h
     write_manifest(tmp_path, "")
     write_system_config(system_home, "[agents]\nmax_steps = 0\n")
 
-    result = runner.invoke(app, ["status", "--workspace", str(tmp_path)])
+    result = runner.invoke(app, ["status", "--project", str(tmp_path)])
 
     assert result.exit_code == 1
     assert "config.toml is not valid" in result.output

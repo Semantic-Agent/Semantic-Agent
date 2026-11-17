@@ -520,7 +520,7 @@ def test_schema_command_prints_the_json_schema_of_a_class(tmp_path: Path) -> Non
     make_workspace(tmp_path)
 
     # The class is found by its short name, whatever the letter case.
-    result = runner.invoke(app, ["schema", "library", "author", "--workspace", str(tmp_path)])
+    result = runner.invoke(app, ["schema", "library", "author", "--project", str(tmp_path)])
 
     assert result.exit_code == 0
     assert '"title": "Author"' in result.output
@@ -530,7 +530,7 @@ def test_schema_command_prints_the_json_schema_of_a_class(tmp_path: Path) -> Non
 def test_schema_command_rejects_an_unknown_class(tmp_path: Path) -> None:
     make_workspace(tmp_path)
 
-    result = runner.invoke(app, ["schema", "library", "Unicorn", "--workspace", str(tmp_path)])
+    result = runner.invoke(app, ["schema", "library", "Unicorn", "--project", str(tmp_path)])
 
     assert result.exit_code == 1
     assert "no class 'Unicorn'" in result.output

@@ -256,7 +256,7 @@ def test_agent_run_from_the_command_line_to_the_server_and_back(
     server.answer_json(openai_answer(None, [("c2", "finish", finish)]))
 
     result = runner.invoke(
-        app, ["agent", "run", "explorer", "What is there?", "--workspace", str(tmp_path)]
+        app, ["agent", "run", "explorer", "What is there?", "--project", str(tmp_path)]
     )
 
     assert result.exit_code == 0, result.output
@@ -295,7 +295,7 @@ def test_a_chat_from_the_terminal_to_the_server_and_back(server: StandIn, tmp_pa
     # What the person types: a request, "y" at the question, a second message, /quit.
     typed = "Add a class Essay.\ny\nThanks.\n/quit\n"
     result = runner.invoke(
-        app, ["chat", "--by", "ann", "--workspace", str(tmp_path)], input=typed
+        app, ["chat", "--by", "ann", "--project", str(tmp_path)], input=typed
     )
 
     assert result.exit_code == 0, result.output
@@ -335,7 +335,7 @@ def test_a_reopened_chat_sends_the_earlier_conversation(server: StandIn, tmp_pat
     server.answer_json(openai_answer(None, [("c1", "search_entities", search)]))
     server.answer_json(openai_answer("There is one class, Book."))
     server.answer_json(openai_answer("It has no parent."))
-    command = ["chat", "--plain", "--workspace", str(tmp_path)]
+    command = ["chat", "--plain", "--project", str(tmp_path)]
 
     first = runner.invoke(app, command, input="What is there?\n/quit\n")
     second = runner.invoke(app, [*command, "--continue"], input="And its parent?\n/quit\n")
@@ -386,7 +386,7 @@ def test_a_chat_moves_from_a_local_model_to_claude(
     server.answer_stream(claude_stream({"type": "text", "text": "Yes, only Book."}))
 
     typed = "What is there?\n/model claude\nIs that all?\n/quit\n"
-    result = runner.invoke(app, ["chat", "--plain", "--workspace", str(tmp_path)], input=typed)
+    result = runner.invoke(app, ["chat", "--plain", "--project", str(tmp_path)], input=typed)
 
     assert result.exit_code == 0, result.output
     assert "Now using 'claude': claude-opus-5-5" in result.output

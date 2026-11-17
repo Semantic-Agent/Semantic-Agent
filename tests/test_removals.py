@@ -306,7 +306,7 @@ def test_removed_list_is_kept_in_the_workspace_under_the_ontologys_name(tmp_path
 
 def test_inspect_export_and_blocks_leave_out_what_was_removed(tmp_path: Path) -> None:
     make_workspace(tmp_path)
-    workspace = ["--workspace", str(tmp_path)]
+    workspace = ["--project", str(tmp_path)]
 
     inspected = runner.invoke(app, ["inspect", "library", *workspace])
     assert inspected.exit_code == 0
@@ -344,7 +344,7 @@ def test_endpoint_is_loaded_without_what_was_removed(
     make_workspace(endpoint_workspace.root)
     full_count = len(load_graph(endpoint_workspace.root / "library.ttl")[0])
 
-    result = runner.invoke(app, ["endpoint", "up", "--workspace", str(endpoint_workspace.root)])
+    result = runner.invoke(app, ["endpoint", "up", "--project", str(endpoint_workspace.root)])
 
     assert result.exit_code == 0
     assert f"loaded library: {full_count - 1} triples" in result.output

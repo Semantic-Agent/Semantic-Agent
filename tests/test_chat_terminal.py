@@ -73,7 +73,7 @@ def test_a_paste_is_one_message_and_the_answer_is_rendered(server: StandIn, tmp_
     if child == 0:
         os.execvp(
             sys.executable,
-            [sys.executable, "-m", "semantic_agent", "chat", "--workspace", str(tmp_path)],
+            [sys.executable, "-m", "semantic_agent", "chat", "--project", str(tmp_path)],
         )
 
     try:

@@ -167,7 +167,7 @@ def test_the_real_command_speaks_mcp(workspace: Workspace) -> None:
     # chat program would, and use one tool through it.
     command = StdioServerParameters(
         command=sys.executable,
-        args=["-m", "semantic_agent", "mcp", "--workspace", str(workspace.root)],
+        args=["-m", "semantic_agent", "mcp", "--project", str(workspace.root)],
     )
 
     async def scenario() -> tuple[int, str]:

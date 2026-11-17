@@ -46,7 +46,7 @@ def workspace(tmp_path: Path) -> Path:
 def run(workspace: Path, *arguments: str) -> Result:
     """Run ``semantic-agent block <arguments>`` in the workspace."""
 
-    return runner.invoke(app, ["block", *arguments, "--workspace", str(workspace)])
+    return runner.invoke(app, ["block", *arguments, "--project", str(workspace)])
 
 
 def id_of(result: Result) -> str:

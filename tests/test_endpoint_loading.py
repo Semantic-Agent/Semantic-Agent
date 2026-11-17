@@ -146,7 +146,7 @@ def test_endpoint_up_loads_every_declared_ontology(
         endpoint_workspace, {"people": "ontologies/people.ttl", "papers": "ontologies/papers.owl"}
     )
 
-    result = runner.invoke(app, ["endpoint", "up", "--workspace", str(root)])
+    result = runner.invoke(app, ["endpoint", "up", "--project", str(root)])
 
     assert result.exit_code == 0
     assert "loaded papers: 1 triples in <urn:semantic-agent:ontology:papers>" in result.output
@@ -159,7 +159,7 @@ def test_endpoint_up_does_not_start_anything_when_an_ontology_file_is_missing(
 ) -> None:
     declare(endpoint_workspace, {"people": "ontologies/people.ttl"})
 
-    result = runner.invoke(app, ["endpoint", "up", "--workspace", str(endpoint_workspace.root)])
+    result = runner.invoke(app, ["endpoint", "up", "--project", str(endpoint_workspace.root)])
 
     assert result.exit_code == 1
     assert "ontology file(s) not found" in result.output

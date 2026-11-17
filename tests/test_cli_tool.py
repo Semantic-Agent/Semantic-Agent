@@ -70,7 +70,7 @@ def test_run_prints_the_result(workspace: Path) -> None:
             "search_entities",
             "--args",
             '{"ontology": "library", "text": "novel"}',
-            "--workspace",
+            "--project",
             str(workspace),
         ],
     )
@@ -80,7 +80,7 @@ def test_run_prints_the_result(workspace: Path) -> None:
 
 
 def test_run_without_args_runs_a_tool_that_needs_none(workspace: Path) -> None:
-    result = runner.invoke(app, ["tool", "run", "list_ontologies", "--workspace", str(workspace)])
+    result = runner.invoke(app, ["tool", "run", "list_ontologies", "--project", str(workspace)])
 
     assert result.exit_code == 0
     assert result.output.startswith("library: 2 classes")
@@ -89,7 +89,7 @@ def test_run_without_args_runs_a_tool_that_needs_none(workspace: Path) -> None:
 def test_run_exits_with_1_when_the_tool_could_not_do_it(workspace: Path) -> None:
     def run(args: str) -> tuple[int, str]:
         result = runner.invoke(
-            app, ["tool", "run", "search_entities", "--args", args, "--workspace", str(workspace)]
+            app, ["tool", "run", "search_entities", "--args", args, "--project", str(workspace)]
         )
         return result.exit_code, result.output
 

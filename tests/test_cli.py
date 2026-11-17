@@ -1,8 +1,8 @@
 """Tests for the top-level commands: --version, --help, init and status.
 
 These tests run the command line inside Python, without opening a terminal.
-``runner.invoke(app, ["status", "--workspace", "x"])`` does the same as typing
-``semantic-agent status --workspace x``. The returned ``result`` holds what
+``runner.invoke(app, ["status", "--project", "x"])`` does the same as typing
+``semantic-agent status --project x``. The returned ``result`` holds what
 the command printed (``result.output``) and its exit code (``result.exit_code``).
 """
 
@@ -40,11 +40,11 @@ def test_help_describes_the_program() -> None:
 
 
 def test_init_creates_a_manifest_that_status_accepts(tmp_path: Path) -> None:
-    created = runner.invoke(app, ["init", "--workspace", str(tmp_path)])
+    created = runner.invoke(app, ["init", "--project", str(tmp_path)])
     assert created.exit_code == 0
     assert manifest_path(tmp_path).is_file()
 
-    result = runner.invoke(app, ["status", "--workspace", str(tmp_path)])
+    result = runner.invoke(app, ["status", "--project", str(tmp_path)])
 
     assert result.exit_code == 0
     assert "Ontologies (0):" in result.output
@@ -52,9 +52,9 @@ def test_init_creates_a_manifest_that_status_accepts(tmp_path: Path) -> None:
 
 
 def test_init_refuses_to_overwrite_an_existing_manifest(tmp_path: Path) -> None:
-    runner.invoke(app, ["init", "--workspace", str(tmp_path)])
+    runner.invoke(app, ["init", "--project", str(tmp_path)])
 
-    result = runner.invoke(app, ["init", "--workspace", str(tmp_path)])
+    result = runner.invoke(app, ["init", "--project", str(tmp_path)])
 
     assert result.exit_code == 1
     assert "already exists" in result.output
@@ -115,20 +115,13 @@ def test_a_named_folder_must_itself_be_a_project(tmp_path: Path) -> None:
     assert "is not a project" in result.output
 
 
-def test_the_older_spellings_of_the_option_still_work(tmp_path: Path) -> None:
-    runner.invoke(app, ["init", "-p", str(tmp_path)])
-
-    assert runner.invoke(app, ["status", "--workspace", str(tmp_path)]).exit_code == 0
-    assert runner.invoke(app, ["status", "-w", str(tmp_path)]).exit_code == 0
-
-
 def test_a_suggested_command_names_the_project_only_if_you_did() -> None:
     assert project_option(None) == ""
     assert project_option(Path("/data/coins")) == " --project /data/coins"
 
 
 def test_status_without_a_manifest_fails_with_a_hint(tmp_path: Path) -> None:
-    result = runner.invoke(app, ["status", "--workspace", str(tmp_path)])
+    result = runner.invoke(app, ["status", "--project", str(tmp_path)])
 
     assert result.exit_code == 1
     assert "semantic-agent init" in result.output
@@ -137,7 +130,7 @@ def test_status_without_a_manifest_fails_with_a_hint(tmp_path: Path) -> None:
 def test_status_reports_an_invalid_manifest_without_a_traceback(tmp_path: Path) -> None:
     write_manifest(tmp_path, '[endpoints.main]\nkind = "managed"\nport = 80\n')
 
-    result = runner.invoke(app, ["status", "--workspace", str(tmp_path)])
+    result = runner.invoke(app, ["status", "--project", str(tmp_path)])
 
     assert result.exit_code == 1
     assert "endpoints.main.port" in result.output
@@ -152,7 +145,7 @@ def test_status_fails_when_an_ontology_file_is_missing(tmp_path: Path) -> None:
         '[ontologies.absent]\nsource = "absent.ttl"\n',
     )
 
-    result = runner.invoke(app, ["status", "--workspace", str(tmp_path)])
+    result = runner.invoke(app, ["status", "--project", str(tmp_path)])
 
     assert result.exit_code == 1
     assert "absent.ttl  [file not found]" in result.output

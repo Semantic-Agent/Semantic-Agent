@@ -19,7 +19,7 @@ runner = CliRunner()
 def test_endpoint_is_brought_up_and_down(
     driver: EndpointDriver, endpoint_workspace: Workspace
 ) -> None:
-    workspace = ["--workspace", str(endpoint_workspace.root)]
+    workspace = ["--project", str(endpoint_workspace.root)]
 
     up = runner.invoke(app, ["endpoint", "up", *workspace])
     assert up.exit_code == 0
@@ -37,7 +37,7 @@ def test_endpoint_is_brought_up_and_down(
 
 def test_unknown_endpoint_name_is_rejected(endpoint_workspace: Workspace) -> None:
     result = runner.invoke(
-        app, ["endpoint", "status", "other", "--workspace", str(endpoint_workspace.root)]
+        app, ["endpoint", "status", "other", "--project", str(endpoint_workspace.root)]
     )
 
     assert result.exit_code == 1
@@ -47,7 +47,7 @@ def test_unknown_endpoint_name_is_rejected(endpoint_workspace: Workspace) -> Non
 def test_workspace_without_endpoints_is_reported(tmp_path: Path) -> None:
     write_manifest(tmp_path, "")
 
-    result = runner.invoke(app, ["endpoint", "status", "--workspace", str(tmp_path)])
+    result = runner.invoke(app, ["endpoint", "status", "--project", str(tmp_path)])
 
     assert result.exit_code == 1
     assert "declares no endpoints" in result.output
