@@ -289,7 +289,11 @@ Lines that start with `/` are carried out by the program and never sent to the m
 
 Ctrl-C stops the assistant's current turn and the chat goes on; Ctrl-D or `/quit` ends it. Your
 name, written into what you accept and verify, is your login name unless you give `--by NAME`.
-Every chat is kept in `runs/` like a run, and `run show ID` prints it.
+Every chat is kept in `runs/` like a run, and `run show ID` prints it; a chat in which the model
+never replied leaves no record.
+
+If the model cannot be reached in the middle of a conversation, or you stop a turn, nothing is
+lost: what the model was still owed (the answers to its tool calls) goes with your next message.
 
 ## Chat in Claude Code
 
@@ -378,11 +382,15 @@ max_seconds = 600
 
 A vLLM server must be started with tool calling switched on, for example
 `vllm serve MODEL --enable-auto-tool-choice --tool-call-parser hermes` (the parser depends on
-the model). A local server needs no key; for OpenAI's own API set `OPENAI_API_KEY`, and for a
+the model). No limit on the length of a reply is sent to such a server unless you set
+`max_tokens` in the model's table, because a model with a small context refuses a request that
+asks for more than fits. A local server needs no key; for OpenAI's own API set `OPENAI_API_KEY`, and for a
 server that wants one, name its variable with `api_key_env`. Several models can be declared
 side by side and chosen per run with `--model NAME`.
 
-For Claude, `effort` (`low` to `max`) sets how hard it thinks, and is `medium` by default. If
+For Claude, `effort` (`low` to `max`) sets how hard it thinks, and is `medium` by default.
+`max_tokens` is 32000 unless you set it; Claude's thinking counts towards it, and replies are
+read as a stream, so a long reply does not time out. If
 Claude's safety filter declines a request, the API answers it with another Claude model
 instead of stopping; every step of a run records which model answered. Set `fallback = false`
 in the model's table to turn this off.
