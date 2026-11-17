@@ -358,8 +358,9 @@ uv run semantic-agent agent show explorer --briefing --workspace my-workspace
 `editor` (turns a requested change into proposals) can, the others wait for their tools.
 `agent show` prints exactly what a model is told: the tools, the shape of the result, the
 instructions (Markdown files in `src/semantic_agent/prompts/`), and with `--briefing` the
-outline of the workspace that goes in front of the goal. Write a `NOTES.md` in the workspace
-to add your own notes to every briefing.
+outline of the workspace that goes in front of the goal. Write an `AGENTS.md` in the workspace
+to add your own notes to every briefing there, and one in `~/.semantic-agent/` for notes that
+hold for all your work; both are passed on, the general one first.
 
 The briefing shows each ontology's class hierarchy as an indented tree. A hierarchy of up to
 150 lines is shown whole (all of CIDOC-CRM fits); a larger one is cut at the deepest level

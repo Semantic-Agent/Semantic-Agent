@@ -3,10 +3,12 @@
 A project has a workspace of its own. The system workspace is the tool's:
 there is one per person and machine, and every project can read it. It holds
 what describes you and your machine rather than one project. Today that is
-the settings file::
+two files, both optional::
 
     ~/.semantic-agent/
         config.toml        which models you can reach, the usual limits, your name
+        AGENTS.md          notes for the agents, passed on in every project
+                           (read by ``agents/context.py``)
 
 Example ``config.toml``::
 

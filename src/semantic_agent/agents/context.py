@@ -11,6 +11,11 @@ are two parts, kept apart on purpose:
   outline of each ontology with its class hierarchy, and what the memories
   hold. It goes in front of the goal, in the first message.
 
+The user's notes are files called ``AGENTS.md``. There can be two: one in
+the system workspace, for everything the user works on, and one in the
+workspace folder, for this project. Both are passed on, the general one
+first.
+
 The briefing has a size limit on purpose. The model can ask for more with
 its tools; what it is handed up front is enough to know where to look.
 """
@@ -24,18 +29,23 @@ from semantic_agent.ontology.records import short_name
 from semantic_agent.ontology.tree import class_tree
 from semantic_agent.prompts import read_prompt
 from semantic_agent.proposals import ProposalStore
+from semantic_agent.system import system_dir
 
 # Imports under TYPE_CHECKING are only used by the type checker (mypy), not
 # when the program runs.
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from semantic_agent.ontology import Ontology
     from semantic_agent.workspace import Workspace
 
-# The file in a workspace that the user may write for the agents: what the
-# ontologies are for, which language to answer in, house rules.
-NOTES_FILE = "NOTES.md"
+# The file the user may write for the agents: what the ontologies are for,
+# which language to answer in, house rules. It is looked for in the system
+# workspace and in the workspace folder. The name is the one other tools
+# that work with agents use too.
+NOTES_FILE = "AGENTS.md"
 
-# How much of the notes file is passed on, in characters. The briefing is
+# How much of one notes file is passed on, in characters. The briefing is
 # sent with every run and chat, so it has to stay short.
 _NOTES_LIMIT = 4000
 
@@ -58,14 +68,15 @@ def briefing(workspace: Workspace) -> str:
 
     parts = []
 
-    # 1. What the user wrote for the agents, if anything.
-    notes = workspace.root / NOTES_FILE
-    if notes.exists():
-        text = notes.read_text(encoding="utf-8").strip()
-        if len(text) > _NOTES_LIMIT:
-            text = text[:_NOTES_LIMIT] + f"\n(The notes go on; {NOTES_FILE} is cut here.)"
-        if text:
-            parts.append("Notes from the user:\n" + text)
+    # 1. What the user wrote for the agents, if anything: first the notes
+    #    for all their work, then the notes for this workspace. The more
+    #    particular ones come last, so that they are what the model read last.
+    general = _notes_in(system_dir() / NOTES_FILE)
+    if general:
+        parts.append("Notes from the user, for all their work:\n" + general)
+    particular = _notes_in(workspace.root / NOTES_FILE)
+    if particular:
+        parts.append("Notes from the user, for this workspace:\n" + particular)
 
     # 2. A short outline of each ontology.
     for name in sorted(workspace.config.ontologies):
@@ -78,6 +89,17 @@ def briefing(workspace: Workspace) -> str:
     parts.append(memory_summary(workspace))
 
     return "\n\n".join(parts)
+
+
+def _notes_in(path: Path) -> str:
+    """Return the text of a notes file, cut if it is long. Empty if there is no such file."""
+
+    if not path.exists():
+        return ""
+    text = path.read_text(encoding="utf-8").strip()
+    if len(text) > _NOTES_LIMIT:
+        text = text[:_NOTES_LIMIT] + f"\n(The notes go on; {NOTES_FILE} is cut here.)"
+    return text
 
 
 def outline(ontology: Ontology, name: str, max_tree_lines: int = 150) -> str:

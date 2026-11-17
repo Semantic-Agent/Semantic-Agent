@@ -419,11 +419,32 @@ def test_every_agent_has_instructions() -> None:
 
 
 def test_the_briefing_includes_the_users_notes(workspace: Workspace) -> None:
-    (workspace.root / "NOTES.md").write_text("Answer in Chinese.\n", encoding="utf-8")
+    (workspace.root / "AGENTS.md").write_text("Answer in Chinese.\n", encoding="utf-8")
 
     text = briefing(workspace)
 
-    assert text.startswith("Notes from the user:\nAnswer in Chinese.")
+    assert text.startswith("Notes from the user, for this workspace:\nAnswer in Chinese.")
+
+
+def test_the_briefing_has_the_notes_for_all_work_first(
+    workspace: Workspace, system_home: Path
+) -> None:
+    (system_home / "AGENTS.md").write_text("Call me Ann.\n", encoding="utf-8")
+    (workspace.root / "AGENTS.md").write_text("Answer in Chinese.\n", encoding="utf-8")
+
+    text = briefing(workspace)
+
+    assert text.startswith(
+        "Notes from the user, for all their work:\nCall me Ann.\n\n"
+        "Notes from the user, for this workspace:\nAnswer in Chinese."
+    )
+
+
+def test_notes_md_is_no_longer_read(workspace: Workspace) -> None:
+    # The notes file was called NOTES.md before; only AGENTS.md counts now.
+    (workspace.root / "NOTES.md").write_text("Answer in Chinese.\n", encoding="utf-8")
+
+    assert "Notes from the user" not in briefing(workspace)
 
 
 def test_the_briefing_shows_the_whole_class_hierarchy_when_it_fits(tmp_path: Path) -> None:
@@ -464,11 +485,11 @@ def test_the_briefing_shows_the_whole_class_hierarchy_when_it_fits(tmp_path: Pat
 
 
 def test_long_notes_are_cut_in_the_briefing(workspace: Workspace) -> None:
-    (workspace.root / "NOTES.md").write_text("word " * 5000, encoding="utf-8")
+    (workspace.root / "AGENTS.md").write_text("word " * 5000, encoding="utf-8")
 
     text = briefing(workspace)
 
-    assert "(The notes go on; NOTES.md is cut here.)" in text
+    assert "(The notes go on; AGENTS.md is cut here.)" in text
     assert len(text) < 6000
 
 
