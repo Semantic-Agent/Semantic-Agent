@@ -93,10 +93,6 @@ SPACE_DIR_NAME = ".semantic-space"
 # it has this file.
 MANIFEST_NAME = "config.toml"
 
-# The manifest of the layout used before: it sat in the project folder
-# itself, among the user's files. Only read to say so, and by ``migrate.py``.
-OLD_MANIFEST_NAME = "semantic-agent.toml"
-
 # A folder inside the project workspace for things Semantic Agent creates and
 # can always re-create: the endpoint's database, log files, input history.
 # It is safe to delete.
@@ -315,26 +311,30 @@ class Workspace:
 
         manifest = manifest_path(root)
 
-        # Step 1: is the folder a project at all?
-        # `resolve()` gives the full path, which says more than ".".
-        if not manifest.is_file():
-            if (root / OLD_MANIFEST_NAME).is_file():
-                msg = (
-                    f"{root.resolve()} has the layout of an earlier version: a "
-                    f"{OLD_MANIFEST_NAME} among your files. Run 'semantic-agent migrate' "
-                    f"in it to move what the tool recorded into {SPACE_DIR_NAME}/"
-                )
-            else:
-                msg = (
-                    f"{root.resolve()} is not a project: it has no "
-                    f"{SPACE_DIR_NAME}/{MANIFEST_NAME}. "
-                    "Run 'semantic-agent init' in it to make it one, "
-                    "or name your project folder with --project FOLDER (or -p)"
-                )
-            raise ManifestError(msg)
+        # Step 1: read the TOML file into plain Python dictionaries.
+        try:
+            with manifest.open("rb") as stream:
+                data = tomllib.load(stream)
+        except FileNotFoundError:
+            # `from None` hides the original low-level error; our message
+            # already says everything the user needs.
+            # `resolve()` gives the full path, which says more than ".".
+            msg = (
+                f"{root.resolve()} is not a project: it has no {SPACE_DIR_NAME}/{MANIFEST_NAME}. "
+                "Run 'semantic-agent init' in it to make it one, "
+                "or name your project folder with --project FOLDER (or -p)"
+            )
+            raise ManifestError(msg) from None
+        except tomllib.TOMLDecodeError as error:
+            msg = f"{manifest} is not valid TOML: {error}"
+            raise ManifestError(msg) from error
 
-        # Step 2: read and check the manifest.
-        config = read_manifest(manifest)
+        # Step 2: let pydantic check the dictionaries against WorkspaceConfig.
+        try:
+            config = WorkspaceConfig.model_validate(data)
+        except ValidationError as error:
+            msg = f"{manifest} is not valid:\n{describe_problems(error)}"
+            raise ManifestError(msg) from error
 
         # Step 3: read the settings shared by all workspaces.
         system = load_system_config()
@@ -525,33 +525,6 @@ def manifest_path(root: Path) -> Path:
     """Return the path of the manifest of the project folder ``root``. It may not exist yet."""
 
     return space_dir(root) / MANIFEST_NAME
-
-
-def read_manifest(manifest: Path) -> WorkspaceConfig:
-    """Read the manifest file ``manifest`` and check it.
-
-    Raises:
-        ManifestError: if the file cannot be read, is not valid TOML, or
-            breaks one of the rules described by the config classes.
-    """
-
-    # Step 1: read the TOML file into plain Python dictionaries.
-    try:
-        with manifest.open("rb") as stream:
-            data = tomllib.load(stream)
-    except tomllib.TOMLDecodeError as error:
-        msg = f"{manifest} is not valid TOML: {error}"
-        raise ManifestError(msg) from error
-    except OSError as error:
-        msg = f"cannot read {manifest}: {error}"
-        raise ManifestError(msg) from error
-
-    # Step 2: let pydantic check the dictionaries against WorkspaceConfig.
-    try:
-        return WorkspaceConfig.model_validate(data)
-    except ValidationError as error:
-        msg = f"{manifest} is not valid:\n{describe_problems(error)}"
-        raise ManifestError(msg) from error
 
 
 def find_project(start: Path) -> Path | None:

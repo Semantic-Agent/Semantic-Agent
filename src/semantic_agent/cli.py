@@ -10,7 +10,6 @@ Commands defined here::
 
     semantic-agent --version
     semantic-agent init                  make a folder a project, with a starter manifest
-    semantic-agent migrate               move a workspace of the earlier layout into place
     semantic-agent add FILE              take an ontology file of yours into the project
     semantic-agent status                check the manifest and list its contents
     semantic-agent inspect NAME          list the classes and properties of an ontology
@@ -66,7 +65,6 @@ from semantic_agent.endpoints import (
 )
 from semantic_agent.errors import SemanticAgentError
 from semantic_agent.memory import load_ontology_graph, sync_memory
-from semantic_agent.migrate import MigrationError, carry_out, plan_migration
 from semantic_agent.ontology import (
     Expression,
     OntologyError,
@@ -75,13 +73,7 @@ from semantic_agent.ontology import (
 )
 from semantic_agent.ontology.records import short_name
 from semantic_agent.state import StateError, add_ontology, shown_path
-from semantic_agent.workspace import (
-    ManifestError,
-    Workspace,
-    create_manifest,
-    ontology_graph,
-    space_dir,
-)
+from semantic_agent.workspace import ManifestError, Workspace, create_manifest, ontology_graph
 
 # The main application. Commands are attached to it with `@app.command()`.
 app = typer.Typer(
@@ -241,51 +233,6 @@ def init(
         fail(str(error))
     typer.echo(f"Created {manifest}")
     typer.echo("Declare your ontologies in it; paths are relative to the project folder.")
-
-
-@app.command()
-def migrate(
-    workspace: ProjectDir = None,
-    yes: Annotated[bool, typer.Option("--yes", help="Do it without asking first.")] = False,
-) -> None:
-    """Move a workspace of the earlier layout into the hidden folder .semantic-space/.
-
-    Before, the manifest (semantic-agent.toml) and everything the tool
-    recorded sat among your own files. This command lists where each piece
-    goes, asks, and then moves it. Your own files stay where they are.
-    """
-
-    # Without --project: the folder the command is run in.
-    root = workspace or Path(".")
-    try:
-        migration = plan_migration(root)
-    except (MigrationError, ManifestError) as error:
-        fail(str(error))
-
-    # Show everything first. Paths are printed relative to the project
-    # folder, which keeps the lines short.
-    typer.echo(f"Migrating {root.resolve()} would move:")
-    for move in migration.moves:
-        source = move.source.relative_to(root)
-        target = move.target.relative_to(root)
-        if move.copy:
-            typer.echo(f"  {source}  copy ->  {target}  ({move.note})")
-        else:
-            typer.echo(f"  {source}  ->  {target}")
-    typer.echo("Your own files, the ontologies among them, stay where they are.")
-    for driver in migration.running:
-        typer.echo(
-            f"The endpoint '{driver.name}' is running and would be stopped first; "
-            "'semantic-agent endpoint up' starts it again."
-        )
-
-    # `typer.confirm` asks a yes/no question; Enter alone means no.
-    if not yes and not typer.confirm("Go on?"):
-        typer.echo("Nothing was changed.")
-        return
-
-    carry_out(migration)
-    typer.echo(f"Done. The project's workspace is {space_dir(root).resolve()}")
 
 
 @app.command()

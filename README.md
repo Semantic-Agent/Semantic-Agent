@@ -93,17 +93,6 @@ and then in each folder above it, as `git` does, so it works from anywhere insid
 work on a project from elsewhere, name its folder with `--project FOLDER` (or `-p`); the older
 spellings `--workspace` and `-w` still work. The examples below are run inside the project.
 
-**A workspace made by an earlier version** has a `semantic-agent.toml`, `blocks/`, `runs/` and
-so on among your files. Move it into place with:
-
-```bash
-cd my-old-workspace
-uv run semantic-agent migrate
-```
-
-`migrate` lists where each piece goes, asks, and then moves it. Your own files stay where they
-are, and blocks and proposals stay valid.
-
 List the classes and properties found in a declared ontology (no endpoint needed):
 
 ```bash

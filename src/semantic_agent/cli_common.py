@@ -14,13 +14,7 @@ import typer
 
 from semantic_agent.state import StateError, state_problems
 from semantic_agent.system import SystemConfigError
-from semantic_agent.workspace import (
-    OLD_MANIFEST_NAME,
-    SPACE_DIR_NAME,
-    ManifestError,
-    Workspace,
-    find_project,
-)
+from semantic_agent.workspace import SPACE_DIR_NAME, ManifestError, Workspace, find_project
 
 # In Typer, `Annotated[<type>, typer.Option(...)]` describes a command-line
 # option: its Python type first, then how it appears on the command line.
@@ -79,9 +73,6 @@ def load_workspace(folder: Path | None) -> Workspace:
     if folder is None:
         here = Path.cwd()  # the folder the command is run in
         folder = find_project(here)
-        if folder is None and (here / OLD_MANIFEST_NAME).is_file():
-            # A folder of the earlier layout: loading it explains what to do.
-            folder = here
         if folder is None:
             fail(
                 f"{here} is not inside a project: there is no {SPACE_DIR_NAME}/ here "
