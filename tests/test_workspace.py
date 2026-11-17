@@ -73,6 +73,7 @@ def test_working_on_a_project_leaves_your_folder_as_it_was(tmp_path: Path) -> No
         "history",
         "ontologies",
         "proposals",
+        "state.json",  # where the ontology stands after the accepted change
     ]
 
 

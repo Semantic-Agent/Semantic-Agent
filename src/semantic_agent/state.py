@@ -2,15 +2,39 @@
 
 The state of a project is everything in its workspace ``.semantic-space/``:
 the manifest, for each ontology the copy the tool works from and the changes
-accepted since, and the records. This module holds the steps that put an
-ontology into that state:
+accepted since, and the records. This module does two things.
 
-* ``add_ontology`` takes an ontology file of yours into the project. It
-  copies the file into the workspace (the *base*) and declares the ontology
-  in the manifest. From then on the tool reads its own copy: you can edit,
-  move or delete your file, and the project stays as it was.
+**Taking an ontology in.** ``add_ontology`` takes an ontology file of yours
+into the project. It copies the file into the workspace (the *base*) and
+declares the ontology in the manifest. From then on the tool reads its own
+copy: you can edit, move or delete your file, and the project stays as it
+was. Your file is only ever read.
 
-Your file is only ever read.
+**Keeping a summary that can be checked.** The file ``state.json`` in the
+workspace says where each ontology stands::
+
+    {
+      "format": 1,
+      "ontologies": {
+        "crm": {
+          "base": "9f2c…",       fingerprint of the file the ontology is read from
+          "current": "41ab…",    fingerprint of the ontology as it stands:
+                                 that file, the removed list and the overlay
+          "changes": 3           how many proposals have been accepted on it
+        }
+      }
+    }
+
+Every step that changes an ontology writes its entry (``record_state``).
+Every command works the fingerprints out again when it starts and compares
+(``state_problems``). A difference means the files are not as the tool left
+them: someone edited one by hand, or a change was interrupted half-way. The
+tool then says so before it does anything else, instead of working on a
+state nobody intended.
+
+``format`` is the number of the workspace's layout. A newer version of the
+tool can bring an older workspace up to date; this version refuses a
+workspace that a newer one has written, instead of damaging it.
 """
 
 from __future__ import annotations
@@ -19,11 +43,11 @@ import os
 import re
 from typing import TYPE_CHECKING, Any
 
-from pydantic import ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from semantic_agent.errors import SemanticAgentError
 from semantic_agent.lock import project_lock
-from semantic_agent.ontology import load_graph
+from semantic_agent.ontology import OntologyError, fingerprint_of, load_graph
 from semantic_agent.ontology.formats import write_safely
 from semantic_agent.settings import describe_problems
 from semantic_agent.workspace import Workspace, WorkspaceConfig
@@ -34,8 +58,36 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 
+# The summary file, inside the project workspace.
+STATE_FILE = "state.json"
+
+# The number of the workspace's layout that this version of the tool writes.
+STATE_FORMAT = 1
+
+
 class StateError(SemanticAgentError):
     """A step that changes the state of a project could not be carried out."""
+
+
+class OntologyState(BaseModel):
+    """Where one ontology stands. See the top of this file."""
+
+    # `extra="forbid"`: a field we do not know is an error.
+    # `frozen=True`: a record cannot be changed after it was made.
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    base: str  # fingerprint of the file the ontology is read from
+    current: str  # fingerprint of that file together with the removed list and the overlay
+    changes: int = Field(ge=0)  # how many proposals have been accepted on it
+
+
+class ProjectState(BaseModel):
+    """The whole of ``state.json``."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    format: int = STATE_FORMAT
+    ontologies: dict[str, OntologyState] = Field(default_factory=dict)
 
 
 def add_ontology(
@@ -91,7 +143,8 @@ def add_ontology(
         # Step 4: declare the ontology in the manifest, in memory first.
         document = _manifest_with(workspace, name, recorded)
 
-        # Step 5: copy your file into the workspace, then write the manifest.
+        # Step 5: copy your file into the workspace, then write the manifest,
+        # then the summary.
         # The copy comes first: a copy without an entry in the manifest is
         # ignored, an entry without its copy would not be.
         base = workspace.ontology_dir(name) / f"base{file.suffix}"
@@ -103,7 +156,9 @@ def add_ontology(
             msg = f"cannot write {workspace.manifest}: {error}"
             raise StateError(msg) from error
 
-        return Workspace.load(workspace.root), name
+        workspace = Workspace.load(workspace.root)
+        record_state(workspace, name, changes=0)  # nothing has been accepted on it yet
+        return workspace, name
 
 
 def name_from(file: Path) -> str:
@@ -159,6 +214,142 @@ def _manifest_with(workspace: Workspace, name: str, source: str) -> str:
         raise StateError(msg) from error
 
     return str(tomlkit.dumps(document))
+
+
+# ---------------------------------------------------------------------------
+# The summary: state.json
+# ---------------------------------------------------------------------------
+
+
+def read_state(workspace: Workspace) -> ProjectState | None:
+    """Read ``state.json``. Returns None if the workspace has none yet.
+
+    Raises:
+        StateError: if the file cannot be read, is not what we wrote, or was
+            written by a newer version of the tool.
+    """
+
+    state_file = workspace.space / STATE_FILE
+    try:
+        text = state_file.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return None
+    except OSError as error:
+        msg = f"cannot read {state_file}: {error.strerror or error}"
+        raise StateError(msg) from error
+
+    try:
+        state = ProjectState.model_validate_json(text)
+    except ValidationError as error:
+        msg = (
+            f"{state_file} is not valid:\n{describe_problems(error)}\n"
+            "'semantic-agent check --repair' writes it again"
+        )
+        raise StateError(msg) from error
+
+    if state.format > STATE_FORMAT:
+        msg = (
+            f"this project was last written by a newer version of Semantic Agent "
+            f"(layout {state.format}; this version knows layout {STATE_FORMAT}). "
+            "Update Semantic Agent to work on it"
+        )
+        raise StateError(msg)
+    return state
+
+
+def state_of(workspace: Workspace, name: str, changes: int) -> OntologyState:
+    """Work out where the ontology called ``name`` stands right now, from its files.
+
+    ``changes`` is how many proposals have been accepted on it; the caller
+    knows, the files do not say.
+
+    Raises:
+        OntologyError: if a file of the ontology cannot be read.
+    """
+
+    source = workspace.ontology_source(name)
+    return OntologyState(
+        base=fingerprint_of(source),
+        current=fingerprint_of(
+            source, workspace.ontology_overlay(name), workspace.ontology_removed(name)
+        ),
+        changes=changes,
+    )
+
+
+def record_state(workspace: Workspace, name: str, changes: int) -> None:
+    """Write into ``state.json`` where the ontology called ``name`` stands now.
+
+    Only this ontology's entry is written. The others stay as they were
+    recorded, so that a difference in one of them is not covered up.
+
+    Raises:
+        StateError: if ``state.json`` cannot be read.
+        OntologyError: if a file of the ontology cannot be read.
+    """
+
+    state = read_state(workspace) or ProjectState()
+    ontologies = dict(state.ontologies)
+    ontologies[name] = state_of(workspace, name, changes)
+    write_state(workspace, ProjectState(ontologies=ontologies))
+
+
+def write_state(workspace: Workspace, state: ProjectState) -> None:
+    """Write ``state.json``."""
+
+    # indent=2 makes the file readable for people and for `git diff`.
+    text = state.model_dump_json(indent=2) + "\n"
+    write_safely(workspace.space / STATE_FILE, text.encode("utf-8"))
+
+
+def state_problems(workspace: Workspace) -> list[str]:
+    """Compare ``state.json`` with the files, and say in words what differs.
+
+    Returns:
+        One sentence per ontology that is not as it was recorded. An empty
+        list means everything is as the tool left it. A workspace without
+        ``state.json``, and an ontology without an entry in it, have nothing
+        recorded and so nothing to differ from.
+
+    Raises:
+        StateError: if ``state.json`` cannot be read, or was written by a
+            newer version of the tool.
+    """
+
+    state = read_state(workspace)
+    if state is None:
+        return []
+
+    problems = []
+    for name in sorted(workspace.config.ontologies):
+        recorded = state.ontologies.get(name)
+        if recorded is None:
+            continue
+
+        try:
+            now = state_of(workspace, name, recorded.changes)
+        except OntologyError as error:
+            problems.append(f"the ontology '{name}' cannot be read: {error}")
+            continue
+
+        if now.base != recorded.base:
+            source = workspace.ontology_source(name)
+            if source == workspace.ontology_base(name):
+                problems.append(
+                    f"the tool's own copy of '{name}' ({shown_path(source, workspace)}) "
+                    "is not the file that was added"
+                )
+            else:
+                problems.append(
+                    f"'{name}' is read from your file {shown_path(source, workspace)}, "
+                    "which has changed since the last change was accepted on it"
+                )
+        elif now.current != recorded.current:
+            problems.append(
+                f"the accepted changes of '{name}' are not as Semantic Agent left them: "
+                "a file was edited by hand, or a change was interrupted"
+            )
+    return problems
 
 
 def shown_path(path: Path, workspace: Workspace) -> str:

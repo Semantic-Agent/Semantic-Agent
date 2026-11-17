@@ -11,8 +11,15 @@ from typer.testing import CliRunner
 
 from semantic_agent.cli import app
 from semantic_agent.ontology import OntologyError
-from semantic_agent.state import StateError, add_ontology, name_from
-from semantic_agent.workspace import Workspace, create_manifest, manifest_path
+from semantic_agent.proposals import accept_proposal, propose_add
+from semantic_agent.state import (
+    StateError,
+    add_ontology,
+    name_from,
+    read_state,
+    state_problems,
+)
+from semantic_agent.workspace import Workspace, create_manifest, manifest_path, write_manifest
 
 runner = CliRunner()
 
@@ -196,3 +203,123 @@ def test_export_never_writes_over_your_file(
     assert result.exit_code == 1
     assert "is your own file of 'library'" in result.output
     assert (project.root / "library.ttl").read_text(encoding="utf-8") == LIBRARY_TTL
+
+
+# ----- the summary of where each ontology stands ------------------------------------------
+
+
+def accept_a_change(project: Workspace) -> None:
+    """Propose the class Essay on the library ontology and accept it."""
+
+    proposal = propose_add(project, "library", ":Essay a owl:Class .")
+    accept_proposal(project, proposal.id)
+
+
+def test_adding_writes_where_the_ontology_stands(project: Workspace) -> None:
+    workspace, _name = add_ontology(project, project.root / "library.ttl")
+
+    state = read_state(workspace)
+
+    assert state is not None
+    assert state.format == 1
+    entry = state.ontologies["library"]
+    _graph, fingerprint = workspace.load_graph("library")
+    assert entry.base == fingerprint  # nothing accepted yet: the base is the whole of it
+    assert entry.current == fingerprint
+    assert entry.changes == 0
+    assert state_problems(workspace) == []
+
+
+def test_accepting_a_change_moves_the_summary_along(project: Workspace) -> None:
+    workspace, _name = add_ontology(project, project.root / "library.ttl")
+    before = read_state(workspace)
+    assert before is not None
+
+    accept_a_change(workspace)
+
+    after = read_state(workspace)
+    assert after is not None
+    entry = after.ontologies["library"]
+    assert entry.base == before.ontologies["library"].base  # the base never changes
+    assert entry.current == workspace.load_graph("library")[1]
+    assert entry.current != before.ontologies["library"].current
+    assert entry.changes == 1
+    assert state_problems(workspace) == []
+
+
+def test_a_change_file_edited_by_hand_is_noticed(project: Workspace) -> None:
+    workspace, _name = add_ontology(project, project.root / "library.ttl")
+    accept_a_change(workspace)
+
+    # Someone adds a line to the overlay with an editor.
+    overlay = workspace.ontology_overlay("library")
+    overlay.write_text(
+        overlay.read_text(encoding="utf-8") + "<http://example.org/lib#Poem> a owl:Class .\n",
+        encoding="utf-8",
+    )
+
+    assert state_problems(workspace) == [
+        "the accepted changes of 'library' are not as Semantic Agent left them: "
+        "a file was edited by hand, or a change was interrupted"
+    ]
+
+
+def test_a_changed_copy_is_noticed(project: Workspace) -> None:
+    workspace, _name = add_ontology(project, project.root / "library.ttl")
+
+    workspace.ontology_base("library").write_text(LIBRARY_TTL + "# edited\n", encoding="utf-8")
+
+    assert state_problems(workspace) == [
+        "the tool's own copy of 'library' (.semantic-space/ontologies/library/base.ttl) "
+        "is not the file that was added"
+    ]
+
+
+def test_your_changed_file_is_noticed_if_the_tool_reads_it_directly(tmp_path: Path) -> None:
+    # An ontology that is only declared in the manifest has no copy: your file is read.
+    yours = tmp_path / "library.ttl"
+    yours.write_text(LIBRARY_TTL, encoding="utf-8")
+    write_manifest(tmp_path, '[ontologies.library]\nsource = "library.ttl"\n')
+    workspace = Workspace.load(tmp_path)
+    assert state_problems(workspace) == []  # nothing recorded yet, so nothing differs
+    accept_a_change(workspace)  # the first accepted change records where it stands
+
+    yours.write_text(LIBRARY_TTL + ":Poem a owl:Class .\n", encoding="utf-8")
+
+    assert state_problems(workspace) == [
+        "'library' is read from your file library.ttl, "
+        "which has changed since the last change was accepted on it"
+    ]
+
+
+def test_a_command_warns_and_still_runs(
+    project: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(project.root)
+    runner.invoke(app, ["add", "library.ttl"])
+    base = project.root / ".semantic-space" / "ontologies" / "library" / "base.ttl"
+    base.write_text(LIBRARY_TTL + ":Poem a owl:Class .\n", encoding="utf-8")
+
+    result = runner.invoke(app, ["inspect", "library"])
+
+    assert result.exit_code == 0
+    assert "Warning: the tool's own copy of 'library'" in result.output
+    assert "'semantic-agent check' says what differs" in result.output
+    assert "library: 3 classes" in result.output  # the command did its work
+
+
+def test_a_workspace_of_a_newer_version_is_refused(
+    project: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(project.root)
+    runner.invoke(app, ["add", "library.ttl"])
+    state_file = project.root / ".semantic-space" / "state.json"
+    state_file.write_text(
+        state_file.read_text(encoding="utf-8").replace('"format": 1', '"format": 2'),
+        encoding="utf-8",
+    )
+
+    result = runner.invoke(app, ["status"])
+
+    assert result.exit_code == 1
+    assert "written by a newer version of Semantic Agent" in result.output

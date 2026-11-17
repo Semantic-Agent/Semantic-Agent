@@ -12,6 +12,7 @@ from typing import Annotated, NoReturn
 
 import typer
 
+from semantic_agent.state import StateError, state_problems
 from semantic_agent.system import SystemConfigError
 from semantic_agent.workspace import (
     OLD_MANIFEST_NAME,
@@ -71,6 +72,8 @@ def load_workspace(folder: Path | None) -> Workspace:
     project.
 
     Two files are read: the workspace's manifest, and the system settings file.
+    Then the ontologies are compared with the summary of where the tool left
+    them; a difference is printed as a warning.
     """
 
     if folder is None:
@@ -87,9 +90,19 @@ def load_workspace(folder: Path | None) -> Workspace:
             )
 
     try:
-        return Workspace.load(folder)
-    except (ManifestError, SystemConfigError) as error:
+        workspace = Workspace.load(folder)
+        # Is every ontology as the tool left it? (See `state.py`.)
+        problems = state_problems(workspace)
+    except (ManifestError, SystemConfigError, StateError) as error:
         fail(str(error))
+
+    # Say so before anything else is done. The command still runs: reading
+    # is harmless, and 'check' is the command that looks closer.
+    for problem in problems:
+        typer.echo(f"Warning: {problem}.", err=True)  # err=True: to the error stream
+    if problems:
+        typer.echo("  'semantic-agent check' says what differs and how to put it right.", err=True)
+    return workspace
 
 
 def project_option(folder: Path | None) -> str:

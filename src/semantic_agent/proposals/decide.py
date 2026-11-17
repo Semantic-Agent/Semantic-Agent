@@ -10,6 +10,7 @@ steps are:
    the removed list, added statements to the overlay. The original file is
    never modified.
 3. Record the decision in the proposal and in the change log.
+4. Write where the ontology now stands into ``state.json`` (``state.py``).
 
 Rejecting only does step 3.
 """
@@ -23,7 +24,12 @@ from semantic_agent.lock import project_lock
 from semantic_agent.ontology import OntologyError, read_turtle, try_change, write_change
 from semantic_agent.proposals.make import fresh_block
 from semantic_agent.proposals.model import Decision, Proposal, ProposalError
-from semantic_agent.proposals.store import ProposalStore, append_to_change_log
+from semantic_agent.proposals.store import (
+    ProposalStore,
+    append_to_change_log,
+    read_change_log,
+)
+from semantic_agent.state import record_state
 
 # Imports under TYPE_CHECKING are only used by the type checker (mypy), not
 # when the program runs.
@@ -82,7 +88,7 @@ def accept_proposal(
         )
 
         # Step 3: record the decision.
-        return _record(
+        accepted = _record(
             workspace,
             store,
             proposal,
@@ -91,6 +97,12 @@ def accept_proposal(
             fingerprint_before=fingerprint_before,
             fingerprint_after=fingerprint_after,
         )
+
+        # Step 4: write the summary of where the ontology now stands.
+        record_state(
+            workspace, proposal.ontology, changes=accepted_changes(workspace, proposal.ontology)
+        )
+        return accepted
 
 
 def reject_proposal(
@@ -115,6 +127,17 @@ def reject_proposal(
         proposal = store.get(proposal_id)
         _require_undecided(proposal)
         return _record(workspace, store, proposal, "rejected", decided_by, reason=reason)
+
+
+def accepted_changes(workspace: Workspace, ontology_name: str) -> int:
+    """Return how many proposals have been accepted on an ontology, by the change log."""
+
+    decisions = read_change_log(workspace.change_log)
+    return sum(
+        1
+        for decision in decisions
+        if decision.ontology == ontology_name and decision.decision == "accepted"
+    )
 
 
 # ---------------------------------------------------------------------------
