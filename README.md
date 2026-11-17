@@ -15,6 +15,7 @@ part of the repository yet:
 | [docs/semantic-agent-v0.4-design.md](docs/semantic-agent-v0.4-design.md) | the framework design |
 | [docs/semantic-agent-blocks-design.md](docs/semantic-agent-blocks-design.md) | blocks and proposals: how ontologies are changed |
 | [docs/semantic-agent-agents-design.md](docs/semantic-agent-agents-design.md) | agents, what a model is told, and the two memories |
+| [docs/semantic-agent-project-design.md](docs/semantic-agent-project-design.md) | planned: the folder you start in, and the hidden workspace that holds a project's state |
 
 What works today:
 
