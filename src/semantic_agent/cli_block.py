@@ -52,6 +52,7 @@ from semantic_agent.cli_common import (
     person_name,
 )
 from semantic_agent.errors import SemanticAgentError
+from semantic_agent.lock import LockError, project_lock
 from semantic_agent.memory import refresh_running_endpoints
 from semantic_agent.ontology import Ontology, read_records
 
@@ -355,8 +356,10 @@ def block_verify(
     ws = load_workspace(workspace)
     try:
         who = person_name(ws, by, otherwise="command line")
-        verified, version = verify_block(BlockStore(ws.blocks_dir), block, by=who)
-    except BlockError as error:
+        # One program changes a project at a time (see lock.py).
+        with project_lock(ws.space):
+            verified, version = verify_block(BlockStore(ws.blocks_dir), block, by=who)
+    except (BlockError, LockError) as error:
         fail(str(error))
 
     typer.echo(f"Verified {verified.id}@{version.version}: {verified.title}")
@@ -378,8 +381,9 @@ def block_unverify(
 
     ws = load_workspace(workspace)
     try:
-        unverified, version = unverify_block(BlockStore(ws.blocks_dir), block)
-    except BlockError as error:
+        with project_lock(ws.space):
+            unverified, version = unverify_block(BlockStore(ws.blocks_dir), block)
+    except (BlockError, LockError) as error:
         fail(str(error))
 
     typer.echo(f"No longer verified: {unverified.id}@{version.version}: {unverified.title}")

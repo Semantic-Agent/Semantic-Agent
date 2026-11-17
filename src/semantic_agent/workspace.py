@@ -64,6 +64,7 @@ from pydantic import Field, ValidationError, model_validator
 from rdflib import Graph
 
 from semantic_agent.errors import SemanticAgentError
+from semantic_agent.lock import project_lock
 from semantic_agent.ontology import Snapshot, load_graph, load_snapshot
 from semantic_agent.ontology.formats import write_safely
 from semantic_agent.settings import (
@@ -623,34 +624,37 @@ def save_settings(
     import tomlkit
     from tomlkit.exceptions import TOMLKitError
 
-    # tomlkit's own types are loose, so the document is treated as `Any`:
-    # it behaves like nested dictionaries.
-    document: Any
-    try:
-        document = tomlkit.parse(workspace.manifest.read_text(encoding="utf-8"))
-    except (OSError, TOMLKitError) as error:
-        msg = f"cannot read {workspace.manifest}: {error}"
-        raise ManifestError(msg) from error
+    # One program changes a project at a time (see lock.py).
+    with project_lock(workspace.space):
+        # tomlkit's own types are loose, so the document is treated as `Any`:
+        # it behaves like nested dictionaries.
+        document: Any
+        try:
+            document = tomlkit.parse(workspace.manifest.read_text(encoding="utf-8"))
+        except (OSError, TOMLKitError) as error:
+            msg = f"cannot read {workspace.manifest}: {error}"
+            raise ManifestError(msg) from error
 
-    # Does the manifest need a table of its own for this model? Not if the
-    # system settings file declares the model exactly as it is used now: a
-    # copy here would hide later changes made there.
-    known_to_system = workspace.system.models.get(model_name) == model
+        # Does the manifest need a table of its own for this model? Not if the
+        # system settings file declares the model exactly as it is used now: a
+        # copy here would hide later changes made there.
+        known_to_system = workspace.system.models.get(model_name) == model
 
-    put_settings(
-        document,
-        model_name=model_name,
-        model=model,
-        max_steps=max_steps,
-        declare_model=not known_to_system,
-    )
+        put_settings(
+            document,
+            model_name=model_name,
+            model=model,
+            max_steps=max_steps,
+            declare_model=not known_to_system,
+        )
 
-    # Check the result before writing it: a manifest we cannot load again
-    # would lock the user out of their workspace.
-    try:
-        WorkspaceConfig.model_validate(document.unwrap())
-    except ValidationError as error:
-        msg = f"these settings would make {workspace.manifest} invalid:\n{describe_problems(error)}"
-        raise ManifestError(msg) from error
+        # Check the result before writing it: a manifest we cannot load again
+        # would lock the user out of their workspace.
+        try:
+            WorkspaceConfig.model_validate(document.unwrap())
+        except ValidationError as error:
+            problems = describe_problems(error)
+            msg = f"these settings would make {workspace.manifest} invalid:\n{problems}"
+            raise ManifestError(msg) from error
 
-    write_safely(workspace.manifest, tomlkit.dumps(document).encode("utf-8"))
+        write_safely(workspace.manifest, tomlkit.dumps(document).encode("utf-8"))

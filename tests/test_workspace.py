@@ -68,6 +68,7 @@ def test_working_on_a_project_leaves_your_folder_as_it_was(tmp_path: Path) -> No
     assert sorted(entry.name for entry in tmp_path.iterdir()) == [".semantic-space", "library.ttl"]
     assert sorted(entry.name for entry in (tmp_path / ".semantic-space").iterdir()) == [
         "blocks",
+        "cache",  # holds the lock file that accepting used
         "config.toml",
         "history",
         "ontologies",

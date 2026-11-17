@@ -48,6 +48,7 @@ from semantic_agent.agents.providers import provider_for
 from semantic_agent.agents.record import RunStore, new_run
 from semantic_agent.blocks import BlockStore, block_as_text, verify_block
 from semantic_agent.errors import SemanticAgentError
+from semantic_agent.lock import project_lock
 from semantic_agent.memory import refresh_running_endpoints
 from semantic_agent.proposals import (
     ProposalStore,
@@ -526,9 +527,11 @@ class ChatSession:
 
     def _verify(self, block_ref: str) -> None:
         try:
-            block, version = verify_block(
-                BlockStore(self.workspace.blocks_dir), block_ref, by=self.person
-            )
+            # One program changes a project at a time (see lock.py).
+            with project_lock(self.workspace.space):
+                block, version = verify_block(
+                    BlockStore(self.workspace.blocks_dir), block_ref, by=self.person
+                )
         except SemanticAgentError as error:
             self.io.show(f"Error: {error}")
             return

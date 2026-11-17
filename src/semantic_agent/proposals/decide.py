@@ -19,6 +19,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Literal
 
+from semantic_agent.lock import project_lock
 from semantic_agent.ontology import OntologyError, read_turtle, try_change, write_change
 from semantic_agent.proposals.make import fresh_block
 from semantic_agent.proposals.model import Decision, Proposal, ProposalError
@@ -55,38 +56,41 @@ def accept_proposal(
             or it no longer fits the ontology.
         OntologyError: if the change could not be written. The ontology's
             files are then as they were before.
+        LockError: if another program is changing the project right now.
     """
 
-    store = ProposalStore(workspace.proposals_dir)
-    proposal = store.get(proposal_id)
+    # One program changes a project at a time (see lock.py).
+    with project_lock(workspace.space):
+        store = ProposalStore(workspace.proposals_dir)
+        proposal = store.get(proposal_id)
 
-    # Step 1: does it still fit?
-    graph, fingerprint_before = _checked_graph(workspace, proposal)
+        # Step 1: does it still fit?
+        graph, fingerprint_before = _checked_graph(workspace, proposal)
 
-    # Step 2: carry the change out. Every entry of the removed list is
-    # stamped with the id of this proposal, so that the list says why each
-    # entry is there.
-    removals = [
-        removal.model_copy(update={"proposal": proposal.id}) for removal in proposal.removals
-    ]
-    fingerprint_after = write_change(
-        workspace.ontology_source(proposal.ontology),
-        workspace.ontology_overlay(proposal.ontology),
-        workspace.ontology_removed(proposal.ontology),
-        removals,
-        read_turtle(proposal.additions, graph),
-    )
+        # Step 2: carry the change out. Every entry of the removed list is
+        # stamped with the id of this proposal, so that the list says why each
+        # entry is there.
+        removals = [
+            removal.model_copy(update={"proposal": proposal.id}) for removal in proposal.removals
+        ]
+        fingerprint_after = write_change(
+            workspace.ontology_source(proposal.ontology),
+            workspace.ontology_overlay(proposal.ontology),
+            workspace.ontology_removed(proposal.ontology),
+            removals,
+            read_turtle(proposal.additions, graph),
+        )
 
-    # Step 3: record the decision.
-    return _record(
-        workspace,
-        store,
-        proposal,
-        "accepted",
-        decided_by,
-        fingerprint_before=fingerprint_before,
-        fingerprint_after=fingerprint_after,
-    )
+        # Step 3: record the decision.
+        return _record(
+            workspace,
+            store,
+            proposal,
+            "accepted",
+            decided_by,
+            fingerprint_before=fingerprint_before,
+            fingerprint_after=fingerprint_after,
+        )
 
 
 def reject_proposal(
@@ -105,10 +109,12 @@ def reject_proposal(
         ProposalError: if there is no such proposal or it was already decided.
     """
 
-    store = ProposalStore(workspace.proposals_dir)
-    proposal = store.get(proposal_id)
-    _require_undecided(proposal)
-    return _record(workspace, store, proposal, "rejected", decided_by, reason=reason)
+    # One program changes a project at a time (see lock.py).
+    with project_lock(workspace.space):
+        store = ProposalStore(workspace.proposals_dir)
+        proposal = store.get(proposal_id)
+        _require_undecided(proposal)
+        return _record(workspace, store, proposal, "rejected", decided_by, reason=reason)
 
 
 # ---------------------------------------------------------------------------
