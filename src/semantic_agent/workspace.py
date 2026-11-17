@@ -100,6 +100,7 @@ port = {DEFAULT_MANAGED_PORT}
 # model = "claude"      # which of the models above agents use unless told otherwise
 # max_steps = 24
 # max_seconds = 600
+# outline_classes = 150 # how much of each class hierarchy agents are shown up front
 """
 
 # ---------------------------------------------------------------------------
@@ -226,6 +227,11 @@ class AgentsConfig(_StrictModel):
     # How long a run may go on: steps (one reply of the model each), and seconds.
     max_steps: int = Field(default=24, ge=1, le=500)
     max_seconds: float = Field(default=600, gt=0)
+
+    # How many lines of each ontology's class hierarchy an agent is shown
+    # before it starts. A hierarchy that fits is shown whole; a larger one is
+    # cut at the deepest level that fits. 0 shows no hierarchy at all.
+    outline_classes: int = Field(default=150, ge=0, le=5000)
 
 
 # The model agents use when the manifest declares none: Claude, through Anthropic.

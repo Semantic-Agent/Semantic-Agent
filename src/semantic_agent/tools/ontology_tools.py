@@ -3,9 +3,10 @@
 * ``list_ontologies``  which ontologies the workspace has
 * ``search_entities``  find classes, properties and individuals by name
 * ``describe_entity``  everything the records say about one thing
+* ``class_tree``       the class hierarchy, or a part of it, as an indented tree
 * ``class_schema``     the JSON Schema of the Python class built for a class
 
-All four only read. They work on the records (``ontology/records.py``); no
+All five only read. They work on the records (``ontology/records.py``); no
 endpoint has to be running.
 """
 
@@ -24,6 +25,7 @@ from semantic_agent.ontology import (
     PropertyRecord,
 )
 from semantic_agent.ontology.records import short_name
+from semantic_agent.ontology.tree import class_tree
 from semantic_agent.tools.registry import Arguments, Tool, ToolContext, ToolError
 
 # Imports under TYPE_CHECKING are only used by the type checker (mypy), not
@@ -313,6 +315,53 @@ def _texts(expressions: tuple[Expression, ...]) -> list[str]:
 
 
 # ---------------------------------------------------------------------------
+# class_tree
+# ---------------------------------------------------------------------------
+
+
+class ClassTreeArguments(Arguments):
+    ontology: str = Field(description="Name of the ontology.")
+    root: str = Field(
+        default="",
+        description=(
+            "Show only the part of the hierarchy under this class: its IRI, the last part "
+            "of its IRI, or a label. Leave empty for the whole hierarchy."
+        ),
+    )
+    levels: int | None = Field(
+        default=None, ge=1, description="Show at most this many levels. Leave out for all."
+    )
+    limit: int = Field(default=300, ge=1, le=3000, description="At most this many lines.")
+
+
+def class_tree_tool(context: ToolContext, arguments: ClassTreeArguments) -> str:
+    """Write the class hierarchy, or the part under one class, as an indented tree."""
+
+    ontology = context.workspace.load_snapshot(arguments.ontology).ontology
+
+    roots = None
+    if arguments.root:
+        iri = find_one_thing(ontology, arguments.root, arguments.ontology)
+        if iri not in ontology.classes:
+            msg = f"<{iri}> is not a class, so it has no place in the class hierarchy"
+            raise ToolError(msg)
+        roots = [iri]
+
+    tree = class_tree(ontology, roots=roots, max_lines=arguments.limit, max_levels=arguments.levels)
+    if not tree.lines:
+        return f"The classes of '{arguments.ontology}' have no parents: there is no hierarchy."
+
+    text = "\n".join(tree.lines)
+    if not tree.complete:
+        text += (
+            f"\n\nShown: the first {tree.levels} of {tree.all_levels} levels, "
+            f"{tree.shown} of {tree.total} classes. To see more, name a class as 'root', "
+            "or raise 'levels' or 'limit'."
+        )
+    return text
+
+
+# ---------------------------------------------------------------------------
 # class_schema
 # ---------------------------------------------------------------------------
 
@@ -381,6 +430,20 @@ TOOLS = [
         ),
         parameters=DescribeEntityArguments,
         handler=describe_entity,
+    ),
+    Tool(
+        name="class_tree",
+        group="ontology",
+        effect="read",
+        description=(
+            "Show the class hierarchy of an ontology as an indented tree, each "
+            "class under its parent. Give 'root' to see only the part under one "
+            "class, and 'levels' to limit the depth. Use this to see what kinds "
+            "of things an ontology knows and how they are arranged, or to list "
+            "everything below a class."
+        ),
+        parameters=ClassTreeArguments,
+        handler=class_tree_tool,
     ),
     Tool(
         name="class_schema",

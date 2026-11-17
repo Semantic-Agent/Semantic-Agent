@@ -7,12 +7,12 @@ are two parts, kept apart on purpose:
   text every model gets, the agent's own text, and how to end. They are
   plain Markdown files in ``prompts/``. Because they never change from run
   to run, a provider can keep them and charge less for sending them again.
-* **The briefing** is about this workspace: notes the user wrote, a short
-  outline of each ontology, and what the memories hold. It goes in front
-  of the goal, in the first message.
+* **The briefing** is about this workspace: notes the user wrote, an
+  outline of each ontology with its class hierarchy, and what the memories
+  hold. It goes in front of the goal, in the first message.
 
-Everything here is short on purpose. The model can ask for more with its
-tools; what it is handed up front is only enough to know where to look.
+The briefing has a size limit on purpose. The model can ask for more with
+its tools; what it is handed up front is enough to know where to look.
 """
 
 from __future__ import annotations
@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING
 
 from semantic_agent.blocks import BlockStore
 from semantic_agent.ontology.records import short_name
+from semantic_agent.ontology.tree import class_tree
 from semantic_agent.prompts import read_prompt
 from semantic_agent.proposals import ProposalStore
 
@@ -38,7 +39,7 @@ NOTES_FILE = "NOTES.md"
 # sent with every run and chat, so it has to stay short.
 _NOTES_LIMIT = 4000
 
-# How many top classes and properties an outline names at most.
+# How many names a list in an outline holds at most (lone classes, properties).
 _OUTLINE_ITEMS = 8
 
 
@@ -69,7 +70,7 @@ def briefing(workspace: Workspace) -> str:
     # 2. A short outline of each ontology.
     for name in sorted(workspace.config.ontologies):
         snapshot = workspace.load_snapshot(name)
-        parts.append(outline(snapshot.ontology, name))
+        parts.append(outline(snapshot.ontology, name, workspace.config.agents.outline_classes))
     if not workspace.config.ontologies:
         parts.append("The workspace has no ontologies yet.")
 
@@ -79,8 +80,12 @@ def briefing(workspace: Workspace) -> str:
     return "\n\n".join(parts)
 
 
-def outline(ontology: Ontology, name: str) -> str:
-    """Describe an ontology in a few lines: its size, top classes and main properties."""
+def outline(ontology: Ontology, name: str, max_tree_lines: int = 150) -> str:
+    """Describe an ontology: its size, its class hierarchy, and its properties in brief.
+
+    ``max_tree_lines`` limits how much of the class hierarchy is shown (see
+    ``class_tree`` in ``ontology/tree.py``); 0 leaves it out.
+    """
 
     lines = [
         f"Ontology {name}  <{ontology.iri or 'no IRI'}>  fingerprint {ontology.content_hash[:8]}",
@@ -95,41 +100,33 @@ def outline(ontology: Ontology, name: str) -> str:
     if languages:
         lines.append("  labels in: " + ", ".join(sorted(languages)))
 
-    # The top classes: those with no parent in this ontology. Each is shown
-    # with the number of classes below it, at any depth. Those with the most
-    # below them come first: they are the ones to start from.
-    children_of: dict[str, list[str]] = {}
-    for record in ontology.classes.values():
-        for parent in record.parents:
-            children_of.setdefault(parent, []).append(record.iri)
-    top = [record.iri for record in ontology.classes.values() if not record.parents]
-    below = {iri: _count_below(iri, children_of) for iri in top}
-    top.sort(key=lambda iri: (-below[iri], short_name(iri)))
-    with_classes_below = [iri for iri in top if below[iri] > 0]
-    if with_classes_below:
-        shown = [f"{short_name(iri)} ({below[iri]} below it)" for iri in with_classes_below]
-        lines.append(
-            "  top classes: "
-            + ", ".join(shown[:_OUTLINE_ITEMS])
-            + _and_more(len(with_classes_below))
-        )
-    alone = len(top) - len(with_classes_below)
-    if alone:
-        lines.append(f"  {alone} more classes have no parent and nothing below them")
+    # The class hierarchy, as an indented tree.
+    if max_tree_lines > 0:
+        tree = class_tree(ontology, max_lines=max_tree_lines)
+        if tree.lines:
+            if tree.complete:
+                lines.append("  class hierarchy (complete; a class is indented under its parent):")
+            else:
+                lines.append(
+                    f"  class hierarchy (the first {tree.levels} of {tree.all_levels} levels, "
+                    f"{tree.shown} of {tree.total} classes; class_tree shows any part in full):"
+                )
+            lines.extend("    " + line for line in tree.lines)
 
-    # An ontology with a single root (CIDOC-CRM has E1 CRM Entity) says
-    # little by its top class alone, so the next level is shown as well.
-    if len(with_classes_below) == 1:
-        root = with_classes_below[0]
-        children = children_of[root]
-        size = {iri: _count_below(iri, children_of) for iri in children}
-        children.sort(key=lambda iri: (-size[iri], short_name(iri)))
-        shown = [
-            f"{short_name(iri)} ({size[iri]} below it)" if size[iri] else short_name(iri)
-            for iri in children[:_OUTLINE_ITEMS]
-        ]
+    # Classes that stand alone: no parent and nothing below them. (A class
+    # that is only defined by a formula, such as "a pizza with a meat
+    # topping", often has no named parent.)
+    has_children = {parent for record in ontology.classes.values() for parent in record.parents}
+    alone = sorted(
+        short_name(record.iri)
+        for record in ontology.classes.values()
+        if not record.parents and record.iri not in has_children
+    )
+    if alone:
         lines.append(
-            f"  directly under {short_name(root)}: " + ", ".join(shown) + _and_more(len(children))
+            "  classes with no parent and nothing below them: "
+            + ", ".join(alone[:_OUTLINE_ITEMS])
+            + _and_more(len(alone))
         )
 
     # The properties that link classes, with where they lead from and to.
@@ -166,20 +163,6 @@ def memory_summary(workspace: Workspace) -> str:
         f"{waiting} proposals waiting for a decision.\n"
         f"Long-term memory: {verified} verified block versions, {decided} decided proposals."
     )
-
-
-def _count_below(iri: str, children_of: dict[str, list[str]]) -> int:
-    """Count the classes below a class, at any depth."""
-
-    seen: set[str] = set()
-    to_visit = list(children_of.get(iri, []))
-    while to_visit:
-        child = to_visit.pop()
-        if child in seen:
-            continue  # reached by two paths, or a loop in a damaged file
-        seen.add(child)
-        to_visit.extend(children_of.get(child, []))
-    return len(seen)
 
 
 def _and_more(total: int) -> str:

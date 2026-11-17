@@ -426,7 +426,7 @@ def test_the_briefing_includes_the_users_notes(workspace: Workspace) -> None:
     assert text.startswith("Notes from the user:\nAnswer in Chinese.")
 
 
-def test_the_outline_of_a_single_rooted_ontology_shows_the_next_level(tmp_path: Path) -> None:
+def test_the_briefing_shows_the_whole_class_hierarchy_when_it_fits(tmp_path: Path) -> None:
     # Like CIDOC-CRM: one class at the top, and many properties.
     lines = [
         "@prefix : <http://example.org/crm#> .",
@@ -440,15 +440,27 @@ def test_the_outline_of_a_single_rooted_ontology_shows_the_next_level(tmp_path: 
     for number in range(12):
         lines.append(f":p{number} a owl:ObjectProperty ; rdfs:domain :Event ; rdfs:range :Thing .")
     (tmp_path / "crm.ttl").write_text("\n".join(lines), encoding="utf-8")
-    (tmp_path / MANIFEST_NAME).write_text(
-        '[ontologies.crm]\nsource = "crm.ttl"\n', encoding="utf-8"
-    )
+    manifest = '[ontologies.crm]\nsource = "crm.ttl"\n'
+    (tmp_path / MANIFEST_NAME).write_text(manifest, encoding="utf-8")
 
     text = briefing(Workspace.load(tmp_path))
 
-    assert "top classes: Entity (3 below it)" in text
-    assert "directly under Entity: Thing (1 below it), Event" in text
+    assert "  class hierarchy (complete; a class is indented under its parent):" in text
+    assert "    Entity\n      Event\n      Thing\n        Object\n" in text
     assert "12 properties link classes; describe_entity on a class lists" in text
+
+    # The manifest sets how much of the hierarchy is shown up front.
+    (tmp_path / MANIFEST_NAME).write_text(
+        manifest + "\n[agents]\noutline_classes = 3\n", encoding="utf-8"
+    )
+    cut = briefing(Workspace.load(tmp_path))
+    assert "class hierarchy (the first 2 of 3 levels, 3 of 4 classes; class_tree shows" in cut
+    assert "      Thing  (1 below it, not shown)" in cut
+
+    (tmp_path / MANIFEST_NAME).write_text(
+        manifest + "\n[agents]\noutline_classes = 0\n", encoding="utf-8"
+    )
+    assert "class hierarchy" not in briefing(Workspace.load(tmp_path))
 
 
 def test_long_notes_are_cut_in_the_briefing(workspace: Workspace) -> None:
@@ -465,6 +477,6 @@ def test_the_briefing_outlines_each_ontology(workspace: Workspace) -> None:
 
     assert "Ontology library" in text
     assert "4 classes, 1 properties, 0 individuals" in text
-    assert "top classes: Book (1 below it), Person (1 below it)" in text
+    assert "    Book\n      Novel\n    Person\n      Author" in text
     assert "properties: writes (Author to Book)" in text
     assert "Short-term memory: 0 blocks" in text

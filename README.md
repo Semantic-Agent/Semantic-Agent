@@ -333,8 +333,14 @@ uv run semantic-agent agent show explorer --briefing --workspace my-workspace
 `editor` (turns a requested change into proposals) can, the others wait for their tools.
 `agent show` prints exactly what a model is told: the tools, the shape of the result, the
 instructions (Markdown files in `src/semantic_agent/prompts/`), and with `--briefing` the
-short outline of the workspace that goes in front of the goal. Write a `NOTES.md` in the
-workspace to add your own notes to every briefing.
+outline of the workspace that goes in front of the goal. Write a `NOTES.md` in the workspace
+to add your own notes to every briefing.
+
+The briefing shows each ontology's class hierarchy as an indented tree. A hierarchy of up to
+150 lines is shown whole (all of CIDOC-CRM fits); a larger one is cut at the deepest level
+that fits, and says how many classes are below each class it stops at. Change the limit with
+`outline_classes` in the manifest's `[agents]` table; `0` leaves the hierarchy out. Whatever
+the limit, an agent can ask for any part of the hierarchy in full with the `class_tree` tool.
 
 A run ends when the agent calls `finish` with a result that passes its check, or `give_up`
 with a reason, or at its step or time limit. Every run is kept in `my-workspace/runs/`, saved
@@ -378,6 +384,7 @@ model = "the-name-the-server-uses"
 model = "local"        # the model agents use unless --model names another
 max_steps = 24
 max_seconds = 600
+outline_classes = 150  # how much of each class hierarchy agents are shown up front
 ```
 
 A vLLM server must be started with tool calling switched on, for example

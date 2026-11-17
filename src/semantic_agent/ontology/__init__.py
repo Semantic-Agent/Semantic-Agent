@@ -13,6 +13,7 @@ The files in this folder:
 * ``classes.py``      builds Python classes from the records (the "class core")
 * ``snapshot.py``     holds the records and the classes of one ontology together
 * ``export.py``       writes an ontology, with its accepted changes, as one file
+* ``tree.py``         writes the class hierarchy as an indented tree
 
 Other parts of the program import from here, for example::
 
