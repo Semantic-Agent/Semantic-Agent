@@ -19,7 +19,8 @@ part of the repository yet:
 
 What works today:
 
-- make a folder a project and check it (`init`, `status`); settings for all your work (`config`);
+- make a folder a project, take ontology files into it, and check it (`init`, `add`, `status`,
+  `check`); settings for all your work (`config`);
 - read OWL 1 and OWL 2 ontologies in every common file format (`inspect`);
 - build a Python class, with a JSON Schema, for every ontology class (`schema`);
 - write an ontology and its accepted changes as one OWL file (`export`);
@@ -94,6 +95,15 @@ was recorded after the last change. If a file was edited by hand, or a change wa
 it prints a warning before doing its work. Steps that change the state (accepting or rejecting
 a proposal, verifying a block, adding an ontology, saving settings) hold a lock, so a chat and
 a command in another terminal cannot write over each other.
+
+```bash
+uv run semantic-agent check
+```
+
+`check` looks closer. For each ontology it carries every accepted proposal out again in memory,
+starting from the tool's copy, and compares the result with the two change files on disk and
+with `state.json`. It prints what it finds, exits with status 1 if something differs, and
+changes nothing.
 
 `init` refuses to replace an existing manifest unless `--force` is given. `status` validates the
 manifest, lists the declared ontologies and endpoints, and exits with status 1 if the manifest
