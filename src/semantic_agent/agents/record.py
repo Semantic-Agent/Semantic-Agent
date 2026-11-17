@@ -42,6 +42,7 @@ Outcome = Literal[
     "cut off",  # a reply ran into the limit on its length
     "error",  # the model could not be reached, or something else went wrong
     "stopped",  # a person stopped it
+    "closed",  # a chat that the person closed
 ]
 
 

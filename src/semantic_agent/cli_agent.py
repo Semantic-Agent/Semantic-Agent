@@ -65,7 +65,12 @@ def agent_list() -> None:
     width = max(len(name) for name in AGENTS)
     for name, agent in AGENTS.items():
         missing = missing_tools(agent, registry)
-        state = "ready" if not missing else f"waits for {len(missing)} tools"
+        if missing:
+            state = f"waits for {len(missing)} tools"
+        elif agent.chat_only:
+            state = "ready, in chat"
+        else:
+            state = "ready"
         typer.echo(f"{name:<{width}}  {state:<19}  {agent.description}")
 
 
@@ -145,6 +150,8 @@ def agent_run(
 
     ws = load_workspace(workspace)
     agent = _agent_called(name)
+    if agent.chat_only:
+        fail(f"agent '{agent.name}' talks with you instead; start it with 'semantic-agent chat'")
     missing = missing_tools(agent, default_registry())
     if missing:
         fail(f"agent '{agent.name}' cannot run yet; it waits for these tools: {', '.join(missing)}")

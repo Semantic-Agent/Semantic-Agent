@@ -26,9 +26,11 @@ What works today:
 - run any of the tools that agents will use, by hand (`tool`);
 - chat with your ontologies inside Claude Code (`mcp`);
 - run an agent on a goal with Claude, or with a model on a server that speaks the OpenAI
-  protocol such as vLLM, and read the record of every run (`agent`, `run`).
+  protocol such as vLLM, and read the record of every run (`agent`, `run`);
+- talk with an assistant about your ontologies in the terminal (`chat`).
 
-Not built yet: our own `chat` command.
+Not built yet: matching two ontologies, querying a database through an ontology, and the
+agents that will do them.
 
 ## Set up
 
@@ -258,6 +260,36 @@ When you accept or reject a proposal while an endpoint is running, the endpoint 
 to date at once, including the changed ontology.
 
 The files stay the truth. The endpoint's store can be deleted and is rebuilt from them.
+
+## Chat
+
+```bash
+export ANTHROPIC_API_KEY=...
+uv run semantic-agent chat --workspace my-workspace
+```
+
+`chat` opens a conversation with the assistant, which can use every tool: it looks things up,
+answers, takes and writes blocks, and proposes changes. Which model it uses is set as for
+`agent run` (see *Running an agent*); `--model NAME` picks another. The first line says where
+the conversation will be sent.
+
+When the assistant proposes a change, the chat shows the proposal and asks: accept it, reject
+it (with an optional reason), or leave it for later. The assistant is told what you decided.
+Lines that start with `/` are carried out by the program and never sent to the model:
+
+| Command | Does |
+|---|---|
+| `/proposals` | list the proposals waiting for a decision |
+| `/show ID` | print a proposal (`p-...`) or a block (`b-...`) |
+| `/accept ID`, `/reject ID [reason]` | decide on a proposal |
+| `/verify ID` | keep a block in long-term memory |
+| `/cost` | tokens used so far |
+| `/clear` | start a fresh conversation |
+| `/help`, `/quit` | |
+
+Ctrl-C stops the assistant's current turn and the chat goes on; Ctrl-D or `/quit` ends it. Your
+name, written into what you accept and verify, is your login name unless you give `--by NAME`.
+Every chat is kept in `runs/` like a run, and `run show ID` prints it.
 
 ## Chat in Claude Code
 

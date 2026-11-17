@@ -16,6 +16,7 @@ The files in this folder:
 * ``catalog.py``   the agents that exist
 * ``record.py``    the record of a run, kept in the workspace's ``runs/`` folder
 * ``loop.py``      the loop: ``take_turn`` and ``run_agent``
+* ``chat.py``      a chat: a person and the assistant, turn by turn
 
 Other parts of the program import from here, for example::
 
@@ -27,7 +28,15 @@ Other parts of the program import from here, for example::
 
 from semantic_agent.agents.catalog import AGENTS, Agent, Result, missing_tools
 from semantic_agent.agents.context import briefing, instructions_for, outline
-from semantic_agent.agents.loop import FINISH, GIVE_UP, Limits, Turn, run_agent, take_turn
+from semantic_agent.agents.loop import (
+    FINISH,
+    GIVE_UP,
+    Limits,
+    Turn,
+    TurnInterrupted,
+    run_agent,
+    take_turn,
+)
 from semantic_agent.agents.provider import (
     Conversation,
     Provider,
@@ -61,6 +70,7 @@ __all__ = [
     "ToolCall",
     "ToolSpec",
     "Turn",
+    "TurnInterrupted",
     "Usage",
     "briefing",
     "instructions_for",

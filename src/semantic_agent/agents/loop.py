@@ -58,6 +58,22 @@ _REMINDER = (
 )
 
 
+class TurnInterrupted(KeyboardInterrupt):
+    """A person pressed Ctrl-C while the tools of a reply were running.
+
+    The model has asked for these calls, and a conversation can only go on
+    once every call has an answer. So the interruption carries them, and
+    whoever goes on (a chat) answers them first, as "interrupted".
+
+    It is a kind of KeyboardInterrupt, so code that stops on Ctrl-C (a run)
+    stops on this too.
+    """
+
+    def __init__(self, calls: tuple[ToolCall, ...]) -> None:
+        super().__init__()
+        self.calls = calls
+
+
 class GiveUpArguments(BaseModel):
     """The arguments of the ``give_up`` tool."""
 
@@ -156,26 +172,30 @@ def take_turn(
 
         # Run every tool the model asked for, in order.
         new_answers = []
-        for call in reply.calls:
-            call_started = monotonic()
-            if call.name in ending_tools:
-                # finish or give_up together with other calls: the model
-                # has not seen the results of those yet, so it is too early.
-                ok = False
-                answer = f"Call {call.name} on its own, after you have read the other results."
-            else:
-                result = registry.run(context, call.name, call.arguments)
-                ok, answer = result.ok, result.text
-            new_answers.append(ToolAnswer(call_id=call.id, ok=ok, text=answer))
-            step.calls.append(
-                CallRecord(
-                    name=call.name,
-                    arguments=call.arguments,
-                    ok=ok,
-                    answer=answer,
-                    seconds=round(monotonic() - call_started, 2),
+        try:
+            for call in reply.calls:
+                call_started = monotonic()
+                if call.name in ending_tools:
+                    # finish or give_up together with other calls: the model
+                    # has not seen the results of those yet, so it is too early.
+                    ok = False
+                    answer = f"Call {call.name} on its own, after you have read the other results."
+                else:
+                    result = registry.run(context, call.name, call.arguments)
+                    ok, answer = result.ok, result.text
+                new_answers.append(ToolAnswer(call_id=call.id, ok=ok, text=answer))
+                step.calls.append(
+                    CallRecord(
+                        name=call.name,
+                        arguments=call.arguments,
+                        ok=ok,
+                        answer=answer,
+                        seconds=round(monotonic() - call_started, 2),
+                    )
                 )
-            )
+        except KeyboardInterrupt:
+            _report(step, on_step)
+            raise TurnInterrupted(reply.calls) from None
         _report(step, on_step)
 
         if len(record.steps) >= max_steps:

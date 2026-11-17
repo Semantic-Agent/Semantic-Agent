@@ -54,6 +54,10 @@ class Agent:
     # sentence saying what is wrong, which is sent back to the model.
     check: Callable[[ToolContext, Run, Result], str | None]
 
+    # True for an agent that only talks with a person (in `chat`) and never
+    # hands in a result, so it cannot be given a goal with `agent run`.
+    chat_only: bool = False
+
 
 def missing_tools(agent: Agent, registry: ToolRegistry) -> list[str]:
     """Return the tools an agent names that are not built yet."""
@@ -223,7 +227,49 @@ QUERENT = Agent(
     check=_never,
 )
 
+# ---------------------------------------------------------------------------
+# assistant: talks with a person, in `chat`
+# ---------------------------------------------------------------------------
+
+
+class Conversation(Result):
+    """The assistant hands in no result: the conversation is what it gives."""
+
+
+def _talks(_context: ToolContext, _run: Run, _result: Result) -> str | None:
+    return "the assistant talks with a person and hands in no result"
+
+
+ASSISTANT = Agent(
+    name="assistant",
+    description="Talks with you: answers questions, proposes changes, writes notes.",
+    tools=(
+        "list_ontologies",
+        "search_entities",
+        "describe_entity",
+        "class_schema",
+        "get_block_about",
+        "get_block_mentions",
+        "get_block_lines",
+        "get_block_query",
+        "combine_blocks",
+        "show_block",
+        "list_blocks",
+        "write_block",
+        "revise_block",
+        "propose_add",
+        "propose_remove",
+        "propose_replace",
+        "show_proposal",
+        "list_proposals",
+        "query_memory",
+    ),
+    result=Conversation,
+    check=_talks,
+    chat_only=True,
+)
+
 # Every agent, by name.
 AGENTS: dict[str, Agent] = {
-    agent.name: agent for agent in (EXPLORER, EDITOR, MATCHER, PLACER, BUILDER, QUERENT)
+    agent.name: agent for agent in (ASSISTANT, EXPLORER, EDITOR, MATCHER, PLACER, BUILDER, QUERENT)
 }
