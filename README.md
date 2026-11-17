@@ -60,6 +60,7 @@ like. Make it a project once, from inside it:
 ```bash
 cd my-project
 uv run semantic-agent init
+uv run semantic-agent add ontologies/people.ttl      # take an ontology file of yours into the project
 uv run semantic-agent status
 ```
 
@@ -72,17 +73,27 @@ along.
 |---|---|
 | your files | ontologies, data, documents; arranged as you like, never modified |
 | `.semantic-space/config.toml` | the *manifest*: which ontologies and endpoints, and settings that differ for this project |
-| `.semantic-space/ontologies/NAME/` | the accepted changes to each ontology |
+| `.semantic-space/ontologies/NAME/` | the tool's own copy of each ontology file, and the changes accepted since |
+| `.semantic-space/state.json` | where each ontology stands; compared with the files whenever a command starts |
 | `.semantic-space/blocks/`, `proposals/`, `history/`, `runs/` | blocks, proposals, the log of decisions, agent runs and chats |
 | `.semantic-space/cache/` | the endpoint's store, logs; can be deleted, and is left out of version control |
 
-Declare your ontologies in the manifest; paths are relative to the project folder:
+**`add` takes a copy.** `add FILE` copies your ontology file into the workspace and writes its
+table into the manifest; `--name NAME` chooses what the ontology is called (otherwise the name
+is made from the file's name). From then on the tool works from its copy: your file is only
+read, never written to, and you can edit, move or delete it without changing the project.
 
 ```toml
-# my-project/.semantic-space/config.toml
+# my-project/.semantic-space/config.toml, as "add" writes it
 [ontologies.people]
-source = "ontologies/people.ttl"
+source = "ontologies/people.ttl"     # where it came from; relative to the project folder
 ```
+
+**The state is watched.** Whenever a command starts, it compares the ontology's files with what
+was recorded after the last change. If a file was edited by hand, or a change was interrupted,
+it prints a warning before doing its work. Steps that change the state (accepting or rejecting
+a proposal, verifying a block, adding an ontology, saving settings) hold a lock, so a chat and
+a command in another terminal cannot write over each other.
 
 `init` refuses to replace an existing manifest unless `--force` is given. `status` validates the
 manifest, lists the declared ontologies and endpoints, and exits with status 1 if the manifest
@@ -149,11 +160,12 @@ files in the project's workspace, in a folder named after the ontology:
 
 | File | Holds |
 |---|---|
-| `ontologies/people.owl` | the original, your file; never modified |
+| `ontologies/people.owl` | your file; only read |
+| `.semantic-space/ontologies/people/base.owl` | the tool's copy of it, as it was when added; never modified |
 | `.semantic-space/ontologies/people/accepted.ttl` | the *overlay*: statements that were added, as Turtle |
 | `.semantic-space/ontologies/people/removed.json` | the *removed list*: statements that were taken out |
 
-Every command reads the ontology as the original, minus the removed list, plus the overlay, and
+Every command reads the ontology as the copy, minus the removed list, plus the overlay, and
 the fingerprint shown by `inspect` covers all three files. Deleting the two extra files undoes
 every change.
 

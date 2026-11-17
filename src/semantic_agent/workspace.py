@@ -118,8 +118,10 @@ DEFAULT_MANAGED_PORT = 7878
 DEFAULT_MANIFEST = f"""\
 # Semantic Agent: the manifest of this project.
 
-# Declare each ontology to load in its own table. Paths are relative to the
-# project folder: the folder that holds {SPACE_DIR_NAME}/.
+# The ontologies of the project, each in its own table. "semantic-agent add
+# FILE" writes the table for you and takes a copy of the file to work from.
+# Paths are relative to the project folder: the folder that holds
+# {SPACE_DIR_NAME}/.
 #
 # [ontologies.example]
 # source = "ontologies/example.ttl"

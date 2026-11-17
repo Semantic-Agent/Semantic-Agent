@@ -232,7 +232,7 @@ def init(
     except ManifestError as error:
         fail(str(error))
     typer.echo(f"Created {manifest}")
-    typer.echo("Declare your ontologies in it; paths are relative to the project folder.")
+    typer.echo("Take an ontology file of yours into the project with: semantic-agent add FILE")
 
 
 @app.command()
