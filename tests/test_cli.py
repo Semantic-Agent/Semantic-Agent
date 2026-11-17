@@ -9,10 +9,12 @@ the command printed (``result.output``) and its exit code (``result.exit_code``)
 from importlib.metadata import version
 from pathlib import Path
 
+import pytest
 from typer.testing import CliRunner
 
 from semantic_agent import __version__
 from semantic_agent.cli import app
+from semantic_agent.cli_common import project_option
 from semantic_agent.workspace import manifest_path, write_manifest
 
 runner = CliRunner()
@@ -56,6 +58,73 @@ def test_init_refuses_to_overwrite_an_existing_manifest(tmp_path: Path) -> None:
 
     assert result.exit_code == 1
     assert "already exists" in result.output
+
+
+# ----- which project a command works on -------------------------------------------------
+
+
+def test_a_command_finds_the_project_from_a_folder_inside_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runner.invoke(app, ["init", "--project", str(tmp_path)])
+    deep = tmp_path / "records" / "2024"
+    deep.mkdir(parents=True)
+    monkeypatch.chdir(deep)  # run the next command from there
+
+    result = runner.invoke(app, ["status"])  # no --project
+
+    assert result.exit_code == 0
+    assert f"Project:   {tmp_path.resolve()}" in result.output
+    assert f"Workspace: {tmp_path.resolve() / '.semantic-space'}" in result.output
+
+
+def test_outside_any_project_a_command_says_what_to_do(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+
+    result = runner.invoke(app, ["status"])
+
+    assert result.exit_code == 1
+    assert f"{tmp_path.resolve()} is not inside a project" in result.output
+    assert "semantic-agent init" in result.output
+    assert "--project FOLDER" in result.output
+
+
+def test_init_without_a_folder_makes_the_current_one_a_project(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+
+    created = runner.invoke(app, ["init"])
+
+    assert created.exit_code == 0
+    assert manifest_path(tmp_path).is_file()
+    assert runner.invoke(app, ["status"]).exit_code == 0
+
+
+def test_a_named_folder_must_itself_be_a_project(tmp_path: Path) -> None:
+    # Naming a folder means that folder: the folders above it are not searched.
+    runner.invoke(app, ["init", "--project", str(tmp_path)])
+    inside = tmp_path / "records"
+    inside.mkdir()
+
+    result = runner.invoke(app, ["status", "--project", str(inside)])
+
+    assert result.exit_code == 1
+    assert "is not a project" in result.output
+
+
+def test_the_older_spellings_of_the_option_still_work(tmp_path: Path) -> None:
+    runner.invoke(app, ["init", "-p", str(tmp_path)])
+
+    assert runner.invoke(app, ["status", "--workspace", str(tmp_path)]).exit_code == 0
+    assert runner.invoke(app, ["status", "-w", str(tmp_path)]).exit_code == 0
+
+
+def test_a_suggested_command_names_the_project_only_if_you_did() -> None:
+    assert project_option(None) == ""
+    assert project_option(Path("/data/coins")) == " --project /data/coins"
 
 
 def test_status_without_a_manifest_fails_with_a_hint(tmp_path: Path) -> None:

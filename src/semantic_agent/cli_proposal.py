@@ -31,7 +31,7 @@ from typing import TYPE_CHECKING, Annotated
 
 import typer
 
-from semantic_agent.cli_common import ByName, WorkspaceDir, fail, load_workspace, person_name
+from semantic_agent.cli_common import ByName, ProjectDir, fail, load_workspace, person_name
 from semantic_agent.errors import SemanticAgentError
 from semantic_agent.memory import refresh_running_endpoints
 from semantic_agent.proposals import (
@@ -92,7 +92,7 @@ def propose_add_command(
     name: Annotated[str, typer.Argument(help="Name of an ontology declared in the manifest.")],
     file: TurtleFile,
     note: Note = "",
-    workspace: WorkspaceDir = Path("."),
+    workspace: ProjectDir = None,
 ) -> None:
     """Propose to add the statements in a Turtle file to an ontology.
 
@@ -120,7 +120,7 @@ def propose_remove_command(
         ),
     ] = False,
     note: Note = "",
-    workspace: WorkspaceDir = Path("."),
+    workspace: ProjectDir = None,
 ) -> None:
     """Propose to take the statements of a block out of its ontology.
 
@@ -142,7 +142,7 @@ def propose_replace_command(
     block: BlockRef,
     file: TurtleFile,
     note: Note = "",
-    workspace: WorkspaceDir = Path("."),
+    workspace: ProjectDir = None,
 ) -> None:
     """Propose to replace a block by the rewritten Turtle in a file.
 
@@ -174,7 +174,7 @@ def proposal_list(
     ontology: Annotated[
         str | None, typer.Option("--ontology", help="Only proposals for this ontology.")
     ] = None,
-    workspace: WorkspaceDir = Path("."),
+    workspace: ProjectDir = None,
 ) -> None:
     """List the proposals that are kept in the workspace, oldest first."""
 
@@ -202,7 +202,7 @@ def proposal_list(
 
 
 @proposal_app.command("show")
-def proposal_show(proposal_id: ProposalId, workspace: WorkspaceDir = Path(".")) -> None:
+def proposal_show(proposal_id: ProposalId, workspace: ProjectDir = None) -> None:
     """Print a proposal: what it would take out and put in, and what became of it."""
 
     ws = load_workspace(workspace)
@@ -240,7 +240,7 @@ def proposal_show(proposal_id: ProposalId, workspace: WorkspaceDir = Path(".")) 
 
 @proposal_app.command("accept")
 def proposal_accept(
-    proposal_id: ProposalId, by: ByName = None, workspace: WorkspaceDir = Path(".")
+    proposal_id: ProposalId, by: ByName = None, workspace: ProjectDir = None
 ) -> None:
     """Accept a proposal: carry its change out on the ontology.
 
@@ -271,7 +271,7 @@ def proposal_reject(
     proposal_id: ProposalId,
     reason: Annotated[str, typer.Option("--reason", help="Why it is turned down.")] = "",
     by: ByName = None,
-    workspace: WorkspaceDir = Path("."),
+    workspace: ProjectDir = None,
 ) -> None:
     """Reject a proposal. The ontology is not touched."""
 
@@ -286,7 +286,7 @@ def proposal_reject(
 
 
 @proposal_app.command("history")
-def proposal_history(workspace: WorkspaceDir = Path(".")) -> None:
+def proposal_history(workspace: ProjectDir = None) -> None:
     """Print the change log: every accepted and rejected proposal, oldest first."""
 
     ws = load_workspace(workspace)

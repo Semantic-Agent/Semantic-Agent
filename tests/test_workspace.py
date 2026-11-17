@@ -14,6 +14,7 @@ from semantic_agent.workspace import (
     ManifestError,
     Workspace,
     create_manifest,
+    find_project,
     manifest_path,
     save_settings,
     write_manifest,
@@ -79,6 +80,27 @@ def test_a_folder_without_the_hidden_folder_is_not_a_project(tmp_path: Path) -> 
         ManifestError, match=r"is not a project: it has no \.semantic-space/config\.toml"
     ):
         Workspace.load(tmp_path)
+
+
+def test_a_project_is_found_from_any_folder_inside_it(tmp_path: Path) -> None:
+    project = tmp_path / "coins"
+    write_manifest(project, "")
+    deep = project / "records" / "2024"
+    deep.mkdir(parents=True)
+
+    assert find_project(project) == project
+    assert find_project(deep) == project
+    assert find_project(tmp_path) is None  # above the project: not part of it
+
+
+def test_the_nearest_project_above_is_the_one(tmp_path: Path) -> None:
+    # A project inside a folder of another project.
+    write_manifest(tmp_path, "")
+    inner = tmp_path / "study"
+    write_manifest(inner, "")
+
+    assert find_project(inner / "notes") == inner
+    assert find_project(tmp_path / "other") == tmp_path
 
 
 # ----- the manifest -------------------------------------------------------------------

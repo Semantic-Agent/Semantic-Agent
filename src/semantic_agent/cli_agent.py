@@ -17,7 +17,6 @@ The model is chosen in the manifest's [models] and [agents] tables, or with
 from __future__ import annotations
 
 import json
-from pathlib import Path
 from typing import TYPE_CHECKING, Annotated
 
 import typer
@@ -35,13 +34,15 @@ from semantic_agent.agents import (
     provider_for,
     run_agent,
 )
-from semantic_agent.cli_common import WorkspaceDir, fail, load_workspace
+from semantic_agent.cli_common import ProjectDir, fail, load_workspace, project_option
 from semantic_agent.errors import SemanticAgentError
 from semantic_agent.tools import default_registry
 
 # Imports under TYPE_CHECKING are only used by the type checker (mypy), not
 # when the program runs.
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from semantic_agent.agents import Agent, Run, StepRecord
 
 # The two groups of sub-commands. `cli.py` attaches them to the main application.
@@ -84,7 +85,7 @@ def agent_show(
             help="Also print the briefing on the workspace that goes in front of the goal.",
         ),
     ] = False,
-    workspace: WorkspaceDir = Path("."),
+    workspace: ProjectDir = None,
 ) -> None:
     """Print what a model is told when it runs as this agent.
 
@@ -144,7 +145,7 @@ def agent_run(
     max_seconds: Annotated[
         float | None, typer.Option("--max-seconds", min=1, help="At most this many seconds.")
     ] = None,
-    workspace: WorkspaceDir = Path("."),
+    workspace: ProjectDir = None,
 ) -> None:
     """Run an agent on a goal, with a real model, and print each step as it happens.
 
@@ -203,7 +204,7 @@ def agent_run(
 
 
 @run_app.command("list")
-def run_list(workspace: WorkspaceDir = Path(".")) -> None:
+def run_list(workspace: ProjectDir = None) -> None:
     """List the runs kept in the workspace, oldest first."""
 
     ws = load_workspace(workspace)
@@ -228,7 +229,7 @@ def run_show(
     full: Annotated[
         bool, typer.Option("--full", help="Print long texts in full instead of shortened.")
     ] = False,
-    workspace: WorkspaceDir = Path("."),
+    workspace: ProjectDir = None,
 ) -> None:
     """Print one run: what the agent was asked, each step, and how it ended."""
 
@@ -281,7 +282,7 @@ def _print_live_step(number: int, step: StepRecord) -> None:
         typer.echo(f"{number:>3}  (no words and no tool calls; stop: {step.stop})")
 
 
-def _print_outcome(run: Run, workspace: Path) -> None:
+def _print_outcome(run: Run, project: Path | None) -> None:
     """Print how a run ended, its result, what it cost, and how to read it again."""
 
     if run.outcome == "finished":
@@ -304,7 +305,8 @@ def _print_outcome(run: Run, workspace: Path) -> None:
         f"Run {run.id}: {len(run.steps)} steps; tokens: {input_tokens} in "
         f"({cached_tokens} of them cached), {output_tokens} out."
     )
-    typer.echo(f"To read it again: semantic-agent run show {run.id} --workspace {workspace}")
+    # `project` is what --project named, if anything; the hint names it again.
+    typer.echo(f"To read it again: semantic-agent run show {run.id}{project_option(project)}")
 
 
 def _print_run_heading(run: Run) -> None:

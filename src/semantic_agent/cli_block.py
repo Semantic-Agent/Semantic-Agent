@@ -46,7 +46,7 @@ from semantic_agent.blocks import (
 )
 from semantic_agent.cli_common import (
     ByName,
-    WorkspaceDir,
+    ProjectDir,
     fail,
     load_workspace,
     person_name,
@@ -98,7 +98,7 @@ def block_get(
         typer.Option("--query", help="A SPARQL query (CONSTRUCT, DESCRIBE or SELECT)."),
     ] = None,
     note: Annotated[str, typer.Option("--note", help="Why this block is taken.")] = "",
-    workspace: WorkspaceDir = Path("."),
+    workspace: ProjectDir = None,
 ) -> None:
     """Take a block from an ontology, print it, and keep its record.
 
@@ -130,7 +130,7 @@ def block_get(
 def block_combine(
     block_ids: Annotated[list[str], typer.Argument(help="The ids of the blocks to join.")],
     note: Annotated[str, typer.Option("--note", help="Why this block is taken.")] = "",
-    workspace: WorkspaceDir = Path("."),
+    workspace: ProjectDir = None,
 ) -> None:
     """Join several blocks of the same ontology into one new block."""
 
@@ -162,7 +162,7 @@ def block_show(
         str | None,
         typer.Option("--version", help="Show this earlier version instead of the latest."),
     ] = None,
-    workspace: WorkspaceDir = Path("."),
+    workspace: ProjectDir = None,
 ) -> None:
     """Print a kept block: its record, its versions and its content.
 
@@ -196,7 +196,7 @@ def block_list(
     about: Annotated[
         str | None, typer.Option("--about", help="Only blocks about the thing with this IRI.")
     ] = None,
-    workspace: WorkspaceDir = Path("."),
+    workspace: ProjectDir = None,
 ) -> None:
     """List the blocks that are kept in the workspace, one per line."""
 
@@ -229,7 +229,7 @@ def block_list(
 @block_app.command("refresh")
 def block_refresh(
     block_id: Annotated[str, typer.Argument(help="The id of a block, such as b-0d0162bffa.")],
-    workspace: WorkspaceDir = Path("."),
+    workspace: ProjectDir = None,
 ) -> None:
     """Fetch a block again, to see whether the ontology still says the same.
 
@@ -276,7 +276,7 @@ def block_write(
         typer.Option("--based-on", help="A block it rests on, by id or id@version. Repeatable."),
     ] = None,
     note: Annotated[str, typer.Option("--note", help="Why this is written down.")] = "",
-    workspace: WorkspaceDir = Path("."),
+    workspace: ProjectDir = None,
 ) -> None:
     """Write a block: record something that was learned.
 
@@ -317,7 +317,7 @@ def block_revise(
     block_id: Annotated[str, typer.Argument(help="The id of a written block.")],
     text: TextOption = None,
     statements: StatementsOption = None,
-    workspace: WorkspaceDir = Path("."),
+    workspace: ProjectDir = None,
 ) -> None:
     """Give a written block a new version. The earlier versions are kept."""
 
@@ -343,7 +343,7 @@ def block_verify(
         typer.Argument(help="The id of a block, or id@version. Without a version: the latest."),
     ],
     by: ByName = None,
-    workspace: WorkspaceDir = Path("."),
+    workspace: ProjectDir = None,
 ) -> None:
     """Verify a block: keep this version of it in long-term memory.
 
@@ -369,7 +369,7 @@ def block_unverify(
         str,
         typer.Argument(help="The id of a block, or id@version. Without a version: the latest."),
     ],
-    workspace: WorkspaceDir = Path("."),
+    workspace: ProjectDir = None,
 ) -> None:
     """Take a verified version of a block out of long-term memory again.
 

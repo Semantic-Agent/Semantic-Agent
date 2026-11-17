@@ -16,7 +16,7 @@ For those, see the agent loop (planned).
 
 How it is started::
 
-    semantic-agent mcp --workspace my-workspace
+    semantic-agent mcp --project my-project
 
 The server then speaks MCP on standard input and standard output. Nothing
 else may be printed there, or the chat program could not read the answers.

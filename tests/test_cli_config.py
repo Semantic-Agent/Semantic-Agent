@@ -6,6 +6,7 @@ fixture in ``conftest.py``).
 
 from pathlib import Path
 
+import pytest
 from typer.testing import CliRunner
 
 from semantic_agent.cli import app
@@ -39,7 +40,7 @@ def test_without_any_file_everything_is_built_in(tmp_path: Path) -> None:
     assert (
         f"  system   {system_config_path()}  (not there yet; 'config --create' makes it)" in output
     )
-    assert f"  project  none: {tmp_path.resolve()} is not a workspace" in output
+    assert f"  project  none: {tmp_path.resolve()} is not in a project" in output
     assert line_about(output, "claude")[-2:] == ["built", "in"]
     assert "not set (claude is the only model)" in output
     assert line_about(output, "max_steps")[1:] == ["24", "built", "in"]
@@ -68,6 +69,20 @@ def test_each_setting_says_which_file_it_comes_from(tmp_path: Path, system_home:
     assert line_about(output, "model") == ["model", "local", "system"]
     assert line_about(output, "max_steps") == ["max_steps", "10", "project"]
     assert line_about(output, "max_seconds") == ["max_seconds", "600", "built", "in"]
+
+
+def test_config_finds_the_project_you_are_in(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_manifest(tmp_path, "[agents]\nmax_steps = 10\n")
+    inside = tmp_path / "records"
+    inside.mkdir()
+    monkeypatch.chdir(inside)  # run the command from a folder inside the project
+
+    result = runner.invoke(app, ["config"])
+
+    assert f"  project  {manifest_path(tmp_path).resolve()}\n" in result.output
+    assert line_about(result.output, "max_steps") == ["max_steps", "10", "project"]
 
 
 def test_with_several_models_and_none_chosen_it_says_what_to_do(tmp_path: Path) -> None:

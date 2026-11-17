@@ -16,12 +16,11 @@ from __future__ import annotations
 
 import json
 import re
-from pathlib import Path
 from typing import Annotated
 
 import typer
 
-from semantic_agent.cli_common import WorkspaceDir, fail, load_workspace
+from semantic_agent.cli_common import ProjectDir, fail, load_workspace
 from semantic_agent.tools import ToolContext, default_registry
 
 # The group of sub-commands. `cli.py` attaches it to the main application.
@@ -77,7 +76,7 @@ def tool_run(
         str,
         typer.Option("--args", help='The arguments as JSON, such as \'{"ontology": "people"}\'.'),
     ] = "{}",
-    workspace: WorkspaceDir = Path("."),
+    workspace: ProjectDir = None,
 ) -> None:
     """Run one tool and print what it returns.
 

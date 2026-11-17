@@ -155,7 +155,7 @@ def test_agent_run_prints_each_step_and_the_result(
     assert f"  - {NS}Novel" in lines
     # It says exactly how to read the run again, workspace included.
     assert lines[-1].startswith("To read it again: semantic-agent run show r-")
-    assert lines[-1].endswith(f"--workspace {workspace.root}")
+    assert lines[-1].endswith(f"--project {workspace.root}")
 
 
 def test_agent_run_exits_with_1_when_the_agent_did_not_finish(

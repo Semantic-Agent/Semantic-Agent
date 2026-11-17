@@ -9,7 +9,7 @@ setting with its source::
     semantic-agent config              show the settings in use
     semantic-agent config --create     write a starter system settings file
 
-It also works in a folder that is not a workspace. Then it shows what the
+It also works in a folder that is not in a project. Then it shows what the
 system settings file and the built-in values give.
 """
 
@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, Annotated
 
 import typer
 
-from semantic_agent.cli_common import WorkspaceDir, fail, load_workspace
+from semantic_agent.cli_common import ProjectDir, fail, load_workspace
 from semantic_agent.settings import BUILT_IN, SettingsTables, describe_model, layer_settings
 from semantic_agent.system import (
     SystemConfigError,
@@ -28,7 +28,7 @@ from semantic_agent.system import (
     load_system_config,
     system_config_path,
 )
-from semantic_agent.workspace import manifest_path
+from semantic_agent.workspace import find_project, manifest_path
 
 # Imports under TYPE_CHECKING are only used by the type checker (mypy), not
 # when the program runs.
@@ -45,7 +45,7 @@ def config(
         bool,
         typer.Option("--create", help="Write a starter system settings file, then stop."),
     ] = False,
-    workspace: WorkspaceDir = Path("."),
+    workspace: ProjectDir = None,
 ) -> None:
     """Show the settings in use, and which file each one comes from."""
 
@@ -58,13 +58,19 @@ def config(
         typer.echo("It sets nothing yet: open it in an editor and remove the # of what you want.")
         return
 
-    # Read the settings. A folder with a manifest is a workspace: both files
-    # count. Any other folder has the system's settings only.
-    manifest = manifest_path(workspace)
-    if manifest.exists():
-        ws = load_workspace(workspace)
+    # Which project? The one --project names; without it, the one the
+    # current folder belongs to, if any.
+    here = Path.cwd()
+    project = workspace or find_project(here)
+
+    # Read the settings. In a project, both files count. Anywhere else,
+    # there are the system's settings only.
+    if project is not None and manifest_path(project).exists():
+        ws = load_workspace(project)
         system, settings = ws.system, ws.settings
+        manifest = ws.manifest
     else:
+        manifest = None
         try:
             system = load_system_config()
         except SystemConfigError as error:
@@ -79,10 +85,10 @@ def config(
         typer.echo(f"  system   {system_path}")
     else:
         typer.echo(f"  system   {system_path}  (not there yet; 'config --create' makes it)")
-    if manifest.exists():
+    if manifest is not None:
         typer.echo(f"  project  {manifest.resolve()}")
     else:
-        typer.echo(f"  project  none: {workspace.resolve()} is not a workspace")
+        typer.echo(f"  project  none: {(workspace or here).resolve()} is not in a project")
     typer.echo("What the project says wins over the system; what neither says is built in.")
 
     # The settings, in three groups.

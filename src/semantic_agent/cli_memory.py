@@ -12,12 +12,11 @@ A block is put into long-term memory with ``semantic-agent block verify``.
 
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Annotated
 
 import typer
 
-from semantic_agent.cli_common import WorkspaceDir, fail, load_workspace
+from semantic_agent.cli_common import ProjectDir, fail, load_workspace
 from semantic_agent.endpoints import the_driver
 from semantic_agent.errors import SemanticAgentError
 from semantic_agent.memory import ask_memory, sync_memory
@@ -36,7 +35,7 @@ EndpointOption = Annotated[
 
 
 @memory_app.command("sync")
-def memory_sync(endpoint: EndpointOption = None, workspace: WorkspaceDir = Path(".")) -> None:
+def memory_sync(endpoint: EndpointOption = None, workspace: ProjectDir = None) -> None:
     """Make the endpoint hold exactly the verified blocks of the workspace.
 
     The endpoint must be running. Syncing twice changes nothing.
@@ -59,7 +58,7 @@ def memory_query(
     query: Annotated[str, typer.Argument(help="A SPARQL query: SELECT, ASK, CONSTRUCT, DESCRIBE.")],
     limit: Annotated[int, typer.Option("--limit", help="At most this many rows.")] = 200,
     endpoint: EndpointOption = None,
-    workspace: WorkspaceDir = Path("."),
+    workspace: ProjectDir = None,
 ) -> None:
     """Ask the long-term memory a question and print the answer.
 

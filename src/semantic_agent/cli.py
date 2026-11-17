@@ -47,7 +47,7 @@ from semantic_agent.cli_agent import agent_app, run_app
 from semantic_agent.cli_block import block_app
 from semantic_agent.cli_chat import chat
 from semantic_agent.cli_common import (
-    WorkspaceDir,
+    ProjectDir,
     fail,
     load_workspace,
     require_declared_ontology,
@@ -215,7 +215,7 @@ def main(
 
 @app.command()
 def init(
-    workspace: WorkspaceDir = Path("."),  # "." means the current folder
+    workspace: ProjectDir = None,
     force: Annotated[bool, typer.Option("--force", help="Replace an existing manifest.")] = False,
 ) -> None:
     """Make a folder a project: create its hidden workspace, with a starter manifest.
@@ -225,7 +225,8 @@ def init(
     """
 
     try:
-        manifest = create_manifest(workspace, force=force)
+        # Without --project: the folder the command is run in, written ".".
+        manifest = create_manifest(workspace or Path("."), force=force)
     except ManifestError as error:
         fail(str(error))
     typer.echo(f"Created {manifest}")
@@ -233,7 +234,7 @@ def init(
 
 
 @app.command()
-def status(workspace: WorkspaceDir = Path(".")) -> None:
+def status(workspace: ProjectDir = None) -> None:
     """Validate the workspace manifest and list what it declares.
 
     Exits with status 1 if the manifest is invalid or an ontology file is missing.
@@ -269,7 +270,7 @@ def status(workspace: WorkspaceDir = Path(".")) -> None:
 @app.command()
 def inspect(
     name: Annotated[str, typer.Argument(help="Name of an ontology declared in the manifest.")],
-    workspace: WorkspaceDir = Path("."),
+    workspace: ProjectDir = None,
 ) -> None:
     """Read one ontology and list the classes and properties found in it.
 
@@ -360,7 +361,7 @@ def schema(
         str,
         typer.Argument(metavar="CLASS", help="A class: its IRI, short name or label."),
     ],
-    workspace: WorkspaceDir = Path("."),
+    workspace: ProjectDir = None,
 ) -> None:
     """Print the JSON Schema of the Python class generated for an ontology class.
 
@@ -400,7 +401,7 @@ def export(
         ),
     ],
     force: Annotated[bool, typer.Option("--force", help="Replace the file if it exists.")] = False,
-    workspace: WorkspaceDir = Path("."),
+    workspace: ProjectDir = None,
 ) -> None:
     """Write an ontology, together with its accepted changes, as one OWL file.
 
@@ -424,14 +425,14 @@ def export(
 
 
 @app.command()
-def mcp(workspace: WorkspaceDir = Path(".")) -> None:
+def mcp(workspace: ProjectDir = None) -> None:
     """Offer the tools to a chat program, such as Claude Code, through MCP.
 
     This command is not meant to be typed by hand. A chat program starts it
     and talks to it over standard input and output. To register it in
     Claude Code, run once:
 
-        claude mcp add semantic-agent -- semantic-agent mcp --workspace FOLDER
+        claude mcp add semantic-agent -- semantic-agent mcp --project FOLDER
     """
 
     ws = load_workspace(workspace)
@@ -450,7 +451,7 @@ def mcp(workspace: WorkspaceDir = Path(".")) -> None:
 
 
 @endpoint_app.command("up")
-def endpoint_up(name: EndpointName = None, workspace: WorkspaceDir = Path(".")) -> None:
+def endpoint_up(name: EndpointName = None, workspace: ProjectDir = None) -> None:
     """Start managed endpoints and load every declared ontology into them.
 
     Each ontology goes into its own named graph, replacing what a previous run
@@ -493,7 +494,7 @@ def endpoint_up(name: EndpointName = None, workspace: WorkspaceDir = Path(".")) 
 
 
 @endpoint_app.command("down")
-def endpoint_down(name: EndpointName = None, workspace: WorkspaceDir = Path(".")) -> None:
+def endpoint_down(name: EndpointName = None, workspace: ProjectDir = None) -> None:
     """Stop managed endpoints. Their stored data is kept."""
 
     for driver in _drivers(load_workspace(workspace), name):
@@ -501,7 +502,7 @@ def endpoint_down(name: EndpointName = None, workspace: WorkspaceDir = Path(".")
 
 
 @endpoint_app.command("status")
-def endpoint_status(name: EndpointName = None, workspace: WorkspaceDir = Path(".")) -> None:
+def endpoint_status(name: EndpointName = None, workspace: ProjectDir = None) -> None:
     """Show whether managed endpoints are running."""
 
     for driver in _drivers(load_workspace(workspace), name):

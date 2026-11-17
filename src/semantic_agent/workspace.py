@@ -36,7 +36,8 @@ This module does four things:
 
 1. describes what a valid manifest looks like (the ``...Config`` classes;
    those for models and agents are in ``settings.py``),
-2. reads and checks a manifest (``Workspace.load``),
+2. finds the project a folder belongs to (``find_project``), and reads
+   and checks its manifest (``Workspace.load``),
 3. says where every file of the workspace is, and loads an ontology
    (``Workspace.load_graph``, ``Workspace.load_snapshot``),
 4. writes a manifest: a starter one for a new project (``create_manifest``),
@@ -318,8 +319,8 @@ class Workspace:
             # `resolve()` gives the full path, which says more than ".".
             msg = (
                 f"{root.resolve()} is not a project: it has no {SPACE_DIR_NAME}/{MANIFEST_NAME}. "
-                "Name your project folder with --workspace FOLDER (or -w), "
-                "or run 'semantic-agent init' to make this folder a project"
+                "Run 'semantic-agent init' in it to make it one, "
+                "or name your project folder with --project FOLDER (or -p)"
             )
             raise ManifestError(msg) from None
         except tomllib.TOMLDecodeError as error:
@@ -495,6 +496,23 @@ def manifest_path(root: Path) -> Path:
     """Return the path of the manifest of the project folder ``root``. It may not exist yet."""
 
     return space_dir(root) / MANIFEST_NAME
+
+
+def find_project(start: Path) -> Path | None:
+    """Return the project folder that the folder ``start`` belongs to, or None.
+
+    That is ``start`` itself if it is a project folder, else the nearest
+    folder above it that is one. So a command works from anywhere inside a
+    project, the way ``git`` finds its repository.
+    """
+
+    # `resolve()` gives the full path; `parents` are the folders above it,
+    # nearest first, up to the top of the file system.
+    start = start.resolve()
+    for folder in (start, *start.parents):
+        if manifest_path(folder).is_file():
+            return folder
+    return None
 
 
 def write_manifest(root: Path, text: str) -> Path:

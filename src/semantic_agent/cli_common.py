@@ -2,8 +2,9 @@
 
 The commands are spread over several files (``cli.py`` for the main ones,
 ``cli_block.py`` for the ``block`` commands). This file holds what they
-share: the ``--workspace`` and ``--by`` options, and the helpers that stop
-the program with a readable error.
+share: the ``--project`` and ``--by`` options, finding and loading the
+project's workspace, and the helpers that stop the program with a readable
+error.
 """
 
 from pathlib import Path
@@ -12,19 +13,25 @@ from typing import Annotated, NoReturn
 import typer
 
 from semantic_agent.system import SystemConfigError
-from semantic_agent.workspace import ManifestError, Workspace
+from semantic_agent.workspace import SPACE_DIR_NAME, ManifestError, Workspace, find_project
 
 # In Typer, `Annotated[<type>, typer.Option(...)]` describes a command-line
 # option: its Python type first, then how it appears on the command line.
 #
-# --workspace / -w : which folder to work in. Used by every command.
-WorkspaceDir = Annotated[
-    Path,
+# --project / -p : which project to work on. Used by every command. The
+# value is None when the option is not given; the project is then found from
+# the folder the command is run in (see `load_workspace`). The spellings
+# --workspace and -w, used before, still work.
+ProjectDir = Annotated[
+    Path | None,
     typer.Option(
+        "--project",
+        "-p",
         "--workspace",
         "-w",
         file_okay=False,  # it must be a folder, not a file
-        help="The project folder (the one holding .semantic-space/).",
+        help="The project folder (the one holding .semantic-space/). "
+        "Without it: the folder you are in, or the nearest folder above it that is a project.",
     ),
 ]
 
@@ -50,16 +57,43 @@ def fail(message: str) -> NoReturn:
     raise typer.Exit(code=1)
 
 
-def load_workspace(root: Path) -> Workspace:
-    """Load the workspace, or stop with a readable error if a settings file is bad.
+def load_workspace(folder: Path | None) -> Workspace:
+    """Load the workspace of a project, or stop with a readable error.
+
+    ``folder`` is what ``--project`` named. Without it, the project is the
+    folder the command is run in, or the nearest folder above it that is a
+    project.
 
     Two files are read: the workspace's manifest, and the system settings file.
     """
 
+    if folder is None:
+        here = Path.cwd()  # the folder the command is run in
+        folder = find_project(here)
+        if folder is None:
+            fail(
+                f"{here} is not inside a project: there is no {SPACE_DIR_NAME}/ here "
+                "or in any folder above. Run 'semantic-agent init' to make this folder "
+                "a project, or name one with --project FOLDER (or -p)"
+            )
+
     try:
-        return Workspace.load(root)
+        return Workspace.load(folder)
     except (ManifestError, SystemConfigError) as error:
         fail(str(error))
+
+
+def project_option(folder: Path | None) -> str:
+    """Return the words that name the project in a command we suggest to the user.
+
+    If the user named the project with ``--project``, a command we print
+    for them to run next must name it too; otherwise it must not.
+    Example: ``" --project /data/coins"``, or ``""``.
+    """
+
+    if folder is None:
+        return ""
+    return f" --project {folder}"
 
 
 def person_name(workspace: Workspace, by: str | None, otherwise: str) -> str:

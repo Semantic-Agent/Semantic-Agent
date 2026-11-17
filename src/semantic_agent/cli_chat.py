@@ -23,7 +23,6 @@ from __future__ import annotations
 
 import contextlib
 import getpass
-from pathlib import Path
 from typing import TYPE_CHECKING, Annotated
 
 import typer
@@ -32,13 +31,22 @@ from rich.markdown import Markdown
 
 from semantic_agent.agents import AGENTS, Limits, RunStore
 from semantic_agent.agents.chat import ChatIO, ChatSession, latest_chat
-from semantic_agent.cli_common import ByName, WorkspaceDir, fail, load_workspace, person_name
+from semantic_agent.cli_common import (
+    ByName,
+    ProjectDir,
+    fail,
+    load_workspace,
+    person_name,
+    project_option,
+)
 from semantic_agent.errors import SemanticAgentError
 from semantic_agent.tools import default_registry
 
 # Imports under TYPE_CHECKING are only used by the type checker (mypy), not
 # when the program runs.
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from semantic_agent.agents import Run
     from semantic_agent.workspace import Workspace
 
@@ -64,7 +72,7 @@ def chat(
         bool,
         typer.Option("--plain", help="Print plain text: no rendering of Markdown, no colours."),
     ] = False,
-    workspace: WorkspaceDir = Path("."),
+    workspace: ProjectDir = None,
 ) -> None:
     """Talk with the assistant about the workspace's ontologies.
 
@@ -131,7 +139,7 @@ def chat(
     if record is not None:
         io.show(
             f"Chat kept as {record.id}. To go on with it later: "
-            f"semantic-agent chat --resume {record.id} --workspace {workspace}"
+            f"semantic-agent chat --resume {record.id}{project_option(workspace)}"
         )
 
 
