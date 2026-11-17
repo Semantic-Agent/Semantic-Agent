@@ -4,12 +4,17 @@
 ontologies: several specialist agents share one toolbox, query a SPARQL endpoint the tool starts
 itself, and hand work to each other through reviewable artifacts.
 
-The design is in [semantic-agent-v0.4-design.md](semantic-agent-v0.4-design.md). How ontologies
-are changed, through recorded *blocks* and reviewed *proposals*, is in
-[semantic-agent-blocks-design.md](semantic-agent-blocks-design.md). What agents will do, what a
-model is told, and the two memories are in
-[semantic-agent-agents-design.md](semantic-agent-agents-design.md). What is built next, stage by
-stage, is in [semantic-agent-build-plan.md](semantic-agent-build-plan.md).
+Documents are in `docs/`. They are working documents kept on the author's machine, and are not
+part of the repository yet:
+
+| Document | Holds |
+|---|---|
+| [docs/STATUS.md](docs/STATUS.md) | where the project stands: what is built, proven, and waiting |
+| [docs/FEATURES.md](docs/FEATURES.md) | every feature, with its commands |
+| [docs/ROADMAP.md](docs/ROADMAP.md) | what comes next, stage by stage |
+| [docs/semantic-agent-v0.4-design.md](docs/semantic-agent-v0.4-design.md) | the framework design |
+| [docs/semantic-agent-blocks-design.md](docs/semantic-agent-blocks-design.md) | blocks and proposals: how ontologies are changed |
+| [docs/semantic-agent-agents-design.md](docs/semantic-agent-agents-design.md) | agents, what a model is told, and the two memories |
 
 What works today:
 
