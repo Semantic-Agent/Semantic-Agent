@@ -55,6 +55,7 @@ from semantic_agent.proposals import (
     proposal_as_text,
     reject_proposal,
 )
+from semantic_agent.system import save_system_settings
 from semantic_agent.tools import ToolContext, ToolRegistry
 from semantic_agent.workspace import Workspace, save_settings
 
@@ -85,7 +86,8 @@ Settings
   /effort LEVEL          how hard Claude thinks: low, medium, high, xhigh or max
   /steps N               how many steps the assistant may take per turn
   /config                the settings in use
-  /save                  keep the model, effort and steps as the workspace's defaults
+  /save                  keep the model, effort and steps as your defaults, for all your work
+  /save project          keep them as the defaults of this workspace only
 
 The conversation
   /file PATH             attach a file to your next message
@@ -476,7 +478,7 @@ class ChatSession:
         elif word == "config":
             self._show_config()
         elif word == "save":
-            self._save_settings()
+            self._save_settings(rest)
 
         # The conversation.
         elif word == "file" and rest:
@@ -650,26 +652,62 @@ class ChatSession:
         kept = self.record.id if self.record.steps else "not kept yet"
         self.io.show(f"  this chat:  {kept}")
 
-    def _save_settings(self) -> None:
-        """Keep the model, effort and steps as the workspace's defaults."""
+    def _save_settings(self, where: str) -> None:
+        """Keep the model, effort and steps as the defaults for next time.
+
+        ``where`` is what followed "/save": nothing, for the system settings
+        file (all your work); or "project", for this workspace's manifest.
+        """
+
+        if where not in ("", "project"):
+            self.io.show(
+                "Type /save to keep the settings for all your work, "
+                "or /save project for this workspace only."
+            )
+            return
 
         try:
-            save_settings(
-                self.workspace,
-                model_name=self.model_name,
-                model=self.config,
-                max_steps=self.limits.max_steps,
-            )
-            # Read the manifest again, so that the session sees what it wrote.
+            if where == "project":
+                save_settings(
+                    self.workspace,
+                    model_name=self.model_name,
+                    model=self.config,
+                    max_steps=self.limits.max_steps,
+                )
+                saved_to = self.workspace.manifest.resolve()
+            else:
+                saved_to = save_system_settings(
+                    model_name=self.model_name,
+                    model=self.config,
+                    max_steps=self.limits.max_steps,
+                )
+            # Read both files again, so that the session sees what it wrote.
             self.workspace = Workspace.load(self.workspace.root)
         except SemanticAgentError as error:
             self.io.show(f"Error: {error}")
             return
         self.context = ToolContext(workspace=self.workspace, caller=self.record.caller)
         self.io.show(
-            f"Saved to {self.workspace.manifest.name}: model '{self.model_name}', "
+            f"Saved to {saved_to}: model '{self.model_name}', "
             f"{self.limits.max_steps} steps per turn."
         )
+
+        # What a manifest says wins over the system settings file. If this
+        # workspace's manifest says something else than what was just saved,
+        # the person should know that it still counts here.
+        settings = self.workspace.settings
+        differs = []
+        if settings.agents.model != self.model_name:
+            differs.append("the model")
+        if settings.agents.max_steps != self.limits.max_steps:
+            differs.append("the steps")
+        if settings.models.get(self.model_name) != self.config:
+            differs.append(f"the settings of '{self.model_name}'")
+        if differs:
+            self.io.show(
+                f"This workspace's manifest sets {' and '.join(differs)} itself, "
+                "and that is what counts here. /save project changes it."
+            )
 
     # -- the conversation --
 

@@ -20,6 +20,7 @@ from semantic_agent.blocks import BlockStore
 from semantic_agent.cli import app
 from semantic_agent.proposals import ProposalStore
 from semantic_agent.settings import ModelConfig
+from semantic_agent.system import load_system_config, system_config_path
 from semantic_agent.tools import Arguments, Tool, ToolContext, ToolRegistry, default_registry
 from semantic_agent.workspace import MANIFEST_NAME, Workspace
 
@@ -590,16 +591,87 @@ def test_config_shows_the_settings_in_use(two_models: Workspace) -> None:
     assert "  this chat:  not kept yet" in person.shown
 
 
-def test_save_keeps_the_settings_in_the_manifest(two_models: Workspace) -> None:
+def test_save_keeps_the_settings_for_all_your_work(
+    workspace: Workspace, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    # This workspace declares no model, so agents use the built-in one.
+    manifest_before = (workspace.root / MANIFEST_NAME).read_text(encoding="utf-8")
+    person = Person()
+    chat = start_chat(workspace, ScriptedProvider([]), person)
+
+    chat.handle("/effort low")
+    chat.handle("/steps 40")
+    chat.handle("/save")
+
+    # The system settings file was made, and holds what the chat used.
+    assert person.shown[-1] == (
+        f"Saved to {system_config_path()}: model 'claude', 40 steps per turn."
+    )
+    system = load_system_config()
+    assert system.models["claude"].effort == "low"
+    assert (system.agents.model, system.agents.max_steps) == ("claude", 40)
+    assert "# [you]" in system_config_path().read_text(encoding="utf-8")  # with its explanations
+    # The manifest was not touched, and another workspace gets the same settings.
+    assert (workspace.root / MANIFEST_NAME).read_text(encoding="utf-8") == manifest_before
+    elsewhere = tmp_path_factory.mktemp("elsewhere")  # another, empty workspace
+    (elsewhere / MANIFEST_NAME).write_text("", encoding="utf-8")
+    other = Workspace.load(elsewhere)
+    assert other.model()[1].effort == "low"
+    assert other.settings.agents.max_steps == 40
+
+
+def test_save_makes_a_model_of_the_workspace_known_everywhere(two_models: Workspace) -> None:
+    models = Models(claude=ScriptedProvider([]), local=ScriptedProvider([]))
+    person = Person()
+    chat = chat_with(two_models, models, person)
+
+    chat.handle("/model local")
+    chat.handle("/save")
+
+    # The model was declared in the manifest only; the system file now has its table.
+    saved = load_system_config().models["local"]
+    assert (saved.provider, saved.model) == ("openai", "qwen")
+    assert saved.base_url == "http://localhost:8000/v1"
+
+
+def test_save_says_when_the_manifest_still_wins(two_models: Workspace) -> None:
+    # The manifest of this workspace names claude as the model agents use.
+    models = Models(claude=ScriptedProvider([]), local=ScriptedProvider([]))
+    person = Person()
+    chat = chat_with(two_models, models, person)
+
+    chat.handle("/model local")
+    chat.handle("/save")
+
+    assert person.shown[-1] == (
+        "This workspace's manifest sets the model itself, and that is what counts here. "
+        "/save project changes it."
+    )
+    assert Workspace.load(two_models.root).model()[0] == "claude"
+
+
+def test_save_takes_only_project_as_a_word(workspace: Workspace) -> None:
+    person = Person()
+    chat = start_chat(workspace, ScriptedProvider([]), person)
+
+    chat.handle("/save everywhere")
+
+    assert person.shown[-1].startswith("Type /save to keep the settings for all your work")
+    assert not system_config_path().exists()
+
+
+def test_save_project_keeps_the_settings_in_the_manifest(two_models: Workspace) -> None:
     models = Models(claude=ScriptedProvider([]), local=ScriptedProvider([]))
     person = Person()
     chat = chat_with(two_models, models, person)
 
     chat.handle("/model local")
     chat.handle("/steps 40")
-    chat.handle("/save")
+    chat.handle("/save project")
 
-    assert person.shown[-1] == "Saved to semantic-agent.toml: model 'local', 40 steps per turn."
+    manifest = (two_models.root / MANIFEST_NAME).resolve()
+    assert person.shown[-1] == f"Saved to {manifest}: model 'local', 40 steps per turn."
+    assert not system_config_path().exists()  # nothing was written for all your work
     saved = Workspace.load(two_models.root)
     assert saved.model()[0] == "local"
     assert saved.config.agents.max_steps == 40
@@ -609,16 +681,35 @@ def test_save_keeps_the_settings_in_the_manifest(two_models: Workspace) -> None:
     assert 'base_url = "http://localhost:8000/v1"' in text
 
 
-def test_save_writes_a_table_for_the_built_in_model(workspace: Workspace) -> None:
+def test_save_project_writes_a_table_for_the_built_in_model(workspace: Workspace) -> None:
     # This workspace declares no model, so agents use the built-in one.
     person = Person()
     chat = start_chat(workspace, ScriptedProvider([]), person)
 
     chat.handle("/effort low")
-    chat.handle("/save")
+    chat.handle("/save project")
 
     name, config = Workspace.load(workspace.root).model()
     assert (name, config.model, config.effort) == ("claude", "claude-opus-5-5", "low")
+    assert Workspace.load(workspace.root).settings.origins["models.claude"] == "project"
+
+
+def test_save_project_does_not_copy_a_model_of_the_system(
+    workspace: Workspace, system_home: Path
+) -> None:
+    (system_home / "config.toml").write_text(
+        '[models.local]\nprovider = "openai"\nmodel = "qwen"\n', encoding="utf-8"
+    )
+    person = Person()
+    chat = start_chat(Workspace.load(workspace.root), ScriptedProvider([]), person)
+
+    chat.handle("/save project")
+
+    # The manifest names the model; its table stays in the system file alone.
+    manifest = (workspace.root / MANIFEST_NAME).read_text(encoding="utf-8")
+    assert 'model = "local"' in manifest
+    assert "[models.local]" not in manifest
+    assert Workspace.load(workspace.root).settings.origins["models.local"] == "system"
 
 
 # ----- attaching a file ------------------------------------------------------------------

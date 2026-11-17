@@ -37,12 +37,20 @@ real one.
 import os
 import tomllib
 from pathlib import Path
-from typing import Self
+from typing import Any, Self
 
 from pydantic import Field, ValidationError, model_validator
 
 from semantic_agent.errors import SemanticAgentError
-from semantic_agent.settings import SettingsTables, StrictModel, describe_problems
+from semantic_agent.ontology.formats import write_safely
+from semantic_agent.settings import (
+    DEFAULT_MODEL_ID,
+    ModelConfig,
+    SettingsTables,
+    StrictModel,
+    describe_problems,
+    put_settings,
+)
 
 # The folder, inside your home folder.
 SYSTEM_DIR_NAME = ".semantic-agent"
@@ -52,6 +60,40 @@ HOME_VARIABLE = "SEMANTIC_AGENT_HOME"
 
 # The settings file inside the folder.
 SYSTEM_CONFIG_NAME = "config.toml"
+
+# The text a new system settings file starts with. Everything in it is a
+# comment, so it sets nothing; it shows what can be set.
+DEFAULT_SYSTEM_CONFIG = f"""\
+# Semantic Agent: settings for all your work.
+#
+# Every workspace reads this file. A workspace's own semantic-agent.toml may
+# set the same things; what it says wins there.
+
+# Your name. It is written into what you accept, reject and verify.
+#
+# [you]
+# name = "Your Name"
+
+# The language models agents may use. Keys are never written here: they are
+# read from the environment (ANTHROPIC_API_KEY, OPENAI_API_KEY). Without any
+# [models] table, agents use Claude ({DEFAULT_MODEL_ID}) through Anthropic.
+#
+# [models.claude]
+# provider = "anthropic"
+# model = "{DEFAULT_MODEL_ID}"
+# effort = "medium"
+#
+# [models.local]
+# provider = "openai"                     # vLLM and Ollama speak this protocol too
+# base_url = "http://localhost:8000/v1"   # where the server listens
+# model = "the-name-the-server-uses"
+#
+# [agents]
+# model = "claude"      # which of the models above agents use unless told otherwise
+# max_steps = 24
+# max_seconds = 600
+# outline_classes = 150 # how much of each class hierarchy agents are shown up front
+"""
 
 
 class SystemConfigError(SemanticAgentError):
@@ -135,3 +177,56 @@ def load_system_config() -> SystemConfig:
     except ValidationError as error:
         msg = f"{path} is not valid:\n{describe_problems(error)}"
         raise SystemConfigError(msg) from error
+
+
+def save_system_settings(*, model_name: str, model: ModelConfig, max_steps: int) -> Path:
+    """Write agent settings into the system settings file, as your defaults from now on.
+
+    What is written is described at ``put_settings`` in ``settings.py``. A
+    model the file does not declare yet gets a table there, so that every
+    workspace can use it. If there is no file yet, it is created, starting
+    from the text that explains what can be set.
+
+    Returns:
+        The path of the file.
+
+    Raises:
+        SystemConfigError: if the file cannot be read or written, or would
+            not be valid afterwards. In each case it is left as it was.
+    """
+
+    import tomlkit
+    from tomlkit.exceptions import TOMLKitError
+
+    path = system_config_path()
+
+    # tomlkit's own types are loose, so the document is treated as `Any`:
+    # it behaves like nested dictionaries.
+    document: Any
+    try:
+        if path.exists():
+            document = tomlkit.parse(path.read_text(encoding="utf-8"))
+        else:
+            document = tomlkit.parse(DEFAULT_SYSTEM_CONFIG)
+    except (OSError, TOMLKitError) as error:
+        msg = f"cannot read {path}: {error}"
+        raise SystemConfigError(msg) from error
+
+    put_settings(
+        document, model_name=model_name, model=model, max_steps=max_steps, declare_model=True
+    )
+
+    # Check the result before writing it: every workspace reads this file,
+    # so a mistake in it would stop every command.
+    try:
+        SystemConfig.model_validate(document.unwrap())
+    except ValidationError as error:
+        msg = f"these settings would make {path} invalid:\n{describe_problems(error)}"
+        raise SystemConfigError(msg) from error
+
+    try:
+        write_safely(path, tomlkit.dumps(document).encode("utf-8"))
+    except OSError as error:
+        msg = f"cannot write {path}: {error}"
+        raise SystemConfigError(msg) from error
+    return path

@@ -52,6 +52,7 @@ from semantic_agent.settings import (
     StrictModel,
     describe_problems,
     layer_settings,
+    put_settings,
 )
 from semantic_agent.system import SystemConfig, load_system_config, system_config_path
 
@@ -465,16 +466,11 @@ def create_manifest(root: Path, *, force: bool = False) -> Path:
 def save_settings(
     workspace: Workspace, *, model_name: str, model: ModelConfig, max_steps: int
 ) -> None:
-    """Write agent settings into the manifest, as the defaults for next time.
+    """Write agent settings into the manifest, as this workspace's defaults.
 
-    Three things are written: which model agents use (``[agents] model``),
-    how many steps they may take (``[agents] max_steps``), and, if the model
-    has one, its effort. A model the manifest does not declare yet (the
-    built-in default) gets a ``[models.<name>]`` table.
-
+    What is written is described at ``put_settings`` in ``settings.py``.
     Everything else in the manifest stays as it is, comments and layout
-    included. That is what the ``tomlkit`` library is for: it changes single
-    values of a TOML file and leaves the rest untouched.
+    included.
 
     Raises:
         ManifestError: if the manifest cannot be read, or would not be valid
@@ -493,24 +489,18 @@ def save_settings(
         msg = f"cannot read {workspace.manifest}: {error}"
         raise ManifestError(msg) from error
 
-    # The model's own table.
-    if "models" not in document:
-        document["models"] = tomlkit.table(is_super_table=True)
-    if model_name not in document["models"]:
-        entry = tomlkit.table()
-        entry["provider"] = model.provider
-        entry["model"] = model.model
-        if model.base_url is not None:
-            entry["base_url"] = model.base_url
-        document["models"][model_name] = entry
-    if model.effort is not None:
-        document["models"][model_name]["effort"] = model.effort
+    # Does the manifest need a table of its own for this model? Not if the
+    # system settings file declares the model exactly as it is used now: a
+    # copy here would hide later changes made there.
+    known_to_system = workspace.system.models.get(model_name) == model
 
-    # What agents use unless told otherwise.
-    if "agents" not in document:
-        document["agents"] = tomlkit.table()
-    document["agents"]["model"] = model_name
-    document["agents"]["max_steps"] = max_steps
+    put_settings(
+        document,
+        model_name=model_name,
+        model=model,
+        max_steps=max_steps,
+        declare_model=not known_to_system,
+    )
 
     # Check the result before writing it: a manifest we cannot load again
     # would lock the user out of their workspace.

@@ -18,14 +18,16 @@ The same two tables may be written in two files:
 * a workspace's manifest, ``semantic-agent.toml``, for that one **project**
   (see ``workspace.py``).
 
-This module does two things:
+This module does three things:
 
 1. it describes what the two tables may hold (``ModelConfig``,
    ``AgentsConfig``, and ``SettingsTables`` for both together);
 2. it puts the two files together into the settings in use
    (``layer_settings``). The rule is: what the project says wins over what
    the system says, which wins over what is built in. ``Settings.origins``
-   remembers where each value came from, so that it can be shown.
+   remembers where each value came from, so that it can be shown;
+3. it puts changed settings into the text of either file (``put_settings``),
+   for the chat's ``/save``.
 
 The classes use the pydantic library. A pydantic class lists the fields a
 piece of data may have and their types. When we hand it the data read from a
@@ -226,6 +228,57 @@ def layer_settings(system: SettingsTables, project: SettingsTables) -> Settings:
     agents = AgentsConfig.model_validate(written)
 
     return Settings(models=models, agents=agents, origins=origins)
+
+
+# ---------------------------------------------------------------------------
+# Changing a settings file
+# ---------------------------------------------------------------------------
+
+
+def put_settings(
+    document: Any, *, model_name: str, model: ModelConfig, max_steps: int, declare_model: bool
+) -> None:
+    """Put agent settings into ``document``, a settings file read with tomlkit.
+
+    The ``tomlkit`` library reads a TOML file into something that behaves
+    like nested dictionaries, and writes it back with every comment and the
+    layout as they were. So only the values set here change in the file.
+
+    Three things are set: which model agents use (``[agents] model``), how
+    many steps they may take (``[agents] max_steps``), and, if the model has
+    one, its effort (in the model's own table).
+
+    ``declare_model`` says what to do if the file has no table for the model
+    yet: true writes one, false leaves the model to be declared elsewhere.
+
+    The caller checks the document afterwards and writes it to its file.
+    """
+
+    import tomlkit
+
+    # Is there a [models.<name>] table for this model in the file?
+    declared = "models" in document and model_name in document["models"]
+
+    if not declared and declare_model:
+        # Write the table. `exclude_defaults=True` leaves out what the model
+        # does not set, so the table holds only what a person would write.
+        if "models" not in document:
+            # A "super table" is one that only holds other tables: it gets
+            # no [models] line of its own in the file.
+            document["models"] = tomlkit.table(is_super_table=True)
+        entry = tomlkit.table()
+        for key, value in model.model_dump(exclude_defaults=True).items():
+            entry[key] = value
+        document["models"][model_name] = entry
+    elif declared and model.effort is not None:
+        # The table is there; the effort is what a chat can have changed.
+        document["models"][model_name]["effort"] = model.effort
+
+    # What agents use unless told otherwise.
+    if "agents" not in document:
+        document["agents"] = tomlkit.table()
+    document["agents"]["model"] = model_name
+    document["agents"]["max_steps"] = max_steps
 
 
 def describe_problems(error: ValidationError) -> str:
