@@ -33,7 +33,6 @@ from semantic_agent.agents.loop import (
     GIVE_UP,
     Limits,
     Turn,
-    TurnInterrupted,
     run_agent,
     take_turn,
 )
@@ -70,7 +69,6 @@ __all__ = [
     "ToolCall",
     "ToolSpec",
     "Turn",
-    "TurnInterrupted",
     "Usage",
     "briefing",
     "instructions_for",

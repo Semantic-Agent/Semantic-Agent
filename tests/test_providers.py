@@ -45,20 +45,36 @@ LOCAL = ModelConfig(provider="openai", model="qwen", base_url="http://localhost:
 class FakeAnthropic:
     """Stands in for ``anthropic.Anthropic``: hands out prepared replies, keeps requests."""
 
-    def __init__(self, replies: list[dict[str, Any] | Exception]) -> None:
+    def __init__(self, replies: list[dict[str, Any] | BaseException]) -> None:
         self.replies = replies
         self.requests: list[dict[str, Any]] = []
-        # The provider calls `client.beta.messages.create(...)`.
+        # The provider calls `client.beta.messages.stream(...)`.
         self.beta = self
         self.messages = self
 
-    def create(self, **request: Any) -> BetaMessage:
+    def stream(self, **request: Any) -> "FakeStream":
         # Keep a copy: the provider goes on adding to the same message list.
         self.requests.append({**request, "messages": list(request["messages"])})
         reply = self.replies.pop(0)
-        if isinstance(reply, Exception):
+        if isinstance(reply, BaseException):
             raise reply
-        return BetaMessage.model_validate(reply)
+        return FakeStream(BetaMessage.model_validate(reply))
+
+
+class FakeStream:
+    """Stands in for the library's stream: used in a ``with`` block, gives the final message."""
+
+    def __init__(self, message: BetaMessage) -> None:
+        self.message = message
+
+    def __enter__(self) -> "FakeStream":
+        return self
+
+    def __exit__(self, *_exception: object) -> None:
+        return None
+
+    def get_final_message(self) -> BetaMessage:
+        return self.message
 
 
 def claude_reply(
@@ -97,7 +113,7 @@ THINKING = {"type": "thinking", "thinking": "", "signature": "kept-as-it-came"}
 class FakeOpenAI:
     """Stands in for ``openai.OpenAI``: hands out prepared replies, keeps requests."""
 
-    def __init__(self, replies: list[dict[str, Any] | Exception]) -> None:
+    def __init__(self, replies: list[dict[str, Any] | BaseException]) -> None:
         self.replies = replies
         self.requests: list[dict[str, Any]] = []
         # The provider calls `client.chat.completions.create(...)`.
@@ -107,7 +123,7 @@ class FakeOpenAI:
     def create(self, **request: Any) -> ChatCompletion:
         self.requests.append({**request, "messages": list(request["messages"])})
         reply = self.replies.pop(0)
-        if isinstance(reply, Exception):
+        if isinstance(reply, BaseException):
             raise reply
         return ChatCompletion.model_validate(reply)
 
@@ -164,6 +180,7 @@ def test_claude_is_sent_the_instructions_tools_and_settings() -> None:
         }
     ]
     assert request["messages"] == [{"role": "user", "content": [{"type": "text", "text": "Hi"}]}]
+    assert request["max_tokens"] == 32000  # room for Claude's thinking and the reply
     assert request["cache_control"] == {"type": "ephemeral"}  # cheaper to send again
     assert request["output_config"] == {"effort": "medium"}
     # Refusal fallback is on unless switched off in the manifest.
@@ -305,6 +322,56 @@ def test_claudes_errors_are_explained(error: Exception, message: str) -> None:
         AnthropicProvider(CLAUDE, client).start("", TOOLS).send("Hi")
 
 
+def test_a_failed_send_to_claude_leaves_the_conversation_as_it_was() -> None:
+    client = FakeAnthropic(
+        [
+            claude_reply(tool_use("toolu_1", "search_entities", {"text": "x"}), stop="tool_use"),
+            status_error(anthropic.RateLimitError, 429, "slow down"),
+            KeyboardInterrupt(),
+            claude_reply(text("Done.")),
+        ]
+    )
+    conversation = AnthropicProvider(CLAUDE, client).start("", TOOLS)
+    conversation.send("Find x.")
+    answers = [ToolAnswer("toolu_1", True, "class X")]
+
+    with pytest.raises(ProviderError):
+        conversation.send(answers=answers)
+    with pytest.raises(KeyboardInterrupt):
+        conversation.send(answers=answers)
+    conversation.send(answers=answers)  # the third try gets through
+
+    # All three tries sent exactly the same conversation: nothing was left behind.
+    sent = [request["messages"] for request in client.requests[1:]]
+    assert sent[0] == sent[1] == sent[2]
+    assert len(sent[2]) == 3  # our message, Claude's reply, the answers
+
+
+def test_a_refusal_is_not_kept_in_the_conversation() -> None:
+    client = FakeAnthropic([claude_reply(stop="refusal"), claude_reply(text("Hello."))])
+    conversation = AnthropicProvider(CLAUDE, client).start("", TOOLS)
+
+    refused = conversation.send("Something the filter declines.")
+    conversation.send("Hi")
+
+    assert refused.stop == "refused"
+    # The refused message and the empty reply are gone; the API would not
+    # accept an empty reply in the history.
+    assert client.requests[1]["messages"] == [
+        {"role": "user", "content": [{"type": "text", "text": "Hi"}]}
+    ]
+
+
+def test_claudes_max_tokens_follows_the_manifest() -> None:
+    client = FakeAnthropic([claude_reply(text("Hello."))])
+    config = ModelConfig(provider="anthropic", model="claude-opus-5-5", max_tokens=64000)
+
+    AnthropicProvider(config, client).start("", TOOLS).send("Hi")
+
+    # More than the library allows without streaming; the reply is streamed.
+    assert client.requests[0]["max_tokens"] == 64000
+
+
 def test_any_other_type_error_is_not_hidden() -> None:
     client = FakeAnthropic([TypeError("a real mistake")])
 
@@ -346,7 +413,9 @@ def test_the_model_is_sent_the_instructions_and_tools() -> None:
             },
         }
     ]
-    assert request["max_tokens"] == 16000
+    # No limit on the reply is sent: a small local model would refuse the request.
+    assert "max_tokens" not in request
+    assert "max_completion_tokens" not in request
 
 
 def test_the_models_reply_is_read() -> None:
@@ -389,6 +458,71 @@ def test_answers_are_sent_as_tool_messages() -> None:
     assert messages[2]["tool_calls"][0]["id"] == "c1"
     # The protocol cannot mark a failed call, so the text says it.
     assert messages[3] == {"role": "tool", "tool_call_id": "c1", "content": "Error: nothing found"}
+
+
+def test_only_the_protocols_own_fields_are_sent_back() -> None:
+    # Some servers add fields of their own to a reply, such as the model's reasoning.
+    first = openai_reply("Let me look.", [("c1", "search_entities", '{"text": "x"}')], "tool_calls")
+    first["choices"][0]["message"]["reasoning_content"] = "private reasoning"
+    client = FakeOpenAI([first, openai_reply("Done.")])
+    conversation = OpenAIProvider(LOCAL, client).start("", TOOLS)
+
+    conversation.send("Find.")
+    conversation.send(answers=[ToolAnswer("c1", True, "class X")])
+
+    assert client.requests[1]["messages"][2] == {
+        "role": "assistant",
+        "content": "Let me look.",
+        "tool_calls": [
+            {
+                "id": "c1",
+                "type": "function",
+                "function": {"name": "search_entities", "arguments": '{"text": "x"}'},
+            }
+        ],
+    }
+
+
+def test_a_failed_send_leaves_the_conversation_as_it_was() -> None:
+    unreachable = openai.APIConnectionError(request=httpx2.Request("POST", "http://localhost"))
+    client = FakeOpenAI([unreachable, KeyboardInterrupt(), openai_reply("Hello.")])
+    conversation = OpenAIProvider(LOCAL, client).start("Be useful.", TOOLS)
+
+    with pytest.raises(ProviderError):
+        conversation.send("Hi")
+    with pytest.raises(KeyboardInterrupt):
+        conversation.send("Hi")
+    conversation.send("Hi")
+
+    # The message is in the last request once, not three times.
+    assert client.requests[2]["messages"] == [
+        {"role": "system", "content": "Be useful."},
+        {"role": "user", "content": "Hi"},
+    ]
+
+
+def test_a_limit_on_the_reply_is_sent_only_when_the_manifest_sets_one() -> None:
+    local = ModelConfig(provider="openai", model="qwen", base_url="http://x/v1", max_tokens=2000)
+    openai_own = ModelConfig(provider="openai", model="gpt-something", max_tokens=2000)
+    local_client = FakeOpenAI([openai_reply("Hello.")])
+    own_client = FakeOpenAI([openai_reply("Hello.")])
+
+    OpenAIProvider(local, local_client).start("", TOOLS).send("Hi")
+    OpenAIProvider(openai_own, own_client).start("", TOOLS).send("Hi")
+
+    # Local servers know the limit as max_tokens; OpenAI's newer models by another name.
+    assert local_client.requests[0]["max_tokens"] == 2000
+    assert own_client.requests[0]["max_completion_tokens"] == 2000
+
+
+def test_a_request_too_large_for_the_model_is_explained() -> None:
+    too_large = status_error(
+        openai.BadRequestError, 400, "This model's maximum context length is 8192 tokens."
+    )
+    client = FakeOpenAI([too_large])
+
+    with pytest.raises(ProviderError, match="too large for this model"):
+        OpenAIProvider(LOCAL, client).start("", TOOLS).send("Hi")
 
 
 def test_a_reply_cut_short_is_read_as_cut_off() -> None:

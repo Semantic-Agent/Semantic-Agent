@@ -197,8 +197,12 @@ class ModelConfig(_StrictModel):
     # the model's own default.
     effort: Literal["low", "medium", "high", "xhigh", "max"] | None = None
 
-    # The most one reply may be, in tokens.
-    max_tokens: int = Field(default=16000, ge=256, le=128000)
+    # The most one reply may be, in tokens. Leave out for the usual choice:
+    # 32000 for Anthropic (Claude's thinking counts towards it), and the
+    # server's own limit for the OpenAI protocol. A local model with a small
+    # context refuses a request that asks for more than fits, so set this
+    # only when you know the model's limits.
+    max_tokens: int | None = Field(default=None, ge=256, le=128000)
 
     # Anthropic only: if Claude's safety filter declines a request, let the
     # API answer it with another Claude model instead of stopping. Every
@@ -347,7 +351,12 @@ class Workspace:
         except FileNotFoundError:
             # `from None` hides the original low-level error; our message
             # already says everything the user needs.
-            msg = f"no {MANIFEST_NAME} in {root}; run 'semantic-agent init' to create one"
+            # `resolve()` gives the full path, which says more than ".".
+            msg = (
+                f"no {MANIFEST_NAME} in {root.resolve()}, so it is not a workspace. "
+                "Name your workspace with --workspace FOLDER (or -w), "
+                "or run 'semantic-agent init' to make this folder one"
+            )
             raise ManifestError(msg) from None
         except tomllib.TOMLDecodeError as error:
             msg = f"{manifest} is not valid TOML: {error}"

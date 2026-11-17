@@ -4,7 +4,9 @@ Two functions:
 
 * ``take_turn`` sends one message to the model, runs the tools the model
   asks for, sends the answers back, and goes on like that until the model
-  answers in words. It is the heart of both a run and a chat.
+  answers in words. It is the heart of both a run and a chat. However a
+  turn ends (an answer, a limit, Ctrl-C, a model that cannot be reached),
+  it says what the model is still owed, so the conversation can go on.
 * ``run_agent`` is a whole run: it gives an agent its goal, takes turns
   until the agent hands in a result that passes its check, and keeps a
   record of everything.
@@ -58,22 +60,6 @@ _REMINDER = (
 )
 
 
-class TurnInterrupted(KeyboardInterrupt):
-    """A person pressed Ctrl-C while the tools of a reply were running.
-
-    The model has asked for these calls, and a conversation can only go on
-    once every call has an answer. So the interruption carries them, and
-    whoever goes on (a chat) answers them first, as "interrupted".
-
-    It is a kind of KeyboardInterrupt, so code that stops on Ctrl-C (a run)
-    stops on this too.
-    """
-
-    def __init__(self, calls: tuple[ToolCall, ...]) -> None:
-        super().__init__()
-        self.calls = calls
-
-
 class GiveUpArguments(BaseModel):
     """The arguments of the ``give_up`` tool."""
 
@@ -93,21 +79,41 @@ class Limits:
 
 @dataclass(frozen=True)
 class Turn:
-    """How one turn ended."""
+    """How one turn ended, and what the model is still owed.
 
-    # "answered"    the model answered in words
-    # "ending"      the model called finish or give_up, on its own
-    # "refused"     the model declined to go on
-    # "cut_off"     a reply ran into the limit on its length
-    # "step_limit"  the turn used all the steps it was allowed
-    # "time_limit"  the turn ran past the time it was allowed
-    ended: Literal["answered", "ending", "refused", "cut_off", "step_limit", "time_limit"]
-    reply: Reply
+    A conversation can only go on if every tool call of the model's last
+    reply gets an answer. So however a turn ends, it says which answers
+    (``unsent``) and which text (``unsent_text``) the model has not received
+    yet. Whoever continues the conversation sends them with the next message.
+    """
+
+    # "answered"     the model answered in words
+    # "ending"       the model called finish or give_up, on its own
+    # "refused"      the model declined to go on
+    # "cut_off"      a reply ran into the limit on its length
+    # "step_limit"   the turn used all the steps it was allowed
+    # "time_limit"   the turn ran past the time it was allowed
+    # "interrupted"  a person pressed Ctrl-C
+    # "error"        the model could not be reached; ``problem`` says why
+    ended: Literal[
+        "answered",
+        "ending",
+        "refused",
+        "cut_off",
+        "step_limit",
+        "time_limit",
+        "interrupted",
+        "error",
+    ]
+    # The model's last reply; None if the turn ended before any reply came.
+    reply: Reply | None = None
     # For "ending": the finish or give_up call. It has not been answered yet.
     ending_call: ToolCall | None = None
-    # For "step_limit" and "time_limit": answers to tool calls that were not
-    # sent any more.
+    # What the model has not received yet.
+    unsent_text: str = ""
     unsent: tuple[ToolAnswer, ...] = ()
+    # For "error": what went wrong, in words for the user.
+    problem: str = ""
 
 
 def take_turn(
@@ -132,14 +138,23 @@ def take_turn(
     ``max_steps`` is how many steps the whole record may have, and
     ``deadline`` (a value of ``time.monotonic()``) when the turn must stop.
 
-    Raises:
-        ProviderError: if the model cannot be reached.
+    This function does not raise when the model cannot be reached or a
+    person presses Ctrl-C: the returned ``Turn`` says so, and says what the
+    model is still owed.
     """
 
     while True:
-        # One step: send, and wait for the reply.
+        # One step: send, and wait for the reply. If sending fails, the
+        # conversation is left as it was (see ``Conversation.send``), so
+        # what we tried to send is still owed.
         started = monotonic()
-        reply = conversation.send(text, answers)
+        try:
+            reply = conversation.send(text, answers)
+        except ProviderError as error:
+            return Turn(ended="error", unsent_text=text, unsent=tuple(answers), problem=str(error))
+        except KeyboardInterrupt:
+            return Turn(ended="interrupted", unsent_text=text, unsent=tuple(answers))
+
         step = StepRecord(
             sent=text,
             reply=reply.text,
@@ -152,11 +167,22 @@ def take_turn(
         )
         record.steps.append(step)
 
-        # A reply that was cut off may hold half a tool call, so its calls
-        # are not run.
-        if reply.stop in ("refused", "cut_off"):
+        if reply.stop == "refused":
+            # A refused exchange is not kept in the conversation, so the
+            # answers we sent with it are still owed. The text is dropped:
+            # sending the same words again would be refused again.
             _report(step, on_step)
-            return Turn(ended=reply.stop, reply=reply)
+            return Turn(ended="refused", reply=reply, unsent=tuple(answers))
+
+        if reply.stop == "cut_off":
+            # A reply that was cut off may hold half a tool call, so its
+            # calls are not run. They still need an answer.
+            _report(step, on_step)
+            not_run = tuple(
+                ToolAnswer(call.id, ok=False, text="Not run: your reply was cut off.")
+                for call in reply.calls
+            )
+            return Turn(ended="cut_off", reply=reply, unsent=not_run)
 
         if not reply.calls:
             _report(step, on_step)
@@ -171,33 +197,39 @@ def take_turn(
             return Turn(ended="ending", reply=reply, ending_call=only_call)
 
         # Run every tool the model asked for, in order.
-        new_answers = []
-        try:
-            for call in reply.calls:
-                call_started = monotonic()
-                if call.name in ending_tools:
-                    # finish or give_up together with other calls: the model
-                    # has not seen the results of those yet, so it is too early.
-                    ok = False
-                    answer = f"Call {call.name} on its own, after you have read the other results."
-                else:
+        new_answers: list[ToolAnswer] = []
+        interrupted = False
+        for call in reply.calls:
+            call_started = monotonic()
+            if interrupted:
+                # Ctrl-C was pressed during an earlier call of this reply.
+                ok, answer = False, "Not run: the person interrupted."
+            elif call.name in ending_tools:
+                # finish or give_up together with other calls: the model
+                # has not seen the results of those yet, so it is too early.
+                ok = False
+                answer = f"Call {call.name} on its own, after you have read the other results."
+            else:
+                try:
                     result = registry.run(context, call.name, call.arguments)
                     ok, answer = result.ok, result.text
-                new_answers.append(ToolAnswer(call_id=call.id, ok=ok, text=answer))
-                step.calls.append(
-                    CallRecord(
-                        name=call.name,
-                        arguments=call.arguments,
-                        ok=ok,
-                        answer=answer,
-                        seconds=round(monotonic() - call_started, 2),
-                    )
+                except KeyboardInterrupt:
+                    interrupted = True
+                    ok, answer = False, "Interrupted by the person before it finished."
+            new_answers.append(ToolAnswer(call_id=call.id, ok=ok, text=answer))
+            step.calls.append(
+                CallRecord(
+                    name=call.name,
+                    arguments=call.arguments,
+                    ok=ok,
+                    answer=answer,
+                    seconds=round(monotonic() - call_started, 2),
                 )
-        except KeyboardInterrupt:
-            _report(step, on_step)
-            raise TurnInterrupted(reply.calls) from None
+            )
         _report(step, on_step)
 
+        if interrupted:
+            return Turn(ended="interrupted", reply=reply, unsent=tuple(new_answers))
         if len(record.steps) >= max_steps:
             return Turn(ended="step_limit", reply=reply, unsent=tuple(new_answers))
         if deadline is not None and monotonic() > deadline:
@@ -256,13 +288,13 @@ def run_agent(
 
     store.save(run)
     deadline = monotonic() + limits.max_seconds
-
-    # The first message: what there is to know about the workspace, then the goal.
-    text = briefing(workspace) + "\n\nYour task:\n" + goal
     answers: list[ToolAnswer] = []
 
     try:
+        # The first message: what there is to know about the workspace, then the goal.
+        text = briefing(workspace) + "\n\nYour task:\n" + goal
         conversation = provider.start(instructions, specs)
+
         while True:
             if len(run.steps) >= limits.max_steps:
                 return end("step limit", f"the run used all {limits.max_steps} steps")
@@ -282,6 +314,10 @@ def run_agent(
                 on_step=after_step,
             )
 
+            if turn.ended == "error":
+                return end("error", turn.problem)
+            if turn.ended == "interrupted":
+                return end("stopped", "stopped by the user")
             if turn.ended == "refused":
                 return end("refused", "the model declined to go on")
             if turn.ended == "cut_off":
@@ -298,7 +334,8 @@ def run_agent(
 
             # The model called finish or give_up.
             call = turn.ending_call
-            assert call is not None  # "ending" always carries the call
+            if call is None:  # cannot happen: an "ending" turn always carries the call
+                return end("error", "the turn ended without a finish or give_up call")
             if call.name == GIVE_UP:
                 return end("gave up", str(call.arguments.get("reason", "")))
 
@@ -313,10 +350,9 @@ def run_agent(
             run.steps[-1].calls[-1].ok = False
             run.steps[-1].calls[-1].answer = answers[0].text
 
-    except ProviderError as error:
-        return end("error", str(error))
     except SemanticAgentError as error:
-        # For example the workspace's ontology could not be read.
+        # For example: the workspace's ontology could not be read, or the
+        # library for the model is not installed.
         return end("error", str(error))
     except KeyboardInterrupt:
         return end("stopped", "stopped by the user")

@@ -34,6 +34,10 @@ if TYPE_CHECKING:
 # ontologies are for, which language to answer in, house rules.
 NOTES_FILE = "NOTES.md"
 
+# How much of the notes file is passed on, in characters. The briefing is
+# sent with every run and chat, so it has to stay short.
+_NOTES_LIMIT = 4000
+
 # How many top classes and properties an outline names at most.
 _OUTLINE_ITEMS = 8
 
@@ -56,7 +60,11 @@ def briefing(workspace: Workspace) -> str:
     # 1. What the user wrote for the agents, if anything.
     notes = workspace.root / NOTES_FILE
     if notes.exists():
-        parts.append("Notes from the user:\n" + notes.read_text(encoding="utf-8").strip())
+        text = notes.read_text(encoding="utf-8").strip()
+        if len(text) > _NOTES_LIMIT:
+            text = text[:_NOTES_LIMIT] + f"\n(The notes go on; {NOTES_FILE} is cut here.)"
+        if text:
+            parts.append("Notes from the user:\n" + text)
 
     # 2. A short outline of each ontology.
     for name in sorted(workspace.config.ontologies):

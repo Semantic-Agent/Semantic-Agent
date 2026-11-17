@@ -10,8 +10,9 @@ How a conversation is kept
 --------------------------
 The API keeps no conversation: every request sends all of it again. The
 conversation object keeps the list of messages: first the instructions (a
-"system" message), then each reply of the model as it came, our answers to
-its tool calls (one "tool" message per call), and our text.
+"system" message), then each reply of the model, our answers to its tool
+calls (one "tool" message per call), and our text. A send that fails or is
+refused is taken back whole, so that the conversation is as it was before.
 
 What to expect from a local server
 ----------------------------------
@@ -21,6 +22,9 @@ What to expect from a local server
 * Smaller models sometimes write the arguments of a call as text that is not
   valid JSON. Such a call is answered with an error the model can read, and
   it can try again.
+* No limit on the length of a reply is sent unless the manifest sets
+  ``max_tokens``: a model with a small context refuses a request that asks
+  for more than fits.
 """
 
 from __future__ import annotations
@@ -120,9 +124,19 @@ class OpenAIConversation:
     def send(self, text: str = "", answers: Sequence[ToolAnswer] = ()) -> Reply:
         """Send the next message and return the model's reply.
 
+        If sending fails, or the model refuses, the conversation is left as
+        it was before the call.
+
         Raises:
             ProviderError: if the model cannot be reached or the request is refused.
         """
+
+        if not answers and not text:
+            msg = "there is nothing to send"
+            raise ValueError(msg)
+
+        # Remember how long the history is, to be able to take this send back.
+        length_before = len(self._messages)
 
         # One message per answer to a tool call, then any text.
         for answer in answers:
@@ -133,35 +147,63 @@ class OpenAIConversation:
             )
         if text:
             self._messages.append({"role": "user", "content": text})
-        if not answers and not text:
-            msg = "there is nothing to send"
-            raise ValueError(msg)
 
-        response = _call(
-            self._client.chat.completions.create,
-            {
-                "model": self._config.model,
-                "messages": self._messages,
-                "tools": self._tools,
-                "max_tokens": self._config.max_tokens,
-            },
-            self._config,
-        )
-        if not response.choices:
-            msg = f"the server sent no reply for model '{self._config.model}'"
-            raise ProviderError(msg)
+        request: dict[str, Any] = {"model": self._config.model, "messages": self._messages}
+        if self._tools:
+            request["tools"] = self._tools
+        if self._config.max_tokens is not None:
+            # OpenAI's own newer models call this limit "max_completion_tokens";
+            # local servers know it as "max_tokens".
+            name = "max_tokens" if self._config.base_url else "max_completion_tokens"
+            request[name] = self._config.max_tokens
+
+        try:
+            response = _explained(
+                lambda: self._client.chat.completions.create(**request), self._config
+            )
+            if not response.choices:
+                msg = f"the server sent no reply for model '{self._config.model}'"
+                raise ProviderError(msg)
+        except BaseException:
+            # Anything at all went wrong, Ctrl-C included: take the send back
+            # and pass the error on.
+            del self._messages[length_before:]
+            raise
+
         choice = response.choices[0]
-        message = choice.message
-
-        # The model's reply goes into the history as it came, written out as
-        # plain data (`exclude_none` leaves out the fields it did not fill in).
-        self._messages.append(message.model_dump(exclude_none=True))
-        return _reply_from(response, choice, message)
+        reply = _reply_from(response, choice, choice.message)
+        if reply.stop == "refused":
+            # A refused exchange is not kept.
+            del self._messages[length_before:]
+        else:
+            self._messages.append(_as_history(choice.message))
+        return reply
 
 
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+
+def _as_history(message: Any) -> dict[str, Any]:
+    """Write the model's reply as a message for the history.
+
+    Only the parts the protocol defines are kept. Some servers add fields of
+    their own to a reply (a model's reasoning, for example) and then refuse
+    to receive them back.
+    """
+
+    entry: dict[str, Any] = {"role": "assistant", "content": message.content or ""}
+    if message.tool_calls:
+        entry["tool_calls"] = [
+            {
+                "id": call.id,
+                "type": "function",
+                "function": {"name": call.function.name, "arguments": call.function.arguments},
+            }
+            for call in message.tool_calls
+        ]
+    return entry
 
 
 def _reply_from(response: Any, choice: Any, message: Any) -> Reply:
@@ -204,8 +246,8 @@ def _reply_from(response: Any, choice: Any, message: Any) -> Reply:
     )
 
 
-def _call(create: Any, request: dict[str, Any], config: ModelConfig) -> Any:
-    """Make one request, turning the library's errors into readable ones.
+def _explained(ask: Any, config: ModelConfig) -> Any:
+    """Call ``ask()``, turning the library's errors into readable ones.
 
     The library already retries what is worth retrying a few times before
     it gives up.
@@ -215,7 +257,7 @@ def _call(create: Any, request: dict[str, Any], config: ModelConfig) -> Any:
 
     where = config.base_url or "OpenAI"
     try:
-        return create(**request)
+        return ask()
     except openai.AuthenticationError:
         msg = f"{where} did not accept the key; check {config.api_key_env or 'OPENAI_API_KEY'}"
     except openai.NotFoundError:
@@ -229,8 +271,12 @@ def _call(create: Any, request: dict[str, Any], config: ModelConfig) -> Any:
                 ". If this is a vLLM server, it must be started with "
                 "--enable-auto-tool-choice and a --tool-call-parser"
             )
+        if "context length" in error.message.lower() or "max_tokens" in error.message.lower():
+            msg += ". The conversation, or max_tokens in the manifest, is too large for this model"
     except openai.APIStatusError as error:
         msg = f"{where} answered with an error ({error.status_code}): {error.message}"
     except openai.APIConnectionError:
         msg = f"cannot reach {where}; is the server running?"
+    except openai.APIError as error:
+        msg = f"{where} reported an error: {error.message}"
     raise ProviderError(msg)

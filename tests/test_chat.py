@@ -12,7 +12,7 @@ import pytest
 from pydantic import Field
 from typer.testing import CliRunner
 
-from semantic_agent.agents import AGENTS, Limits, RunStore
+from semantic_agent.agents import AGENTS, Limits, ProviderError, Reply, RunStore
 from semantic_agent.agents.chat import ChatIO, ChatSession
 from semantic_agent.agents.scripted import ScriptedProvider, calls, says
 from semantic_agent.blocks import BlockStore
@@ -121,6 +121,7 @@ def test_a_chat_is_kept_as_a_record(workspace: Workspace) -> None:
     chat.handle("Hi")
     record = chat.close()
 
+    assert record is not None
     kept = RunStore(workspace.runs_dir).get(record.id)
     assert (kept.kind, kept.agent, kept.outcome) == ("chat", "assistant", "closed")
     assert kept.steps[0].reply == "Hello."
@@ -277,14 +278,14 @@ def test_ctrl_c_stops_the_turn_and_the_chat_goes_on(workspace: Workspace) -> Non
     chat = start_chat(workspace, model, person, registry=ToolRegistry([interrupted]))
 
     chat.handle("Look for x.")
-    assert "(Stopped. The assistant is told; type your next message.)" in person.shown
+    assert "(Stopped. Type your next message.)" in person.shown
 
     chat.handle("Never mind.")
     # The unanswered call is answered first, so that the conversation can go on.
     (answer,) = model.sent[-1].answers
     assert (answer.call_id, answer.ok) == ("call-1", False)
     assert "Interrupted by the person" in answer.text
-    assert model.sent[-1].text.endswith("Never mind.")
+    assert model.sent[-1].text == "Never mind."
 
 
 def test_a_long_turn_stops_and_can_go_on(workspace: Workspace) -> None:
@@ -308,6 +309,64 @@ def test_a_model_that_cannot_be_reached_is_reported(workspace: Workspace) -> Non
 
     assert chat.handle("Hello?")
     assert "Error: the scripted model has no reply left" in person.shown
+
+
+def test_nothing_is_lost_when_the_model_cannot_be_reached(workspace: Workspace) -> None:
+    def unreachable() -> Reply:
+        msg = "cannot reach the model"
+        raise ProviderError(msg)
+
+    model = ScriptedProvider(
+        [
+            unreachable,  # the very first message fails
+            calls(("search_entities", {"ontology": "library", "text": "novel"})),
+            unreachable,  # sending the tool's answer fails
+            says("Novel is a kind of Book."),
+        ]
+    )
+    person = Person()
+    chat = start_chat(workspace, model, person)
+
+    chat.handle("Is there a class for novels?")
+    assert "Error: cannot reach the model" in person.shown
+    # The briefing was not delivered, so it goes with the next message.
+    chat.handle("Is there a class for novels?")
+    assert "Ontology library" in model.sent[1].text
+    assert "Error: cannot reach the model" in person.shown[-1]
+
+    # The answer to the tool call was not delivered either; it goes with the next message.
+    chat.handle("Please go on.")
+    (answer,) = model.sent[-1].answers
+    assert answer.call_id == "call-1"
+    assert "class  Novel" in answer.text
+    assert person.shown[-1] == "Novel is a kind of Book."
+    assert chat.record.problem == "cannot reach the model"  # the record keeps the last error
+
+
+def test_a_chat_in_which_the_model_never_replied_leaves_no_record(workspace: Workspace) -> None:
+    person = Person()
+    chat = start_chat(workspace, ScriptedProvider([]), person)
+
+    chat.handle("Hello?")  # fails: the model has nothing to say
+    chat.handle("/clear")
+    kept = chat.close()
+
+    assert kept is None
+    assert RunStore(workspace.runs_dir).all() == []
+
+
+def test_a_refusal_leaves_the_chat_usable(workspace: Workspace) -> None:
+    model = ScriptedProvider(
+        [Reply(text="", calls=(), stop="refused", model="scripted"), says("Hello.")]
+    )
+    person = Person()
+    chat = start_chat(workspace, model, person)
+
+    chat.handle("Something the filter declines.")
+    chat.handle("Hi")
+
+    assert "(The model declined to answer this." in person.screen
+    assert person.shown[-1] == "Hello."
 
 
 # ----- the command ----------------------------------------------------------------------

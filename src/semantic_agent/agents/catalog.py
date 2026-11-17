@@ -232,7 +232,7 @@ QUERENT = Agent(
 # ---------------------------------------------------------------------------
 
 
-class Conversation(Result):
+class NoResult(Result):
     """The assistant hands in no result: the conversation is what it gives."""
 
 
@@ -264,7 +264,7 @@ ASSISTANT = Agent(
         "list_proposals",
         "query_memory",
     ),
-    result=Conversation,
+    result=NoResult,
     check=_talks,
     chat_only=True,
 )

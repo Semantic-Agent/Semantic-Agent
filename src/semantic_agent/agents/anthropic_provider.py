@@ -17,6 +17,16 @@ Sending everything again would be costly, so each request asks the API to
 keep what it has seen (``cache_control``); the part sent before is then
 read from the cache, at a fraction of the price.
 
+Nothing already in the list is ever changed. Claude's thinking is tied to
+the exact conversation it was produced in, and the API refuses a
+conversation whose earlier messages were edited. The list only grows; the
+one exception is a send that fails or is refused, which is taken back whole,
+so that the conversation is as it was before.
+
+The reply is read as a stream. Claude can think for minutes before it
+answers, and a streamed reply keeps the connection alive meanwhile; the
+library refuses long requests that are not streamed.
+
 Choices made here, following Anthropic's current guidance for Claude Opus 5.5
 --------------------------------------------------------------------------------
 * Claude decides itself whether to call a tool; a call cannot be forced on
@@ -45,6 +55,11 @@ if TYPE_CHECKING:
 # The beta feature that lets the API answer a declined request with another
 # Claude model. "default" lets Anthropic choose that model by the kind of refusal.
 _FALLBACK_BETA = "server-side-fallback-2026-07-01"
+
+# The most one reply may be, in tokens, when the manifest does not say.
+# Claude's thinking counts towards it, so it is generous; it is a limit,
+# not a cost.
+_DEFAULT_MAX_TOKENS = 32000
 
 # How many times in a row a paused reply is continued. (A reply pauses only
 # when the API runs tools of its own on its side; we use none, so this is a
@@ -113,6 +128,9 @@ class AnthropicConversation:
     def send(self, text: str = "", answers: Sequence[ToolAnswer] = ()) -> Reply:
         """Send the next message and return Claude's reply.
 
+        If sending fails, or Claude refuses, the conversation is left as it
+        was before the call.
+
         Raises:
             ProviderError: if Claude cannot be reached or the request is refused.
         """
@@ -133,19 +151,32 @@ class AnthropicConversation:
         if not content:
             msg = "there is nothing to send"
             raise ValueError(msg)
+
+        # Remember how long the history is, to be able to take this send back.
+        length_before = len(self._messages)
         self._messages.append({"role": "user", "content": content})
-
-        response = self._request()
-        for _ in range(_MAX_CONTINUATIONS):
-            if response.stop_reason != "pause_turn":
-                break
-            # A paused reply is continued by sending everything again, with
-            # the paused reply at the end.
-            self._messages.append({"role": "assistant", "content": response.content})
+        try:
             response = self._request()
+            for _ in range(_MAX_CONTINUATIONS):
+                if response.stop_reason != "pause_turn":
+                    break
+                # A paused reply is continued by sending everything again,
+                # with the paused reply at the end.
+                self._messages.append({"role": "assistant", "content": response.content})
+                response = self._request()
+        except BaseException:
+            # Anything at all went wrong, Ctrl-C included: take the send back
+            # and pass the error on.
+            del self._messages[length_before:]
+            raise
 
-        # Claude's reply goes into the history exactly as it came.
-        self._messages.append({"role": "assistant", "content": response.content})
+        if response.stop_reason == "refusal":
+            # A refused exchange is not kept: the refusal has no content, and
+            # the API would not accept an empty reply in the history.
+            del self._messages[length_before:]
+        elif response.content:
+            # Claude's reply goes into the history exactly as it came.
+            self._messages.append({"role": "assistant", "content": response.content})
         return _reply_from(response)
 
     def _request(self) -> Any:
@@ -153,20 +184,27 @@ class AnthropicConversation:
 
         request: dict[str, Any] = {
             "model": self._config.model,
-            "max_tokens": self._config.max_tokens,
+            "max_tokens": self._config.max_tokens or _DEFAULT_MAX_TOKENS,
             "system": self._instructions,
-            "tools": self._tools,
             "messages": self._messages,
             # Keep what was sent, so that it is cheaper to send again.
             "cache_control": {"type": "ephemeral"},
         }
+        if self._tools:
+            request["tools"] = self._tools
         if self._config.effort is not None:
             request["output_config"] = {"effort": self._config.effort}
         if self._config.fallback:
             request["betas"] = [_FALLBACK_BETA]
             request["fallbacks"] = "default"
 
-        return _call(self._client.beta.messages.create, request, self._config)
+        def ask() -> Any:
+            # `stream` reads the reply piece by piece as Claude writes it;
+            # `get_final_message` waits for the end and returns it whole.
+            with self._client.beta.messages.stream(**request) as stream:
+                return stream.get_final_message()
+
+        return _explained(ask, self._config)
 
 
 # ---------------------------------------------------------------------------
@@ -209,8 +247,8 @@ def _reply_from(response: Any) -> Reply:
     )
 
 
-def _call(create: Any, request: dict[str, Any], config: ModelConfig) -> Any:
-    """Make one request, turning the library's errors into readable ones.
+def _explained(ask: Any, config: ModelConfig) -> Any:
+    """Call ``ask()``, turning the library's errors into readable ones.
 
     The library already retries what is worth retrying (a busy server, a
     lost connection) a few times before it gives up.
@@ -219,7 +257,7 @@ def _call(create: Any, request: dict[str, Any], config: ModelConfig) -> Any:
     import anthropic
 
     try:
-        return create(**request)
+        return ask()
     except anthropic.AuthenticationError:
         msg = (
             f"Anthropic did not accept the key in {config.api_key_env or 'ANTHROPIC_API_KEY'}; "
@@ -237,6 +275,10 @@ def _call(create: Any, request: dict[str, Any], config: ModelConfig) -> Any:
         msg = f"Anthropic answered with an error ({error.status_code}): {error.message}"
     except anthropic.APIConnectionError:
         msg = "cannot reach Anthropic; check the network connection"
+    except anthropic.APIError as error:
+        # Any other error of the library, such as one that arrives in the
+        # middle of a streamed reply.
+        msg = f"Anthropic reported an error: {error.message}"
     except TypeError as error:
         # The library raises a TypeError, before sending anything, when it
         # finds no key and no sign-in. Any other TypeError is a bug: pass it on.

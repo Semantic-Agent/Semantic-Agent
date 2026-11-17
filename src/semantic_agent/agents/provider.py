@@ -107,6 +107,15 @@ class Conversation(Protocol):
         reply; every call must be answered before the conversation can go
         on. ``text`` is anything else we want to say.
 
+        Two rules every conversation keeps, so that a failure never leaves
+        it half-finished:
+
+        * If sending fails (an error is raised, or Ctrl-C is pressed), the
+          conversation is left exactly as it was before the call. The same
+          message can then be sent again.
+        * If the model refuses (the reply's ``stop`` is "refused"), the
+          refused exchange is not kept either.
+
         Raises:
             ProviderError: if the model cannot be reached or refuses the request.
         """

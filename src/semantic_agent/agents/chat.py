@@ -16,7 +16,11 @@ What a chat adds
   (yes / no / later).
 * **The model is told what the person decided**, in a short note in front of
   their next message, so that it knows when an ontology has changed.
-* **Ctrl-C stops the turn, not the chat.**
+* **Ctrl-C stops the turn, not the chat.** So does a model that cannot be
+  reached. Whatever the model was still owed (answers to its tool calls)
+  goes with the person's next message, so the conversation can always go on.
+* **A chat is kept as a record** in ``runs/``, like a run, from its first
+  reply on. A chat in which the model never replied leaves no record.
 
 The session talks to the terminal only through two functions it is given,
 ``show`` (print text) and ``ask`` (print a question, return the answer).
@@ -31,8 +35,8 @@ from time import monotonic
 from typing import TYPE_CHECKING
 
 from semantic_agent.agents.context import briefing, instructions_for
-from semantic_agent.agents.loop import Limits, TurnInterrupted, take_turn
-from semantic_agent.agents.provider import ProviderError, ToolAnswer, ToolSpec
+from semantic_agent.agents.loop import Limits, take_turn
+from semantic_agent.agents.provider import ToolAnswer, ToolSpec
 from semantic_agent.agents.record import RunStore, new_run
 from semantic_agent.blocks import BlockStore, block_as_text, verify_block
 from semantic_agent.errors import SemanticAgentError
@@ -135,7 +139,8 @@ class ChatSession:
         self.conversation = self.provider.start(instructions, specs)
         self.pending_text = briefing(self.workspace)
         self.pending_answers = []
-        self.store.save(self.record)
+        # The record is first saved when the model has replied once: a chat
+        # in which nothing was said is not worth keeping.
 
     def handle(self, line: str) -> bool:
         """Handle one line the person typed. Returns False when the chat should end."""
@@ -149,9 +154,16 @@ class ChatSession:
         self._put_new_proposals()
         return True
 
-    def close(self) -> Run:
-        """End the chat and keep its record."""
+    def close(self) -> Run | None:
+        """End the chat and keep its record.
 
+        Returns:
+            The record, or ``None`` if the model never replied: such a chat
+            is not kept.
+        """
+
+        if not self.record.steps:
+            return None
         self.record.outcome = "closed"
         self.record.ended_at = datetime.now(UTC)
         self.store.save(self.record)
@@ -160,51 +172,48 @@ class ChatSession:
     def _talk(self, line: str) -> None:
         """Send what the person said, and let the assistant take its turn."""
 
-        text = f"{self.pending_text}\n\n{line}" if self.pending_text else line
-        answers, self.pending_answers = self.pending_answers, []
-        self.pending_text = ""
+        # What goes in front of the person's words: the briefing at first,
+        # later notes about what they decided.
+        prefix = self.pending_text
+        text = f"{prefix}\n\n{line}" if prefix else line
+        answers = self.pending_answers
 
-        try:
-            turn = take_turn(
-                self.conversation,
-                self.tools,
-                self.context,
-                self.record,
-                text=text,
-                answers=answers,
-                max_steps=len(self.record.steps) + self.limits.max_steps,
-                deadline=monotonic() + self.limits.max_seconds,
-                on_step=self._show_step,
-            )
-        except TurnInterrupted as interrupted:
-            # The model asked for tools that did not all run. They are
-            # answered with the next message, so the conversation can go on.
-            self.pending_answers = [
-                ToolAnswer(call.id, ok=False, text="Interrupted by the person before it ran.")
-                for call in interrupted.calls
-            ]
-            self.io.show("(Stopped. The assistant is told; type your next message.)")
-            return
-        except KeyboardInterrupt:
-            self.io.show("(Stopped. Type your next message.)")
-            return
-        except ProviderError as error:
-            self.io.show(f"Error: {error}")
-            return
-        finally:
+        self.io.show("(working…)")
+        turn = take_turn(
+            self.conversation,
+            self.tools,
+            self.context,
+            self.record,
+            text=text,
+            answers=answers,
+            max_steps=len(self.record.steps) + self.limits.max_steps,
+            deadline=monotonic() + self.limits.max_seconds,
+            on_step=self._show_step,
+        )
+
+        # Whatever the model has not received yet goes with the next message.
+        self.pending_answers = list(turn.unsent)
+        # If the person's message never arrived, the prefix is still to be
+        # sent; their own words are not repeated, they will type again.
+        self.pending_text = prefix if turn.unsent_text else ""
+
+        if turn.ended == "error":
+            self.record.problem = turn.problem  # the record keeps the last error
+        if self.record.steps:
             self.store.save(self.record)
 
-        if turn.ended == "refused":
-            self.io.show("(The model declined to answer this.)")
+        if turn.ended == "error":
+            self.io.show(f"Error: {turn.problem}")
+        elif turn.ended == "interrupted":
+            self.io.show("(Stopped. Type your next message.)")
+        elif turn.ended == "refused":
+            self.io.show(
+                "(The model declined to answer this. If it keeps happening, "
+                "/clear starts a fresh conversation.)"
+            )
         elif turn.ended == "cut_off":
-            # A reply that was cut off may hold calls that were never run.
-            self.pending_answers = [
-                ToolAnswer(call.id, ok=False, text="Not run: your reply was cut off.")
-                for call in turn.reply.calls
-            ]
             self.io.show("(The reply was too long and was cut off. Ask for less at once.)")
         elif turn.ended in ("step_limit", "time_limit"):
-            self.pending_answers = list(turn.unsent)
             self.io.show(
                 f"(The assistant used all {self.limits.max_steps} steps of this turn. "
                 "Type 'continue' to let it go on.)"
@@ -312,9 +321,10 @@ class ChatSession:
         elif word == "cost":
             self._cost()
         elif word == "clear":
-            self.close()
+            kept = self.close()
             self._begin()
-            self.io.show("Started a fresh conversation.")
+            was_kept = f" The earlier one is kept as {kept.id}." if kept is not None else ""
+            self.io.show(f"Started a fresh conversation.{was_kept}")
         else:
             self.io.show(f"Not a command I know: {line}. Type /help.")
         return True

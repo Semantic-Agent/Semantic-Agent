@@ -295,6 +295,27 @@ def test_a_model_that_cannot_be_reached_ends_the_run_with_an_error(workspace: Wo
     assert "no reply left" in run.problem
 
 
+def test_a_model_that_fails_in_the_middle_ends_the_run_and_keeps_the_steps(
+    workspace: Workspace,
+) -> None:
+    model = ScriptedProvider([calls(("search_entities", {"ontology": "library", "text": "book"}))])
+
+    run = explore(workspace, model)  # the second reply never comes
+
+    assert run.outcome == "error"
+    assert len(run.steps) == 1  # what happened before the failure is kept
+    assert RunStore(workspace.runs_dir).get(run.id).outcome == "error"
+
+
+def test_an_ontology_that_cannot_be_read_ends_the_run_with_an_error(workspace: Workspace) -> None:
+    (workspace.root / "library.ttl").write_text("this is not Turtle", encoding="utf-8")
+
+    run = explore(workspace, ScriptedProvider([]))
+
+    assert run.outcome == "error"
+    assert "cannot parse" in run.problem
+
+
 # ----- the record ----------------------------------------------------------------------
 
 
@@ -403,6 +424,15 @@ def test_the_briefing_includes_the_users_notes(workspace: Workspace) -> None:
     text = briefing(workspace)
 
     assert text.startswith("Notes from the user:\nAnswer in Chinese.")
+
+
+def test_long_notes_are_cut_in_the_briefing(workspace: Workspace) -> None:
+    (workspace.root / "NOTES.md").write_text("word " * 5000, encoding="utf-8")
+
+    text = briefing(workspace)
+
+    assert "(The notes go on; NOTES.md is cut here.)" in text
+    assert len(text) < 6000
 
 
 def test_the_briefing_outlines_each_ontology(workspace: Workspace) -> None:

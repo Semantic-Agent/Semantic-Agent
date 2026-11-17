@@ -6,6 +6,7 @@ to the terminal: it reads lines, prints text, and asks questions.
 
 from __future__ import annotations
 
+import contextlib
 import getpass
 from pathlib import Path
 from typing import Annotated
@@ -17,6 +18,12 @@ from semantic_agent.agents.chat import ChatIO, ChatSession
 from semantic_agent.cli_common import WorkspaceDir, fail, load_workspace
 from semantic_agent.errors import SemanticAgentError
 from semantic_agent.tools import default_registry
+
+# Importing `readline` is enough to give `input()` line editing: the arrow
+# keys move the cursor and recall earlier lines. It is missing on some
+# systems, where typing still works, only without those comforts.
+with contextlib.suppress(ImportError):
+    import readline  # noqa: F401  (imported for its effect on `input`)
 
 
 def chat(
@@ -89,4 +96,8 @@ def chat(
             typer.echo("\n(Stopped. Nothing was decided; /proposals lists what is waiting.)")
 
     record = session.close()
-    typer.echo(f"Chat kept as {record.id}; read it with: semantic-agent run show {record.id}")
+    if record is not None:
+        typer.echo(
+            f"Chat kept as {record.id}; read it with: "
+            f"semantic-agent run show {record.id} --workspace {workspace}"
+        )
