@@ -16,6 +16,10 @@ A second program that wants the lock waits for the first to finish. If that
 takes longer than a few seconds, it gives up with a message, and nothing has
 been changed.
 
+The waiting itself is ``wait_for_lock``. The file that holds a ChatGPT
+sign-in (``chatgpt_auth.py``) is locked with it too, so that both locks wait
+equally long and give up in the same way.
+
 How it works: the lock is a file in the workspace's cache, and we ask the
 operating system for an "exclusive lock" on it (``flock``). The system gives
 it to one program at a time, and takes it back by itself if that program
@@ -37,6 +41,7 @@ from semantic_agent.errors import SemanticAgentError
 if TYPE_CHECKING:
     from collections.abc import Iterator
     from pathlib import Path
+    from typing import IO
 
 # Where the lock file is, inside the project workspace. It is in the cache
 # because it holds nothing: it only has to exist while a program runs.
@@ -54,6 +59,31 @@ _held: dict[Path, int] = {}
 
 class LockError(SemanticAgentError):
     """Another program is changing the project, and did not finish in time."""
+
+
+def wait_for_lock(stream: IO[str], message: str) -> None:
+    """Take the lock on the open file ``stream``, waiting at most LOCK_WAIT_SECONDS.
+
+    The lock is given back when the file is closed, also if the program
+    crashes.
+
+    Raises:
+        LockError: with ``message``, if another program still holds the lock
+            when the time is up.
+    """
+
+    # Ask for the lock without waiting (LOCK_NB), again and again until
+    # we get it or time is up. Asking without waiting lets us give up;
+    # a plain request would wait forever.
+    give_up_at = monotonic() + LOCK_WAIT_SECONDS
+    while True:
+        try:
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return
+        except BlockingIOError:
+            if monotonic() >= give_up_at:
+                raise LockError(message) from None
+            sleep(0.05)
 
 
 # `@contextmanager` turns a function with one `yield` into something usable
@@ -83,22 +113,11 @@ def project_lock(space: Path) -> Iterator[None]:
     # exist_ok=True means "no error if the folder is already there".
     lock_file.parent.mkdir(parents=True, exist_ok=True)
     with lock_file.open("w", encoding="ascii") as stream:
-        # Ask for the lock without waiting (LOCK_NB), again and again until
-        # we get it or time is up. Asking without waiting lets us give up;
-        # a plain request would wait forever.
-        give_up_at = monotonic() + LOCK_WAIT_SECONDS
-        while True:
-            try:
-                fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                break
-            except BlockingIOError:
-                if monotonic() >= give_up_at:
-                    msg = (
-                        "another Semantic Agent program is changing this project and has not "
-                        "finished; nothing was changed here. Try again in a moment"
-                    )
-                    raise LockError(msg) from None
-                sleep(0.05)
+        wait_for_lock(
+            stream,
+            "another Semantic Agent program is changing this project and has not "
+            "finished; nothing was changed here. Try again in a moment",
+        )
 
         _held[lock_file] = 1
         try:
