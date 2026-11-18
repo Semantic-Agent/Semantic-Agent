@@ -151,11 +151,18 @@ class ChatGPTConversation:
                     }
                 )
 
-    def send(self, text: str = "", answers: Sequence[ToolAnswer] = ()) -> Reply:
+    def send(
+        self,
+        text: str = "",
+        answers: Sequence[ToolAnswer] = (),
+        on_text: Callable[[str], None] | None = None,
+    ) -> Reply:
         """Send the person's words and the answers to tool calls; return the model's reply.
 
         If this raises, or the model refuses, the conversation is left as
-        it was before, so the same thing can be sent again.
+        it was before, so the same thing can be sent again. ``on_text`` is
+        called with each piece of the model's words as it arrives (see
+        ``Conversation.send``).
 
         Raises:
             ProviderError: if the session has ended, OpenAI cannot be
@@ -200,7 +207,7 @@ class ChatGPTConversation:
             # Once response headers arrive the model may be running. Read the stream
             # outside the retry so an interruption cannot submit the same turn twice.
             with closing(chatgpt_oauth.send(client, request, stream=True)) as response:
-                data = _completed_response(_reply_events(response))
+                data = _completed_response(_reply_events(response), on_text)
         try:
             reply = _read_reply(data, self.model)
         except (KeyError, TypeError, ValueError, AttributeError):
@@ -341,8 +348,12 @@ def _json_reply_events(chunks: Iterable[bytes]) -> Iterator[httpx2.ServerSentEve
     yield httpx2.ServerSentEvent(data=json.dumps(message))
 
 
-def _completed_response(events: Iterable[httpx2.ServerSentEvent]) -> dict[str, Any]:
+def _completed_response(
+    events: Iterable[httpx2.ServerSentEvent], on_text: Callable[[str], None] | None = None
+) -> dict[str, Any]:
     """Read events until the one that completes the reply, and return the reply.
+
+    ``on_text`` is called with each piece of the model's words on the way.
 
     Raises:
         PlanError: if OpenAI reports an error in the stream.
@@ -365,7 +376,13 @@ def _completed_response(events: Iterable[httpx2.ServerSentEvent]) -> dict[str, A
         if not isinstance(message, dict):
             raise ProviderError("OpenAI returned an invalid ChatGPT stream event.")
         kind = message.get("type", event.event)
-        if kind == "response.output_item.done":
+        if kind == "response.output_text.delta":
+            # A piece of the model's words. It is only passed on for reading
+            # along; the reply itself is taken from the completed items.
+            piece = message.get("delta")
+            if on_text is not None and isinstance(piece, str) and piece:
+                on_text(piece)
+        elif kind == "response.output_item.done":
             item, index = message.get("item"), message.get("output_index")
             if isinstance(item, dict) and isinstance(index, int):
                 items[index] = item

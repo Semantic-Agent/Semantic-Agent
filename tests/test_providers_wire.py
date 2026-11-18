@@ -138,6 +138,45 @@ def test_a_conversation_with_claude_over_the_wire(
     ]
 
 
+def test_claudes_words_arrive_piece_by_piece(server: StandIn, claude: AnthropicProvider) -> None:
+    server.answer_stream(
+        claude_stream(
+            {"type": "thinking", "signature": "sig-1"},
+            {"type": "text", "text": "Let me look."},
+            {
+                "type": "tool_use",
+                "id": "toolu_1",
+                "name": "search_entities",
+                "input": {"text": "x"},
+            },
+            stop="tool_use",
+        )
+    )
+    conversation = claude.start("Be useful.", TOOLS)
+    pieces: list[str] = []
+
+    reply = conversation.send("Find x.", on_text=pieces.append)
+
+    # The words came in one at a time; thinking and tool calls are not words.
+    assert pieces == ["Let ", "me ", "look."]
+    # The reply that is returned holds them whole, with the tool call.
+    assert reply.text == "Let me look."
+    assert [call.name for call in reply.calls] == ["search_entities"]
+
+
+def test_the_openai_protocol_hands_the_words_over_whole(server: StandIn) -> None:
+    server.answer_json(openai_answer("Found it."))
+    config = ModelConfig(provider="openai", model="qwen", base_url=f"{server.url}/v1")
+    conversation = OpenAIProvider(config).start("Be useful.", TOOLS)
+    pieces: list[str] = []
+
+    reply = conversation.send("Find x.", on_text=pieces.append)
+
+    assert pieces == ["Found it."]  # this provider does not ask for the reply piece by piece
+    assert reply.text == "Found it."
+    assert "stream" not in server.requests[0]["body"]
+
+
 def test_claudes_real_errors_are_explained(server: StandIn, claude: AnthropicProvider) -> None:
     def error(kind: str, message: str) -> dict[str, Any]:
         return {"type": "error", "error": {"type": kind, "message": message}}

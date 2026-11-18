@@ -128,6 +128,8 @@ def take_turn(
     max_steps: int,
     deadline: float | None = None,
     on_step: Callable[[StepRecord], None] | None = None,
+    on_text: Callable[[str], None] | None = None,
+    on_call: Callable[[CallRecord], None] | None = None,
 ) -> Turn:
     """Send one message, and run tools until the model answers in words.
 
@@ -137,6 +139,11 @@ def take_turn(
     on its own (``finish`` and ``give_up`` in a run; none in a chat).
     ``max_steps`` is how many steps the whole record may have, and
     ``deadline`` (a value of ``time.monotonic()``) when the turn must stop.
+
+    Three functions let a caller follow the turn while it happens:
+    ``on_text`` is given each piece of the model's words as it arrives,
+    ``on_call`` each tool call as soon as it has been carried out, and
+    ``on_step`` each step when it is complete.
 
     This function does not raise when the model cannot be reached or a
     person presses Ctrl-C: the returned ``Turn`` says so, and says what the
@@ -149,7 +156,7 @@ def take_turn(
         # what we tried to send is still owed.
         started = monotonic()
         try:
-            reply = conversation.send(text, answers)
+            reply = conversation.send(text, answers, on_text)
         except ProviderError as error:
             return Turn(ended="error", unsent_text=text, unsent=tuple(answers), problem=str(error))
         except KeyboardInterrupt:
@@ -229,6 +236,8 @@ def take_turn(
                     seconds=round(monotonic() - call_started, 2),
                 )
             )
+            if on_call is not None:
+                on_call(step.calls[-1])
         _report(step, on_step)
 
         if interrupted:

@@ -900,6 +900,45 @@ def test_large_completed_event_can_deliver_the_first_chat_reply(plan: PlanServer
     assert reasoning in chat.history  # kept, to be sent along with the next turn
 
 
+def test_the_models_words_are_passed_on_as_they_arrive(plan: PlanServer) -> None:
+    login()
+    chat = new_chat()
+    # The reply arrives in three pieces, then as a whole item, then completed.
+    plan.streams.append(
+        [
+            {"type": "response.output_text.delta", "delta": "The library "},
+            {"type": "response.output_text.delta", "delta": "has "},
+            {"type": "response.output_text.delta", "delta": "one class."},
+            {
+                "type": "response.output_item.done",
+                "output_index": 0,
+                "item": message("The library has one class."),
+            },
+            {"type": "response.completed", "response": {"status": "completed", "output": []}},
+        ]
+    )
+    pieces: list[str] = []
+
+    reply = chat.send("What is here?", on_text=pieces.append)
+
+    assert pieces == ["The library ", "has ", "one class."]
+    assert reply.text == "The library has one class."
+
+
+def test_words_of_a_reply_that_breaks_off_do_not_join_the_conversation(plan: PlanServer) -> None:
+    login()
+    chat = new_chat()
+    # Some words arrive, and then the stream ends without being completed.
+    plan.streams.append([{"type": "response.output_text.delta", "delta": "The library "}])
+    pieces: list[str] = []
+
+    with pytest.raises(ProviderError, match="ended before"):
+        chat.send("What is here?", on_text=pieces.append)
+
+    assert pieces == ["The library "]  # the person saw this much
+    assert chat.history == []  # but the conversation is as it was
+
+
 def test_html_instead_of_a_chat_stream_is_identified_without_printing_the_body(
     plan: PlanServer,
 ) -> None:

@@ -12,6 +12,7 @@ called when its turn comes, and returns the reply.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -85,8 +86,17 @@ class ScriptedProvider:
         self.history = list(history)
         return self
 
-    def send(self, text: str = "", answers: Sequence[ToolAnswer] = ()) -> Reply:
-        """Write down what was sent, and hand out the next prepared reply."""
+    def send(
+        self,
+        text: str = "",
+        answers: Sequence[ToolAnswer] = (),
+        on_text: Callable[[str], None] | None = None,
+    ) -> Reply:
+        """Write down what was sent, and hand out the next prepared reply.
+
+        If ``on_text`` is given, the reply's words are passed to it one
+        word at a time, as a real model's would arrive.
+        """
 
         self.sent.append(Sent(text=text, answers=tuple(answers)))
         if not self.replies:
@@ -95,4 +105,9 @@ class ScriptedProvider:
         reply = self.replies.pop(0)
         if callable(reply):
             reply = reply()  # worked out now, when its turn has come
+        if on_text is not None:
+            # Each piece is a word with the space after it, so that the
+            # pieces put together are exactly the text.
+            for piece in re.findall(r"\S+\s*|\s+", reply.text):
+                on_text(piece)
         return reply

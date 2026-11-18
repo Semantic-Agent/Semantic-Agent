@@ -48,7 +48,7 @@ from semantic_agent.agents.provider import ProviderError, Reply, Stop, ToolCall,
 # Imports under TYPE_CHECKING are only used by the type checker (mypy), not
 # when the program runs.
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Callable, Sequence
 
     from semantic_agent.agents.provider import Exchange, ToolAnswer, ToolSpec
     from semantic_agent.settings import ModelConfig
@@ -160,11 +160,17 @@ class AnthropicConversation:
             if theirs:  # the API accepts no empty reply in the history
                 self._messages.append({"role": "assistant", "content": theirs})
 
-    def send(self, text: str = "", answers: Sequence[ToolAnswer] = ()) -> Reply:
+    def send(
+        self,
+        text: str = "",
+        answers: Sequence[ToolAnswer] = (),
+        on_text: Callable[[str], None] | None = None,
+    ) -> Reply:
         """Send the next message and return Claude's reply.
 
         If sending fails, or Claude refuses, the conversation is left as it
-        was before the call.
+        was before the call. ``on_text`` is called with each piece of
+        Claude's words as it arrives (see ``Conversation.send``).
 
         Raises:
             ProviderError: if Claude cannot be reached or the request is refused.
@@ -179,14 +185,14 @@ class AnthropicConversation:
         length_before = len(self._messages)
         self._messages.append({"role": "user", "content": content})
         try:
-            response = self._request()
+            response = self._request(on_text)
             for _ in range(_MAX_CONTINUATIONS):
                 if response.stop_reason != "pause_turn":
                     break
                 # A paused reply is continued by sending everything again,
                 # with the paused reply at the end.
                 self._messages.append({"role": "assistant", "content": response.content})
-                response = self._request()
+                response = self._request(on_text)
         except BaseException:
             # Anything at all went wrong, Ctrl-C included: take the send back
             # and pass the error on.
@@ -202,8 +208,11 @@ class AnthropicConversation:
             self._messages.append({"role": "assistant", "content": response.content})
         return _reply_from(response)
 
-    def _request(self) -> Any:
-        """Send the whole conversation to the API and return its response."""
+    def _request(self, on_text: Callable[[str], None] | None = None) -> Any:
+        """Send the whole conversation to the API and return its response.
+
+        ``on_text`` is called with each piece of text as Claude writes it.
+        """
 
         request: dict[str, Any] = {
             "model": self._config.model,
@@ -225,6 +234,11 @@ class AnthropicConversation:
             # `stream` reads the reply piece by piece as Claude writes it;
             # `get_final_message` waits for the end and returns it whole.
             with self._client.beta.messages.stream(**request) as stream:
+                if on_text is not None:
+                    # `text_stream` gives the pieces of Claude's words, one
+                    # after another, and ends when the reply is complete.
+                    for piece in stream.text_stream:
+                        on_text(piece)
                 return stream.get_final_message()
 
         return _explained(ask, self._config)

@@ -38,7 +38,7 @@ from semantic_agent.agents.provider import ProviderError, Reply, Stop, ToolCall,
 # Imports under TYPE_CHECKING are only used by the type checker (mypy), not
 # when the program runs.
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Callable, Sequence
 
     from semantic_agent.agents.provider import Exchange, ToolAnswer, ToolSpec
     from semantic_agent.settings import ModelConfig
@@ -154,11 +154,21 @@ class OpenAIConversation:
                 ]
             self._messages.append(entry)
 
-    def send(self, text: str = "", answers: Sequence[ToolAnswer] = ()) -> Reply:
+    def send(
+        self,
+        text: str = "",
+        answers: Sequence[ToolAnswer] = (),
+        on_text: Callable[[str], None] | None = None,
+    ) -> Reply:
         """Send the next message and return the model's reply.
 
         If sending fails, or the model refuses, the conversation is left as
         it was before the call.
+
+        This provider asks for the reply whole, not piece by piece: a
+        streamed reply would have to be put together from fragments, tool
+        calls included, and servers differ in how they send those. So
+        ``on_text`` is called once, with all the model's words.
 
         Raises:
             ProviderError: if the model cannot be reached or the request is refused.
@@ -202,6 +212,8 @@ class OpenAIConversation:
             del self._messages[length_before:]
         else:
             self._messages.append(_as_history(choice.message))
+        if on_text is not None and reply.text:
+            on_text(reply.text)
         return reply
 
 

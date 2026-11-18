@@ -29,7 +29,7 @@ from semantic_agent.errors import SemanticAgentError
 # Imports under TYPE_CHECKING are only used by the type checker (mypy), not
 # when the program runs.
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Callable, Sequence
 
 # Why a model stopped writing:
 #   "tools"    it asked for one or more tools and waits for the answers
@@ -121,12 +121,24 @@ class Exchange:
 class Conversation(Protocol):
     """One conversation with a model. It remembers everything said so far."""
 
-    def send(self, text: str = "", answers: Sequence[ToolAnswer] = ()) -> Reply:
+    def send(
+        self,
+        text: str = "",
+        answers: Sequence[ToolAnswer] = (),
+        on_text: Callable[[str], None] | None = None,
+    ) -> Reply:
         """Say the next thing to the model and return its reply.
 
         ``answers`` are our answers to the tool calls of the model's last
         reply; every call must be answered before the conversation can go
         on. ``text`` is anything else we want to say.
+
+        ``on_text``, if given, is called with each piece of the model's
+        words as it arrives, so that a person can read along. The pieces
+        together are the reply's text; the reply that is returned at the
+        end holds it whole, and is the one that counts. A provider that
+        cannot hand the words over piece by piece calls ``on_text`` once,
+        with all of them.
 
         Two rules every conversation keeps, so that a failure never leaves
         it half-finished:

@@ -11,6 +11,7 @@ is a stand-in, and no request leaves this machine.
 """
 
 import json
+import re
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
@@ -85,18 +86,23 @@ def claude_stream(*blocks: dict[str, Any], stop: str = "end_turn") -> list[dict[
     ]
     for index, block in enumerate(blocks):
         start: dict[str, Any]
-        delta: dict[str, Any]
+        deltas: list[dict[str, Any]]
         if block["type"] == "text":
             start = {"type": "text", "text": ""}
-            delta = {"type": "text_delta", "text": block["text"]}
+            # Words arrive one at a time, each with the space after it.
+            deltas = [
+                {"type": "text_delta", "text": piece}
+                for piece in re.findall(r"\S+\s*|\s+", block["text"])
+            ]
         elif block["type"] == "thinking":
             start = {"type": "thinking", "thinking": "", "signature": ""}
-            delta = {"type": "signature_delta", "signature": block["signature"]}
+            deltas = [{"type": "signature_delta", "signature": block["signature"]}]
         else:  # tool_use: the arguments arrive as pieces of JSON text
             start = {"type": "tool_use", "id": block["id"], "name": block["name"], "input": {}}
-            delta = {"type": "input_json_delta", "partial_json": json.dumps(block["input"])}
+            deltas = [{"type": "input_json_delta", "partial_json": json.dumps(block["input"])}]
         events.append({"type": "content_block_start", "index": index, "content_block": start})
-        events.append({"type": "content_block_delta", "index": index, "delta": delta})
+        for delta in deltas:
+            events.append({"type": "content_block_delta", "index": index, "delta": delta})
         events.append({"type": "content_block_stop", "index": index})
     events.append(
         {
