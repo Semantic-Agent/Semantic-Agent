@@ -89,7 +89,7 @@ def load_workspace(folder: Path | None) -> Workspace:
     for problem in problems:
         typer.echo(f"Warning: {problem}.", err=True)  # err=True: to the error stream
     if problems:
-        typer.echo("  'semantic-agent check' says what differs and how to put it right.", err=True)
+        typer.echo("  'semantic-agent check' says what differs.", err=True)
     return workspace
 
 
