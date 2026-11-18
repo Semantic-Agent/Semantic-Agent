@@ -228,6 +228,42 @@ def test_verify_and_show_a_block(workspace: Workspace) -> None:
     )
 
 
+def test_unverify_takes_a_block_out_of_long_term_memory_again(workspace: Workspace) -> None:
+    model = ScriptedProvider(
+        [calls(("get_block_about", {"ontology": "library", "entity": "Book"})), says("Here.")]
+    )
+    person = Person()
+    chat = start_chat(workspace, model, person)
+    chat.handle("Show me Book.")
+    (block,) = BlockStore(workspace.blocks_dir).all()
+    chat.handle(f"/verify {block.id}")
+
+    chat.handle(f"/unverify {block.id}")
+
+    # The mark is gone, the block is still there, and the model will be told.
+    assert f"No longer verified: {block.id}@{block.latest.version}" in person.screen
+    assert not BlockStore(workspace.blocks_dir).get(block.id).latest.verified
+    assert chat.pending_text.endswith(
+        f"[Note from the program: The person took block {block.id}@{block.latest.version} "
+        "out of long-term memory; it is no longer verified.]"
+    )
+
+
+def test_unverify_says_when_a_block_is_not_verified(workspace: Workspace) -> None:
+    model = ScriptedProvider(
+        [calls(("get_block_about", {"ontology": "library", "entity": "Book"})), says("Here.")]
+    )
+    person = Person()
+    chat = start_chat(workspace, model, person)
+    chat.handle("Show me Book.")
+    (block,) = BlockStore(workspace.blocks_dir).all()
+
+    chat.handle(f"/unverify {block.id}")
+
+    assert f"Error: block {block.id}@{block.latest.version} is not verified" in person.screen
+    assert chat.pending_text == ""
+
+
 def test_problems_with_commands_are_explained(workspace: Workspace) -> None:
     person = Person()
     chat = start_chat(workspace, ScriptedProvider([]), person)

@@ -449,6 +449,7 @@ Lines that start with `/` are carried out by the program and never sent to the m
 | `/proposals`, `/show ID` | list the proposals waiting; print a proposal (`p-...`) or a block (`b-...`) |
 | `/accept ID`, `/reject ID [reason]` | decide on a proposal |
 | `/verify ID` | keep a block in long-term memory |
+| `/unverify ID` | take a verified block out of long-term memory again |
 | `/model`, `/model NAME` | list the models; go on with another one, which is given the conversation so far |
 | `/model NAME MODEL-ID` | for a ChatGPT plan: go on with another model that the plan offers; `/model` lists them when you are signed in |
 | `/effort LEVEL` | how hard Claude thinks: `low`, `medium`, `high`, `xhigh` or `max` |

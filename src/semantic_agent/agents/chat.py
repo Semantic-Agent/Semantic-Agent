@@ -8,7 +8,8 @@ in a run the program does, in a chat the person does.
 What a chat adds
 ----------------
 * **Lines that start with "/" are for the program**, not the model. They
-  decide (/accept, /reject, /verify), look (/show, /proposals, /cost), change
+  decide (/accept, /reject, /verify, /unverify), look (/show, /proposals,
+  /cost), change
   settings (/model, /effort, /steps, /config, /save) and manage the
   conversation (/file, /clear, /resume). This is how deciding stays with the
   person: the model has no tool that accepts a proposal or verifies a block.
@@ -47,7 +48,7 @@ from semantic_agent.agents.loop import Limits, take_turn
 from semantic_agent.agents.provider import Exchange, ProviderError, ToolAnswer, ToolSpec
 from semantic_agent.agents.providers import provider_for
 from semantic_agent.agents.record import RunStore, new_run
-from semantic_agent.blocks import BlockStore, block_as_text, verify_block
+from semantic_agent.blocks import BlockStore, block_as_text, unverify_block, verify_block
 from semantic_agent.errors import SemanticAgentError
 from semantic_agent.lock import project_lock
 from semantic_agent.memory import refresh_running_endpoints
@@ -81,6 +82,7 @@ Deciding
   /accept ID             accept a proposal: the ontology changes
   /reject ID [reason]    reject a proposal
   /verify ID             keep a block in long-term memory
+  /unverify ID           take a verified block out of long-term memory again
 
 Settings
   /model                 the models you can use; the one in use is marked
@@ -527,6 +529,8 @@ class ChatSession:
             self._reject(proposal_id, reason.strip())
         elif word == "verify" and rest:
             self._verify(rest)
+        elif word == "unverify" and rest:
+            self._unverify(rest)
         elif word == "cost":
             self._cost()
 
@@ -601,6 +605,31 @@ class ChatSession:
         self.io.show(f"Verified {block.id}@{version.version}; it is kept in long-term memory.")
         self._refresh_endpoints()
         self._note(f"The person verified block {block.id}@{version.version}.")
+
+    def _unverify(self, block_ref: str) -> None:
+        """Take a verified version of a block out of long-term memory again.
+
+        The opposite of ``_verify``. The block itself stays; it goes back
+        to being working material.
+        """
+
+        try:
+            # One program changes a project at a time (see lock.py).
+            with project_lock(self.workspace.space):
+                block, version = unverify_block(BlockStore(self.workspace.blocks_dir), block_ref)
+        except SemanticAgentError as error:
+            self.io.show(f"Error: {error}")
+            return
+        self.io.show(
+            f"No longer verified: {block.id}@{version.version}; it is working material again."
+        )
+        # A running endpoint drops the version at once.
+        self._refresh_endpoints()
+        # The model is told, as it is told about a verification.
+        self._note(
+            f"The person took block {block.id}@{version.version} out of long-term memory; "
+            "it is no longer verified."
+        )
 
     def _cost(self) -> None:
         input_tokens, output_tokens, cached_tokens = self.record.tokens()
