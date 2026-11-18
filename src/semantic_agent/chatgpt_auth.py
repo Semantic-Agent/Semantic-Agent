@@ -25,6 +25,7 @@ Three words used below:
 The functions, in the order of the file:
 
 * ``sign_in``          run the browser sign-in and save its result;
+* ``signed_in``        say whether anybody is signed in, without sending anything;
 * ``active_session``   return the access token to use now, renewing it first
   if it is about to run out;
 * ``available_models`` ask OpenAI which models the account may use;
@@ -289,6 +290,24 @@ def sign_in(
                 f"Signed in, but plan usage was not granted. To enable it, {oauth.LOGIN_HELP}."
             )
         return grant.client_id
+
+
+def signed_in() -> str | None:
+    """Return the client ID of the active sign-in, or None if nobody is signed in.
+
+    Nothing is sent to OpenAI and nothing is renewed. If there is no saved
+    sign-in at all, nothing is created either: somebody who never uses a
+    ChatGPT plan gets no folder for one.
+    """
+
+    if not (_directory() / "accounts.json").exists():
+        return None
+    with _locked_accounts() as state:
+        selected = state.active
+        registration = state.registrations.get(selected) if selected else None
+        if registration is None or registration.tokens is None:
+            return None
+        return selected
 
 
 def active_session(expected: str | None = None, *, renew_early: bool = True) -> Session:

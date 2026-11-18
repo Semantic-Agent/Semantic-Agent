@@ -50,6 +50,7 @@ from semantic_agent.lock import project_lock
 from semantic_agent.ontology.formats import write_safely
 from semantic_agent.settings import (
     DEFAULT_MODEL_ID,
+    PLAN_MODEL_NAME,
     ModelConfig,
     SettingsTables,
     describe_problems,
@@ -246,14 +247,15 @@ def save_chatgpt_model(slug: str) -> Path:
         # `setdefault` returns the table if it is there, and adds an empty
         # one first if it is not.
         models = document.setdefault("models", {})
-        if "chatgpt" in models and models["chatgpt"].get("provider") != "chatgpt":
+        taken = PLAN_MODEL_NAME in models and models[PLAN_MODEL_NAME].get("provider") != "chatgpt"
+        if taken:
             msg = (
-                f"The name 'chatgpt' is already used in {path} for a model of another "
+                f"The name '{PLAN_MODEL_NAME}' is already used in {path} for a model of another "
                 "provider. Give that model another name there, then run "
                 "'semantic-agent chatgpt login' again."
             )
             raise SystemConfigError(msg)
-        table = models.setdefault("chatgpt", {})
+        table = models.setdefault(PLAN_MODEL_NAME, {})
         table["provider"] = "chatgpt"
         table["model"] = slug
     return path

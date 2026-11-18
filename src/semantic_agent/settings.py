@@ -53,6 +53,10 @@ from pydantic import (
 DEFAULT_MODEL_NAME = "claude"
 DEFAULT_MODEL_ID = "claude-opus-5-5"
 
+# The name under which 'semantic-agent chatgpt login' declares the model of
+# the person's ChatGPT plan: the table [models.chatgpt].
+PLAN_MODEL_NAME = "chatgpt"
+
 # Where a setting in use can come from. These words are shown to the user.
 BUILT_IN = "built in"
 SYSTEM = "system"
@@ -301,8 +305,10 @@ def put_settings(
     layout as they were. So only the values set here change in the file.
 
     Three things are set: which model agents use (``[agents] model``), how
-    many steps they may take (``[agents] max_steps``), and, if the model has
-    one, its effort (in the model's own table).
+    many steps they may take (``[agents] max_steps``), and, in the model's
+    own table, what a chat can have changed about the model: its effort, if
+    it has one, and its ID (a ChatGPT plan offers several models, and a chat
+    can go on with another one of them).
 
     ``declare_model`` says what to do if the file has no table for the model
     yet: true writes one, false leaves the model to be declared elsewhere.
@@ -326,9 +332,11 @@ def put_settings(
         for key, value in model.model_dump(exclude_defaults=True).items():
             entry[key] = value
         document["models"][model_name] = entry
-    elif declared and model.effort is not None:
-        # The table is there; the effort is what a chat can have changed.
-        document["models"][model_name]["effort"] = model.effort
+    elif declared:
+        # The table is there. Write what a chat can have changed in it.
+        document["models"][model_name]["model"] = model.model
+        if model.effort is not None:
+            document["models"][model_name]["effort"] = model.effort
 
     # What agents use unless told otherwise.
     if "agents" not in document:

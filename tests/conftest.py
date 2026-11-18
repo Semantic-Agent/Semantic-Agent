@@ -43,6 +43,24 @@ def system_home(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.Mo
     return home
 
 
+@pytest.fixture(autouse=True)
+def private_sign_in_folder(
+    tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
+) -> Path:
+    """An empty folder for a saved ChatGPT sign-in, different for every test.
+
+    The real one is under ``~/.config/`` and holds the developer's own
+    sign-in. A test that found it could send requests on the developer's
+    ChatGPT plan. So every test runs with the environment variable that puts
+    per-user settings elsewhere (see ``chatgpt_auth.py``): for a test, nobody
+    is signed in unless the test signs in itself, against a stand-in.
+    """
+
+    folder = tmp_path_factory.mktemp("private-settings")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(folder))
+    return folder
+
+
 @pytest.fixture
 def free_port() -> int:
     """A port number that no program is using right now.

@@ -22,6 +22,7 @@ The parts, in the order of the file:
 
 * ``ChatGPTProvider``, ``ChatGPTConversation``: what the loop talks to (see
   ``provider.py`` for the interface every provider has).
+* ``plan_models``: which models the plan offers, for the chat's ``/model``.
 * ``_input_items``: our tool answers and the person's words, as items.
 * ``_reply_events``, ``_first_reply_bytes``, ``_json_reply_events``: reading
   the reply's events, also when a proxy between us and OpenAI has changed
@@ -209,6 +210,21 @@ class ChatGPTConversation:
             # tool calls. The run record keeps only the public text and tool calls.
             self.history = self.history + pending + data["output"]
         return reply
+
+
+def plan_models() -> list[tuple[str, str]]:
+    """Return the models that the signed-in ChatGPT plan offers, as (ID, name) pairs.
+
+    Returns an empty list if nobody is signed in; then nothing is sent.
+
+    Raises:
+        ProviderError: if somebody is signed in and OpenAI cannot be asked.
+    """
+
+    client_id = chatgpt_auth.signed_in()
+    if client_id is None:
+        return []
+    return chatgpt_auth.available_models(client_id)
 
 
 def _input_items(text: str, answers: Sequence[ToolAnswer]) -> list[dict[str, Any]]:

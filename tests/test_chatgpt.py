@@ -8,14 +8,15 @@ explains what the stand-in does and how a test steers it.
 Every test asks for the ``plan`` fixture below, which puts the stand-in in
 place and gives the test a private folder for the saved sign-in.
 
-The tests are in five groups:
+The tests are in six groups:
 
 1. the whole way through: sign in, chat, reopen the chat, run an agent;
 2. signing in: what is checked before a sign-in is believed;
 3. showing the sign-in link: on a desktop, over SSH, and when nobody opens it;
 4. the saved session: renewing it, ending it, where it is kept;
 5. talking to the model: networks that fail, and replies that are cut
-   short or arrive in an unexpected form.
+   short or arrive in an unexpected form;
+6. changing the plan's model inside a chat.
 
 Two words used throughout: the **access token** is sent with requests and
 runs out after an hour; the **refresh token** fetches a new one. In these
@@ -1052,3 +1053,140 @@ def test_partial_tool_call_leaves_the_turn_retryable(
     plan.reply(message("Done."))
     assert conversation.send("Try once").text == "Done."
     assert json.loads(plan.requests[-1].content) == failed_request
+
+
+# ---------------------------------------------------------------------------
+# 6. Changing the plan's model inside a chat
+# ---------------------------------------------------------------------------
+
+
+def chat_in_a_project(project: Path, typed: str, *options: str) -> str:
+    """Run a chat on the plan in ``project``; return what it printed.
+
+    ``typed`` is what the person types, line by line.
+    """
+
+    write_manifest(project, "")
+    result = runner.invoke(
+        app,
+        ["chat", "--plain", "--project", str(project), *options],
+        input=typed,
+    )
+    assert result.exit_code == 0, (result.output, result.exception)
+    return result.output
+
+
+def test_the_chat_lists_the_other_models_of_the_plan(plan: PlanServer, tmp_path: Path) -> None:
+    login()  # the settings now name "plan-model"
+
+    output = chat_in_a_project(tmp_path / "project", "/model\n/quit\n")
+
+    assert "  * chatgpt    plan-model, at OpenAI (ChatGPT plan)  [system]" in output
+    assert "Your ChatGPT plan also offers: other-model" in output
+    assert "Use one with: /model chatgpt other-model" in output
+    assert "hidden" not in output  # a model that OpenAI does not list for choosing
+    assert not model_requests(plan)  # listing sends nothing to a model
+
+
+def test_the_chat_goes_on_with_another_model_of_the_plan(plan: PlanServer, tmp_path: Path) -> None:
+    login()
+    plan.reply(message("First answer."))
+    plan.reply(message("Second answer."))
+
+    output = chat_in_a_project(
+        tmp_path / "project", "Hello\n/model chatgpt other-model\nAnd now?\n/quit\n"
+    )
+
+    assert "Now using 'chatgpt': other-model, at OpenAI (ChatGPT plan)." in output
+    assert "Using ChatGPT plan · reader@example.org · other-model" in output
+    # The first message went to the model of the settings, the second to the other one,
+    # which was handed what had been said before.
+    first, second = [json.loads(request.content) for request in model_requests(plan)]
+    assert (first["model"], second["model"]) == ("plan-model", "other-model")
+    assert {"role": "assistant", "content": "First answer."} in second["input"]
+    # The settings still name the first model: the change was for this chat.
+    assert load_system_config().models["chatgpt"].model == "plan-model"
+
+
+def test_save_keeps_the_changed_plan_model_for_later_chats(
+    plan: PlanServer, tmp_path: Path
+) -> None:
+    login()
+
+    output = chat_in_a_project(tmp_path / "project", "/model chatgpt other-model\n/save\n/quit\n")
+
+    assert "Saved to" in output and "model 'chatgpt'" in output
+    saved = load_system_config()
+    assert saved.models["chatgpt"].model == "other-model"
+    assert saved.agents.model == "chatgpt"
+
+    # The next chat starts with it.
+    later = chat_in_a_project(tmp_path / "project", "/quit\n")
+    assert "model 'chatgpt' (other-model, at OpenAI (ChatGPT plan))" in later
+
+
+def test_a_model_the_plan_does_not_offer_is_refused(plan: PlanServer, tmp_path: Path) -> None:
+    login()
+    plan.reply(message("Still here."))
+
+    output = chat_in_a_project(tmp_path / "project", "/model chatgpt hidden\nHello\n/quit\n")
+
+    assert (
+        "Error: your ChatGPT plan does not offer 'hidden'. It offers: plan-model, other-model"
+        in output
+    )
+    # The chat goes on with the model it had.
+    (request,) = model_requests(plan)
+    assert json.loads(request.content)["model"] == "plan-model"
+
+
+def test_only_a_plan_model_can_be_given_a_model_id(plan: PlanServer, tmp_path: Path) -> None:
+    login()
+    project = tmp_path / "project"
+    write_manifest(project, "")
+    # The project also declares a model on a local server.
+    with (project / ".semantic-space" / "config.toml").open("a") as manifest:
+        manifest.write(
+            '[models.local]\nprovider = "openai"\nmodel = "qwen"\n'
+            'base_url = "http://localhost:8000/v1"\n'
+        )
+    result = runner.invoke(
+        app,
+        ["chat", "--plain", "--project", str(project), "--model", "chatgpt"],
+        input="/model local other-model\n/model unknown other-model\n/quit\n",
+    )
+
+    assert "Error: 'local' is not a ChatGPT plan model" in result.output
+    assert "Error: no model named 'unknown'" in result.output
+    assert not model_requests(plan)
+
+
+def test_the_plan_can_be_used_in_a_chat_without_a_model_in_the_settings(
+    plan: PlanServer, tmp_path: Path
+) -> None:
+    # Signed in, but no model was saved at sign-in ("0" keeps the settings as they are).
+    login("0\n")
+    assert load_system_config().models == {}
+    plan.reply(message("Hello from the plan."))
+
+    # The chat starts with the built-in model, and is switched to the plan.
+    output = chat_in_a_project(
+        tmp_path / "project", "/model\n/model chatgpt other-model\nHello\n/quit\n"
+    )
+
+    assert "Your ChatGPT plan offers: plan-model, other-model" in output
+    assert "Use one with: /model chatgpt plan-model" in output
+    assert "Now using 'chatgpt': other-model, at OpenAI (ChatGPT plan)." in output
+    assert "Hello from the plan." in output
+    (request,) = model_requests(plan)
+    assert json.loads(request.content)["model"] == "other-model"
+
+
+def test_someone_who_is_not_signed_in_sees_nothing_of_a_plan(
+    plan: PlanServer, tmp_path: Path
+) -> None:
+    output = chat_in_a_project(tmp_path / "project", "/model\n/model chatgpt other-model\n/quit\n")
+
+    assert "ChatGPT plan" not in output.split("Error:")[0]  # the listing says nothing of it
+    assert "Error: nobody is signed in with ChatGPT; run 'semantic-agent chatgpt login'" in output
+    assert not plan.requests  # nothing was sent to OpenAI at all

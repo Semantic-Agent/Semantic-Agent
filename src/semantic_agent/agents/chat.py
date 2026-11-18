@@ -40,10 +40,11 @@ from pathlib import Path
 from time import monotonic
 from typing import TYPE_CHECKING
 
+from semantic_agent.agents.chatgpt_provider import plan_models
 from semantic_agent.agents.context import briefing, instructions_for
 from semantic_agent.agents.history import history_of
 from semantic_agent.agents.loop import Limits, take_turn
-from semantic_agent.agents.provider import Exchange, ToolAnswer, ToolSpec
+from semantic_agent.agents.provider import Exchange, ProviderError, ToolAnswer, ToolSpec
 from semantic_agent.agents.providers import provider_for
 from semantic_agent.agents.record import RunStore, new_run
 from semantic_agent.blocks import BlockStore, block_as_text, verify_block
@@ -56,7 +57,7 @@ from semantic_agent.proposals import (
     proposal_as_text,
     reject_proposal,
 )
-from semantic_agent.settings import describe_model
+from semantic_agent.settings import PLAN_MODEL_NAME, ModelConfig, describe_model
 from semantic_agent.system import save_system_settings, system_config_path
 from semantic_agent.tools import ToolContext, ToolRegistry
 from semantic_agent.workspace import Workspace, save_settings
@@ -69,7 +70,6 @@ if TYPE_CHECKING:
     from semantic_agent.agents.catalog import Agent
     from semantic_agent.agents.provider import Conversation, Provider
     from semantic_agent.agents.record import Run, StepRecord
-    from semantic_agent.settings import ModelConfig
 
 HELP = """\
 Type a message to talk with the assistant. Text pasted with line breaks arrives as one
@@ -85,6 +85,7 @@ Deciding
 Settings
   /model                 the models you can use; the one in use is marked
   /model NAME            go on with another model; it is given the conversation so far
+  /model NAME MODEL-ID   for a ChatGPT plan: go on with another model that the plan offers
   /effort LEVEL          how hard Claude thinks: low, medium, high, xhigh or max
   /steps N               how many steps the assistant may take per turn
   /config                the settings in use
@@ -584,6 +585,7 @@ class ChatSession:
             self.io.show('  base_url = "http://localhost:8000/v1"')
             self.io.show('  model = "the-name-the-server-uses"')
             self.io.show("")
+        self._list_plan_models()
         # Full paths, so that the files can be found.
         if self.workspace.uses_system:
             self.io.show(f"Models for all your work:     {system_config_path()}")
@@ -591,11 +593,61 @@ class ChatSession:
             self.io.show("Models for all your work:     not used (system_workspace = false)")
         self.io.show(f"Models for this workspace:    {self.workspace.manifest.resolve()}")
 
-    def _use_model(self, name: str) -> None:
-        """Go on with another model. It is given the conversation so far."""
+    def _list_plan_models(self) -> None:
+        """Print the other models of the person's ChatGPT plan, if they are signed in.
+
+        A ChatGPT plan offers several models. The settings name one of them;
+        the chat can go on with another (see ``_plan_model``). Somebody who
+        is not signed in sees nothing here, and nothing is sent.
+        """
 
         try:
-            name, config = self.workspace.model(name)
+            offered = plan_models()
+        except SemanticAgentError as error:
+            self.io.show(f"The models of your ChatGPT plan could not be listed: {error}")
+            return
+        if not offered:
+            return
+
+        # Leave out the plan's model this chat is using now, if it is using one.
+        if self.config.provider == "chatgpt":
+            in_use = self.config.model
+            others = [model_id for model_id, _label in offered if model_id != in_use]
+            self.io.show(f"Your ChatGPT plan also offers: {', '.join(others)}")
+        else:
+            others = [model_id for model_id, _label in offered]
+            self.io.show(f"Your ChatGPT plan offers: {', '.join(others)}")
+        if others:
+            self.io.show(f"Use one with: /model {self._plan_model_name()} {others[0]}")
+
+    def _plan_model_name(self) -> str:
+        """Return the name under which the settings declare a ChatGPT plan model.
+
+        Usually that is "chatgpt", the name sign-in gives it. If the settings
+        declare none, that name is used too.
+        """
+
+        models = self.workspace.settings.models
+        for name in sorted(models):
+            if models[name].provider == "chatgpt":
+                return name
+        return PLAN_MODEL_NAME
+
+    def _use_model(self, rest: str) -> None:
+        """Go on with another model. It is given the conversation so far.
+
+        ``rest`` is what followed "/model": the name of a model in the
+        settings, and, for a ChatGPT plan, optionally the ID of another
+        model that the plan offers.
+        """
+
+        name, _, model_id = rest.partition(" ")
+        model_id = model_id.strip()
+        try:
+            if model_id:
+                config = self._plan_model(name, model_id)
+            else:
+                name, config = self.workspace.model(name)
         except SemanticAgentError as error:
             self.io.show(f"Error: {error}")
             return
@@ -604,6 +656,43 @@ class ChatSession:
                 f"Now using '{name}': {describe_model(config)}. "
                 "It has been given the conversation so far."
             )
+
+    def _plan_model(self, name: str, model_id: str) -> ModelConfig:
+        """Return the settings for another model of the person's ChatGPT plan.
+
+        ``name`` must be a ChatGPT plan model of the settings (or "chatgpt",
+        if the settings declare none), and ``model_id`` a model the plan
+        offers. The change is for this chat; /save keeps it.
+
+        Raises:
+            SemanticAgentError: if ``name`` is not a ChatGPT plan model,
+                nobody is signed in, or the plan does not offer the model.
+        """
+
+        declared = self.workspace.settings.models.get(name)
+        if declared is None and name != PLAN_MODEL_NAME:
+            # Not a model we know: let the workspace say so, with its list.
+            self.workspace.model(name)
+        if declared is not None and declared.provider != "chatgpt":
+            msg = (
+                f"'{name}' is not a ChatGPT plan model, so it cannot be given a model ID. "
+                "/model lists the models."
+            )
+            raise ProviderError(msg)
+
+        # Ask OpenAI what the plan offers, and check the ID against it.
+        offered = [offered_id for offered_id, _label in plan_models()]
+        if not offered:
+            msg = "nobody is signed in with ChatGPT; run 'semantic-agent chatgpt login' first"
+            raise ProviderError(msg)
+        if model_id not in offered:
+            msg = f"your ChatGPT plan does not offer '{model_id}'. It offers: {', '.join(offered)}"
+            raise ProviderError(msg)
+
+        if declared is None:
+            return ModelConfig(provider="chatgpt", model=model_id)
+        # `model_copy(update=...)` makes a copy with one setting replaced.
+        return declared.model_copy(update={"model": model_id})
 
     def _set_effort(self, level: str) -> None:
         """Set how hard Claude thinks, for the rest of the chat."""
