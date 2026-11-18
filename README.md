@@ -32,8 +32,8 @@ What works today:
   (`block verify`, `memory`);
 - run any of the tools that agents will use, by hand (`tool`);
 - chat with your ontologies inside Claude Code (`mcp`);
-- run an agent on a goal with Claude, or with a model on a server that speaks the OpenAI
-  protocol such as vLLM, and read the record of every run (`agent`, `run`);
+- run an agent on a goal with Claude, a ChatGPT plan, or an OpenAI-protocol server such as
+  vLLM, and read the record of every run (`agent`, `run`);
 - talk with an assistant about your ontologies in the terminal (`chat`).
 
 Not built yet: matching two ontologies, querying a database through an ontology, and the
@@ -376,6 +376,45 @@ in a file called `AGENTS.md`, in `~/.semantic-agent/` for all your work and in a
 for that project (see [Agents](#agents)). The folder `~/.semantic-agent/` can be put elsewhere
 with the environment variable `SEMANTIC_AGENT_HOME`.
 
+### Use your ChatGPT plan in the terminal
+
+From the code checkout, run the following command to sign in.
+
+```bash
+uv run --extra chatgpt semantic-agent chatgpt login
+```
+
+On a local desktop, login tries to open your usual browser. If no window appears,
+copy the printed link into your browser. Over SSH, login goes straight to the link.
+Run the printed port-forward command in a second terminal on your own computer, then
+open the link there. Choose your ChatGPT account and workspace and approve plan access.
+
+Back in the terminal, choose a numbered model. This saves its ID under `[models.chatgpt]`
+in your system settings. Choosing `0` keeps your settings as they are. From the checkout,
+these commands use the saved model in an existing ontology project. Replace the project path
+with your own.
+
+```bash
+uv run --extra chatgpt semantic-agent chat --model chatgpt --project /path/to/project
+uv run --extra chatgpt semantic-agent agent run explorer "Which classes are here?" --model chatgpt --project /path/to/project
+```
+
+The terminal shows **Using ChatGPT plan**, the account and the model before sending a
+prompt. This confirms chat loaded your saved login. If the message fails, the error
+identifies whether the terminal was renewing the session or receiving the model’s reply.
+Tool calls run in your project. Eligible requests count against your ChatGPT
+allowance or credits you have enabled. Review limits in ChatGPT. [Usage settings](https://chatgpt.com/settings/usage)
+
+**Changing the plan's model in a chat.** A ChatGPT plan offers several models. When you are
+signed in, `/model` lists the others, and `/model chatgpt MODEL-ID` goes on with one of them.
+The change lasts for that chat; `/save` writes it into your settings, so that later chats
+start with it.
+
+For a project with `system_workspace = false`, declare `[models.chatgpt]` in
+`.semantic-space/config.toml` with `provider = "chatgpt"` and `model` set to an ID from
+the login list. `semantic-agent config` shows which model declaration the project uses.
+To end the active login on this machine, run `uv run --extra chatgpt semantic-agent chatgpt logout`.
+
 ## Chat
 
 ```bash
@@ -404,6 +443,7 @@ Lines that start with `/` are carried out by the program and never sent to the m
 | `/accept ID`, `/reject ID [reason]` | decide on a proposal |
 | `/verify ID` | keep a block in long-term memory |
 | `/model`, `/model NAME` | list the models; go on with another one, which is given the conversation so far |
+| `/model NAME MODEL-ID` | for a ChatGPT plan: go on with another model that the plan offers; `/model` lists them when you are signed in |
 | `/effort LEVEL` | how hard Claude thinks: `low`, `medium`, `high`, `xhigh` or `max` |
 | `/steps N` | how many steps the assistant may take per turn |
 | `/config` | show the settings in use |
@@ -529,9 +569,9 @@ A vLLM server must be started with tool calling switched on, for example
 `vllm serve MODEL --enable-auto-tool-choice --tool-call-parser hermes` (the parser depends on
 the model). No limit on the length of a reply is sent to such a server unless you set
 `max_tokens` in the model's table, because a model with a small context refuses a request that
-asks for more than fits. A local server needs no key; for OpenAI's own API set `OPENAI_API_KEY`, and for a
-server that wants one, name its variable with `api_key_env`. Several models can be declared
-side by side and chosen per run with `--model NAME`.
+asks for more than fits. For `provider = "openai"`, set `OPENAI_API_KEY` to use OpenAI's
+API billing. A local server can run without a key. If it requires one, name its environment
+variable with `api_key_env`. Select among configured models with `--model NAME`.
 
 For Claude, `effort` (`low` to `max`) sets how hard it thinks, and is `medium` by default.
 `max_tokens` is 32000 unless you set it; Claude's thinking counts towards it, and replies are
@@ -541,7 +581,8 @@ instead of stopping; every step of a run records which model answered. Set `fall
 in the model's table to turn this off.
 
 The libraries are optional extras, installed by `uv sync` for development. A plain install
-needs `uv sync --extra anthropic` or `--extra openai`.
+can install the chosen provider with `uv sync --extra anthropic`, `--extra openai` or
+`--extra chatgpt`.
 
 ## Tools
 
