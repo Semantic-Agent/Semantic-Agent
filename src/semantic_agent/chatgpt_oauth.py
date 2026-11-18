@@ -1,0 +1,635 @@
+"""The browser and HTTP parts of signing in with a ChatGPT plan.
+
+Signing in follows OpenAI's "Sign in with ChatGPT" flow for tools that run
+on the user's own machine. In five steps:
+
+1. We start a small web server that only this machine can reach
+   (127.0.0.1, the "loopback" address), and print a link to it.
+2. The link sends the browser on to OpenAI, where the person signs in and
+   allows this tool to use their plan. The first time, OpenAI also
+   registers the tool and issues it a client ID of its own.
+3. OpenAI sends the browser back to our server with a one-time code.
+4. We exchange the code for tokens. Only this program can do that: it holds
+   a secret, the "PKCE verifier", which it has sent to nobody. OpenAI was
+   given only the secret's fingerprint.
+5. One of the tokens, the ID token, says who signed in. We check OpenAI's
+   signature on it. A separate permission, the scope ``PLAN_SCOPE``, is
+   what allows requests on the person's plan.
+
+What this module holds, in the order of the file:
+
+* ``NetworkError``, ``connection``, ``send``: one HTTP client per operation,
+  network failures turned into messages a person can act on, and one
+  careful retry.
+* ``PlanError``, ``check_response``, ``response_object``: reading OpenAI's
+  replies and errors.
+* ``Grant``, ``browser_grant``: steps 1 to 3.
+* ``token_exchange``: step 4, and renewing a session later.
+* ``verified_identity``: step 5.
+* ``revoke``: ending a session at OpenAI.
+
+Keeping the tokens on disk is the business of ``chatgpt_auth.py``.
+
+Nothing here puts a token, a code or a raw reply from OpenAI into a message:
+an error message may end up in a log that is shared.
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import secrets
+import socket
+import ssl
+import time
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from typing import TYPE_CHECKING, Any
+from urllib.parse import parse_qs, urlencode, urlsplit
+
+from semantic_agent.agents.provider import ProviderError
+
+# Imports under TYPE_CHECKING are only used by the type checker (mypy), not
+# when the program runs. The two libraries are optional extras, so they are
+# imported inside the functions that need them.
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterator
+
+    import httpx2
+    import jwt
+
+# Who signs people in, and who issues and signs the tokens.
+ISSUER = "https://auth.openai.com"
+
+# Where requests on a plan are sent. The tokens are issued for this address only.
+RESOURCE = "https://api.openai.com/v1"
+
+# The permission that allows requests on the person's ChatGPT plan. Being
+# signed in is not enough: this must be among the granted scopes.
+PLAN_SCOPE = "chatgpt.tokens.use.direct"
+
+# Where the person sees and manages what this tool used of their plan.
+USAGE_URL = "https://chatgpt.com/settings/usage"
+
+# Two instructions that several messages end with.
+INSTALL_HELP = "install ChatGPT sign-in with 'uv sync --extra chatgpt'"
+LOGIN_HELP = "run 'semantic-agent chatgpt login' to sign in with ChatGPT"
+
+# How long we wait for the browser to come back from OpenAI, in seconds.
+CALLBACK_TIMEOUT = 600
+
+
+class NetworkError(ProviderError):
+    """A connection to OpenAI failed before its result could be confirmed."""
+
+    def __init__(self, message: str, *, before_send: bool = False) -> None:
+        super().__init__(message)
+        # True if the failure happened before the request went out. Then
+        # OpenAI has seen nothing of it, and nothing was used up.
+        self.before_send = before_send
+
+
+def _socket_error(error: BaseException | None) -> OSError | None:
+    """Return the operating system's error underneath ``error``, if there is one.
+
+    The HTTP library wraps the system's error (no such host, connection
+    refused, bad certificate) in its own. We follow the chain of causes
+    down to it, because it says best what went wrong.
+    """
+
+    # The connection pool can suppress an explicit cause and retain it as context.
+    # `seen` stops us if the chain ever leads back to an error we already looked at.
+    seen: set[int] = set()
+    while error is not None and id(error) not in seen:
+        seen.add(id(error))
+        if isinstance(error, OSError):
+            return error
+        error = error.__cause__ or error.__context__
+    return None
+
+
+def _network_detail(error: httpx2.RequestError) -> str:
+    """Say in one sentence what went wrong with the network, and what to check."""
+
+    import httpx2
+
+    cause = _socket_error(error)
+    if isinstance(cause, socket.gaierror):
+        return "DNS lookup failed. Check this computer's DNS and any configured proxy hostname."
+    if isinstance(cause, ssl.SSLCertVerificationError):
+        return (
+            "TLS certificate verification failed. Check the terminal's trusted CA certificates "
+            "and SSL_CERT_FILE or SSL_CERT_DIR if set."
+        )
+    if isinstance(cause, ssl.SSLError):
+        return "The TLS handshake failed. Check the HTTPS settings on this computer and its proxy."
+    if isinstance(error, httpx2.ProxyError):
+        return "The proxy rejected the connection. Check the terminal's HTTPS_PROXY or ALL_PROXY."
+    if isinstance(error, httpx2.ReadTimeout):
+        return "Timed out waiting for the server's reply."
+    if isinstance(error, httpx2.TimeoutException):
+        return "The network request timed out. Check this computer's network and proxy settings."
+    if isinstance(cause, ConnectionRefusedError):
+        return "The connection was refused. Check the terminal's network and proxy settings."
+    if isinstance(error, (httpx2.ReadError, httpx2.WriteError, httpx2.RemoteProtocolError)):
+        return "The connection was interrupted before a complete reply arrived."
+    if isinstance(error, httpx2.DecodingError):
+        return "The server's response could not be decoded."
+    if isinstance(error, httpx2.SSEError):
+        return "The server sent an unreadable or oversized event in the ChatGPT reply."
+    # The raw exception can include request data or credentials from a proxy URL.
+    return f"Check the terminal's network and proxy settings ({type(error).__name__})."
+
+
+@contextmanager
+def connection(operation: str, endpoint: str) -> Iterator[httpx2.Client]:
+    """Use a short-lived HTTP client. OAuth credentials have fixed destinations.
+
+    ``operation`` says what is being done, in words that complete "Could
+    not ..."; ``endpoint`` is the address, of which only the host name is
+    shown. Redirects are not followed: a token is sent to the address we
+    name and to no other.
+
+    Raises:
+        ProviderError: if the HTTP library is not installed.
+        NetworkError: if the client cannot be set up, or a request fails.
+    """
+
+    try:
+        import httpx2
+    except ImportError:
+        raise ProviderError(INSTALL_HELP) from None
+    # The beginning of every message about this operation.
+    stage = f"Could not {operation} ({urlsplit(endpoint).hostname})."
+    try:
+        client = httpx2.Client(timeout=30, follow_redirects=False)
+    except OSError:
+        raise NetworkError(
+            f"{stage} Could not load the terminal's TLS trust settings. "
+            "Check SSL_CERT_FILE or SSL_CERT_DIR if set.",
+            before_send=True,
+        ) from None
+    except (httpx2.InvalidURL, ValueError):
+        raise NetworkError(
+            f"{stage} Invalid proxy configuration. Check HTTPS_PROXY and ALL_PROXY.",
+            before_send=True,
+        ) from None
+    try:
+        with client:
+            yield client
+    except httpx2.RequestError as error:
+        # These three kinds of failure happen while connecting, so the
+        # request itself never went out.
+        before_send = isinstance(
+            error, (httpx2.ConnectError, httpx2.ConnectTimeout, httpx2.ProxyError)
+        )
+        raise NetworkError(f"{stage} {_network_detail(error)}", before_send=before_send) from None
+
+
+class PlanError(ProviderError):
+    """An OpenAI error. Keep its code for recovery and its raw response private."""
+
+    def __init__(self, code: str, status: int | None = None) -> None:
+        self.code = code  # OpenAI's name for the error; empty if it gave none
+        self.status = status  # the HTTP status; None for an error inside a stream
+
+        # Choose the message. The order matters: the most telling sign first.
+        if code == "subscription_sharing_usage_limit_exceeded":
+            message = f"ChatGPT plan limit reached. Review your usage at {USAGE_URL}"
+        elif status == 429:
+            message = f"OpenAI is limiting ChatGPT requests. Try again later or check {USAGE_URL}"
+        elif code == "subscription_sharing_user_not_eligible":
+            message = "This account or workspace is ineligible for ChatGPT plan usage."
+        elif status == 401 or code == "subscription_sharing_invalid_user":
+            message = f"OpenAI declined this ChatGPT session. Please {LOGIN_HELP}."
+        elif code == "subscription_sharing_usage_unavailable" or status == 503:
+            message = "ChatGPT plan usage is temporarily unavailable. Try again later."
+        elif code in ("invalid_grant", "invalid_client"):
+            message = f"OpenAI declined the ChatGPT authorization. Please {LOGIN_HELP}."
+        elif status == 403:
+            message = "OpenAI denied access. Check your ChatGPT account and workspace permissions."
+        else:
+            message = "OpenAI declined the ChatGPT plan request"
+            if status is not None:
+                message += f" (HTTP {status})"
+            message += ". Check the selected account, permissions and model."
+        super().__init__(message)
+
+
+def check_response(response: httpx2.Response) -> None:
+    """Raise PlanError if OpenAI answered with an error; return quietly otherwise."""
+
+    if response.is_success:
+        return
+    response.read()  # An error before a stream opens also has an ordinary HTTP body.
+    try:
+        body = response.json()
+    except ValueError:
+        body = {}
+    error = body.get("error") if isinstance(body, dict) else None
+    # OAuth errors carry a string. Responses errors carry an object with a code.
+    code = error.get("code") if isinstance(error, dict) else error
+    raise PlanError(code if isinstance(code, str) else "", response.status_code)
+
+
+def response_object(response: httpx2.Response) -> dict[str, Any]:
+    """Return the JSON object in a reply from OpenAI.
+
+    Raises:
+        PlanError: if OpenAI answered with an error.
+        ProviderError: if the reply is not a JSON object.
+    """
+
+    check_response(response)
+    try:
+        data = response.json()
+    except ValueError:
+        data = None
+    if not isinstance(data, dict):
+        raise ProviderError("OpenAI returned an unreadable response.")
+    return data
+
+
+def _can_retry(error: httpx2.TransportError, method: str) -> bool:
+    """Say whether a failed request may safely be sent a second time."""
+
+    import httpx2
+
+    cause = _socket_error(error)
+    # A certificate or TLS problem will be the same the second time.
+    if isinstance(cause, ssl.SSLError):
+        return False
+    # So will a host name that does not exist. EAI_AGAIN is the one name
+    # lookup failure that means "try again".
+    if isinstance(cause, socket.gaierror) and cause.errno != socket.EAI_AGAIN:
+        return False
+    # A connect failure happens before the HTTP request goes out. Once sent, a
+    # one-time code or rotating refresh token may already have been consumed.
+    if isinstance(error, (httpx2.ConnectError, httpx2.ConnectTimeout)):
+        return True
+    return method == "GET" and isinstance(
+        error, (httpx2.ReadError, httpx2.ReadTimeout, httpx2.RemoteProtocolError)
+    )
+
+
+def send(
+    client: httpx2.Client, request: httpx2.Request, *, stream: bool = False
+) -> httpx2.Response:
+    """Allow one retry before sending a POST, or after an interrupted read-only GET."""
+    import httpx2
+
+    try:
+        return client.send(request, stream=stream)
+    except httpx2.TransportError as error:
+        if not _can_retry(error, request.method):
+            raise
+    time.sleep(0.25)
+    return client.send(request, stream=stream)
+
+
+# `frozen=True` makes the object read-only after it is created.
+# `repr=False` keeps a field out of the object's printed form, so that a
+# secret cannot slip into a log or a traceback.
+@dataclass(frozen=True)
+class Grant:
+    """What the browser brought back from OpenAI: enough to ask for tokens once."""
+
+    client_id: str  # the ID OpenAI issued to this tool on this machine
+    nonce: str = field(repr=False)  # a random value the ID token must repeat
+    form: dict[str, str] = field(repr=False)  # the fields of the token request
+
+
+def browser_grant(
+    host_id: str,
+    registered: str | None,
+    show_link: Callable[[str, int], None],
+    *,
+    ask_consent: bool,
+) -> Grant:
+    """Print a temporary local link and wait for the external browser to return from OpenAI.
+
+    ``host_id`` names this installation. ``registered`` is the client ID
+    from an earlier sign-in, or None for a first one, which registers the
+    tool. ``show_link`` is given the link and the port, and shows them to
+    the person. ``ask_consent`` asks OpenAI to show its permission page again.
+
+    Raises:
+        ProviderError: if the local server cannot be started, the person
+            declines or does not come back in time, or what comes back does
+            not fit this sign-in.
+    """
+
+    # Four random values, made new for every sign-in:
+    #   verifier   the secret that proves, at the token exchange, that we
+    #              are the program that started this sign-in (PKCE). OpenAI
+    #              is sent only its SHA-256 fingerprint, the "challenge".
+    #   state      comes back with the browser; a callback without it is
+    #              not an answer to this sign-in.
+    #   nonce      must come back inside the ID token.
+    #   start_path the address of our link, so that it cannot be guessed.
+    verifier = secrets.token_urlsafe(48)
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest())
+    state = secrets.token_urlsafe(32)
+    nonce = secrets.token_urlsafe(32)
+    start_path = "/login/" + secrets.token_urlsafe(16)
+
+    # What OpenAI sent back with the browser. Empty until the callback arrives.
+    callback: dict[str, str] = {}
+
+    class Callback(BaseHTTPRequestHandler):
+        """Answers the two requests our local server expects, and no others."""
+
+        timeout = 2  # seconds a browser may take to send its request
+
+        def do_GET(self) -> None:
+            path = urlsplit(self.path)
+            # The printed link: send the browser on to OpenAI.
+            if self.path == start_path:
+                self.send_response(302)
+                self.send_header("Location", authorize_url)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            # Anything else than the way back from OpenAI is not for us.
+            if path.path != "/auth/callback":
+                self.send_error(404)
+                return
+            # The way back. It must carry our `state`, and every field once
+            # only; otherwise it is not the answer to this sign-in, and we
+            # go on waiting for the real one.
+            query = parse_qs(path.query, keep_blank_values=True)
+            if query.get("state") != [state] or any(len(values) != 1 for values in query.values()):
+                self.send_error(400, "Invalid sign-in callback")
+                return
+            callback.update({key: values[0] for key, values in query.items()})
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.end_headers()
+            self.wfile.write(b"Return to the semantic-agent terminal to finish signing in.\n")
+
+        def end_headers(self) -> None:
+            # Added to every answer: the browser must not keep these pages,
+            # nor tell the next site where it came from.
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Referrer-Policy", "no-referrer")
+            super().end_headers()
+
+        def log_message(self, *_args: object) -> None:
+            pass  # The default request log would include the authorization code.
+
+    # Port 0 lets the operating system pick a free port.
+    try:
+        server = HTTPServer(("127.0.0.1", 0), Callback)
+    except OSError:
+        raise ProviderError(
+            "Cannot open the local callback listener for ChatGPT sign-in."
+        ) from None
+    with server:
+        origin = f"http://127.0.0.1:{server.server_port}"
+        redirect = origin + "/auth/callback"
+        params = {
+            "client_id": registered or "dynamic_agent_client",
+            "ext_agent_host_id": host_id,
+            "response_type": "code",
+            "redirect_uri": redirect,
+            "scope": f"openid profile email offline_access resource.invoke {PLAN_SCOPE}",
+            "resource": RESOURCE,
+            "state": state,
+            "nonce": nonce,
+            "code_challenge_method": "S256",
+            "code_challenge": challenge.decode().rstrip("="),
+        }
+        if registered is None:
+            params["agent_name_hint"] = "semantic-agent"
+        elif ask_consent:
+            params["prompt"] = "consent"
+        # Anyone who can follow the printed link can read the redirect. Leave saved tokens
+        # out of it. On a returning sign-in OpenAI can show the account selector instead.
+        authorize_url = f"{ISSUER}/api/accounts/authorize?{urlencode(params)}"
+        show_link(origin + start_path, server.server_port)
+
+        # Serve one request at a time until the callback has arrived or
+        # time is up. The short timeout lets us look at the clock between
+        # requests.
+        deadline = time.monotonic() + CALLBACK_TIMEOUT
+        server.timeout = 0.5
+        while not callback:
+            if time.monotonic() >= deadline:
+                raise ProviderError(f"ChatGPT sign-in timed out. Please {LOGIN_HELP}.")
+            server.handle_request()
+
+    # The browser is back. Check what it brought before using any of it.
+    if "error" in callback:
+        raise ProviderError("ChatGPT sign-in was declined or cancelled.")
+    # A first sign-in comes back with the newly issued client ID; a later
+    # one must come back with the ID it went out with.
+    client_id = callback.get("client_id", registered)
+    if not client_id or client_id == "dynamic_agent_client" or not callback.get("code"):
+        raise ProviderError(
+            "OpenAI did not finish registering this terminal. Try signing in again."
+        )
+    if registered is not None and registered != client_id:
+        raise ProviderError("OpenAI returned a different registration. Start sign-in again.")
+    return Grant(
+        client_id,
+        nonce,
+        {
+            "grant_type": "authorization_code",
+            "code": callback["code"],
+            "code_verifier": verifier,
+            "redirect_uri": redirect,
+            "client_id": client_id,
+            "resource": RESOURCE,
+        },
+    )
+
+
+def token_exchange(form: dict[str, str]) -> dict[str, Any]:
+    """Send a token request to OpenAI and return its reply.
+
+    ``form`` holds the fields of the request: either the one-time code of a
+    sign-in (``Grant.form``), or a refresh token, to renew a session.
+
+    Raises:
+        PlanError: if OpenAI refuses.
+        NetworkError: if OpenAI cannot be reached.
+    """
+
+    endpoint = f"{ISSUER}/api/accounts/oauth/token"
+    if form["grant_type"] == "refresh_token":
+        operation = "renew the saved ChatGPT session"
+    else:
+        operation = "exchange the sign-in code"
+    with connection(operation, endpoint) as client:
+        return response_object(send(client, client.build_request("POST", endpoint, data=form)))
+
+
+def _issuer_endpoint(client: httpx2.Client, name: str) -> str:
+    """Look an address up in OpenAI's published sign-in settings.
+
+    OpenAI publishes where its signing keys and its other services are. We
+    use an address from there only if the settings name OpenAI as their
+    issuer and the address is at OpenAI too.
+    """
+
+    metadata = response_object(client.get(f"{ISSUER}/.well-known/openid-configuration"))
+    if metadata.get("issuer") != ISSUER:
+        raise ProviderError("OpenAI's sign-in configuration names an unexpected issuer.")
+    endpoint = metadata.get(name)
+    if not isinstance(endpoint, str) or not endpoint.startswith(ISSUER + "/"):
+        raise ProviderError(f"OpenAI's sign-in configuration has an invalid {name}.")
+    return endpoint
+
+
+def _identity_error(detail: str) -> ProviderError:
+    """Make the error for an ID token that cannot be trusted; ``detail`` says why."""
+
+    # The explanation can be shared for troubleshooting. Keep tokens and claim values private.
+    return ProviderError(f"Could not verify the identity returned by OpenAI. {detail}")
+
+
+def _signing_key(kid: str) -> jwt.PyJWK:
+    """Fetch the public key that OpenAI signed an ID token with.
+
+    ``kid`` is the key's identifier, which the token names in its header.
+    """
+
+    import jwt
+
+    with connection("fetch OpenAI's sign-in settings and signing keys", ISSUER) as client:
+        endpoint = _issuer_endpoint(client, "jwks_uri")
+        # A cached list can predate a new signing key. Ask for revalidation once on a miss.
+        for headers in ({}, {"Cache-Control": "no-cache"}):
+            data = response_object(client.get(endpoint, headers=headers))
+            try:
+                keys = jwt.PyJWKSet.from_dict(data)
+            except (jwt.PyJWTError, TypeError, ValueError):
+                raise _identity_error("OpenAI's published key list could not be read.") from None
+            try:
+                key = keys[kid]
+            except KeyError:
+                continue
+            if (
+                key.key_type != "RSA"
+                or key.public_key_use not in (None, "sig")
+                or key.algorithm_name != "RS256"
+            ):
+                raise _identity_error("The matching key is unsuitable for an RS256 signature.")
+            return key
+    raise _identity_error(
+        "OpenAI's refreshed public key list has no matching signing key. Retry in a moment."
+    )
+
+
+def verified_identity(id_token: str, grant: Grant) -> tuple[str, str]:
+    """Verify OpenAI's signature and bind this identity to the pending browser sign-in."""
+    try:
+        import jwt
+    except ImportError:
+        raise ProviderError(INSTALL_HELP) from None
+    try:
+        header = jwt.get_unverified_header(id_token)
+    except (jwt.PyJWTError, TypeError, ValueError):
+        raise _identity_error("The ID token header could not be read.") from None
+    if header.get("alg") != "RS256":
+        raise _identity_error("The ID token uses an unexpected signature algorithm.")
+    kid = header.get("kid")
+    if not isinstance(kid, str) or not kid:
+        raise _identity_error("The ID token header is missing its signing key identifier (kid).")
+    key = _signing_key(kid)
+
+    # Check the signature and the standard fields in one go: who issued the
+    # token, whom it is for, and that it is valid now (with five seconds of
+    # allowance for clocks that differ).
+    try:
+        claims = jwt.decode(
+            id_token,
+            key,
+            algorithms=["RS256"],
+            audience=grant.client_id,
+            issuer=ISSUER,
+            options={"require": ["iss", "aud", "sub", "exp", "iat", "nonce"]},
+            leeway=5,
+        )
+    except jwt.MissingRequiredClaimError as error:
+        raise _identity_error(
+            f"The ID token is missing the required '{error.claim}' field."
+        ) from None
+    except (jwt.ExpiredSignatureError, jwt.ImmatureSignatureError) as error:
+        timing = (
+            "has expired" if isinstance(error, jwt.ExpiredSignatureError) else "is not valid yet"
+        )
+        raise _identity_error(
+            f"The ID token {timing}. Check the UTC clock (date -u) on the computer running "
+            "semantic-agent, then start a fresh login."
+        ) from None
+    except jwt.InvalidIssuerError:
+        raise _identity_error("The ID token issuer (iss) did not match OpenAI.") from None
+    except jwt.InvalidAudienceError:
+        raise _identity_error(
+            "The ID token audience (aud) did not match this registration."
+        ) from None
+    except jwt.InvalidSignatureError:
+        raise _identity_error(
+            "The ID token signature did not match OpenAI's signing key."
+        ) from None
+    except jwt.exceptions.InvalidSubjectError:
+        raise _identity_error(
+            "The ID token contains an invalid account identifier (sub)."
+        ) from None
+    except (jwt.PyJWTError, TypeError, ValueError, OverflowError) as error:
+        raise _identity_error(f"The ID token is malformed ({type(error).__name__}).") from None
+
+    # Three checks the library does not make for us. The nonce ties the
+    # token to this very sign-in. The "authorized party" must be this tool
+    # whenever the token names one, or is meant for several audiences.
+    if claims["nonce"] != grant.nonce:
+        raise _identity_error(
+            "The login nonce did not match. Start a fresh login and use its link."
+        )
+    if isinstance(claims["aud"], list) and len(claims["aud"]) > 1 and "azp" not in claims:
+        raise _identity_error(
+            "The ID token lists multiple audiences without an authorized party (azp)."
+        )
+    if claims.get("azp", grant.client_id) != grant.client_id:
+        raise _identity_error(
+            "The ID token's authorized party (azp) did not match this registration."
+        )
+    subject = claims["sub"]
+    if not isinstance(subject, str) or not subject:
+        raise _identity_error("The ID token contains an invalid account identifier (sub).")
+    # What to call the account when showing it: its e-mail address if
+    # OpenAI has verified it, and the account identifier otherwise.
+    email = claims.get("email") if claims.get("email_verified") is True else None
+    if isinstance(email, str) and email:
+        return subject, email
+    return subject, subject
+
+
+def revoke(client_id: str, refresh_token: str) -> None:
+    """Retry a transient failure once before the terminal clears its copy of the session."""
+    try:
+        _revoke_once(client_id, refresh_token)
+    except (NetworkError, PlanError) as error:
+        if isinstance(error, PlanError) and (error.status is None or error.status < 500):
+            raise
+        time.sleep(0.25)
+        _revoke_once(client_id, refresh_token)
+
+
+def _revoke_once(client_id: str, refresh_token: str) -> None:
+    """Ask OpenAI once to end the session that ``refresh_token`` renews."""
+
+    with connection("revoke ChatGPT access", ISSUER) as client:
+        endpoint = _issuer_endpoint(client, "revocation_endpoint")
+        check_response(
+            client.post(
+                endpoint,
+                data={
+                    "client_id": client_id,
+                    "token": refresh_token,
+                    "token_type_hint": "refresh_token",
+                },
+            )
+        )

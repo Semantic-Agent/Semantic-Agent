@@ -30,6 +30,10 @@ anthropic = [
 openai = [
     "openai>=1.0",
 ]
+chatgpt = [
+    "httpx2>=2.16.2",
+    "pyjwt[crypto]>=2.10.1",
+]
 
 [build-system]
 requires = ["hatchling"]
@@ -38,9 +42,11 @@ build-backend = "hatchling.build"
 [dependency-groups]
 dev = [
     "anthropic>=1.0",
+    "httpx2>=2.16.2",
     "mcp>=1.2",
     "mypy>=1.17.0",
     "openai>=1.0",
+    "pyjwt[crypto]>=2.10.1",
     "pytest>=8.4.0",
     "pytest-cov>=6.2.0",
     "ruff>=0.12.0",

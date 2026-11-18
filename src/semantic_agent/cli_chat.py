@@ -105,7 +105,7 @@ def chat(
 
     # Say where the conversation will be sent, before anything is sent.
     config = session.config
-    where = config.base_url or ("Anthropic" if config.provider == "anthropic" else "OpenAI")
+    where = config.location
     names = ", ".join(sorted(ws.config.ontologies)) or "none yet"
     io.show(f"Semantic Agent chat · model '{session.model_name}' ({config.model}, at {where})")
     io.show(f"Ontologies: {names}. Nothing changes until you accept it. /help for commands.")

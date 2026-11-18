@@ -38,12 +38,15 @@ real one.
 
 import os
 import tomllib
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Self
 
 from pydantic import ValidationError, model_validator
 
 from semantic_agent.errors import SemanticAgentError
+from semantic_agent.lock import project_lock
 from semantic_agent.ontology.formats import write_safely
 from semantic_agent.settings import (
     DEFAULT_MODEL_ID,
@@ -67,8 +70,7 @@ SYSTEM_CONFIG_NAME = "config.toml"
 DEFAULT_SYSTEM_CONFIG = f"""\
 # Semantic Agent: settings for all your work.
 #
-# Every workspace reads this file. A workspace's own semantic-agent.toml may
-# set the same things; what it says wins there.
+# A project's .semantic-space/config.toml can override these settings.
 
 # Your name. It is written into what you accept, reject and verify.
 #
@@ -78,6 +80,7 @@ DEFAULT_SYSTEM_CONFIG = f"""\
 # The language models agents may use. Keys are never written here: they are
 # read from the environment (ANTHROPIC_API_KEY, OPENAI_API_KEY). Without any
 # [models] table, agents use Claude ({DEFAULT_MODEL_ID}) through Anthropic.
+# To use your ChatGPT plan, run 'semantic-agent chatgpt login' and choose a model.
 #
 # [models.claude]
 # provider = "anthropic"
@@ -185,12 +188,14 @@ def create_system_config() -> Path:
     """
 
     path = system_config_path()
-    if path.exists():
-        msg = f"{path} already exists; open it in an editor to change your settings"
-        raise SystemConfigError(msg)
-
     try:
-        write_safely(path, DEFAULT_SYSTEM_CONFIG.encode("utf-8"))
+        # One program writes the file at a time. The lock is the same kind
+        # as a project's (see lock.py), taken on the system workspace.
+        with project_lock(path.parent):
+            if path.exists():
+                msg = f"{path} already exists; open it in an editor to change your settings"
+                raise SystemConfigError(msg)
+            write_safely(path, DEFAULT_SYSTEM_CONFIG.encode("utf-8"))
     except OSError as error:
         msg = f"cannot write {path}: {error}"
         raise SystemConfigError(msg) from error
@@ -213,38 +218,87 @@ def save_system_settings(*, model_name: str, model: ModelConfig, max_steps: int)
             not be valid afterwards. In each case it is left as it was.
     """
 
+    path = system_config_path()
+    with _edit_settings(path) as document:
+        put_settings(
+            document, model_name=model_name, model=model, max_steps=max_steps, declare_model=True
+        )
+    return path
+
+
+def save_chatgpt_model(slug: str) -> Path:
+    """Save the public model ID selected at login, keeping existing choices and comments.
+
+    The model is declared as ``[models.chatgpt]`` in the system settings
+    file. Nothing else in the file changes: which model agents use by
+    default stays as it was.
+
+    Returns:
+        The path of the file.
+
+    Raises:
+        SystemConfigError: if the file declares another kind of model under
+            the name "chatgpt", or cannot be read or written.
+    """
+
+    path = system_config_path()
+    with _edit_settings(path) as document:
+        # `setdefault` returns the table if it is there, and adds an empty
+        # one first if it is not.
+        models = document.setdefault("models", {})
+        if "chatgpt" in models and models["chatgpt"].get("provider") != "chatgpt":
+            msg = (
+                f"The name 'chatgpt' is already used in {path} for a model of another "
+                "provider. Give that model another name there, then run "
+                "'semantic-agent chatgpt login' again."
+            )
+            raise SystemConfigError(msg)
+        table = models.setdefault("chatgpt", {})
+        table["provider"] = "chatgpt"
+        table["model"] = slug
+    return path
+
+
+@contextmanager
+def _edit_settings(path: Path) -> Iterator[Any]:
+    """Share the read, check and atomic write between login and the chat's /save.
+
+    Used as ``with _edit_settings(path) as document:``. The block changes
+    ``document``, which behaves like nested dictionaries; on leaving the
+    block the result is checked and written. If the block raises, or the
+    result is not valid, the file is left as it was. A missing file starts
+    from the text that explains what can be set.
+
+    The ``tomlkit`` library keeps every comment and the layout of the file,
+    so only the values that the block sets change in it.
+
+    Raises:
+        SystemConfigError: if the file cannot be read or written, or is not
+            valid before or after the change.
+    """
+
     import tomlkit
     from tomlkit.exceptions import TOMLKitError
 
-    path = system_config_path()
-
-    # tomlkit's own types are loose, so the document is treated as `Any`:
-    # it behaves like nested dictionaries.
-    document: Any
     try:
-        if path.exists():
-            document = tomlkit.parse(path.read_text(encoding="utf-8"))
-        else:
-            document = tomlkit.parse(DEFAULT_SYSTEM_CONFIG)
-    except (OSError, TOMLKitError) as error:
-        msg = f"cannot read {path}: {error}"
-        raise SystemConfigError(msg) from error
-
-    put_settings(
-        document, model_name=model_name, model=model, max_steps=max_steps, declare_model=True
-    )
-
-    # Check the result before writing it: every workspace reads this file,
-    # so a mistake in it would stop every command.
-    try:
-        SystemConfig.model_validate(document.unwrap())
+        # One program writes the file at a time (see lock.py).
+        with project_lock(path.parent):
+            if path.exists():
+                text = path.read_text(encoding="utf-8")
+            else:
+                text = DEFAULT_SYSTEM_CONFIG
+            document = tomlkit.parse(text)
+            # Check the file as it is: we do not build on a file with a mistake in it.
+            SystemConfig.model_validate(document.unwrap())
+            # Here the caller's block runs and makes its changes.
+            yield document
+            # Check the result before writing it: every project reads this
+            # file, so a mistake in it would stop every command.
+            SystemConfig.model_validate(document.unwrap())
+            write_safely(path, tomlkit.dumps(document).encode("utf-8"))
     except ValidationError as error:
-        msg = f"these settings would make {path} invalid:\n{describe_problems(error)}"
+        msg = f"invalid settings in {path}:\n{describe_problems(error)}"
         raise SystemConfigError(msg) from error
-
-    try:
-        write_safely(path, tomlkit.dumps(document).encode("utf-8"))
-    except OSError as error:
-        msg = f"cannot write {path}: {error}"
+    except (OSError, TOMLKitError) as error:
+        msg = f"cannot edit {path}: {error}"
         raise SystemConfigError(msg) from error
-    return path

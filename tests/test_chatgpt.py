@@ -1,0 +1,1054 @@
+"""Tests for signing in with ChatGPT and using a ChatGPT plan from the terminal.
+
+Nothing here reaches OpenAI. The program's own code runs all the way, its
+HTTP client and its little sign-in server included; only OpenAI's side is
+played by a stand-in, ``PlanServer`` in ``chatgpt_standin.py``. That file
+explains what the stand-in does and how a test steers it.
+
+Every test asks for the ``plan`` fixture below, which puts the stand-in in
+place and gives the test a private folder for the saved sign-in.
+
+The tests are in five groups:
+
+1. the whole way through: sign in, chat, reopen the chat, run an agent;
+2. signing in: what is checked before a sign-in is believed;
+3. showing the sign-in link: on a desktop, over SSH, and when nobody opens it;
+4. the saved session: renewing it, ending it, where it is kept;
+5. talking to the model: networks that fail, and replies that are cut
+   short or arrive in an unexpected form.
+
+Two words used throughout: the **access token** is sent with requests and
+runs out after an hour; the **refresh token** fetches a new one. In these
+tests they are the texts "plan-access" and "plan-refresh"; after a renewal,
+"renewed" and "rotated".
+"""
+
+import json
+import socket
+import ssl
+import stat
+import subprocess
+import sys
+import time
+import webbrowser
+from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from subprocess import DEVNULL
+from types import SimpleNamespace
+from typing import Any
+from urllib.parse import urlsplit
+
+import httpx2
+import pytest
+import typer
+from cryptography.hazmat.primitives.asymmetric import rsa
+from pydantic import ValidationError
+from typer.testing import CliRunner
+
+from chatgpt_standin import PlanServer
+from semantic_agent import chatgpt_auth as auth
+from semantic_agent import chatgpt_oauth as oauth
+from semantic_agent import cli_login, lock
+from semantic_agent.agents import ProviderError
+from semantic_agent.agents.chatgpt_provider import ChatGPTConversation, ChatGPTProvider
+from semantic_agent.cli import app
+from semantic_agent.settings import ModelConfig
+from semantic_agent.system import load_system_config, system_config_path
+from semantic_agent.workspace import write_manifest
+
+runner = CliRunner()
+
+# What another program runs to hold the lock of the saved sign-in: take the
+# lock on the file named on its command line, say so, and keep it until its
+# input is closed.
+HOLD_THE_LOCK = """
+import fcntl
+import sys
+
+with open(sys.argv[1], "a") as lock_file:
+    fcntl.flock(lock_file, fcntl.LOCK_EX)
+    print("locked", flush=True)
+    sys.stdin.read()
+"""
+
+
+# ---------------------------------------------------------------------------
+# Setting up
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def plan(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[PlanServer]:
+    """Put the stand-in for OpenAI in place, and give the test a private sign-in folder.
+
+    After the test, every visit the stand-in's browser made must have ended
+    with the program's callback answering 200.
+    """
+
+    # The saved sign-in goes into the test's own folder, not the developer's.
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "private"))
+    # No API key: what a test does must work on the plan alone.
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://unused.example.org/v1")
+    # A plain terminal: not reached over SSH, and without a desktop.
+    for name in ("SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY", "DISPLAY", "WAYLAND_DISPLAY"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(cli_login, "platform", "linux")
+
+    server = PlanServer()
+    send_http = httpx2.HTTPTransport.handle_request
+
+    def route(transport: httpx2.HTTPTransport, request: httpx2.Request) -> httpx2.Response:
+        # Requests to this machine are real: they go to the program's own
+        # sign-in server. Everything else would go to OpenAI, and goes to
+        # the stand-in.
+        if request.url.host == "127.0.0.1":
+            return send_http(transport, request)
+        return server.handle(request)
+
+    # Exercise the CLI's HTTP client and error handling. Only OpenAI is a stand-in.
+    monkeypatch.setattr(httpx2.HTTPTransport, "handle_request", route)
+    monkeypatch.setattr(oauth, "CALLBACK_TIMEOUT", 5)
+    echo = typer.echo
+
+    def see_output(message: object = None, *args: Any, **kwargs: Any) -> None:
+        # Whatever the program prints is printed. When it prints the
+        # sign-in link, the stand-in's browser follows it, as the person would.
+        echo(message, *args, **kwargs)
+        if (
+            isinstance(message, str)
+            and message.startswith("http://127.0.0.1:")
+            and server.follow_links
+        ):
+            server.visits.append(server.browsers.submit(server.browser, message))
+
+    def unexpected_browser(*args: object, **kwargs: object) -> bool:
+        pytest.fail("This terminal should only display the sign-in link.")
+
+    monkeypatch.setattr(typer, "echo", see_output)
+    monkeypatch.setattr(webbrowser, "open", unexpected_browser)
+    monkeypatch.setattr(cli_login, "Popen", unexpected_browser)
+    try:
+        yield server
+    finally:
+        server.browsers.shutdown()
+        for visit in server.visits:
+            assert visit.result()[-1] == 200
+
+
+def login(selection: str = "1\n") -> str:
+    """Run ``semantic-agent chatgpt login`` to the end and return what it printed.
+
+    ``selection`` is what the person types at the questions. The usual
+    answer "1" chooses the first model offered.
+    """
+
+    result = runner.invoke(app, ["chatgpt", "login"], input=selection)
+    assert result.exit_code == 0, (result.output, result.exception)
+    return result.output
+
+
+def new_chat() -> ChatGPTConversation:
+    """Begin a conversation on the plan, as the chat and the agent loop do."""
+
+    return ChatGPTProvider("plan-model").start("Test", [])
+
+
+def accounts_file(tmp_path: Path) -> Path:
+    """Return the path of the file that holds the saved sign-in in a test."""
+
+    return tmp_path / "private/semantic-agent/chatgpt/accounts.json"
+
+
+def let_the_access_token_run_out(path: Path) -> None:
+    """Change the saved sign-in so that its access token has expired."""
+
+    data = json.loads(path.read_text())
+    data["registrations"]["issued-id"]["tokens"]["expires_at"] = 0
+    path.write_text(json.dumps(data))
+
+
+def model_requests(plan: PlanServer) -> list[httpx2.Request]:
+    """Return the requests that were sent to the model, in order."""
+
+    return [request for request in plan.requests if request.url.path == "/v1/responses"]
+
+
+def tool_call(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+    """A reply item in which the model calls one of our tools."""
+
+    return {
+        "type": "function_call",
+        "namespace": "semantic_agent",
+        "name": name,
+        "call_id": "call-1",
+        "arguments": json.dumps(arguments),
+    }
+
+
+def message(text: str) -> dict[str, Any]:
+    """A reply item in which the model says something."""
+
+    return {
+        "type": "message",
+        "role": "assistant",
+        "content": [{"type": "output_text", "text": text}],
+    }
+
+
+# ---------------------------------------------------------------------------
+# 1. The whole way through
+# ---------------------------------------------------------------------------
+
+
+def test_browser_login_through_chat_resume_and_an_agent_run(
+    plan: PlanServer, tmp_path: Path
+) -> None:
+    project = tmp_path / "library-project"
+    write_manifest(project, '[ontologies.library]\nsource = "library.ttl"\n')
+    (project / "library.ttl").write_text(
+        "<https://example.org/Book> a <http://www.w3.org/2002/07/owl#Class> .\n"
+    )
+
+    # Sign in and choose the model. The sign-in request asks for the plan's
+    # permission, and the model is saved in the system settings.
+    selection = login()
+    assert "Test model (plan-model)" in selection and "hidden" not in selection
+    assert plan.authorization["code_challenge_method"] == "S256"
+    assert plan.authorization["agent_name_hint"] == "semantic-agent"
+    assert oauth.PLAN_SCOPE in plan.authorization["scope"].split()
+    assert load_system_config().models["chatgpt"].provider == "chatgpt"
+
+    # A chat in which the model calls a tool and then answers.
+    plan.reply(tool_call("list_ontologies", {}))
+    plan.reply(message("The library has one class."))
+    cmd = ["chat", "--plain", "--project", str(project), "--model", "chatgpt"]
+    chat = runner.invoke(app, cmd, input="Which ontologies are here?\n/quit\n")
+    assert chat.exit_code == 0, (chat.output, chat.exception)
+    assert "Using ChatGPT plan · reader@example.org · plan-model" in chat.output
+    assert "The library has one class." in chat.output
+    # The first request declared our tools; the second carried the tool's answer.
+    first, second = [json.loads(request.content) for request in model_requests(plan)]
+    assert first["store"] is False and first["stream"] is True and first["instructions"]
+    tools = first["tools"][0]
+    assert tools["type"] == "namespace" and tools["name"] == "semantic_agent"
+    assert "list_ontologies" in [tool["name"] for tool in tools["tools"]]
+    answer = second["input"][-1]
+    assert answer["type"] == "function_call_output" and answer["call_id"] == "call-1"
+    assert "library: 1 classes" in answer["output"]
+    (record,) = (project / ".semantic-space/runs").glob("*.json")
+    assert json.loads(record.read_text())["steps"][0]["input_tokens"] == 23
+
+    # The chat is reopened: the model is handed what was said and done before.
+    plan.reply(message("You asked about the library."))
+    resumed = runner.invoke(app, [*cmd, "--continue"], input="What did I ask?\n/quit\n")
+    assert resumed.exit_code == 0 and "You asked about the library." in resumed.output
+    history = json.loads(plan.requests[-1].content)["input"]
+    assert (
+        answer in history
+        and {"role": "assistant", "content": "The library has one class."} in history
+    )
+
+    # An agent run on the same plan.
+    plan.reply(tool_call("finish", {"answer": "A library.", "terms": []}))
+    agent = runner.invoke(
+        app,
+        [
+            "agent",
+            "run",
+            "explorer",
+            "What is here?",
+            "--model",
+            "chatgpt",
+            "--project",
+            str(project),
+        ],
+    )
+    assert agent.exit_code == 0, (agent.output, agent.exception)
+    assert "Finished." in agent.output and "Using ChatGPT plan" in agent.output
+
+    # No token was written into the project or the settings, or printed.
+    for file in [*project.rglob("*.json"), system_config_path()]:
+        assert "plan-access" not in file.read_text() and "plan-refresh" not in file.read_text()
+    assert "plan-access" not in selection + chat.output + agent.output
+
+
+@pytest.mark.parametrize("field", ["api_key_env", "base_url", "max_tokens"])
+def test_plan_config_refuses_api_key_routing_and_unsupported_options(field: str) -> None:
+    with pytest.raises(ValidationError, match="omit base_url"):
+        ModelConfig.model_validate(
+            {
+                "provider": "chatgpt",
+                "model": "plan-model",
+                field: 512 if field == "max_tokens" else "unused",
+            }
+        )
+
+
+# ---------------------------------------------------------------------------
+# 2. Signing in: what is checked before a sign-in is believed
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("claim", "value", "reason"),
+    [
+        ("iss", "other issuer", "issuer (iss)"),
+        ("aud", "other client", "audience (aud)"),
+        ("aud", ["issued-id", "another client"], "multiple audiences"),
+        ("azp", "other party", "authorized party (azp)"),
+        ("exp", 1, "has expired"),
+        ("iat", 4_102_444_800, "not valid yet"),
+        ("nonce", "wrong nonce", "nonce did not match"),
+        ("nonce", None, "missing the required 'nonce'"),
+        ("sub", "", "invalid account identifier"),
+        ("sub", 123, "invalid account identifier"),
+    ],
+)
+def test_identity_must_match_this_sign_in(
+    plan: PlanServer, claim: str, value: object, reason: str
+) -> None:
+    # The identity token has one field that is wrong.
+    plan.claims[claim] = value
+
+    result = runner.invoke(app, ["chatgpt", "login"])
+
+    # The sign-in is refused with the reason, and without quoting the wrong value.
+    assert result.exit_code == 1 and reason in result.output
+    if isinstance(value, str) and value:
+        assert value not in result.output
+    if claim in ("exp", "iat"):
+        assert "date -u" in result.output
+    # Nothing was asked of the model service, and nobody is signed in.
+    assert not any(request.url.host == "api.openai.com" for request in plan.requests)
+    with pytest.raises(ProviderError, match="semantic-agent chatgpt login"):
+        auth.active_session()
+
+
+def test_ssh_login_refreshes_a_stale_public_key_list_once(
+    plan: PlanServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("SSH_CONNECTION", "test-ssh-session")
+    plan.stale_keys = True
+    plan.claims["aud"] = ["issued-id"]
+
+    assert "ChatGPT plan connected" in login()
+
+    # The key list was read twice: the second time asking for a fresh copy.
+    reads = [request for request in plan.requests if str(request.url) == plan.jwks_uri]
+    assert [request.headers.get("Cache-Control") for request in reads] == [None, "no-cache"]
+    assert auth.active_session().client_id == "issued-id"
+
+
+@pytest.mark.parametrize(
+    ("kid", "reason", "reads"),
+    [
+        (None, "missing its signing key identifier", 0),
+        ("unpublished", "no matching signing key", 2),
+    ],
+)
+def test_missing_signing_key_is_reported_without_using_another_key(
+    plan: PlanServer, kid: str | None, reason: str, reads: int
+) -> None:
+    plan.token_kid = kid
+
+    result = runner.invoke(app, ["chatgpt", "login"])
+
+    assert result.exit_code == 1 and reason in result.output
+    assert sum(str(request.url) == plan.jwks_uri for request in plan.requests) == reads
+    assert "unpublished" not in result.output
+    with pytest.raises(ProviderError, match="semantic-agent chatgpt login"):
+        auth.active_session()
+
+
+def test_discovery_cannot_send_the_verifier_to_another_issuer(plan: PlanServer) -> None:
+    # The published settings name a key list that is not at OpenAI.
+    plan.jwks_uri = "https://unrelated.example/signing-keys"
+
+    result = runner.invoke(app, ["chatgpt", "login"])
+
+    assert result.exit_code == 1 and "invalid jwks_uri" in result.output
+    assert all(request.url.host == "auth.openai.com" for request in plan.requests)
+
+
+def test_bad_signature_cannot_authorize_plan_calls(plan: PlanServer) -> None:
+    # The identity token is signed with a key that OpenAI does not publish.
+    plan.signing_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+
+    result = runner.invoke(app, ["chatgpt", "login"])
+
+    assert result.exit_code == 1 and "signature did not match" in result.output
+    assert not any(request.url.host == "api.openai.com" for request in plan.requests)
+    assert sum(str(request.url) == plan.jwks_uri for request in plan.requests) == 1
+
+
+def test_failed_returning_sign_in_preserves_the_last_verified_session(plan: PlanServer) -> None:
+    login()
+    previous = auth.active_session()
+
+    # Signing in again for the same account fails.
+    plan.claims["nonce"] = "value-from-another-attempt"
+    result = runner.invoke(app, ["chatgpt", "login"], input="1\n")
+
+    assert result.exit_code == 1 and "nonce did not match" in result.output
+    assert "value-from-another-attempt" not in result.output
+    # The session from before is still there, and still the one in use.
+    assert auth.active_session() == previous
+
+
+def test_returning_login_checks_state_and_keeps_saved_tokens_out_of_both_links(
+    plan: PlanServer, tmp_path: Path
+) -> None:
+    login()
+    first_state = plan.authorization["state"]
+    accounts = json.loads(accounts_file(tmp_path).read_text())
+    saved_identity = accounts["registrations"]["issued-id"]["id_token"]
+
+    # Sign in again; this time the browser first comes back with a wrong state.
+    plan.try_wrong_state = True
+    output = login("1\n0\n")
+
+    assert plan.authorization["state"] != first_state
+    # Neither the printed link nor the request to OpenAI carries the saved identity.
+    assert "Open this link" in output and saved_identity not in output
+    assert (
+        "id_token_hint" not in plan.authorization
+        and saved_identity not in plan.authorization.values()
+    )
+    # The wrong state was turned away, the right one accepted.
+    assert plan.visits[-1].result() == [400, 200]
+
+
+@pytest.mark.parametrize("decline", [True, False])
+def test_browser_consent_and_plan_permission_gate_inference(
+    plan: PlanServer, monkeypatch: pytest.MonkeyPatch, decline: bool
+) -> None:
+    # An API key is there, but it belongs to another kind of billing.
+    monkeypatch.setenv("OPENAI_API_KEY", "api-billing-is-separate")
+    # The person says no, or says yes without granting use of the plan.
+    plan.decline = decline
+    plan.scope = "openid profile email"
+
+    result = runner.invoke(app, ["chatgpt", "login"])
+
+    assert result.exit_code == 1 and ("declined" if decline else "not granted") in result.output
+    with pytest.raises(ProviderError, match="semantic-agent chatgpt login"):
+        new_chat()
+    assert not any(request.url.host == "api.openai.com" for request in plan.requests)
+
+
+# ---------------------------------------------------------------------------
+# 3. Showing the sign-in link
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("system", "display", "opener"),
+    [
+        ("linux", "DISPLAY", "xdg-open"),
+        ("linux", "WAYLAND_DISPLAY", "xdg-open"),
+        ("darwin", "", "open"),
+    ],
+)
+def test_desktop_login_opens_the_link_and_serves_the_callback_while_the_launcher_waits(
+    plan: PlanServer, monkeypatch: pytest.MonkeyPatch, system: str, display: str, opener: str
+) -> None:
+    monkeypatch.setattr(cli_login, "platform", system)
+    if display:
+        monkeypatch.setenv(display, "test-display")
+    plan.follow_links = False  # Only the automatic launch can complete this sign-in.
+    launched: list[str] = []
+
+    def launch(command: list[str], **options: object) -> SimpleNamespace:
+        # Stands in for starting the desktop's "open this link" program.
+        assert options == dict(
+            stdin=DEVNULL, stdout=DEVNULL, stderr=DEVNULL, start_new_session=True
+        )
+        assert command[0] == opener
+        launched.append(command[1])
+        visit = plan.browsers.submit(plan.browser, command[1])
+        plan.visits.append(visit)
+        return SimpleNamespace(wait=lambda: visit.result(timeout=4))
+
+    monkeypatch.setattr(cli_login, "Popen", launch)
+
+    output = login()
+
+    assert "Opening ChatGPT sign-in in your desktop browser" in output
+    assert launched == [line for line in output.splitlines() if line.startswith("http://")]
+    assert len(launched) == 1 and "YOUR_SSH_HOST" not in output
+
+
+@pytest.mark.parametrize("missing_opener", [True, False])
+def test_failed_desktop_launch_can_finish_from_the_printed_link(
+    plan: PlanServer, monkeypatch: pytest.MonkeyPatch, missing_opener: bool
+) -> None:
+    monkeypatch.setenv("DISPLAY", ":0")
+    attempted: list[str] = []
+
+    def fail_to_open(command: list[str], **options: object) -> SimpleNamespace:
+        attempted.append(command[1])
+        if missing_opener:
+            raise FileNotFoundError(command[0])
+        # A launcher can start successfully and then fail to open a window.
+        return SimpleNamespace(wait=lambda: 1)
+
+    monkeypatch.setattr(cli_login, "Popen", fail_to_open)
+
+    output = login()
+
+    assert attempted == [line for line in output.splitlines() if line.startswith("http://")]
+    assert len(attempted) == 1 and "ChatGPT plan connected" in output
+
+
+@pytest.mark.parametrize("ssh_variable", ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"])
+def test_ssh_login_skips_the_browser_and_prints_a_tunnel_for_the_actual_callback_port(
+    plan: PlanServer, monkeypatch: pytest.MonkeyPatch, ssh_variable: str
+) -> None:
+    monkeypatch.setenv(ssh_variable, "test-ssh-session")
+    monkeypatch.setenv("DISPLAY", "localhost:10.0")  # X forwarding is still a remote session.
+
+    output = login()
+
+    port = urlsplit(plan.authorization["redirect_uri"]).port
+    assert f"-L 127.0.0.1:{port}:127.0.0.1:{port} YOUR_SSH_HOST" in output
+    (link,) = [line for line in output.splitlines() if line.startswith("http://")]
+    assert link.startswith(f"http://127.0.0.1:{port}/login/") and len(link) < 80
+
+
+def test_unopened_link_times_out_and_login_can_be_retried(
+    plan: PlanServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Nobody opens the link, and the program stops waiting at once.
+    plan.follow_links = False
+    monkeypatch.setattr(oauth, "CALLBACK_TIMEOUT", 0)
+
+    expired = runner.invoke(app, ["chatgpt", "login"])
+
+    assert expired.exit_code == 1 and "timed out" in expired.output and not plan.requests
+    (old_link,) = [line for line in expired.output.splitlines() if line.startswith("http://")]
+
+    # A second try, with the link opened, works, and has a link of its own.
+    plan.follow_links = True
+    monkeypatch.setattr(oauth, "CALLBACK_TIMEOUT", 5)
+    retried = login()
+    assert old_link not in retried and "YOUR_SSH_HOST" not in retried
+
+
+# ---------------------------------------------------------------------------
+# 4. The saved session
+# ---------------------------------------------------------------------------
+
+
+def test_refresh_is_atomic_and_logout_reuses_the_registration(
+    plan: PlanServer, tmp_path: Path
+) -> None:
+    login()
+    path = accounts_file(tmp_path)
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600  # readable by its owner only
+    original_host = plan.authorization["ext_agent_host_id"]
+
+    # Two programs need the session at the same moment, and it has run out.
+    let_the_access_token_run_out(path)
+    with ThreadPoolExecutor(2) as pool:
+        results = list(pool.map(auth.active_session, ["issued-id", "issued-id"]))
+
+    # It was renewed once, and both got the new access token.
+    assert plan.refreshes == 1 and all(result.access_token == "renewed" for result in results)
+    assert "rotated" in path.read_text()
+
+    # Signing out ends the session at OpenAI and removes the tokens here.
+    result = runner.invoke(app, ["chatgpt", "logout"])
+    assert result.exit_code == 0 and "rotated" not in path.read_text()
+    assert "token=rotated" in plan.requests[-1].content.decode()
+    with pytest.raises(ProviderError):
+        auth.active_session()
+
+    # Signing in again uses the registration from before: no new one is made.
+    login("1\n0\n")  # Return to the saved account. Keep model settings.
+    assert plan.authorization["ext_agent_host_id"] == original_host
+    assert plan.authorization["client_id"] == "issued-id"
+    assert "agent_name_hint" not in plan.authorization and "id_token_hint" not in plan.authorization
+
+
+def test_a_renewal_without_a_new_refresh_token_keeps_the_old_one(
+    plan: PlanServer, tmp_path: Path
+) -> None:
+    login()
+    path = accounts_file(tmp_path)
+    plan.rotates_refresh_token = False
+
+    # The access token runs out twice. Each time the session is renewed.
+    for _renewal in (1, 2):
+        let_the_access_token_run_out(path)
+        assert auth.active_session("issued-id").access_token == "renewed"
+
+    # The second renewal was possible because the first kept the refresh token.
+    assert plan.refreshes == 2
+    saved = json.loads(path.read_text())["registrations"]["issued-id"]["tokens"]
+    assert saved["refresh"] == "plan-refresh"
+
+
+@pytest.mark.parametrize(
+    ("remaining", "failure_type", "can_send"),
+    [
+        (50, httpx2.ConnectTimeout, True),  # could not connect; the token is still good
+        (-10, httpx2.ConnectTimeout, False),  # could not connect; the token has run out
+        (50, httpx2.ReadTimeout, False),  # the renewal may have reached OpenAI
+    ],
+)
+def test_unreachable_refresh_can_use_access_only_until_its_actual_expiry(
+    plan: PlanServer,
+    tmp_path: Path,
+    remaining: int,
+    failure_type: type[httpx2.TransportError],
+    can_send: bool,
+) -> None:
+    login()
+    path = accounts_file(tmp_path)
+    state = json.loads(path.read_text())
+    tokens = state["registrations"]["issued-id"]["tokens"]
+    tokens["expires_at"] = time.time() + 50
+    path.write_text(json.dumps(state))
+    requests_after_login = len(plan.requests)
+    chat = new_chat()
+    assert len(plan.requests) == requests_after_login  # Opening the prompt uses the saved session.
+
+    # The session is due for renewal, and OpenAI's sign-in service cannot be reached.
+    tokens["expires_at"] = time.time() + remaining
+    path.write_text(json.dumps(state))
+    attempts = 2 if failure_type is httpx2.ConnectTimeout else 1
+    plan.overrides["/api/accounts/oauth/token"] = [
+        failure_type("private detail") for _ in range(attempts)
+    ]
+
+    if not can_send:
+        with pytest.raises(
+            oauth.NetworkError, match=r"renew the saved ChatGPT session \(auth.openai.com\)"
+        ):
+            chat.send("Hello")
+        assert not model_requests(plan)
+    else:
+        plan.reply(message("Done."))
+        assert chat.send("Hello").text == "Done."
+        assert plan.requests[-1].headers["Authorization"] == "Bearer plan-access"
+
+    # A renewal that could not connect is tried twice; and the saved sign-in is untouched.
+    renewals = [r for r in plan.requests[requests_after_login:] if r.url.host == "auth.openai.com"]
+    assert len(renewals) == attempts
+    assert json.loads(path.read_text()) == state
+
+
+def test_access_without_offline_consent_lasts_until_expiry(
+    plan: PlanServer, tmp_path: Path
+) -> None:
+    # The person did not allow the tool to stay signed in: there is no refresh token.
+    plan.scope = f"openid resource.invoke {oauth.PLAN_SCOPE}"
+    login()
+    assert auth.active_session().access_token == "plan-access"
+
+    let_the_access_token_run_out(accounts_file(tmp_path))
+
+    with pytest.raises(ProviderError, match="access expired"):
+        auth.active_session()
+    assert plan.refreshes == 0
+
+
+def test_revoked_refresh_stops_access_even_when_an_api_key_exists(
+    plan: PlanServer, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", "other-billing")
+    login()
+    path = accounts_file(tmp_path)
+    let_the_access_token_run_out(path)
+    # OpenAI no longer accepts the refresh token: access was taken away.
+    plan.refresh_error = "invalid_grant"
+
+    with pytest.raises(ProviderError, match="revoked"):
+        new_chat()
+
+    # The tokens are gone, and nothing was sent to the model, with the API key either.
+    assert "plan-refresh" not in path.read_text()
+    assert not model_requests(plan)
+
+
+def test_signout_cli_clears_only_the_selected_account_when_revocation_fails(
+    plan: PlanServer, tmp_path: Path
+) -> None:
+    login()
+    old_chat = new_chat()
+    # Sign in for a second account; it becomes the active one.
+    plan.new_client_id = "second-workspace"
+    login("0\n0\n")
+
+    # A conversation begun on the first account does not go on under the second.
+    with pytest.raises(ProviderError, match="account changed"):
+        old_chat.send("This belongs to the first workspace")
+
+    # Sign out while OpenAI cannot confirm that the session is ended.
+    plan.revoke_status = 503
+    result = runner.invoke(app, ["chatgpt", "logout"])
+
+    assert result.exit_code == 1 and "Signed out locally" in result.output
+    registrations = json.loads(accounts_file(tmp_path).read_text())["registrations"]
+    # The active account's tokens are removed; the other account keeps its own.
+    assert registrations["second-workspace"]["tokens"] is None
+    assert registrations["second-workspace"]["id_token"] is None
+    assert registrations["issued-id"]["tokens"]["access"] == "plan-access"
+
+
+def test_a_busy_sign_in_file_is_waited_for_and_then_given_up(
+    plan: PlanServer, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    login()
+    monkeypatch.setattr(lock, "LOCK_WAIT_SECONDS", 0.2)  # do not make the test wait long
+    lock_file = accounts_file(tmp_path).parent / "lock"
+
+    # Another program holds the lock of the saved sign-in.
+    other_program = subprocess.Popen(
+        [sys.executable, "-c", HOLD_THE_LOCK, str(lock_file)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert other_program.stdout is not None
+        assert other_program.stdout.readline().strip() == "locked"
+
+        with pytest.raises(ProviderError, match="using the saved ChatGPT sign-in"):
+            auth.active_session()
+    finally:
+        other_program.communicate()  # closes its input, which ends it
+
+    # Once the other program has finished, the session can be read again.
+    assert auth.active_session().client_id == "issued-id"
+
+
+def test_login_keeps_credentials_outside_project_and_preserves_other_model_settings(
+    plan: PlanServer, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A home folder for this test, with the usual place for per-user settings in it.
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("XDG_CONFIG_HOME", ".")
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    config = system_config_path()
+    config.write_text(
+        '# Keep this setting.\n[models.local]\nprovider = "openai"\nmodel = "local"\n'
+        '[agents]\nmodel = "local"\n'
+    )
+
+    login()
+
+    # The settings keep their model and their comments.
+    assert (
+        load_system_config().agents.model == "local"
+        and "# Keep this setting." in config.read_text()
+    )
+    # The sign-in is saved under the home folder, not in the folder the command ran in.
+    assert (tmp_path / "home/.config/semantic-agent/chatgpt/accounts.json").is_file()
+    assert not (tmp_path / "semantic-agent").exists()
+
+
+def test_existing_alias_for_another_provider_is_preserved(plan: PlanServer) -> None:
+    # The settings already use the name "chatgpt" for a model of another provider.
+    config = system_config_path()
+    existing = '[models.chatgpt]\nprovider = "openai"\nmodel = "existing"\n'
+    config.write_text(existing)
+
+    result = runner.invoke(app, ["chatgpt", "login"], input="1\n")
+
+    # The model is not saved over it; the sign-in itself stands.
+    assert result.exit_code == 1 and "already used" in result.output
+    assert config.read_text() == existing and auth.active_session().client_id == "issued-id"
+
+
+# ---------------------------------------------------------------------------
+# 5. Talking to the model
+# ---------------------------------------------------------------------------
+
+
+def test_separate_chat_process_keeps_the_login_when_the_model_is_unreachable(
+    plan: PlanServer, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert "Saved plan-model" in login()
+    project = tmp_path / "local-project"
+    write_manifest(project, "")
+    # A bound socket without a listener refuses connections. The subprocess can
+    # find its saved account and test a real transport failure entirely on loopback.
+    with socket.socket() as closed_port:
+        closed_port.bind(("127.0.0.1", 0))
+        proxy = f"http://127.0.0.1:{closed_port.getsockname()[1]}"
+        for name in ("HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"):
+            monkeypatch.setenv(name, proxy)
+        for name in ("NO_PROXY", "no_proxy"):
+            monkeypatch.setenv(name, "")
+
+        result = subprocess.run(
+            [sys.executable, "-m", "semantic_agent", "chat", "--model", "chatgpt", "--plain"],
+            cwd=project,
+            input="Hello\n/quit\n",
+            text=True,
+            capture_output=True,
+            timeout=15,
+        )
+
+    # The chat says what failed, shows no token, and the sign-in is still there.
+    assert result.returncode == 0, result.stderr
+    assert "Using ChatGPT plan · reader@example.org · plan-model" in result.stdout
+    assert "Could not receive the ChatGPT reply (api.openai.com)." in result.stdout
+    assert "connection was refused" in result.stdout
+    assert "plan-access" not in result.stdout + result.stderr
+    assert len(plan.visits) == 1 and auth.active_session().client_id == "issued-id"
+
+
+def test_chat_recovers_if_the_first_connection_fails_before_the_prompt_is_sent(
+    plan: PlanServer,
+) -> None:
+    login()
+    # The first attempt to connect fails; the model's reply is ready for the second.
+    plan.overrides["/v1/responses"] = [httpx2.ConnectTimeout("unprinted transport detail")]
+    plan.reply(message("Hello again."))
+    chat = new_chat()
+
+    assert chat.send("Hello").text == "Hello again."
+
+    # The same request was sent twice, and nobody had to sign in again.
+    attempts = model_requests(plan)
+    assert len(attempts) == 2 and attempts[0].content == attempts[1].content
+    assert len(plan.visits) == 1
+
+
+def test_chat_does_not_resend_a_prompt_when_a_reply_is_interrupted(plan: PlanServer) -> None:
+    class InterruptedReply(httpx2.SyncByteStream):
+        """A reply that begins and then breaks off."""
+
+        def __iter__(self) -> Iterator[bytes]:
+            yield b'data: {"type":"response.created"}\n\n'
+            raise httpx2.ReadTimeout("private request or proxy detail")
+
+    login()
+    chat = new_chat()
+    plan.overrides["/v1/responses"] = [
+        httpx2.Response(
+            200, headers={"Content-Type": "text/event-stream"}, stream=InterruptedReply()
+        )
+    ]
+
+    with pytest.raises(
+        oauth.NetworkError, match="Timed out waiting for the server's reply"
+    ) as error:
+        chat.send("Hello")
+
+    # The model may already be working on it, so it was sent once only;
+    # and the conversation is as it was before.
+    assert "private" not in str(error.value) and "plan-access" not in str(error.value)
+    assert len(model_requests(plan)) == 1
+    assert not chat.history
+
+    # The person sends it again, and it goes through.
+    plan.reply(message("Hello again."))
+    assert chat.send("Hello").text == "Hello again."
+    assert len(plan.visits) == 1
+
+
+@pytest.mark.parametrize(
+    ("cause", "reason"),
+    [
+        (socket.gaierror(socket.EAI_NONAME, "private host"), "DNS lookup failed"),
+        (
+            ssl.SSLCertVerificationError("private certificate"),
+            "TLS certificate verification failed",
+        ),
+    ],
+)
+def test_persistent_dns_and_trust_errors_name_the_chat_request_and_hide_raw_details(
+    plan: PlanServer, cause: OSError, reason: str
+) -> None:
+    login()
+    chat = new_chat()
+    failure = httpx2.ConnectError("private proxy address")
+    failure.__cause__ = cause
+    plan.overrides["/v1/responses"] = [failure]
+
+    with pytest.raises(oauth.NetworkError, match=reason) as error:
+        chat.send("Hello")
+
+    # The message says what was being done and why it failed, not the raw details;
+    # and such a failure is not tried a second time.
+    assert "receive the ChatGPT reply (api.openai.com)" in str(error.value)
+    assert "private" not in str(error.value)
+    assert len(model_requests(plan)) == 1
+
+
+def test_large_completed_event_can_deliver_the_first_chat_reply(plan: PlanServer) -> None:
+    login()
+    chat = new_chat()
+    # A megabyte of sealed reasoning comes with the reply, in one event.
+    reasoning = {"type": "reasoning", "encrypted_content": "x" * (1024 * 1024)}
+    plan.streams.append(
+        [
+            {
+                "type": "response.completed",
+                "response": {"status": "completed", "output": [reasoning, message("Done.")]},
+            }
+        ]
+    )
+
+    assert chat.send("Hello").text == "Done."
+    assert reasoning in chat.history  # kept, to be sent along with the next turn
+
+
+def test_html_instead_of_a_chat_stream_is_identified_without_printing_the_body(
+    plan: PlanServer,
+) -> None:
+    login()
+    chat = new_chat()
+    # Something between us and OpenAI answers with a web page.
+    plan.overrides["/v1/responses"] = [
+        httpx2.Response(200, headers={"Content-Type": "text/html"}, text="private proxy page")
+    ]
+
+    with pytest.raises(
+        ProviderError, match=r"HTML or XML page \(HTTP 200, Content-Type text/html\)"
+    ) as error:
+        chat.send("Hello")
+
+    assert "private proxy page" not in str(error.value)
+    assert len(model_requests(plan)) == 1
+
+
+@pytest.mark.parametrize(
+    "media_type", [None, "text/plain; charset=utf-8", "application/octet-stream"]
+)
+def test_chat_reads_mislabeled_events_from_the_original_request(
+    plan: PlanServer, media_type: str | None, tmp_path: Path
+) -> None:
+    class ChunkedReply(httpx2.SyncByteStream):
+        """A proper stream of events, cut into odd pieces, behind a wrong label."""
+
+        def __iter__(self) -> Iterator[bytes]:
+            yield b"\xef"
+            yield b"\xbb\xbf\r\nda"
+            yield b'ta: {"type":"response.created"}\r\n\r\n'
+            yield b"event: response.completed\r\n"
+            yield (
+                b"data: "
+                + json.dumps(
+                    {
+                        "response": {
+                            "status": "completed",
+                            "output": [message("I have the model reply.")],
+                        }
+                    }
+                ).encode()
+                + b"\r\n\r\n"
+            )
+            pytest.fail("Chat should finish when OpenAI confirms completion.")
+
+    login()
+    headers = {"Content-Type": media_type} if media_type else {}
+    plan.overrides["/v1/responses"] = [httpx2.Response(200, headers=headers, stream=ChunkedReply())]
+    project = tmp_path / "ontology"
+    write_manifest(project, "")
+
+    result = runner.invoke(
+        app,
+        ["chat", "--plain", "--model", "chatgpt", "--project", str(project)],
+        input="Hello\n/quit\n",
+    )
+
+    assert result.exit_code == 0, (result.output, result.exception)
+    assert "I have the model reply." in result.output and "Error:" not in result.output
+    assert len(model_requests(plan)) == 1
+
+
+@pytest.mark.parametrize("envelope", ["response", "event", "json-lines"])
+def test_chat_recognizes_completed_responses_in_json(plan: PlanServer, envelope: str) -> None:
+    login()
+    # The reply arrives as plain JSON, not as a stream of events: as one
+    # whole reply, as one event, or as one event per line.
+    reply = {"object": "response", "status": "completed", "output": [message("Finished.")]}
+    event = json.dumps({"type": "response.completed", "response": reply})
+    if envelope == "response":
+        body = json.dumps(reply, indent=2)
+    elif envelope == "event":
+        body = event
+    else:
+        body = '{"type":"response.created"}\n' + event + "\n"
+    plan.overrides["/v1/responses"] = [httpx2.Response(200, content=body.encode())]
+    chat = new_chat()
+
+    assert chat.send("Hello").text == "Finished."
+    assert len(model_requests(plan)) == 1
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        (b"", "empty body"),
+        (b"private server detail", "without recognizable"),
+        (b'{"object":"response","status":"in_progress","output":[]}', "did not confirm"),
+        (b'{"type":"response.output_item.done","item":{"type":"function_call"}}', "ended before"),
+        (b'{"error":{"code":"subscription_sharing_usage_limit_exceeded"}}', "plan limit reached"),
+    ],
+)
+def test_alternate_reply_formats_still_require_confirmed_completion(
+    plan: PlanServer, body: bytes, expected: str
+) -> None:
+    login()
+    plan.overrides["/v1/responses"] = [httpx2.Response(200, content=body)]
+    chat = new_chat()
+
+    with pytest.raises(ProviderError, match=expected) as error:
+        chat.send("Hello")
+
+    # Nothing of it is believed: the conversation is as it was.
+    assert "private server detail" not in str(error.value)
+    assert chat.history == []
+    assert len(model_requests(plan)) == 1
+
+
+@pytest.mark.parametrize(
+    ("terminal", "expected"),
+    [
+        ([], "ended before"),
+        ([{"type": "response.incomplete"}], "incomplete"),
+        ([{"type": "error", "response": None}], "declined"),
+        (
+            [
+                {
+                    "type": "response.failed",
+                    "response": {"error": {"code": "subscription_sharing_usage_limit_exceeded"}},
+                }
+            ],
+            r"chatgpt\.com/settings/usage",
+        ),
+    ],
+)
+def test_partial_tool_call_leaves_the_turn_retryable(
+    plan: PlanServer, monkeypatch: pytest.MonkeyPatch, terminal: list[dict[str, Any]], expected: str
+) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", "unused-key")
+    login()
+    conversation = new_chat()
+    # The model begins a tool call, and the reply then ends without being completed.
+    plan.streams.append(
+        [
+            {
+                "type": "response.output_item.done",
+                "output_index": 0,
+                "item": tool_call("write_block", {}),
+            },
+            *terminal,
+        ]
+    )
+
+    with pytest.raises(ProviderError, match=expected):
+        conversation.send("Try once")
+
+    # The tool call was not carried out, and sending again sends exactly the same.
+    failed_request = json.loads(plan.requests[-1].content)
+    plan.reply(message("Done."))
+    assert conversation.send("Try once").text == "Done."
+    assert json.loads(plan.requests[-1].content) == failed_request

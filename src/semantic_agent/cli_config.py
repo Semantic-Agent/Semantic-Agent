@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Annotated
 import typer
 
 from semantic_agent.cli_common import ProjectDir, fail, load_workspace
+from semantic_agent.lock import LockError
 from semantic_agent.settings import BUILT_IN, SettingsTables, describe_model, layer_settings
 from semantic_agent.system import (
     SystemConfigError,
@@ -52,7 +53,7 @@ def config(
     if create:
         try:
             path = create_system_config()
-        except SystemConfigError as error:
+        except (SystemConfigError, LockError) as error:
             fail(str(error))
         typer.echo(f"Created {path}")
         typer.echo("It sets nothing yet: open it in an editor and remove the # of what you want.")

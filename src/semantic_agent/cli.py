@@ -29,6 +29,8 @@ Commands defined here::
     semantic-agent run ...               read the records of agent runs (see cli_agent.py)
     semantic-agent chat                  talk with the assistant (see cli_chat.py)
     semantic-agent config                show the settings in use (see cli_config.py)
+    semantic-agent chatgpt login         connect your ChatGPT plan (see cli_login.py)
+    semantic-agent chatgpt logout        disconnect it on this computer
 
 We use the Typer library. With Typer, each command is an ordinary Python
 function, and the function's parameters become the command's options.
@@ -56,6 +58,7 @@ from semantic_agent.cli_common import (
     require_declared_ontology,
 )
 from semantic_agent.cli_config import config
+from semantic_agent.cli_login import chatgpt_app
 from semantic_agent.cli_memory import memory_app
 from semantic_agent.cli_proposal import proposal_app, propose_app
 from semantic_agent.cli_tool import tool_app
@@ -115,6 +118,9 @@ app.command()(chat)
 
 # "semantic-agent config" is defined in cli_config.py.
 app.command()(config)
+
+# "semantic-agent chatgpt login" and "... chatgpt logout" are defined in cli_login.py.
+app.add_typer(chatgpt_app, name="chatgpt")
 
 
 # ---------------------------------------------------------------------------

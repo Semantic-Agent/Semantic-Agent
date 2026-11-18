@@ -141,7 +141,7 @@ def test_agent_run_prints_each_step_and_the_result(
         ]
     )
     # The command would reach Claude; here it gets the scripted model instead.
-    monkeypatch.setattr("semantic_agent.cli_agent.provider_for", lambda _config: model)
+    monkeypatch.setattr("semantic_agent.cli_agent.provider_for", lambda _config, *, report: model)
 
     code, output = run(workspace, "agent", "run", "explorer", "Which kinds of Book are there?")
 
@@ -162,7 +162,7 @@ def test_agent_run_exits_with_1_when_the_agent_did_not_finish(
     workspace: Workspace, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     model = ScriptedProvider([calls((GIVE_UP, {"reason": "Nothing about prices."}))])
-    monkeypatch.setattr("semantic_agent.cli_agent.provider_for", lambda _config: model)
+    monkeypatch.setattr("semantic_agent.cli_agent.provider_for", lambda _config, *, report: model)
 
     code, output = run(workspace, "agent", "run", "explorer", "What do pizzas cost?")
 
@@ -175,7 +175,7 @@ def test_agent_run_uses_the_limits_given(
 ) -> None:
     search = calls(("search_entities", {"ontology": "library", "text": "book"}))
     model = ScriptedProvider([search] * 5)
-    monkeypatch.setattr("semantic_agent.cli_agent.provider_for", lambda _config: model)
+    monkeypatch.setattr("semantic_agent.cli_agent.provider_for", lambda _config, *, report: model)
 
     code, output = run(workspace, "agent", "run", "explorer", "Loop.", "--max-steps", "2")
 

@@ -375,7 +375,7 @@ def test_a_refusal_leaves_the_chat_usable(workspace: Workspace) -> None:
 
 def test_the_chat_command(workspace: Workspace, monkeypatch: pytest.MonkeyPatch) -> None:
     model = ScriptedProvider([says("Hello, I can help with the library ontology.")])
-    monkeypatch.setattr("semantic_agent.agents.chat.provider_for", lambda _config: model)
+    monkeypatch.setattr("semantic_agent.agents.chat.provider_for", lambda _config, *, report: model)
 
     result = runner.invoke(
         app, ["chat", "--by", "ann", "--project", str(workspace.root)], input="Hi\n/quit\n"
@@ -392,7 +392,7 @@ def test_the_chat_takes_your_name_from_the_system_settings(
 ) -> None:
     (system_home / "config.toml").write_text('[you]\nname = "Ann"\n', encoding="utf-8")
     model = ScriptedProvider([])
-    monkeypatch.setattr("semantic_agent.agents.chat.provider_for", lambda _config: model)
+    monkeypatch.setattr("semantic_agent.agents.chat.provider_for", lambda _config, *, report: model)
 
     result = runner.invoke(
         app, ["chat", "--plain", "--project", str(workspace.root)], input="/config\n/quit\n"
@@ -859,7 +859,7 @@ def test_the_chat_command_continues_the_most_recent_chat(
     workspace: Workspace, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     model = ScriptedProvider([says("Hello, I can help."), says("We were talking about Book.")])
-    monkeypatch.setattr("semantic_agent.agents.chat.provider_for", lambda _config: model)
+    monkeypatch.setattr("semantic_agent.agents.chat.provider_for", lambda _config, *, report: model)
     command = ["chat", "--by", "ann", "--plain", "--project", str(workspace.root)]
 
     first = runner.invoke(app, command, input="Tell me about Book\n/quit\n")
@@ -898,11 +898,13 @@ def test_the_chat_command_renders_markdown_unless_told_not_to(
     command = ["chat", "--project", str(workspace.root)]
 
     monkeypatch.setattr(
-        "semantic_agent.agents.chat.provider_for", lambda _config: ScriptedProvider([says(answer)])
+        "semantic_agent.agents.chat.provider_for",
+        lambda _config, *, report: ScriptedProvider([says(answer)]),
     )
     rendered = runner.invoke(app, command, input="Hi\n/quit\n").output
     monkeypatch.setattr(
-        "semantic_agent.agents.chat.provider_for", lambda _config: ScriptedProvider([says(answer)])
+        "semantic_agent.agents.chat.provider_for",
+        lambda _config, *, report: ScriptedProvider([says(answer)]),
     )
     plain = runner.invoke(app, [*command, "--plain"], input="Hi\n/quit\n").output
 

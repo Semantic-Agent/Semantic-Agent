@@ -16,7 +16,7 @@ tables may be written in two files:
 
 * the **system** settings file, ``~/.semantic-agent/config.toml``, for
   everything you work on (see ``system.py``), and
-* a workspace's manifest, ``semantic-agent.toml``, for that one **project**
+* a workspace's manifest, ``.semantic-space/config.toml``, for that one **project**
   (see ``workspace.py``).
 
 This module does three things:
@@ -94,8 +94,9 @@ class ModelConfig(StrictModel):
     #   "anthropic"  Claude, through Anthropic's API
     #   "openai"     the OpenAI protocol, which OpenAI and many servers that
     #                run models locally (vLLM, Ollama) speak
+    #   "chatgpt"    the user's authorized ChatGPT plan, through Responses
     # `Literal[...]` means the value must be exactly one of the listed strings.
-    provider: Literal["anthropic", "openai"]
+    provider: Literal["anthropic", "openai", "chatgpt"]
 
     # The model's name, as the provider knows it, e.g. "claude-opus-5-5".
     model: str = Field(min_length=1)
@@ -129,11 +130,31 @@ class ModelConfig(StrictModel):
     # checked every field on its own. We need it for a rule that involves
     # two fields at once.
     @model_validator(mode="after")
-    def _effort_is_for_anthropic(self) -> Self:
+    def _check_provider_settings(self) -> Self:
         if self.effort is not None and self.provider != "anthropic":
             msg = 'effort can only be set for provider = "anthropic"'
             raise ValueError(msg)
+        # A ChatGPT plan model is reached with the sign-in of
+        # 'semantic-agent chatgpt login', at OpenAI's own address, and OpenAI sets
+        # the length of a reply. So these three settings have no meaning for it.
+        if self.provider == "chatgpt" and (
+            self.base_url is not None or self.api_key_env is not None or self.max_tokens is not None
+        ):
+            msg = "omit base_url, api_key_env and max_tokens for a ChatGPT plan model"
+            raise ValueError(msg)
         return self
+
+    @property
+    def location(self) -> str:
+        """Where requests to this model go, in words: shown before anything is sent."""
+
+        if self.provider == "chatgpt":
+            return "OpenAI (ChatGPT plan)"
+        if self.base_url is not None:
+            return self.base_url
+        if self.provider == "anthropic":
+            return "Anthropic"
+        return "OpenAI"
 
 
 class AgentsConfig(StrictModel):
@@ -162,8 +183,7 @@ def describe_model(config: ModelConfig) -> str:
     Example: ``claude-opus-5-5, at Anthropic, effort medium``.
     """
 
-    where = config.base_url or ("Anthropic" if config.provider == "anthropic" else "OpenAI")
-    text = f"{config.model}, at {where}"
+    text = f"{config.model}, at {config.location}"
     if config.effort is not None:
         text += f", effort {config.effort}"
     return text

@@ -168,7 +168,7 @@ def agent_run(
         fail(str(error))
 
     # Say where the workspace's data is about to be sent, before anything is sent.
-    where = config.base_url or ("Anthropic" if config.provider == "anthropic" else "OpenAI")
+    where = config.location
     typer.echo(f"Running {agent.name} with model '{model_name}' ({config.model}, at {where}).")
     typer.echo("")
 
@@ -185,7 +185,7 @@ def agent_run(
     record = run_agent(
         agent,
         goal,
-        provider_for(config),
+        provider_for(config, report=typer.echo),
         default_registry(),
         ws,
         limits=limits,

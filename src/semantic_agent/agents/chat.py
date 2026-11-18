@@ -162,7 +162,15 @@ class ChatSession:
         self.agent = agent
         self.io = io
         self.person = person  # written into decisions the person makes here
-        self.make_provider = make_provider if make_provider is not None else provider_for
+        # How a provider is made for a model. Unless the caller gives another
+        # way, it is `provider_for`, which may tell the person something
+        # through this chat's own output (which account's plan is used).
+        if make_provider is None:
+
+            def make_provider(config: ModelConfig) -> Provider:
+                return provider_for(config, report=io.show)
+
+        self.make_provider = make_provider
         # Per turn: how many steps the assistant may take, and for how long.
         self.limits = limits if limits is not None else Limits()
 
