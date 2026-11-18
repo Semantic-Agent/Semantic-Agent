@@ -10,6 +10,7 @@ fit in a prompt, with an id it can refer to later.
 * ``get_block_query``     the result of a SPARQL query
 * ``combine_blocks``      join several blocks into one
 * ``show_block``          read a block that was taken before
+* ``refresh_block``       take a block again, to see whether it has changed
 * ``list_blocks``         list the blocks that are kept
 * ``write_block``         record something learned: a lesson, or facts
 * ``revise_block``        give a written block a new version
@@ -233,6 +234,28 @@ def show_block(context: ToolContext, arguments: ShowBlockArguments) -> str:
     return text
 
 
+class RefreshBlockArguments(Arguments):
+    block: str = Field(description="The id of a block, such as b-0d0162bffa.")
+
+
+def refresh_block(context: ToolContext, arguments: RefreshBlockArguments) -> str:
+    """Take a block again with its own recipe, and say whether its content has changed.
+
+    A block remembers the recipe it was taken with (its selector). This
+    carries that recipe out on the ontology as it is now. If the content
+    differs from the latest version, it is kept as a new version; the
+    earlier versions stay. It is what ``block refresh`` does in the terminal.
+    """
+
+    # A block may be named "id" or "id@version"; a refresh is always of the block.
+    block_id = arguments.block.partition("@")[0]
+    block = BlockStore(context.workspace.blocks_dir).get(block_id)
+
+    graph, fingerprint = context.workspace.load_graph(block.ontology)
+    # The first line of the text ends with "(unchanged)" or "(new version)".
+    return _fetch_as_text(context, block.ontology, graph, fingerprint, block.selector, note="")
+
+
 class ListBlocksArguments(Arguments):
     ontology: str | None = Field(default=None, description="Only blocks of this ontology.")
     about: str | None = Field(
@@ -446,6 +469,21 @@ TOOLS = [
         ),
         parameters=ShowBlockArguments,
         handler=show_block,
+    ),
+    Tool(
+        name="refresh_block",
+        group="blocks",
+        effect="read",
+        description=(
+            "Take a block again, the same way it was taken the first time, to see "
+            "whether the ontology still says the same. The first line of the "
+            "result ends with '(unchanged)' or '(new version)'; a new version is "
+            "kept beside the earlier ones. Use this before relying on a block "
+            "taken earlier, for example after a proposal was accepted. A block "
+            "made with write_block cannot be taken again; use revise_block."
+        ),
+        parameters=RefreshBlockArguments,
+        handler=refresh_block,
     ),
     Tool(
         name="write_block",

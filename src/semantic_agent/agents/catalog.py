@@ -257,6 +257,7 @@ ASSISTANT = Agent(
         "get_block_query",
         "combine_blocks",
         "show_block",
+        "refresh_block",
         "list_blocks",
         "write_block",
         "revise_block",

@@ -146,6 +146,59 @@ def test_combine_show_and_list_blocks(context: ToolContext) -> None:
     assert len(about_person.text.splitlines()) == 2  # Person, and the combination
 
 
+def test_refresh_block_says_whether_the_ontology_still_says_the_same(
+    context: ToolContext,
+) -> None:
+    author = block_ref(run(context, "get_block_about", ontology="library", entity="Author"))
+
+    # Nothing has changed since the block was taken.
+    same = run(context, "refresh_block", block=author)
+
+    assert same.ok
+    assert same.text.startswith(f"Block {author}  (unchanged)\n")
+
+    # A person accepts a change to Author: "writes some Book" becomes "writes only Book".
+    made = run(
+        context,
+        "propose_replace",
+        block=author,
+        turtle=content_of(same).replace("someValuesFrom", "allValuesFrom"),
+        note="an author writes only books",
+    )
+    assert made.ok, made.text
+    accept_proposal(context.workspace, proposal_id(made), decided_by="ann")
+
+    changed = run(context, "refresh_block", block=author)
+
+    # The same block has a new version, and the earlier one is kept.
+    assert changed.ok
+    block_id, _, first_version = author.partition("@")
+    assert changed.text.startswith(f"Block {block_id}@")
+    assert "  (new version)\n" in changed.text
+    assert "allValuesFrom" in changed.text
+    shown = run(context, "show_block", block=block_id)
+    assert first_version in shown.text.splitlines()[-1]  # "All versions, oldest first: ..."
+
+
+def test_refresh_block_explains_what_cannot_be_taken_again(context: ToolContext) -> None:
+    written = run(
+        context,
+        "write_block",
+        ontology="library",
+        text="Authors are people.",
+        about=["Author"],
+    )
+    assert written.ok, written.text
+
+    unknown = run(context, "refresh_block", block="b-0000000000")
+    a_written_block = run(context, "refresh_block", block=block_ref(written))
+
+    assert not unknown.ok
+    assert "no block 'b-0000000000'" in unknown.text
+    assert not a_written_block.ok
+    assert "a written block has no recipe" in a_written_block.text
+
+
 def test_block_problems_come_back_as_explanations(context: ToolContext) -> None:
     unknown_thing = run(context, "get_block_about", ontology="library", entity="Poem")
     unknown_block = run(context, "show_block", block="b-0000000000")
