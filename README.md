@@ -16,6 +16,7 @@ part of the repository yet:
 | [docs/semantic-agent-blocks-design.md](docs/semantic-agent-blocks-design.md) | blocks and proposals: how ontologies are changed |
 | [docs/semantic-agent-agents-design.md](docs/semantic-agent-agents-design.md) | agents, what a model is told, and the two memories |
 | [docs/semantic-agent-project-design.md](docs/semantic-agent-project-design.md) | the project folder, the hidden workspace that holds a project's state, and the system workspace; partly built |
+| [docs/semantic-agent-chatgpt-login.md](docs/semantic-agent-chatgpt-login.md) | signing in with ChatGPT and using your plan from the terminal |
 
 What works today:
 
@@ -34,10 +35,13 @@ What works today:
 - chat with your ontologies inside Claude Code (`mcp`);
 - run an agent on a goal with Claude, a ChatGPT plan, or an OpenAI-protocol server such as
   vLLM, and read the record of every run (`agent`, `run`);
-- talk with an assistant about your ontologies in the terminal (`chat`).
+- talk with an assistant about your ontologies in the terminal, and watch its words and its
+  tool calls as they happen (`chat`);
+- use your ChatGPT plan as the model, after signing in (`chatgpt login`).
 
 Not built yet: matching two ontologies, querying a database through an ontology, and the
-agents that will do them.
+agents that will do them; snapshots of a project and taking in a new version of an ontology
+file; a mode that answers one question without a chat.
 
 ## Set up
 
