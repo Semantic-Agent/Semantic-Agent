@@ -69,7 +69,7 @@ if TYPE_CHECKING:
 
     from semantic_agent.agents.catalog import Agent
     from semantic_agent.agents.provider import Conversation, Provider
-    from semantic_agent.agents.record import Run, StepRecord
+    from semantic_agent.agents.record import CallRecord, Run, StepRecord
 
 HELP = """\
 Type a message to talk with the assistant. Text pasted with line breaks arrives as one
@@ -128,6 +128,12 @@ class ChatIO:
     quiet: Callable[[str], None] | None = None
     # Show that the assistant is working, for as long as a "with" block lasts.
     working: Callable[[], AbstractContextManager[object]] | None = None
+    # Show the assistant's words while they are being written: ``writing`` is
+    # given each piece as it arrives, and ``written`` is called when the
+    # words of a step are complete. With ``writing``, the person reads along;
+    # without it, the words are printed with ``reply`` once they are all there.
+    writing: Callable[[str], None] | None = None
+    written: Callable[[], None] | None = None
 
 
 class ChatSession:
@@ -198,6 +204,10 @@ class ChatSession:
         self.pending_text = ""
         # Answers the model is still owed, after a turn was stopped.
         self.pending_answers: list[ToolAnswer] = []
+        # While a step is under way: have any of its words been shown as they
+        # were written, and is their display still open? (See ``_write``.)
+        self._words_written = False
+        self._words_open = False
         # Proposals already put to the person, so each is asked about once.
         self.asked: set[str] = set()
         self._begin(resume)
@@ -325,7 +335,14 @@ class ChatSession:
                 max_steps=len(self.record.steps) + self.limits.max_steps,
                 deadline=monotonic() + self.limits.max_seconds,
                 on_step=self._show_step,
+                # Only if this chat's output can show words while they are written.
+                on_text=self._write if self.io.writing is not None else None,
+                on_call=self._show_call,
             )
+            # A turn that ended half-way (an error, Ctrl-C) may have left
+            # words on the screen that no step closed.
+            self._end_words()
+            self._words_written = False
 
         # Whatever the model has not received yet goes with the next message.
         self.pending_answers = list(turn.unsent)
@@ -358,14 +375,51 @@ class ChatSession:
                 "Type 'continue' to let it go on, or raise the limit with /steps.)"
             )
 
-    def _show_step(self, step: StepRecord) -> None:
-        """Show one step as it happens: the tools used, then any words."""
+    # ----- showing a turn while it happens -----------------------------------
+    #
+    # A step is: the model writes (words, and perhaps calls to tools), then
+    # the tools are carried out. The loop tells us about it three times:
+    #
+    #   _write      for each piece of the words, while the model writes
+    #   _show_call  for each tool call, as soon as it has been carried out
+    #   _show_step  when the step is complete
+    #
+    # With an output that can show words while they are written, the person
+    # sees them first, then each tool as it is used. With an output that
+    # cannot, the words are printed in ``_show_step``, after the tools.
 
-        for call in step.calls:
-            mark = "ok" if call.ok else "failed"
-            self._quiet(f"  · {call.name} {_short_arguments(call.arguments)}  {mark}")
-        if step.reply:
+    def _write(self, piece: str) -> None:
+        """Show a piece of the assistant's words as it arrives."""
+
+        self._words_written = True
+        self._words_open = True
+        if self.io.writing is not None:
+            self.io.writing(piece)
+
+    def _end_words(self) -> None:
+        """Tell the output that the words being written are complete."""
+
+        if self._words_open:
+            self._words_open = False
+            if self.io.written is not None:
+                self.io.written()
+
+    def _show_call(self, call: CallRecord) -> None:
+        """Show one tool call, as soon as it has been carried out."""
+
+        # A tool runs only after the model has finished writing.
+        self._end_words()
+        mark = "ok" if call.ok else "failed"
+        self._quiet(f"  · {call.name} {_short_arguments(call.arguments)}  {mark}")
+
+    def _show_step(self, step: StepRecord) -> None:
+        """Show the words of a step that is complete, unless they were shown while written."""
+
+        if self._words_written:
+            self._end_words()
+        elif step.reply:
             self._reply(step.reply)
+        self._words_written = False
 
     def _reply(self, text: str) -> None:
         """Print the assistant's words."""

@@ -6,11 +6,13 @@ prints is kept. So a whole conversation runs without a terminal and
 without a real model.
 """
 
+import io
 from pathlib import Path
 from typing import Any
 
 import pytest
 from pydantic import Field
+from rich.console import Console
 from typer.testing import CliRunner
 
 from semantic_agent.agents import AGENTS, FINISH, Limits, ProviderError, Reply, RunStore, run_agent
@@ -18,6 +20,7 @@ from semantic_agent.agents.chat import EFFORTS, ChatIO, ChatSession, latest_chat
 from semantic_agent.agents.scripted import ScriptedProvider, calls, says
 from semantic_agent.blocks import BlockStore
 from semantic_agent.cli import app
+from semantic_agent.cli_chat import _TurnDisplay
 from semantic_agent.proposals import ProposalStore
 from semantic_agent.settings import ModelConfig
 from semantic_agent.system import load_system_config, system_config_path
@@ -914,3 +917,187 @@ def test_the_chat_command_renders_markdown_unless_told_not_to(
     assert "|---|" not in rendered
     # Plain: the text is printed as the model wrote it.
     assert "**Novel** is a kind of `Book`." in plain
+
+
+# ----- watching a turn while it happens ---------------------------------------------------
+
+
+class Watcher(Person):
+    """A person whose terminal can show words while they are written.
+
+    ``events`` holds, in order, what reached the terminal: a piece of the
+    words ("piece ..."), the end of the words ("written"), and everything
+    else that was shown ("shown ...").
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.events: list[str] = []
+
+    def show(self, text: str) -> None:
+        super().show(text)
+        self.events.append(f"shown {text}")
+
+    def writing(self, piece: str) -> None:
+        self.events.append(f"piece {piece}")
+
+    def written(self) -> None:
+        self.events.append("written")
+
+
+def watch_chat(workspace: Workspace, model: ScriptedProvider, watcher: Watcher) -> ChatSession:
+    """Start a chat whose output can show words while they are written."""
+
+    return ChatSession(
+        workspace,
+        AGENTS["assistant"],
+        default_registry(),
+        ChatIO(
+            show=watcher.show, ask=watcher.ask, writing=watcher.writing, written=watcher.written
+        ),
+        person="ann",
+        make_provider=lambda _config: model,
+    )
+
+
+def test_words_and_tool_calls_appear_as_they_happen(workspace: Workspace) -> None:
+    # The model says what it will do and calls a tool; then it answers.
+    model = ScriptedProvider(
+        [
+            calls(
+                ("search_entities", {"ontology": "library", "text": "novel"}), text="Let me look."
+            ),
+            says("Novel is a Book."),
+        ]
+    )
+    watcher = Watcher()
+    chat = watch_chat(workspace, model, watcher)
+
+    chat.handle("Is there a class for novels?")
+
+    assert watcher.events == [
+        # The first step: its words, piece by piece; then the tool, once it has run.
+        "piece Let ",
+        "piece me ",
+        "piece look.",
+        "written",
+        "shown   · search_entities ontology='library' text='novel'  ok",
+        # The second step: the answer.
+        "piece Novel ",
+        "piece is ",
+        "piece a ",
+        "piece Book.",
+        "written",
+    ]
+
+
+def test_words_cut_short_by_an_error_are_closed(workspace: Workspace) -> None:
+    def breaks_off() -> Reply:
+        raise ProviderError("the connection was interrupted")
+
+    watcher = Watcher()
+    chat = watch_chat(workspace, ScriptedProvider([breaks_off, says("Here I am.")]), watcher)
+
+    chat.handle("Hello")
+    chat.handle("Hello again")
+
+    assert watcher.events == [
+        "shown Error: the connection was interrupted",
+        "piece Here ",
+        "piece I ",
+        "piece am.",
+        "written",
+    ]
+
+
+def test_an_output_that_cannot_show_words_being_written_prints_them_whole(
+    workspace: Workspace,
+) -> None:
+    model = ScriptedProvider(
+        [
+            calls(
+                ("search_entities", {"ontology": "library", "text": "novel"}), text="Let me look."
+            ),
+            says("Novel is a Book."),
+        ]
+    )
+    person = Person()
+    chat = start_chat(workspace, model, person)  # no `writing` in its output
+
+    chat.handle("Is there a class for novels?")
+
+    assert person.shown == [
+        "  · search_entities ontology='library' text='novel'  ok",
+        "Let me look.",
+        "Novel is a Book.",
+    ]
+
+
+def test_plain_chat_prints_the_words_as_they_arrive_then_the_tool(
+    workspace: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    model = ScriptedProvider(
+        [
+            calls(
+                ("search_entities", {"ontology": "library", "text": "novel"}), text="Let me look."
+            ),
+            says("Novel is a Book."),
+        ]
+    )
+    monkeypatch.setattr("semantic_agent.agents.chat.provider_for", lambda _config, *, report: model)
+
+    result = runner.invoke(
+        app,
+        ["chat", "--plain", "--by", "ann", "--project", str(workspace.root)],
+        input="Is there a class for novels?\n/quit\n",
+    )
+
+    assert result.exit_code == 0
+    output = result.output
+    words = output.index("Let me look.")
+    tool = output.index("· search_entities")
+    answer = output.index("Novel is a Book.")
+    assert words < tool < answer
+
+
+def test_the_terminal_shows_words_while_written_and_prints_them_once_complete() -> None:
+    # A terminal ten lines high, written to a text we can read afterwards.
+    screen = io.StringIO()
+    console = Console(file=screen, force_terminal=True, width=60, height=10, highlight=False)
+    display = _TurnDisplay(console)
+
+    with display:
+        for number in range(30):  # more lines than fit on the screen
+            display.writing(f"- point {number}\n")
+        display.written()
+        assert display.live is None and display.spinner is not None  # back to the spinner
+
+    assert display.spinner is None
+    # The complete text is there, every line of it.
+    assert "point 0" in screen.getvalue() and "point 29" in screen.getvalue()
+
+
+def test_the_display_prints_only_the_complete_words_when_not_on_a_terminal() -> None:
+    screen = io.StringIO()
+    console = Console(file=screen, force_terminal=False, width=60, highlight=False)
+    display = _TurnDisplay(console)
+
+    with display:
+        display.writing("Novel is ")
+        display.writing("a **Book**.")
+        display.written()
+
+    assert screen.getvalue().count("Novel is a Book.") == 1
+
+
+def test_words_cut_short_stay_on_the_screen() -> None:
+    screen = io.StringIO()
+    console = Console(file=screen, force_terminal=False, width=60, highlight=False)
+    display = _TurnDisplay(console)
+
+    with pytest.raises(KeyboardInterrupt), display:
+        display.writing("Novel is ")
+        raise KeyboardInterrupt  # the person presses Ctrl-C while the model writes
+
+    assert "Novel is" in screen.getvalue()
+    assert display.live is None and display.spinner is None

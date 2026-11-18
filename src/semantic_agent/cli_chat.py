@@ -6,10 +6,11 @@ the terminal:
 * **What you type.** Text is read with the ``readline`` library, which gives
   line editing and a history (the up arrow recalls earlier messages). Text
   that is pasted with line breaks in it arrives as one message.
-* **What you see.** The assistant writes Markdown, and the ``rich`` library
-  renders it: headings, bold, lists, tables, code. The tools the assistant
-  uses are shown dimmed, and a spinner turns while it works. With
-  ``--plain`` everything is printed as plain text.
+* **What you see.** The assistant's words appear while they are written,
+  and each tool it uses is shown, dimmed, as soon as it has run; a spinner
+  turns while nothing is being written (``_TurnDisplay``). The assistant
+  writes Markdown, and the ``rich`` library renders it: headings, bold,
+  lists, tables, code. With ``--plain`` everything is printed as plain text.
 
 ::
 
@@ -27,7 +28,10 @@ from typing import TYPE_CHECKING, Annotated
 
 import typer
 from rich.console import Console
+from rich.live import Live
 from rich.markdown import Markdown
+from rich.segment import Segment
+from rich.text import Text
 
 from semantic_agent.agents import AGENTS, Limits, RunStore
 from semantic_agent.agents.chat import ChatIO, ChatSession, latest_chat
@@ -46,6 +50,10 @@ from semantic_agent.tools import default_registry
 # when the program runs.
 if TYPE_CHECKING:
     from pathlib import Path
+    from typing import Self
+
+    from rich.console import ConsoleOptions, RenderResult
+    from rich.status import Status
 
     from semantic_agent.agents import Run
     from semantic_agent.workspace import Workspace
@@ -190,10 +198,19 @@ def _terminal(plain: bool) -> ChatIO:
             return ""  # Ctrl-D at a question: no answer
 
     if plain:
-        return ChatIO(show=typer.echo, ask=ask)
+        # Plain text: each piece of the assistant's words is printed as it
+        # arrives, without a line break; a line break ends the words.
+        def write_plainly(piece: str) -> None:
+            typer.echo(piece, nl=False)
+
+        def end_the_line() -> None:
+            typer.echo("")
+
+        return ChatIO(show=typer.echo, ask=ask, writing=write_plainly, written=end_the_line)
 
     # `highlight=False`: rich would otherwise colour every number and quote.
     console = Console(highlight=False)
+    display = _TurnDisplay(console)
 
     def show(text: str) -> None:
         # `markup=False`: square brackets in the text are printed as they are.
@@ -208,11 +225,120 @@ def _terminal(plain: bool) -> ChatIO:
         console.print(Markdown(text))
 
     def working() -> contextlib.AbstractContextManager[object]:
-        # A spinner that turns for as long as the "with" block lasts. Lines
-        # printed meanwhile appear above it.
-        return console.status("working… (Ctrl-C stops)", spinner="dots")
+        # The display shows a spinner for as long as the "with" block lasts,
+        # and the assistant's words in its place while they are written.
+        return display
 
-    return ChatIO(show=show, ask=ask, reply=reply, quiet=quiet, working=working)
+    return ChatIO(
+        show=show,
+        ask=ask,
+        reply=reply,
+        quiet=quiet,
+        working=working,
+        writing=display.writing,
+        written=display.written,
+    )
+
+
+class _Tail:
+    """The last lines of a Markdown text: as many as fit on the screen.
+
+    While the assistant writes, its words are laid out again and again, a
+    few times a second. A terminal can only redraw what is on the screen,
+    not what has scrolled away, so a text longer than the screen is shown
+    by its newest lines. The whole text is printed once, when it is complete.
+    """
+
+    def __init__(self, text: str) -> None:
+        self.text = text
+
+    # rich calls this method to learn what to draw. It yields "segments",
+    # pieces of text with their style.
+    def __rich_console__(self, console: Console, options: ConsoleOptions) -> RenderResult:
+        lines = console.render_lines(Markdown(self.text), options, pad=False)
+        # Leave two lines of the screen free: one for the mark below, and
+        # one for the cursor.
+        room = max(console.size.height - 2, 1)
+        for line in lines[-room:]:
+            yield from line
+            yield Segment.line()
+        yield Text("…", style="dim")  # the reply is still being written
+
+
+class _TurnDisplay:
+    """What the terminal shows while the assistant takes its turn.
+
+    It is used as ``with display:`` around a turn, and shows one of two
+    things at a time:
+
+    * a spinner, while nothing is being written (the model is thinking, or
+      a tool is running);
+    * the assistant's words, growing as they are written.
+
+    Anything else that is printed meanwhile, such as the line of a tool that
+    was used, appears above it.
+
+    When the words of a step are complete, they are printed once, laid out
+    as Markdown, and stay on the screen; the spinner comes back until the
+    next words arrive or the turn ends.
+    """
+
+    def __init__(self, console: Console) -> None:
+        self.console = console
+        self.in_a_turn = False
+        self.spinner: Status | None = None  # shown while nothing is written
+        self.live: Live | None = None  # shows the words while they are written
+        self.words = ""  # the words written so far in this step
+
+    # `with display:` calls __enter__ at the start of the block and __exit__
+    # at its end, also when the block was left by an error or Ctrl-C.
+    def __enter__(self) -> Self:
+        self.in_a_turn = True
+        self._start_spinner()
+        return self
+
+    def __exit__(self, *_error: object) -> None:
+        self.in_a_turn = False
+        self.written()  # words that were cut short stay on the screen as they are
+        self._stop_spinner()
+
+    def writing(self, piece: str) -> None:
+        """Show a piece of the assistant's words, added to those already there."""
+
+        self.words += piece
+        # Not a terminal (the output goes to a file or another program):
+        # nothing can be redrawn there. The words are printed when complete.
+        if not self.console.is_terminal:
+            return
+        if self.live is None:
+            # The first piece: the words take the spinner's place. `transient`
+            # removes the growing display again when it is stopped.
+            self._stop_spinner()
+            self.live = Live(console=self.console, transient=True, refresh_per_second=8)
+            self.live.start()
+        self.live.update(_Tail(self.words))
+
+    def written(self) -> None:
+        """The words are complete: print them once, laid out, to stay."""
+
+        if self.live is not None:
+            self.live.stop()
+            self.live = None
+        if self.words:
+            self.console.print(Markdown(self.words))
+            self.words = ""
+        if self.in_a_turn:
+            self._start_spinner()  # until the next words, or the end of the turn
+
+    def _start_spinner(self) -> None:
+        if self.spinner is None:
+            self.spinner = self.console.status("working… (Ctrl-C stops)", spinner="dots")
+            self.spinner.start()
+
+    def _stop_spinner(self) -> None:
+        if self.spinner is not None:
+            self.spinner.stop()
+            self.spinner = None
 
 
 # ---------------------------------------------------------------------------
