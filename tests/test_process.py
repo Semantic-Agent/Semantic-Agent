@@ -85,6 +85,42 @@ def test_process_with_the_same_pid_but_another_command_line_is_not_ours(
     assert not background.pid_file.exists()  # the outdated pid file was removed
 
 
+def test_server_whose_command_line_is_not_shown_yet_is_still_ours(
+    background: ManagedProcess, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # For a moment after a program starts, the operating system shows an
+    # empty command line for it. Here the first reading is made empty on
+    # purpose, so the test does not depend on meeting that moment by chance.
+    pid = start_and_wait_until_ready(background, SLEEPER)
+    real_command_line = process_module._command_line
+    readings: list[str] = []
+
+    def empty_the_first_time(asked_pid: int) -> str:
+        readings.append("" if not readings else real_command_line(asked_pid))
+        return readings[-1]
+
+    monkeypatch.setattr(process_module, "_command_line", empty_the_first_time)
+
+    # The server is found, and the pid file that leads to it is kept.
+    assert background.running_pid() == pid
+    assert background.pid_file.exists()
+    assert readings[0] == "" and MARKER in readings[1]
+
+
+def test_process_that_never_shows_a_command_line_is_not_ours(
+    background: ManagedProcess, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The pid file points at a live process whose command line stays empty.
+    # After a short wait it counts as not ours, and it is left alone.
+    background.pid_file.parent.mkdir(parents=True)
+    background.pid_file.write_text(f"{os.getpid()}\n", encoding="ascii")
+    monkeypatch.setattr(process_module, "_command_line", lambda _pid: "")
+    monkeypatch.setattr(process_module, "_COMMAND_LINE_WAIT_S", 0.1)
+
+    assert background.running_pid() is None
+    assert not background.pid_file.exists()
+
+
 def test_process_that_ignores_the_polite_request_is_stopped_by_force(
     background: ManagedProcess,
 ) -> None:

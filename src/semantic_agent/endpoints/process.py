@@ -25,6 +25,15 @@ command line, and no other program has that. We call this text the
 "marker". The server counts as running only if a process with the recorded
 pid exists AND its command line contains the marker.
 
+A program that has only just started
+------------------------------------
+For a very short moment after a program is started, the operating system
+shows an empty command line for it: the process is there, but what it was
+started with is not filled in yet. ``endpoint up`` looks at the server
+straight after starting it, so it can meet that moment. An empty command
+line of a process that exists is therefore read again a little later
+(``_command_line_once_shown``), before we decide that it is not our server.
+
 This file works on Linux and macOS. It does not work on Windows.
 """
 
@@ -45,6 +54,10 @@ if TYPE_CHECKING:
 
 # While waiting for the server to stop, check this often (in seconds).
 _CHECK_EVERY_S = 0.05
+
+# How long to wait, at most, for a just-started program to show its command
+# line (in seconds). It normally appears within a few thousandths of a second.
+_COMMAND_LINE_WAIT_S = 0.5
 
 
 @dataclass(frozen=True)
@@ -67,8 +80,10 @@ class ManagedProcess:
         except ValueError:
             return None  # the file does not contain a number: treat as not running
 
-        # Step 2: is the process with this pid really our server?
-        if self.marker in _command_line(pid):
+        # Step 2: is the process with this pid really our server? A server
+        # that has only just started may not show its command line yet, so
+        # we use the reader that waits a moment for it.
+        if self.marker in _command_line_once_shown(pid):
             return pid
 
         # Step 3: it is not. Either the server has exited, or the pid now
@@ -204,6 +219,35 @@ def _process_exists(pid: int) -> bool:
     except PermissionError:
         return True  # it exists, but belongs to another user
     return True
+
+
+def _command_line_once_shown(pid: int) -> str:
+    """Return the command line of process ``pid``, waiting a moment if it is not shown yet.
+
+    An empty command line can mean three things:
+
+    * there is no process with this pid;
+    * the process has finished, and only its leftover record remains;
+    * the process has only just started (see the top of this file).
+
+    Only the last one is worth waiting for. So we go on reading while the
+    process exists, and give up after ``_COMMAND_LINE_WAIT_S`` seconds.
+
+    Returns "" if no command line appeared.
+    """
+
+    give_up_at = time.monotonic() + _COMMAND_LINE_WAIT_S
+
+    while True:
+        command_line = _command_line(pid)
+        if command_line:
+            return command_line
+
+        # Empty. If the process is gone, or we have waited long enough,
+        # there is nothing more to wait for.
+        if not _process_exists(pid) or time.monotonic() >= give_up_at:
+            return ""
+        time.sleep(_CHECK_EVERY_S)
 
 
 def _command_line(pid: int) -> str:
