@@ -1,9 +1,12 @@
-"""Show a proposal as text.
+"""Show a proposal, and the change log, as text.
 
-The command line (``cli_proposal.py``) and the agent tools
-(``tools/proposal_tools.py``) both use this, so that a person and a language
-model are shown a proposal in exactly the same way: what it takes out, and
-what it puts in.
+``proposal_as_text``: the command line (``cli_proposal.py``) and the agent
+tools (``tools/proposal_tools.py``) both use it, so that a person and a
+language model are shown a proposal in exactly the same way: what it takes
+out, and what it puts in.
+
+``history_as_text``: the change log, one decision per line. The command
+``proposal history`` and the chat's ``/history`` both print it.
 """
 
 from __future__ import annotations
@@ -18,7 +21,9 @@ from semantic_agent.ontology import OntologyError, read_turtle, statements_of
 # Imports under TYPE_CHECKING are only used by the type checker (mypy), not
 # when the program runs.
 if TYPE_CHECKING:
-    from semantic_agent.proposals.model import Proposal
+    from collections.abc import Sequence
+
+    from semantic_agent.proposals.model import Decision, Proposal
     from semantic_agent.workspace import Workspace
 
 # What each kind of proposal does, in plain words.
@@ -76,4 +81,34 @@ def proposal_as_text(workspace: Workspace, proposal: Proposal) -> str:
         lines += ["", f"Puts in {count} statements:", ""]
         lines.append(proposal.additions.strip())
 
+    return "\n".join(lines)
+
+
+def history_as_text(decisions: Sequence[Decision]) -> str:
+    """Write the change log as text: one decision per line, oldest first.
+
+    ``decisions`` are the lines of the change log, as ``read_change_log``
+    returns them. A line looks like this::
+
+        2026-11-18 10:32  p-0d0162bffa  accepted  library  by ann  e461193e0971 -> 7c2f9a41b0de
+
+    An accepted proposal changed the ontology, so its line ends with the
+    ontology's fingerprint before and after. A reason is added in brackets.
+    """
+
+    lines = []
+    for decision in decisions:
+        line = (
+            f"{decision.time.strftime('%Y-%m-%d %H:%M')}  {decision.proposal}  "
+            f"{decision.decision}  {decision.ontology}  by {decision.by}"
+        )
+        if decision.decision == "accepted":
+            # The fingerprints are long; their first 12 characters are enough to compare.
+            line += f"  {decision.fingerprint_before[:12]} -> {decision.fingerprint_after[:12]}"
+        if decision.reason:
+            line += f"  ({decision.reason})"
+        lines.append(line)
+
+    if not lines:
+        return "No changes yet."
     return "\n".join(lines)

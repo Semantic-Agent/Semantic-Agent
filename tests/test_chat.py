@@ -189,6 +189,34 @@ def test_a_proposal_can_be_left_for_later(workspace: Workspace) -> None:
     assert len(person.questions) == 1
 
 
+def test_history_lists_what_was_decided(workspace: Workspace) -> None:
+    model = ScriptedProvider(
+        [calls(ADD_ESSAY), says("Proposed."), calls(ADD_ESSAY), says("Proposed again.")]
+    )
+    person = Person(answers=["n", "essays are not books", "y"])
+    chat = start_chat(workspace, model, person)
+
+    # Nothing has been decided yet.
+    chat.handle("/history")
+    assert "No changes yet." in person.screen
+
+    # The assistant proposes twice: the first is rejected, the second accepted.
+    chat.handle("Add a class Essay.")
+    chat.handle("Try again.")
+    chat.handle("/history")
+
+    # The history is the last thing on the screen: one line per decision, oldest first.
+    rejected, accepted = person.screen.splitlines()[-2:]
+    assert "  rejected  library  by ann  (essays are not books)" in rejected
+    assert "  accepted  library  by ann  " in accepted
+    assert " -> " in accepted  # the ontology's fingerprint before and after
+    statuses = {each.id: each.status for each in ProposalStore(workspace.proposals_dir).all()}
+    assert statuses[rejected.split()[2]] == "rejected"
+    assert statuses[accepted.split()[2]] == "accepted"
+    # Looking at the history tells the model nothing and asks it nothing.
+    assert len(model.sent) == 4
+
+
 # ----- the person's commands ---------------------------------------------------------
 
 

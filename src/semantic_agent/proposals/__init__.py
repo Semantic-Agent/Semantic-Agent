@@ -29,7 +29,7 @@ from semantic_agent.proposals.make import (
     propose_replace,
 )
 from semantic_agent.proposals.model import Decision, Proposal, ProposalError
-from semantic_agent.proposals.show import proposal_as_text
+from semantic_agent.proposals.show import history_as_text, proposal_as_text
 from semantic_agent.proposals.store import ProposalStore, read_change_log
 
 # The names other parts of the program are meant to import from this package.
@@ -40,6 +40,7 @@ __all__ = [
     "ProposalStore",
     "accept_proposal",
     "check_proposal",
+    "history_as_text",
     "proposal_as_text",
     "propose_add",
     "propose_remove",

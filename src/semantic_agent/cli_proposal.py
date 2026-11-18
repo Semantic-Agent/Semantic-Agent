@@ -40,6 +40,7 @@ from semantic_agent.proposals import (
     ProposalStore,
     accept_proposal,
     check_proposal,
+    history_as_text,
     proposal_as_text,
     propose_add,
     propose_remove,
@@ -295,19 +296,8 @@ def proposal_history(workspace: ProjectDir = None) -> None:
     except ProposalError as error:
         fail(str(error))
 
-    for decision in decisions:
-        line = (
-            f"{decision.time.strftime('%Y-%m-%d %H:%M')}  {decision.proposal}  "
-            f"{decision.decision}  {decision.ontology}  by {decision.by}"
-        )
-        if decision.decision == "accepted":
-            line += f"  {decision.fingerprint_before[:12]} -> {decision.fingerprint_after[:12]}"
-        if decision.reason:
-            line += f"  ({decision.reason})"
-        typer.echo(line)
-
-    if not decisions:
-        typer.echo("No changes yet.")
+    # The chat's /history prints the same text (see proposals/show.py).
+    typer.echo(history_as_text(decisions))
 
 
 # ---------------------------------------------------------------------------

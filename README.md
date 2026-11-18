@@ -448,6 +448,7 @@ Lines that start with `/` are carried out by the program and never sent to the m
 |---|---|
 | `/proposals`, `/show ID` | list the proposals waiting; print a proposal (`p-...`) or a block (`b-...`) |
 | `/accept ID`, `/reject ID [reason]` | decide on a proposal |
+| `/history` | the proposals decided so far, oldest first |
 | `/verify ID` | keep a block in long-term memory |
 | `/unverify ID` | take a verified block out of long-term memory again |
 | `/model`, `/model NAME` | list the models; go on with another one, which is given the conversation so far |

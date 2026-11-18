@@ -9,7 +9,7 @@ What a chat adds
 ----------------
 * **Lines that start with "/" are for the program**, not the model. They
   decide (/accept, /reject, /verify, /unverify), look (/show, /proposals,
-  /cost), change
+  /history, /cost), change
   settings (/model, /effort, /steps, /config, /save) and manage the
   conversation (/file, /clear, /resume). This is how deciding stays with the
   person: the model has no tool that accepts a proposal or verifies a block.
@@ -55,7 +55,9 @@ from semantic_agent.memory import refresh_running_endpoints
 from semantic_agent.proposals import (
     ProposalStore,
     accept_proposal,
+    history_as_text,
     proposal_as_text,
+    read_change_log,
     reject_proposal,
 )
 from semantic_agent.settings import PLAN_MODEL_NAME, ModelConfig, describe_model
@@ -81,6 +83,7 @@ Deciding
   /show ID               print a proposal (p-...) or a block (b-...)
   /accept ID             accept a proposal: the ontology changes
   /reject ID [reason]    reject a proposal
+  /history               the proposals decided so far, oldest first
   /verify ID             keep a block in long-term memory
   /unverify ID           take a verified block out of long-term memory again
 
@@ -520,6 +523,8 @@ class ChatSession:
             self.io.show(HELP)
         elif word == "proposals":
             self._list_proposals()
+        elif word == "history":
+            self._history()
         elif word == "show" and rest:
             self._show(rest)
         elif word == "accept" and rest:
@@ -578,6 +583,19 @@ class ChatSession:
             self.io.show(f"  {proposal.id}  {proposal.ontology}  {proposal.kind}  {proposal.note}")
         if not waiting:
             self.io.show("No proposals are waiting.")
+
+    def _history(self) -> None:
+        """Print every accepted and rejected proposal, oldest first.
+
+        The same text as the command ``proposal history`` prints.
+        """
+
+        try:
+            decisions = read_change_log(self.workspace.change_log)
+        except SemanticAgentError as error:
+            self.io.show(f"Error: {error}")
+            return
+        self.io.show(history_as_text(decisions))
 
     def _show(self, identifier: str) -> None:
         try:
