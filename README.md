@@ -426,6 +426,9 @@ uv run semantic-agent chat
 answers, takes and writes blocks, and proposes changes. The first line says which model is
 used and where the conversation will be sent.
 
+- **You watch the turn as it happens.** The assistant's words appear while they are written,
+  and each tool it uses is shown as soon as it has run. A model reached through the OpenAI
+  protocol, such as vLLM, still answers in one piece.
 - **Answers are rendered.** The assistant writes Markdown, and the chat shows it as headings,
   bold, lists, tables and code. `--plain` prints the text as it came.
 - **Pasting is safe.** Text pasted with line breaks, such as a table, arrives as one message;
