@@ -385,7 +385,12 @@ class OxigraphDriver:
         except urllib.error.HTTPError as error:
             # The server answered, but with an error (for example: the file
             # is not valid Turtle). Its answer contains the explanation.
-            explanation = error.read().decode(errors="replace").strip()
+            #
+            # The error is itself an open reply, like `response` above, and
+            # must be closed as well: `with` closes it once it has been read.
+            # Left open, Python closes it later by itself and warns about it.
+            with error:
+                explanation = error.read().decode(errors="replace").strip()
             if not explanation:
                 explanation = str(error.reason)
             msg = f"endpoint '{self.name}' {problem}: {explanation}"
