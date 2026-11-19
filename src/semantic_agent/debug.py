@@ -17,6 +17,9 @@ Switched on:
 Switched off, nothing in this file does anything: no file is made, and a
 command prints exactly what it printed before the mode existed.
 
+A chat can also switch the mode on and off while it runs, with /debug on,
+/debug all and /debug off (``agents/chat.py``).
+
 The two levels
 --------------
 The **less detailed** level is a short account of what the command did. It
@@ -437,16 +440,44 @@ def as_json(value: object, *, packed: bool = False) -> str:
     return json.dumps(value, ensure_ascii=False, indent=2, default=plain)
 
 
-def log_into(cache_dir: Path) -> None:
+def log_into(cache_dir: Path, *, announce: bool = True) -> None:
     """Say that the command works on a project: its log belongs in ``cache_dir``.
 
     Called once the project is found. Does nothing while the mode is off,
-    or if the log file exists already.
+    or if the log file exists already. With ``announce=False`` nothing is
+    printed about where the file is: the caller says it in its own way
+    (``log_file`` gives the path).
     """
 
     if _session is None or _session.file.path is not None:
         return
-    _open_the_file(_session.file, cache_dir / LOGS_DIR_NAME)
+    _open_the_file(_session.file, cache_dir / LOGS_DIR_NAME, announce=announce)
+
+
+def log_file() -> Path | None:
+    """Return the log file of the running command; None if there is none (yet)."""
+
+    if _session is None:
+        return None
+    return _session.file.path
+
+
+def is_detailed() -> bool:
+    """True while the mode is on at the detailed level."""
+
+    return _session is not None and _PACKAGE_LOGGER.level == DETAIL
+
+
+def set_detailed(detailed: bool) -> None:
+    """Change the level while the mode is on. Does nothing while it is off."""
+
+    if _session is None:
+        return
+    _PACKAGE_LOGGER.setLevel(DETAIL if detailed else logging.DEBUG)
+    if detailed:
+        log.debug("from here on: every detail")
+    else:
+        log.debug("from here on: the less detailed level")
 
 
 def where_an_error_came_from(message: str) -> None:
@@ -480,11 +511,15 @@ def where_an_error_came_from(message: str) -> None:
     log.debug("Error: %s\n%s", message, origin.rstrip())
 
 
-def end() -> None:
+def end(because: str = "") -> None:
     """Write the last line of the command's log, and switch the mode off.
 
     Called when the command is over, however it ended. Does nothing while
     the mode is off.
+
+    ``because`` is given when the mode is switched off while the command
+    goes on (a chat's /debug off): the words for the last line, in place of
+    how the command ended.
     """
 
     global _session
@@ -494,14 +529,17 @@ def end() -> None:
     seconds = monotonic() - session.started
 
     # How did the command end? If it was stopped by an error, that error is
-    # still in flight at this moment, and `sys.exc_info` shows it.
-    error = sys.exc_info()[1]
+    # still in flight at this moment, and `sys.exc_info` shows it. (When the
+    # mode is switched off on purpose, nothing has ended.)
+    error = None if because else sys.exc_info()[1]
     # Two kinds of error carry an exit status: `typer.Exit`, with which a
     # command of ours stops on purpose (for instance after `fail` has
     # printed an error), and the errors Typer raises when the command line
     # itself is wrong (an unknown option, a missing argument).
     exit_status = getattr(error, "exit_code", None)
-    if error is None:
+    if because:
+        outcome = because
+    elif error is None:
         outcome = "ended with exit status 0"
     elif isinstance(error, typer.Abort | KeyboardInterrupt):
         outcome = "stopped from the keyboard"
@@ -534,10 +572,12 @@ def end() -> None:
     _session = None
 
 
-def _open_the_file(file: _LogFile, folder: Path) -> None:
-    """Make the log file in ``folder`` and say on the screen where it is."""
+def _open_the_file(file: _LogFile, folder: Path, *, announce: bool = True) -> None:
+    """Make the log file in ``folder`` and, unless told not to, say on the screen where it is."""
 
     path = file.open_in(folder)
+    if not announce:
+        return
     # This one line is shown in a chat as well: it is how the person learns
     # which file to follow from a second terminal.
     if path is None:

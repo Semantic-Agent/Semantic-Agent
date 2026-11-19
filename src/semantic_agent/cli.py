@@ -328,8 +328,10 @@ def main(
         # In a chat the lines go to the log file only: on the screen they
         # would tear the display of the conversation.
         debug.start(words, name, on_screen=ctx.invoked_subcommand != "chat", detailed=level == 2)
-        # Typer calls this when the command is over, however it ended.
-        ctx.call_on_close(debug.end)
+    # Typer calls this when the command is over, however it ended. It is
+    # asked for every command: a chat can switch the mode on while it runs
+    # (/debug on). While the mode is off, `debug.end` does nothing.
+    ctx.call_on_close(debug.end)
 
 
 @app.command()

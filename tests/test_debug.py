@@ -1266,6 +1266,141 @@ def test_a_request_is_written_as_json_whatever_it_holds() -> None:
 
 
 # ---------------------------------------------------------------------------
+# Step 7: switching the debug mode from inside a chat
+# ---------------------------------------------------------------------------
+#
+# In these tests the person types only lines that start with "/", so
+# nothing is sent to a model.
+
+
+def _chat(project: Path, typed: str, *before: str) -> str:
+    """Have a chat in which the person types ``typed``; return what the chat showed.
+
+    ``before`` are words to put before "chat" on the command line, such as
+    ``--debug``.
+    """
+
+    result = runner.invoke(
+        app, [*before, "chat", "--plain", "--project", str(project)], input=typed
+    )
+    assert result.exit_code == 0, result.output
+    return result.output
+
+
+def test_a_chat_can_switch_the_debug_mode_on_and_off(tmp_path: Path) -> None:
+    project = _project_with_the_library(tmp_path)
+    logs = project / ".semantic-space" / "cache" / "logs"
+
+    shown = _chat(project, "/debug\n/debug on\n/check\n/debug off\n/status\n/debug\n/quit\n")
+
+    [log_file] = _logs_of(project)
+    assert log_file.name.endswith("_chat.log")
+    # What the person is told: off at first, then on and where the log is, then off again.
+    _in_this_order(
+        shown,
+        [
+            "The debug mode is off. /debug on writes down what the chat does; ",
+            "The debug mode is on, at the less detailed level (/debug all gives every detail).",
+            f"Its log: {log_file}",
+            f"Follow it from a second terminal with: tail -f {log_file}",
+            f"The debug mode is off. Its log is kept: {log_file}",
+            "The debug mode is off. /debug on writes down what the chat does; ",
+        ],
+    )
+    # No debug line reaches the chat's screen.
+    assert "the person typed a command" not in shown
+
+    # The log holds what happened between "on" and "off", and nothing after.
+    text = _newest_log(logs)
+    _in_this_order(
+        text,
+        [
+            "command    semantic-agent ",
+            "· chat: /debug on",
+            "agent      the debug mode was switched on in chat r-",
+            "agent      the person typed a command: /check",
+            "check      checked 'library': ",
+            "agent      the person typed a command: /debug off",
+            "command    the debug mode was switched off in the chat after ",
+        ],
+    )
+    assert "/status" not in text
+    assert "ended with exit status" not in text
+
+
+def test_a_chat_can_raise_and_lower_the_level(tmp_path: Path) -> None:
+    project = _project_with_the_library(tmp_path)
+
+    shown = _chat(project, "/debug on\n/check\n/debug all\n/check\n/debug on\n/check\n/quit\n")
+
+    assert "The debug mode is on, with every detail (/debug on gives the shorter account)." in shown
+    text = _newest_log(project / ".semantic-space" / "cache" / "logs")
+    first, detailed, last = text.split("the person typed a command: /check")[1:]
+    # At the less detailed level a check is one line; with every detail,
+    # what it read and compared is there too; and then one line again.
+    assert "checked 'library': " in first and "carried its" not in first
+    assert "command    from here on: every detail" in first  # the switch, before the second check
+    assert "check      'library': carried its 0 accepted proposal(s) out again" in detailed
+    assert "command    from here on: the less detailed level" in detailed
+    assert "checked 'library': " in last and "carried its" not in last
+    # The chat ended with the mode still on: the log ends as a command's does.
+    assert "command    ended with exit status 0 after " in text.splitlines()[-1]
+
+
+def test_debug_all_in_a_chat_starts_at_the_detailed_level(tmp_path: Path) -> None:
+    project = _project_with_the_library(tmp_path)
+
+    _chat(project, "/debug all\n/check\n/quit\n")
+
+    text = _newest_log(project / ".semantic-space" / "cache" / "logs")
+    assert text.splitlines()[0].endswith("· every detail · chat: /debug all")
+    assert "check      'library': carried its 0 accepted proposal(s) out again" in text
+
+
+def test_a_chat_started_in_debug_mode_can_switch_it_off(tmp_path: Path) -> None:
+    project = _project_with_the_library(tmp_path)
+
+    shown = _chat(project, "/debug\n/debug off\n/check\n/debug off\n/quit\n", "--debug")
+
+    [log_file] = _logs_of(project)
+    _in_this_order(
+        shown,
+        [
+            "The debug mode is on, at the less detailed level",
+            f"The debug mode is off. Its log is kept: {log_file}",
+            "The debug mode is not on.",
+        ],
+    )
+    text = log_file.read_text(encoding="utf-8")
+    assert "the debug mode was switched off in the chat after " in text.splitlines()[-1]
+    assert "/check" not in text  # typed after it was switched off
+
+
+def test_a_chat_without_debug_makes_no_log_and_explains_a_wrong_word(tmp_path: Path) -> None:
+    project = _project_with_the_library(tmp_path)
+
+    shown = _chat(project, "/debug\n/debug loud\n/debug off\n/quit\n")
+
+    assert "Type /debug, /debug on, /debug all or /debug off." in shown
+    assert "The debug mode is not on." in shown
+    assert not (project / ".semantic-space" / "cache" / "logs").exists()
+
+
+def test_help_in_a_chat_names_the_debug_commands(tmp_path: Path) -> None:
+    project = _project_with_the_library(tmp_path)
+
+    shown = _chat(project, "/help\n/quit\n")
+
+    for line in (
+        "  /debug                 whether the debug mode is on, and where its log is",
+        "  /debug on              from now on, write down what the chat does, in a log file",
+        "  /debug all             the same, with every detail",
+        "  /debug off             stop writing it down; the log is kept",
+    ):
+        assert line in shown
+
+
+# ---------------------------------------------------------------------------
 # The two levels
 # ---------------------------------------------------------------------------
 #

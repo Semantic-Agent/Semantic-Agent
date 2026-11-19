@@ -465,6 +465,7 @@ Lines that start with `/` are carried out by the program and never sent to the m
 | `/config` | show the settings in use |
 | `/save`, `/save project` | keep model, effort and steps as your defaults for all your work (`~/.semantic-agent/config.toml`); or for this project only (its manifest) |
 | `/file PATH` | attach a text file to your next message |
+| `/debug`, `/debug on`, `/debug all`, `/debug off` | whether the debug mode is on; switch it on (a short account, or every detail) or off for the rest of the chat. Its lines go to a log file only; see [Debug mode](#debug-mode) |
 | `/cost`, `/clear` | tokens used so far; start a fresh conversation |
 | `/resume`, `/resume ID` | list the earlier chats; reopen one |
 | `/help`, `/quit` | |
@@ -652,7 +653,8 @@ uv run semantic-agent --debug-all proposal accept p-3f9a1c0b72
 The command then writes what it does into a log file, shows the same lines dimmed on the
 screen, and says where the file is. When it stops with an error, the place in the code the
 error came from follows the error. In a chat the lines go to the file only; follow it from a
-second terminal with `tail -f`.
+second terminal with `tail -f`. A chat can also switch the mode while it runs: `/debug on`,
+`/debug all` and `/debug off`.
 
 There are two levels:
 

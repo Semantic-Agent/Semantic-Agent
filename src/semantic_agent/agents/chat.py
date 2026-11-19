@@ -10,8 +10,9 @@ What a chat adds
 * **Lines that start with "/" are for the program**, not the model. They
   decide (/accept, /reject, /verify, /unverify), look (/show, /proposals,
   /history, /check, /status, /cost), change
-  settings (/model, /effort, /steps, /config, /save) and manage the
-  conversation (/file, /clear, /resume). This is how deciding stays with the
+  settings (/model, /effort, /steps, /config, /save), manage the
+  conversation (/file, /clear, /resume) and switch the debug mode
+  (/debug). This is how deciding stays with the
   person: the model has no tool that accepts a proposal or verifies a block.
 * **Proposals are put to the person at once.** After every turn, each new
   proposal the model made is shown, with the question "accept this?"
@@ -46,6 +47,7 @@ from pathlib import Path
 from time import monotonic
 from typing import TYPE_CHECKING
 
+from semantic_agent import debug
 from semantic_agent.agents.chatgpt_provider import plan_models
 from semantic_agent.agents.context import briefing, instructions_for
 from semantic_agent.agents.history import history_of
@@ -115,6 +117,10 @@ The conversation
   /clear                 start a fresh conversation
   /resume                the earlier chats of this workspace
   /resume ID             close this chat and reopen that one
+  /debug                 whether the debug mode is on, and where its log is
+  /debug on              from now on, write down what the chat does, in a log file
+  /debug all             the same, with every detail
+  /debug off             stop writing it down; the log is kept
   /help                  this text
   /quit                  end the chat (Ctrl-D does the same)
 
@@ -566,6 +572,69 @@ class ChatSession:
         except SemanticAgentError as error:
             self.io.show(f"(The endpoint could not be updated: {error})")
 
+    # ----- the debug mode: switched from inside the chat ----------------------
+
+    def _debug(self, word: str) -> None:
+        """Switch the debug mode on or off for the rest of the chat, or say how it stands.
+
+        ``word`` is what follows /debug: nothing, "on", "all" or "off". The
+        mode is the one of ``debug.py``, which ``semantic-agent --debug chat``
+        switches on from the start; here it is switched while the chat runs.
+        Its lines go to the log file only, never onto the chat's screen.
+        The assistant is told nothing.
+        """
+
+        if word in ("on", "all"):
+            detailed = word == "all"
+            if debug.is_on():
+                # Already on: only the level may change.
+                debug.set_detailed(detailed)
+            else:
+                debug.start(["chat:", f"/debug {word}"], "chat", on_screen=False, detailed=detailed)
+                debug.log_into(self.workspace.cache_dir, announce=False)
+                log.debug(
+                    "the debug mode was switched on in chat %s, which has %d step(s) so far",
+                    self.record.id,
+                    len(self.record.steps),
+                )
+            self._say_how_the_debug_mode_stands()
+        elif word == "off":
+            if not debug.is_on():
+                self.io.show("The debug mode is not on.")
+                return
+            kept = debug.log_file()
+            debug.end("the debug mode was switched off in the chat")
+            if kept is None:
+                self.io.show("The debug mode is off.")
+            else:
+                self.io.show(f"The debug mode is off. Its log is kept: {kept}")
+        elif word == "":
+            self._say_how_the_debug_mode_stands()
+        else:
+            self.io.show("Type /debug, /debug on, /debug all or /debug off.")
+
+    def _say_how_the_debug_mode_stands(self) -> None:
+        """Tell the person whether the debug mode is on, at which level, and where its log is."""
+
+        if not debug.is_on():
+            self.io.show(
+                "The debug mode is off. /debug on writes down what the chat does; "
+                "/debug all does so with every detail."
+            )
+            return
+
+        if debug.is_detailed():
+            level = "with every detail (/debug on gives the shorter account)"
+        else:
+            level = "at the less detailed level (/debug all gives every detail)"
+        self.io.show(f"The debug mode is on, {level}.")
+        path = debug.log_file()
+        if path is None:
+            self.io.show("Its log file could not be made; check that you may write to the project.")
+        else:
+            self.io.show(f"Its log: {path}")
+            self.io.show(f"Follow it from a second terminal with: tail -f {path}")
+
     def _note(self, text: str) -> None:
         """Add a note for the model, sent in front of the person's next message."""
 
@@ -626,6 +695,10 @@ class ChatSession:
             self._show_config()
         elif word == "save":
             self._save_settings(rest)
+
+        # The debug mode.
+        elif word == "debug":
+            self._debug(rest)
 
         # The conversation.
         elif word == "file" and rest:
