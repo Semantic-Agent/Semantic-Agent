@@ -17,6 +17,7 @@ from pathlib import Path
 from pydantic import ValidationError
 
 from semantic_agent.blocks.model import Block, BlockError
+from semantic_agent.debug import DETAIL
 from semantic_agent.ontology.formats import write_safely
 
 # What this file writes down in debug mode (see debug.py).
@@ -43,7 +44,8 @@ class BlockStore:
 
         block = self._read(self.path_of(block_id))
         if block is not None:
-            log.debug(
+            log.log(
+                DETAIL,
                 "read the block %s: %d version(s), the latest is %s",
                 block.id,
                 len(block.versions),
@@ -99,7 +101,8 @@ class BlockStore:
         except OSError as error:
             msg = f"cannot write {self.path_of(block.id)}: {error.strerror or error}"
             raise BlockError(msg) from error
-        log.debug(
+        log.log(
+            DETAIL,
             "wrote the block %s to %s: %d version(s), the latest is %s",
             block.id,
             self.path_of(block.id),
@@ -111,7 +114,7 @@ class BlockStore:
         """Return every stored block, in order of id."""
 
         if not self.folder.is_dir():
-            log.debug("there is no folder %s yet: no block has been taken", self.folder)
+            log.log(DETAIL, "there is no folder %s yet: no block has been taken", self.folder)
             return []  # no block has been taken yet
 
         blocks = []
@@ -123,6 +126,7 @@ class BlockStore:
                 # `stem` is the file name without ".json", which is the block id.
                 msg = f"no block '{path.stem}' in {self.folder}"
                 raise BlockError(msg)
+            log.log(DETAIL, "read %s: %d version(s)", path, len(block.versions))
             blocks.append(block)
-        log.debug("read all %d block file(s) in %s", len(blocks), self.folder)
+        log.log(DETAIL, "read all %d block file(s) in %s", len(blocks), self.folder)
         return blocks

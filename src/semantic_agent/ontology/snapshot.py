@@ -36,6 +36,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from time import monotonic
 
+from semantic_agent.debug import level_for
 from semantic_agent.ontology.classes import ClassCore, build_class_core
 from semantic_agent.ontology.loader import load_ontology
 from semantic_agent.ontology.records import Ontology
@@ -70,11 +71,13 @@ def load_snapshot(
     ontology = load_ontology(source, overlay, removed)
     started = monotonic()  # for the debug log: how long building the classes takes
     classes = build_class_core(ontology)
-    log.debug(
+    seconds = monotonic() - started
+    log.log(
+        level_for(seconds),
         "built the Python classes for the %d classes of %s (%.2f s)",
         len(ontology.classes),
         source,
-        monotonic() - started,
+        seconds,
     )
 
     return Snapshot(

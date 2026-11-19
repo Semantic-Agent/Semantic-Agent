@@ -21,6 +21,7 @@ import logging
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Literal
 
+from semantic_agent.debug import DETAIL
 from semantic_agent.lock import project_lock
 from semantic_agent.ontology import OntologyError, read_turtle, try_change, write_change
 from semantic_agent.proposals.make import fresh_block
@@ -190,7 +191,8 @@ def _checked_graph(workspace: Workspace, proposal: Proposal) -> tuple[Graph, str
         msg = f"proposal {proposal.id} no longer fits the ontology: {error}"
         raise ProposalError(msg) from error
 
-    log.debug(
+    log.log(
+        DETAIL,
         "the proposal %s still fits: its %d block(s) say the same, and its change works on "
         "the ontology '%s' as it is now",
         proposal.id,

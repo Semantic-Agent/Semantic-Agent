@@ -34,6 +34,7 @@ from pathlib import Path
 
 from rdflib import Graph, URIRef
 
+from semantic_agent.debug import DETAIL
 from semantic_agent.ontology.classes import build_class_core
 from semantic_agent.ontology.formats import OntologyError, write_safely
 from semantic_agent.ontology.graph import load_graph
@@ -139,7 +140,8 @@ def try_change(ontology: Graph, removals: list[Removal], additions: Graph) -> Gr
         msg = f"with this change the ontology can no longer be read: {error}"
         raise OntologyError(msg) from error
 
-    log.debug(
+    log.log(
+        DETAIL,
         "tried a change on a copy of the ontology: %d thing(s) taken out, %d statement(s) "
         "put in; the copy still gives records and Python classes",
         len(removals),
@@ -207,7 +209,8 @@ def write_change(
         log.debug("the change failed: %s and %s are put back as they were", overlay, removed)
         raise  # pass the same error on to the caller
 
-    log.debug(
+    log.log(
+        DETAIL,
         "the change to %s reads back as intended; its fingerprint is now %s",
         source,
         fingerprint[:12],

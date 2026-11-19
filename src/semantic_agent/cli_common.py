@@ -7,8 +7,10 @@ project's workspace, and the helpers that stop the program with a readable
 error.
 
 Two places here speak to the debug mode (``debug.py``): ``load_workspace``
-tells it which project the command works on, and ``fail`` lets it write
-down where an error came from. While the mode is off, neither does anything.
+tells it which project the command works on, and writes the lines every
+command's log begins with (the project, and the settings at a glance);
+``fail`` lets it write down where an error came from. While the mode is
+off, neither does anything.
 """
 
 import logging
@@ -18,10 +20,17 @@ from typing import Annotated, NoReturn
 import typer
 
 from semantic_agent import debug
-from semantic_agent.settings import settings_in_force
+from semantic_agent.debug import DETAIL
+from semantic_agent.settings import describe_model, settings_in_force
 from semantic_agent.state import StateError, state_problems
-from semantic_agent.system import SystemConfigError
-from semantic_agent.workspace import SPACE_DIR_NAME, ManifestError, Workspace, find_project
+from semantic_agent.system import SystemConfigError, system_config_path
+from semantic_agent.workspace import (
+    SPACE_DIR_NAME,
+    ManifestError,
+    Workspace,
+    find_project,
+    manifest_in_short,
+)
 
 # What this file writes down in debug mode (see debug.py). The list of the
 # settings in force is written as the part "settings", like everything else
@@ -97,11 +106,16 @@ def load_workspace(folder: Path | None) -> Workspace:
         # In debug mode: the project is known now, so the command's log
         # file can be made in the project's cache folder.
         debug.log_into(workspace.cache_dir)
-        log.debug("project: %s", workspace.root)
-        # Every setting in use, and which of the two files it comes from.
-        # (Asking first keeps the list from being made when nobody reads it.)
         if debug.is_on():
-            settings_log.debug(
+            # What every command's log begins with: the project and what it
+            # declares, and the settings at a glance. (Asking first keeps
+            # these texts from being made when nobody reads them.)
+            log.debug("project: %s; %s", workspace.root, manifest_in_short(workspace.config))
+            settings_log.debug("%s", _settings_at_a_glance(workspace))
+            # At the detailed level: every setting in use, and which of the
+            # two files it comes from.
+            settings_log.log(
+                DETAIL,
                 "the settings in force, and where each comes from:\n%s",
                 settings_in_force(workspace.settings),
             )
@@ -117,6 +131,35 @@ def load_workspace(folder: Path | None) -> Workspace:
     if problems:
         typer.echo("  'semantic-agent check' says what differs.", err=True)
     return workspace
+
+
+def _settings_at_a_glance(workspace: Workspace) -> str:
+    """Say in one line what most often explains how a command behaves.
+
+    That is which model is used when none is named, with the file that
+    declares it, and whether a system settings file counts for the project.
+    Written into the debug log. Example::
+
+        usual model: local = qwen, at http://localhost:8000/v1 (system);
+        system settings file: /home/ann/.semantic-agent/config.toml
+    """
+
+    settings = workspace.settings
+    usual = workspace.usual_model_name()
+    if usual is None:
+        declared = ", ".join(sorted(settings.models))
+        model = f"no usual model: several are declared ({declared}) and [agents] names none"
+    else:
+        described = describe_model(settings.models[usual])
+        model = f"usual model: {usual} = {described} ({settings.origins[f'models.{usual}']})"
+
+    if not workspace.uses_system:
+        system = "the system workspace is not used by this project"
+    elif system_config_path().exists():
+        system = f"system settings file: {system_config_path()}"
+    else:
+        system = "no system settings file"
+    return f"{model}; {system}"
 
 
 def project_option(folder: Path | None) -> str:

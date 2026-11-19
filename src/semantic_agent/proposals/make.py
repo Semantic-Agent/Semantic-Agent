@@ -27,6 +27,7 @@ from typing import TYPE_CHECKING, Literal
 from rdflib import BNode, Graph, URIRef
 
 from semantic_agent.blocks import Block, BlockError, BlockStore, Selector, fetch_block, mentions_of
+from semantic_agent.debug import DETAIL
 from semantic_agent.ontology import (
     Removal,
     apply_removals,
@@ -291,7 +292,7 @@ def fresh_block(workspace: Workspace, graph: Graph, fingerprint: str, block_ref:
             "and make the proposal from what it says now"
         )
         raise ProposalError(msg)
-    log.debug("the block %s still says what its version %s says", block_id, version)
+    log.log(DETAIL, "the block %s still says what its version %s says", block_id, version)
     return block
 
 

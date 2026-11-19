@@ -43,6 +43,7 @@ import pyhornedowl
 import pyhornedowl.model as model
 from rdflib import OWL, Graph, URIRef
 
+from semantic_agent.debug import DETAIL, level_for
 from semantic_agent.errors import SemanticAgentError
 
 # What this file writes down in debug mode (see debug.py).
@@ -188,7 +189,8 @@ def rdf_version_of(source: Path, folder: Path) -> Path:
         target = folder / f"{source.stem}-{fingerprint}{truthful_suffixes[0]}"
         if not target.exists():
             write_safely(target, content)
-        log.debug(
+        log.log(
+            DETAIL,
             "%s is %s under another ending: read from a copy with a truthful one, %s",
             source,
             file_format,
@@ -212,12 +214,14 @@ def rdf_version_of(source: Path, folder: Path) -> Path:
         # them all and give one clear message.
         msg = f"cannot convert {source} to RDF: {error}"
         raise OntologyError(msg) from error
-    log.debug(
+    seconds = monotonic() - started
+    log.log(
+        level_for(seconds),
         "converted %s from %s to RDF: %d statements (%.2f s)",
         source,
         file_format,
         len(graph),
-        monotonic() - started,
+        seconds,
     )
     return target
 

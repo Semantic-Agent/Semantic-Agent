@@ -35,6 +35,7 @@ from contextlib import contextmanager
 from time import monotonic, sleep
 from typing import TYPE_CHECKING
 
+from semantic_agent.debug import DETAIL
 from semantic_agent.errors import SemanticAgentError
 
 # Imports under TYPE_CHECKING are only used by the type checker (mypy), not
@@ -104,7 +105,7 @@ def wait_for_lock(stream: IO[str], message: str) -> None:
                 monotonic() - started,
             )
         else:
-            log.debug("took the lock %s at once", stream.name)
+            log.log(DETAIL, "took the lock %s at once", stream.name)
         return
 
 
@@ -124,7 +125,7 @@ def project_lock(space: Path) -> Iterator[None]:
 
     # This program holds the lock already: go on, and keep count.
     if _held.get(lock_file, 0) > 0:
-        log.debug("the lock %s is held by this program already: going on", lock_file)
+        log.log(DETAIL, "the lock %s is held by this program already: going on", lock_file)
         _held[lock_file] += 1
         try:
             yield
@@ -148,4 +149,4 @@ def project_lock(space: Path) -> Iterator[None]:
         finally:
             del _held[lock_file]
             fcntl.flock(stream, fcntl.LOCK_UN)  # give the lock back
-            log.debug("gave the lock %s back", lock_file)
+            log.log(DETAIL, "gave the lock %s back", lock_file)

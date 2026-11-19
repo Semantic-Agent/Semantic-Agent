@@ -37,6 +37,7 @@ from time import monotonic
 from typing import TYPE_CHECKING
 
 from semantic_agent.blocks import BlockStore
+from semantic_agent.debug import DETAIL, level_for
 from semantic_agent.endpoints import driver_for
 from semantic_agent.memory.records import (
     as_n_quads,
@@ -164,7 +165,8 @@ def sync_memory(workspace: Workspace, driver: EndpointDriver) -> SyncReport:
                 graph_name = proposal_graph(proposal.id, part)
                 wanted_graphs[graph_name] = as_n_quads(statements, graph_name)
 
-    log.debug(
+    log.log(
+        DETAIL,
         "the files say: %d verified block version(s) and %d decided proposal(s), "
         "which call for %d memory graph(s)",
         verified,
@@ -174,7 +176,7 @@ def sync_memory(workspace: Workspace, driver: EndpointDriver) -> SyncReport:
 
     # Step 2: which memory graphs does the endpoint hold now?
     held_graphs = _memory_graphs_in(driver)
-    log.debug("the endpoint holds %d memory graph(s)", len(held_graphs))
+    log.log(DETAIL, "the endpoint holds %d memory graph(s)", len(held_graphs))
 
     # Step 3: add what is missing, all in one upload.
     missing = sorted(set(wanted_graphs) - held_graphs)
@@ -198,16 +200,20 @@ def sync_memory(workspace: Workspace, driver: EndpointDriver) -> SyncReport:
             "\n".join(extra),
         )
     if not missing and not extra:
-        log.debug("the memory graphs are as the files say: none added, none removed")
+        log.log(DETAIL, "the memory graphs are as the files say: none added, none removed")
 
     # Step 5: replace the records graph.
     records_file = folder / "memory-records.nt"
     write_safely(records_file, records_text.encode("utf-8"))
     record_statements = driver.load(RECORDS_GRAPH, records_file)
-    log.debug(
+    # When graphs were added or removed, the lines above have said so. This
+    # closing line is a detail, unless bringing the memory up to date was slow.
+    seconds = monotonic() - started
+    log.log(
+        level_for(seconds),
         "the records graph is written anew: %d statements; the memory is up to date (%.2f s)",
         record_statements,
-        monotonic() - started,
+        seconds,
     )
 
     return SyncReport(

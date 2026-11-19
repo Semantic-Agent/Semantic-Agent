@@ -37,6 +37,7 @@ from time import monotonic
 
 from rdflib import Graph
 
+from semantic_agent.debug import DETAIL, level_for
 from semantic_agent.ontology.formats import (
     OntologyError,
     rdf_version_of,
@@ -112,7 +113,10 @@ def load_graph(
             msg = f"cannot parse {overlay}: {error}"
             raise OntologyError(msg) from error
 
-    log.debug(
+    # A reading is a detail, unless it was slow (see debug.py).
+    seconds = monotonic() - started
+    log.log(
+        level_for(seconds),
         "read %s: %d statements in the file, %d taken out by the removed list, "
         "%d more from the overlay; %d in all; fingerprint %s (%.2f s)",
         source,
@@ -121,7 +125,7 @@ def load_graph(
         len(graph) - after_removals,
         len(graph),
         content_hash[:12],
-        monotonic() - started,
+        seconds,
     )
     return graph, content_hash
 
@@ -165,7 +169,7 @@ def save_graph(graph: Graph, target: Path) -> None:
         raise OntologyError(msg) from error
 
     write_safely(target, content)
-    log.debug("wrote %s: %d statements, as %s", target, len(graph), rdf_format)
+    log.log(DETAIL, "wrote %s: %d statements, as %s", target, len(graph), rdf_format)
 
 
 def _read_files(

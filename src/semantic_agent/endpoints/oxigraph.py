@@ -42,7 +42,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from semantic_agent.debug import in_one_line
+from semantic_agent.debug import DETAIL, level_for
 from semantic_agent.endpoints.driver import EndpointError, EndpointStatus
 from semantic_agent.endpoints.process import ManagedProcess
 from semantic_agent.workspace import MANAGED_HOST
@@ -165,7 +165,7 @@ class OxigraphDriver:
             )
             raise EndpointError(msg)
 
-        log.debug("the oxigraph program is %s; port %d is free", program, self.config.port)
+        log.log(DETAIL, "the oxigraph program is %s; port %d is free", program, self.config.port)
 
         # Step 4: start the server in the background.
         started = time.monotonic()  # for the debug log: how long until it answers
@@ -222,10 +222,14 @@ class OxigraphDriver:
 
         pid = self._process().running_pid()
         if pid is None:
-            log.debug("the endpoint '%s' is not running", self.name)
+            log.log(DETAIL, "the endpoint '%s' is not running", self.name)
         else:
-            log.debug(
-                "the endpoint '%s' is running at %s (pid %d)", self.name, self.sparql_url, pid
+            log.log(
+                DETAIL,
+                "the endpoint '%s' is running at %s (pid %d)",
+                self.name,
+                self.sparql_url,
+                pid,
             )
         return EndpointStatus(
             name=self.name,
@@ -291,7 +295,8 @@ class OxigraphDriver:
 
         # Finally, ask the server how many triples the graph now holds.
         count = self._count_triples(graph_iri)
-        log.debug(
+        log.log(
+            DETAIL,
             "loaded %s (%d bytes, %s) into the graph <%s>, in place of what was there: "
             "it now holds %d triples",
             source,
@@ -333,7 +338,8 @@ class OxigraphDriver:
         except OSError as error:
             msg = f"cannot read {source}: {error.strerror or error}"
             raise EndpointError(msg) from error
-        log.debug(
+        log.log(
+            DETAIL,
             "added the statements of %s (%d bytes) to the graphs it names",
             source,
             source.stat().st_size,
@@ -357,7 +363,7 @@ class OxigraphDriver:
         address = f"{self.config.url}/store?graph={urllib.parse.quote(graph_iri, safe='')}"
         request = urllib.request.Request(address, method="DELETE")
         self._send(request, problem=f"could not remove <{graph_iri}>")
-        log.debug("removed the graph <%s> and everything in it", graph_iri)
+        log.log(DETAIL, "removed the graph <%s> and everything in it", graph_iri)
 
     def query(self, query: str, accept: str) -> bytes:
         """Send one SPARQL query and return the server's answer as it came.
@@ -371,7 +377,7 @@ class OxigraphDriver:
 
         self._require_running()
 
-        log.debug("query: %s", in_one_line(query))
+        log.log(DETAIL, "query:\n%s", query)
         request = urllib.request.Request(
             self.sparql_url,
             data=query.encode(),  # text must be turned into bytes before sending
@@ -381,7 +387,10 @@ class OxigraphDriver:
                 "Accept": accept,  # the format we want the answer in
             },
         )
-        return self._send(request, problem="could not answer the query")
+        answer = self._send(request, problem="could not answer the query")
+        # errors="replace": an answer is text; bytes that are not show as a placeholder.
+        log.log(DETAIL, "the answer:\n%s", answer.decode(errors="replace").rstrip())
+        return answer
 
     # ----- helpers that talk to the server ------------------------------------
 
@@ -425,12 +434,15 @@ class OxigraphDriver:
         try:
             with urllib.request.urlopen(request, timeout=_REQUEST_TIMEOUT_S) as response:
                 answer = bytes(response.read())
-                log.debug(
+                # A request that went well is a detail, unless it was slow.
+                seconds = time.monotonic() - started
+                log.log(
+                    level_for(seconds),
                     "%s: status %d, %d bytes back (%.2f s)",
                     asked,
                     response.status,
                     len(answer),
-                    time.monotonic() - started,
+                    seconds,
                 )
                 return answer
         except urllib.error.HTTPError as error:

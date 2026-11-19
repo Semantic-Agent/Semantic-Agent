@@ -75,6 +75,7 @@ from typing import Any, Literal, Self
 from pydantic import Field, ValidationError, model_validator
 from rdflib import Graph
 
+from semantic_agent.debug import DETAIL
 from semantic_agent.errors import SemanticAgentError
 from semantic_agent.lock import project_lock
 from semantic_agent.ontology import Snapshot, load_graph, load_snapshot
@@ -386,7 +387,7 @@ class Workspace:
             msg = f"{manifest} is not valid:\n{describe_problems(error)}"
             raise ManifestError(msg) from error
 
-        log.debug("read the manifest %s: %s", manifest, _manifest_in_short(config))
+        log.log(DETAIL, "read the manifest %s: %s", manifest, manifest_in_short(config))
 
         # Step 3: read the settings shared by all projects, unless this
         # project has turned the system workspace off. An empty SystemConfig
@@ -395,7 +396,9 @@ class Workspace:
             system = load_system_config()
             elsewhere = f"here or in {system_config_path()}"
         else:
-            log.debug("this project does not use the system workspace: only its manifest counts")
+            log.log(
+                DETAIL, "this project does not use the system workspace: only its manifest counts"
+            )
             system = SystemConfig()
             elsewhere = "here (this project does not use the system workspace)"
 
@@ -675,13 +678,13 @@ def find_project(start: Path) -> Path | None:
     start = start.resolve()
     for folder in (start, *start.parents):
         if manifest_path(folder).is_file():
-            log.debug("looked for a project from %s upwards: it is %s", start, folder)
+            log.log(DETAIL, "looked for a project from %s upwards: it is %s", start, folder)
             return folder
-    log.debug("looked for a project from %s upwards: there is none", start)
+    log.log(DETAIL, "looked for a project from %s upwards: there is none", start)
     return None
 
 
-def _manifest_in_short(config: WorkspaceConfig) -> str:
+def manifest_in_short(config: WorkspaceConfig) -> str:
     """Say in one line what a manifest declares. Written into the debug log.
 
     Example: ``ontologies: crm; endpoints: workspace (port 7878); models: local``.

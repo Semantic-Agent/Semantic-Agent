@@ -9,6 +9,7 @@ read the log file and what was printed.
 what it prints on the error stream, and ``result.output`` both together.
 """
 
+import logging
 import os
 import subprocess
 import sys
@@ -106,7 +107,7 @@ def test_with_debug_a_command_writes_its_first_and_last_line_into_a_log(tmp_path
     # The first line: the tool, its version, the Python, and the command as typed.
     assert f"command    semantic-agent {__version__} · Python " in lines[0]
     assert lines[0].endswith(f"· status --project {project}")
-    assert any(line.endswith(f"command    project: {project}") for line in lines)
+    assert any(f"command    project: {project}; ontologies: none; " in line for line in lines)
     assert "ended with exit status 0 after " in lines[-1]
 
 
@@ -331,6 +332,10 @@ def test_a_secret_in_the_shell_never_appears_in_a_log(
 # ---------------------------------------------------------------------------
 # Step 2: the settings, the project, the lock, state.json
 # ---------------------------------------------------------------------------
+#
+# From here on most tests look at the detailed level (--debug-all), which
+# holds every line. What the less detailed level holds of them is tested in
+# the last section, "The two levels".
 
 
 def test_a_line_names_the_part_of_the_tool_that_speaks() -> None:
@@ -352,7 +357,7 @@ def test_the_log_says_how_the_project_was_found_and_what_it_declares(
     inside.mkdir(parents=True)
     monkeypatch.chdir(inside)  # the command is run two folders below the project
 
-    runner.invoke(app, ["--debug", "status"])
+    runner.invoke(app, ["--debug-all", "status"])
 
     text = _newest_log(project / ".semantic-space" / "cache" / "logs")
     assert f"project    looked for a project from {inside} upwards: it is {project}" in text
@@ -372,7 +377,7 @@ def test_the_log_says_what_each_file_sets_and_where_each_setting_comes_from(
     )
     write_manifest(tmp_path, "[agents]\nmax_steps = 10\n")
 
-    runner.invoke(app, ["--debug", "status", "--project", str(tmp_path)])
+    runner.invoke(app, ["--debug-all", "status", "--project", str(tmp_path)])
 
     text = _newest_log(tmp_path / ".semantic-space" / "cache" / "logs")
     # What each of the two files sets.
@@ -394,7 +399,7 @@ def test_the_log_says_when_there_is_no_system_settings_file(
 ) -> None:
     project = _new_project(tmp_path)
 
-    runner.invoke(app, ["--debug", "status", "--project", str(project)])
+    runner.invoke(app, ["--debug-all", "status", "--project", str(project)])
 
     text = _newest_log(project / ".semantic-space" / "cache" / "logs")
     missing = system_home / "config.toml"
@@ -406,7 +411,7 @@ def test_the_log_says_when_a_project_stands_by_itself(tmp_path: Path, system_hom
     (system_home / "config.toml").write_text('[you]\nname = "Ann"\n', encoding="utf-8")
     write_manifest(tmp_path, "[system]\nsystem_workspace = false\n")
 
-    runner.invoke(app, ["--debug", "status", "--project", str(tmp_path)])
+    runner.invoke(app, ["--debug-all", "status", "--project", str(tmp_path)])
 
     text = _newest_log(tmp_path / ".semantic-space" / "cache" / "logs")
     assert "this project does not use the system workspace: only its manifest counts" in text
@@ -419,7 +424,7 @@ def test_the_log_follows_an_ontology_into_the_project(tmp_path: Path) -> None:
     (project / "library.ttl").write_text(LIBRARY, encoding="utf-8")
 
     result = runner.invoke(
-        app, ["--debug", "add", str(project / "library.ttl"), "--project", str(project)]
+        app, ["--debug-all", "add", str(project / "library.ttl"), "--project", str(project)]
     )
 
     assert result.exit_code == 0
@@ -449,13 +454,13 @@ def test_the_log_compares_each_ontology_with_what_was_recorded(tmp_path: Path) -
     logs = project / ".semantic-space" / "cache" / "logs"
 
     # As the tool left it.
-    runner.invoke(app, ["--debug", "status", "--project", str(project)])
+    runner.invoke(app, ["--debug-all", "status", "--project", str(project)])
     assert "state      'library' is as recorded: base " in _newest_log(logs)
 
     # Someone edits the tool's own copy by hand.
     base = project / ".semantic-space" / "ontologies" / "library" / "base.ttl"
     base.write_text(LIBRARY + ":Author a owl:Class .\n", encoding="utf-8")
-    result = runner.invoke(app, ["--debug", "inspect", "library", "--project", str(project)])
+    result = runner.invoke(app, ["--debug-all", "inspect", "library", "--project", str(project)])
 
     assert "Warning:" in result.stderr  # what every command says, as before
     text = _newest_log(logs)
@@ -469,7 +474,7 @@ def test_the_log_says_how_long_a_command_waited_for_the_lock(
 ) -> None:
     space = space_dir(_new_project(tmp_path))
     other = _another_program_with_the_lock(space)
-    debug.start(["a", "step"], "a-step", on_screen=False)
+    debug.start(["a", "step"], "a-step", on_screen=False, detailed=True)
 
     # The other program lets go a little later (it ends when its input is
     # closed). Until then this one asks for the lock in vain.
@@ -495,7 +500,7 @@ def test_the_log_says_when_a_command_gave_up_on_the_lock(
     space = space_dir(_new_project(tmp_path))
     monkeypatch.setattr(lock, "LOCK_WAIT_SECONDS", 0.2)  # do not wait ten seconds in a test
     other = _another_program_with_the_lock(space)
-    debug.start(["a", "step"], "a-step", on_screen=False)
+    debug.start(["a", "step"], "a-step", on_screen=False)  # the less detailed level
 
     with pytest.raises(LockError), project_lock(space):
         pass
@@ -512,7 +517,7 @@ def test_a_step_inside_a_step_says_that_the_lock_is_held_already(
     tmp_path: Path, system_home: Path
 ) -> None:
     space = space_dir(_new_project(tmp_path))
-    debug.start(["a", "step"], "a-step", on_screen=False)
+    debug.start(["a", "step"], "a-step", on_screen=False, detailed=True)
 
     with project_lock(space), project_lock(space):
         pass
@@ -549,10 +554,14 @@ def _project_with_the_library(folder: Path) -> Path:
     return project
 
 
-def _debug(project: Path, *words: str) -> str:
-    """Run a command of the project in debug mode and return the text of its log."""
+def _debug(project: Path, *words: str, level: str = "--debug-all") -> str:
+    """Run a command of the project in debug mode and return the text of its log.
 
-    result = runner.invoke(app, ["--debug", *words, "--project", str(project)])
+    ``level`` is the option that switches the mode on: ``--debug-all`` for the
+    detailed level, ``--debug`` for the less detailed one.
+    """
+
+    result = runner.invoke(app, [level, *words, "--project", str(project)])
     assert result.exit_code == 0, result.output
     return _newest_log(project / ".semantic-space" / "cache" / "logs")
 
@@ -783,7 +792,7 @@ def test_the_log_says_what_check_found_wrong(tmp_path: Path) -> None:
         encoding="utf-8",
     )
 
-    result = runner.invoke(app, ["--debug", "check", "--project", str(project)])
+    result = runner.invoke(app, ["--debug-all", "check", "--project", str(project)])
 
     assert result.exit_code == 1  # `check` found problems, as it does without the mode
     text = _newest_log(project / ".semantic-space" / "cache" / "logs")
@@ -828,9 +837,10 @@ def test_the_log_follows_the_server_being_started_asked_and_stopped(
             f"endpoint   the endpoint 'main' is running at {address} (pid ",
             # Each request to the server: what was asked, the status, the time.
             f"endpoint   PUT {store_address}?graph=urn%3Asemantic-agent%3Avocabulary: status 20",
-            "endpoint   query: SELECT (COUNT(*) AS ?n) WHERE "
-            "{ GRAPH <urn:semantic-agent:vocabulary>",
+            "endpoint   query:",
+            "SELECT (COUNT(*) AS ?n) WHERE { GRAPH <urn:semantic-agent:vocabulary>",
             f"endpoint   POST {address}: status 200, ",
+            "endpoint   the answer:",
             "into the graph <urn:semantic-agent:vocabulary>, in place of what was there: "
             "it now holds ",
             "memory     the files say: 0 verified block version(s) and 0 decided proposal(s), "
@@ -896,7 +906,13 @@ def test_the_log_shows_what_goes_into_the_endpoint_and_what_comes_out(
         [
             "memory     asking the memory, a ASK query: "
             "ASK { GRAPH ?g { ?block sa:title ?title } }",
-            "endpoint   query: PREFIX sa: <urn:semantic-agent:term:>",
+            # The endpoint is sent the query with the known prefixes in front,
+            # and its answer is in the log as it came.
+            "endpoint   query:",
+            "PREFIX sa: <urn:semantic-agent:term:>",
+            "ASK { GRAPH ?g { ?block sa:title ?title } }",
+            "endpoint   the answer:",
+            '"boolean":true',
             "memory     the answer: yes",
         ],
     )
@@ -918,7 +934,7 @@ def test_the_log_holds_what_the_server_says_when_it_refuses(
     broken = tmp_path / "broken.ttl"
     broken.write_text("this is not Turtle", encoding="utf-8")
     driver.start()
-    debug.start(["a", "step"], "a-step", on_screen=False)
+    debug.start(["a", "step"], "a-step", on_screen=False, detailed=True)
 
     with pytest.raises(EndpointError):
         driver.load("urn:example:graph", broken)
@@ -942,7 +958,7 @@ def test_the_log_says_when_a_pid_file_is_out_of_date(tmp_path: Path, system_home
     server = ManagedProcess(
         pid_file=pid_file, log_file=tmp_path / "server.log", marker="/a/store/of/ours"
     )
-    debug.start(["a", "step"], "a-step", on_screen=False)
+    debug.start(["a", "step"], "a-step", on_screen=False, detailed=True)
 
     assert server.running_pid() is None
     debug.end()
@@ -963,3 +979,174 @@ def test_a_long_text_is_written_on_one_line_and_cut_short() -> None:
     shown = debug.in_one_line(long_query)
     assert len(shown) < 350
     assert shown.endswith(f"... ({len(' '.join(long_query.split()))} characters in all)")
+
+
+# ---------------------------------------------------------------------------
+# The two levels
+# ---------------------------------------------------------------------------
+#
+# --debug gives a short account of what a command did: the steps that change
+# or decide something, what is out of the ordinary, what was slow, and
+# errors. --debug-all gives every line.
+
+
+def _parts(log_text: str) -> list[str]:
+    """Return the part of the tool named by each line of a log, in order.
+
+    A line starts with the time (12 characters) and two spaces; then comes
+    the part. The following lines of a text of several lines are left out.
+    """
+
+    return [line[14:].split()[0] for line in log_text.splitlines() if not line.startswith(" ")]
+
+
+def test_the_less_detailed_log_of_a_small_command_is_four_lines(tmp_path: Path) -> None:
+    project = _project_with_the_library(tmp_path)
+
+    text = _debug(project, "status", level="--debug")
+
+    lines = text.splitlines()
+    assert _parts(text) == ["command", "command", "settings", "command"]
+    assert lines[0].endswith(f"· status --project {project}")
+    assert f"project: {project}; ontologies: library; endpoints: workspace (port 7878)" in lines[1]
+    assert (
+        "settings   usual model: claude = claude-opus-5-5, at Anthropic, effort medium "
+        "(built in); no system settings file"
+    ) in lines[2]
+    assert "ended with exit status 0" in lines[3]
+
+
+def test_the_detailed_log_of_the_same_command_holds_every_step(tmp_path: Path) -> None:
+    project = _project_with_the_library(tmp_path)
+
+    text = _debug(project, "status", level="--debug-all")
+
+    # Its first line says that it is the detailed one.
+    assert text.splitlines()[0].endswith(f"· every detail · status --project {project}")
+    # Everything the less detailed log holds...
+    assert f"project: {project}; ontologies: library; " in text
+    assert "settings   usual model: claude = " in text
+    # ...and the steps it leaves out.
+    assert "project    read the manifest " in text
+    assert "settings   there is no system settings file at " in text
+    assert "settings   the settings in force, and where each comes from:" in text
+    assert "state      'library' is as recorded: base " in text
+    assert len(text.splitlines()) > 10
+
+
+def test_the_less_detailed_log_keeps_the_steps_that_change_something(tmp_path: Path) -> None:
+    project = _project_with_the_library(tmp_path)
+    proposal = _propose_a_new_class(project)
+
+    text = _debug(project, "proposal", "accept", proposal, level="--debug")
+
+    # What was decided and what was written...
+    _in_this_order(
+        text,
+        [
+            "ontology   wrote the overlay ",
+            f"proposals  accepting {proposal}: the ontology 'library' goes from fingerprint ",
+            "state      'library' now stands at: base ",
+        ],
+    )
+    # ...without the readings, the lock and the checks on the way.
+    for detail in (
+        "read the proposal",
+        "took the lock",
+        "gave the lock",
+        "ontology   read ",
+        "tried a change",
+        "still fits",
+        "change log",
+    ):
+        assert detail not in text
+    assert len(text.splitlines()) < 10
+
+
+def test_what_is_out_of_the_ordinary_is_in_the_less_detailed_log(tmp_path: Path) -> None:
+    project = _project_with_the_library(tmp_path)
+    # Someone edits the tool's own copy by hand.
+    base = project / ".semantic-space" / "ontologies" / "library" / "base.ttl"
+    base.write_text(LIBRARY + ":Author a owl:Class .\n", encoding="utf-8")
+
+    text = _debug(project, "inspect", "library", level="--debug")
+
+    assert "state      'library' is NOT as recorded" in text
+    assert "recorded:  base " in text
+
+
+def test_a_step_that_only_reads_is_a_detail_unless_it_was_slow(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert debug.level_for(0.1) == debug.DETAIL
+    assert debug.level_for(debug.SLOW_SECONDS) == logging.DEBUG
+
+    project = _project_with_the_library(tmp_path)
+
+    # Reading a small ontology takes no time: the less detailed log passes over it.
+    quick = _debug(project, "inspect", "library", level="--debug")
+    assert "ontology   read " not in quick
+
+    # With "slow" set to nothing, every reading counts as slow, and is shown
+    # with the time it took.
+    monkeypatch.setattr(debug, "SLOW_SECONDS", 0.0)
+    slow = _debug(project, "inspect", "library", level="--debug")
+    assert "ontology   read " in slow
+    assert "ontology   made the records of 1 statements" in slow
+
+
+def test_the_variable_chooses_the_level(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    project = _project_with_the_library(tmp_path)
+    logs = project / ".semantic-space" / "cache" / "logs"
+    arguments = ["status", "--project", str(project)]
+
+    # 0, or nothing: off.
+    for off in ("0", ""):
+        monkeypatch.setenv(debug.DEBUG_VARIABLE, off)
+        runner.invoke(app, arguments)
+    assert not logs.exists()
+
+    # 1: the less detailed level.
+    monkeypatch.setenv(debug.DEBUG_VARIABLE, "1")
+    runner.invoke(app, arguments)
+    assert "every detail" not in _newest_log(logs)
+
+    # 2: the detailed level.
+    monkeypatch.setenv(debug.DEBUG_VARIABLE, "2")
+    runner.invoke(app, arguments)
+    assert "· every detail · status" in _newest_log(logs)
+
+    # An option can raise the level the variable sets, not lower it.
+    monkeypatch.setenv(debug.DEBUG_VARIABLE, "1")
+    runner.invoke(app, ["--debug-all", *arguments])
+    assert "· every detail · status" in _newest_log(logs)
+    monkeypatch.setenv(debug.DEBUG_VARIABLE, "2")
+    runner.invoke(app, ["--debug", *arguments])
+    assert "· every detail · status" in _newest_log(logs)
+
+
+def test_another_value_of_the_variable_is_refused_with_what_to_do(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project = _new_project(tmp_path)
+    monkeypatch.setenv(debug.DEBUG_VARIABLE, "yes")
+
+    result = runner.invoke(app, ["status", "--project", str(project)])
+
+    assert result.exit_code == 1
+    assert f"Error: {debug.DEBUG_VARIABLE} is 'yes'. Set it to 1 for the debug mode, to 2" in (
+        result.stderr
+    )
+
+
+def test_a_list_of_blocks_names_each_file_only_at_the_detailed_level(tmp_path: Path) -> None:
+    project = _project_with_the_library(tmp_path)
+    runner.invoke(app, ["block", "get", "library", "--about", "Book", "--project", str(project)])
+    file = project / ".semantic-space" / "blocks" / f"{_only_block(project)}.json"
+
+    short = _debug(project, "block", "list", level="--debug")
+    detailed = _debug(project, "block", "list", level="--debug-all")
+
+    assert "blocks" not in _parts(short)  # reading is not a step worth a line
+    assert f"blocks     read {file}: 1 version(s)" in detailed
+    assert "blocks     read all 1 block file(s) in " in detailed

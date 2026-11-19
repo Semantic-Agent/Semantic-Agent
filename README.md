@@ -645,7 +645,8 @@ Linux and macOS only.
 To see what a command does, put `--debug` before it:
 
 ```bash
-uv run semantic-agent --debug check
+uv run semantic-agent --debug proposal accept p-3f9a1c0b72
+uv run semantic-agent --debug-all proposal accept p-3f9a1c0b72
 ```
 
 The command then writes what it does into a log file, shows the same lines dimmed on the
@@ -653,17 +654,20 @@ screen, and says where the file is. When it stops with an error, the place in th
 error came from follows the error. In a chat the lines go to the file only; follow it from a
 second terminal with `tail -f`.
 
+There are two levels:
+
+| Option | For every command of a terminal | The log holds |
+|---|---|---|
+| `--debug` | `export SEMANTIC_AGENT_DEBUG=1` | a short account: the project and the settings at a glance, the steps that change or decide something, whatever is out of the ordinary, every step that took half a second or more, and errors |
+| `--debug-all` | `export SEMANTIC_AGENT_DEBUG=2` | all of that and every detail: each file read, each request to the endpoint, each query in full with its answer, the lock, the whole list of settings |
+
 | Command run | Its log |
 |---|---|
 | in a project | `.semantic-space/cache/logs/`, one file per command, the newest 50 kept |
 | outside any project | `~/.semantic-agent/logs/` |
 
-`export SEMANTIC_AGENT_DEBUG=1` switches the mode on for every command of that terminal.
-So far a log holds a command's first and last line, how its project was found, what the two
-settings files say and which of them each setting comes from, the project's lock, the
-comparison with `state.json`, every ontology file read (with how long it took), blocks,
-proposals, what `check` compares, the endpoint's server and every request to it, what goes
-into the memory and comes out of it, and errors. Tools and models are being added.
+So far the log covers the project, the settings, the lock, `state.json`, ontologies, blocks,
+proposals, `check`, the endpoint and the memory. Tools and models are being added.
 
 ## Develop
 

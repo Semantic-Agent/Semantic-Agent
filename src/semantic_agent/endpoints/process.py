@@ -57,6 +57,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from semantic_agent.debug import DETAIL
+
 # Imports under TYPE_CHECKING are only used by the type checker (mypy), not
 # when the program runs. `Sequence` means "a list or a tuple".
 if TYPE_CHECKING:
@@ -98,6 +100,7 @@ class ManagedProcess:
             text = self.pid_file.read_text(encoding="ascii")
             pid = int(text.strip())
         except FileNotFoundError:
+            log.log(DETAIL, "there is no pid file %s: no server of ours is running", self.pid_file)
             return None  # no pid file: the server was never started, or was stopped
         except ValueError:
             log.debug("the pid file %s holds no number: taken as 'not running'", self.pid_file)
@@ -107,6 +110,7 @@ class ManagedProcess:
         # that has only just started may not show its command line yet, so
         # we use the reader that waits a moment for it.
         if self.marker in _command_line_once_shown(pid):
+            log.log(DETAIL, "the pid file %s names pid %d: it is our server", self.pid_file, pid)
             return pid
 
         # Step 3: it is not. Either the server has exited, or the pid now
@@ -167,7 +171,8 @@ class ManagedProcess:
 
         # Remember the pid for later commands.
         self.pid_file.write_text(f"{process.pid}\n", encoding="ascii")
-        log.debug(
+        log.log(
+            DETAIL,
             "started the server as pid %d: %s\nits pid is kept in %s\nwhat it prints goes to %s",
             process.pid,
             " ".join(arguments),
@@ -181,7 +186,7 @@ class ManagedProcess:
 
         pid = self.running_pid()
         if pid is None:
-            log.debug("no server of ours is running (%s): nothing to stop", self.pid_file)
+            log.log(DETAIL, "no server of ours is running (%s): nothing to stop", self.pid_file)
             return
 
         # First ask politely. SIGTERM means "please finish your work and
@@ -287,7 +292,8 @@ def _command_line_once_shown(pid: int) -> str:
         command_line = _command_line(pid)
         if command_line:
             if was_empty:
-                log.debug(
+                log.log(
+                    DETAIL,
                     "the command line of pid %d was empty at first; it showed after %.2f s",
                     pid,
                     time.monotonic() - started,

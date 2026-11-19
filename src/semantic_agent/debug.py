@@ -1,7 +1,12 @@
 """Debug mode: a command writes down what it does, step by step.
 
-The mode is switched on for one command with ``semantic-agent --debug ...``,
-or for every command with the variable ``SEMANTIC_AGENT_DEBUG=1``. Then:
+The mode is switched on for one command with an option before the command,
+or for every command of a terminal with a variable. It has two levels::
+
+    semantic-agent --debug ...        SEMANTIC_AGENT_DEBUG=1    the less detailed level
+    semantic-agent --debug-all ...    SEMANTIC_AGENT_DEBUG=2    the detailed level
+
+Switched on:
 
 * every step is written as one line into a **log file**, one file per command;
 * the same lines are shown **on the screen**, dimmed, on the error stream.
@@ -11,6 +16,23 @@ or for every command with the variable ``SEMANTIC_AGENT_DEBUG=1``. Then:
 
 Switched off, nothing in this file does anything: no file is made, and a
 command prints exactly what it printed before the mode existed.
+
+The two levels
+--------------
+The **less detailed** level is a short account of what the command did. It
+holds the steps that change or decide something (a proposal accepted, a file
+of changes written, a graph added to the memory), whatever is out of the
+ordinary (a wait for the lock, an ontology that is not as recorded, a server
+that refuses), every step that took half a second or more, and errors.
+
+The **detailed** level holds all of that and everything else: each file
+read, each request to the endpoint, each query in full with its answer, the
+lock taken and given back, the whole list of settings.
+
+In the code, a line of the less detailed level is written with
+``log.debug(...)``. A line that belongs to the detailed level only is
+written with ``log.log(DETAIL, ...)``. A step that only reads is a detail
+unless it was slow: ``log.log(level_for(seconds), ...)``.
 
 A line looks like this: the time, the part of the tool that speaks, and a
 plain sentence::
@@ -36,6 +58,9 @@ tool that has something to say asks for a logger and uses it::
     log.debug("project: %s", workspace.root)
 
 While the mode is off, such a line costs almost nothing and goes nowhere.
+This file imports nothing else of the tool at its top, so that every other
+file can import it.
+
 ``start`` switches the mode on: it gives the logger of the whole package two
 receivers, one for the log file (``_LogFile``) and one for the screen
 (``_Screen``). ``end`` writes the last line and takes them away again.
@@ -69,15 +94,59 @@ from typing import TYPE_CHECKING
 import typer
 
 from semantic_agent import __version__
-from semantic_agent.system import system_dir
 
 # Imports under TYPE_CHECKING are only used by the type checker (mypy), not
 # when the program runs.
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-# The variable that switches the mode on for every command: SEMANTIC_AGENT_DEBUG=1.
+# The variable that switches the mode on for every command of a terminal:
+# SEMANTIC_AGENT_DEBUG=1 for the less detailed level, =2 for the detailed one.
 DEBUG_VARIABLE = "SEMANTIC_AGENT_DEBUG"
+
+# The level of a line that belongs to the detailed level only. Python's
+# logging gives every line a number: `log.debug` writes at 10 (DEBUG), and a
+# logger shows the lines at or above the number it is set to. 5 is below 10,
+# so such a line is shown only when the logger is set to 5.
+DETAIL = 5
+
+# A step that only reads something is a detail, unless it took this long (in
+# seconds). Then it is part of the less detailed account as well: where the
+# time of a command goes is always worth knowing.
+SLOW_SECONDS = 0.5
+
+
+def level_for(seconds: float) -> int:
+    """Return the level for a step that only reads, and took ``seconds``.
+
+    Used as ``log.log(level_for(seconds), "read %s ...", ...)``: the line is
+    a detail if the step was quick, and belongs to the less detailed account
+    if it was slow.
+    """
+
+    if seconds >= SLOW_SECONDS:
+        return logging.DEBUG
+    return DETAIL
+
+
+def level_from_the_variable(value: str | None) -> int | None:
+    """Read what SEMANTIC_AGENT_DEBUG says.
+
+    ``value`` is the variable's value, or ``None`` if it is not set.
+
+    Returns:
+        0 for "off" (not set, empty, or 0), 1 for the less detailed level,
+        2 for the detailed one; ``None`` if the value is none of these.
+    """
+
+    if value is None or value.strip() in ("", "0"):
+        return 0
+    if value.strip() == "1":
+        return 1
+    if value.strip() == "2":
+        return 2
+    return None
+
 
 # Name of the folder that holds the log files, in a project's cache folder
 # and in the system workspace.
@@ -277,13 +346,14 @@ def is_on() -> bool:
     return _session is not None
 
 
-def start(words: Sequence[str], command: str, *, on_screen: bool) -> None:
+def start(words: Sequence[str], command: str, *, on_screen: bool, detailed: bool = False) -> None:
     """Switch the debug mode on for the command that begins now.
 
     ``words`` is what was typed after ``semantic-agent``, for the first line
     of the log. ``command`` names the command for the log file's name, such
     as "check" or "block-verify". With ``on_screen=False`` the lines go to
-    the file only.
+    the file only. With ``detailed=True`` the lines of the detailed level
+    are written as well.
     """
 
     # `global` lets this function replace the variable defined above.
@@ -296,18 +366,21 @@ def start(words: Sequence[str], command: str, *, on_screen: bool) -> None:
     _session = _Session(started=monotonic(), file=file, screen=screen)
 
     # From now on every `log.debug(...)` of the package reaches the two
-    # receivers. `propagate = False`: and nobody else, in case the program
-    # that uses this package has set up logging of its own.
-    _PACKAGE_LOGGER.setLevel(logging.DEBUG)
+    # receivers, and at the detailed level every `log.log(DETAIL, ...)` too.
+    # `propagate = False`: and nobody else, in case the program that uses
+    # this package has set up logging of its own.
+    _PACKAGE_LOGGER.setLevel(DETAIL if detailed else logging.DEBUG)
     _PACKAGE_LOGGER.propagate = False
     _PACKAGE_LOGGER.addHandler(file)
     if screen is not None:
         _PACKAGE_LOGGER.addHandler(screen)
 
+    # The first line also says when the log is the detailed one.
     log.debug(
-        "semantic-agent %s · Python %s · %s",
+        "semantic-agent %s · Python %s · %s%s",
         __version__,
         platform.python_version(),
+        "every detail · " if detailed else "",
         " ".join(words),
     )
 
@@ -407,6 +480,10 @@ def end() -> None:
 
     # A command that found no project: its log goes to the system workspace.
     if session.file.path is None:
+        # Imported here, not at the top: system.py imports other files of
+        # the tool, and those import this one (see the top of this file).
+        from semantic_agent.system import system_dir
+
         _open_the_file(session.file, system_dir() / LOGS_DIR_NAME)
 
     # Leave the logging as it was found.

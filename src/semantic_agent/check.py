@@ -32,6 +32,7 @@ from typing import TYPE_CHECKING
 from rdflib import Graph
 from rdflib.compare import isomorphic
 
+from semantic_agent.debug import DETAIL
 from semantic_agent.errors import SemanticAgentError
 from semantic_agent.ontology import (
     OntologyError,
@@ -202,7 +203,8 @@ def replay(workspace: Workspace, name: str) -> tuple[list[Removal], Graph, list[
                 "that the ontology does not hold at that point"
             )
 
-    log.debug(
+    log.log(
+        DETAIL,
         "'%s': carried its %d accepted proposal(s) out again, from the file alone: they give "
         "a removed list of %d entries and an overlay of %d statements; %d gave trouble",
         name,
@@ -260,7 +262,8 @@ def _compare_with_the_record(workspace: Workspace, name: str) -> list[Finding]:
             msg = f"cannot parse {overlay_file}: {error}"
             raise OntologyError(msg) from error
     overlay_differs = not isomorphic(actual_added, expected_added)
-    log.debug(
+    log.log(
+        DETAIL,
         "'%s': the removed list holds %d entries, %d of them unexplained, and lacks %d; "
         "the overlay holds %d statements, which are %s the accepted proposals give",
         name,
@@ -301,7 +304,8 @@ def _compare_with_the_summary(workspace: Workspace, name: str) -> list[Finding]:
         return [Finding(True, "nothing is recorded about it in state.json yet")]
 
     now = state_of(workspace, name, changes=accepted_changes(workspace, name))
-    log.debug(
+    log.log(
+        DETAIL,
         "'%s': state.json recorded %s; the files and the change log give %s",
         name,
         state_in_short(recorded),

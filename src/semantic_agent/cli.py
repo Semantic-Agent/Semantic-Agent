@@ -10,6 +10,7 @@ Commands defined here::
 
     semantic-agent --version
     semantic-agent --debug COMMAND ...   write down what the command does (see debug.py)
+    semantic-agent --debug-all COMMAND ...   the same, with every detail
     semantic-agent init                  make a folder a project, with a starter manifest
     semantic-agent add FILE              take an ontology file of yours into the project
     semantic-agent status                check the manifest and list its contents
@@ -42,6 +43,7 @@ Exit codes: 0 means success, 1 means something went wrong.
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -287,10 +289,18 @@ def main(
         bool,
         typer.Option(
             "--debug",
-            # The variable does the same as the option, for every command.
-            envvar=debug.DEBUG_VARIABLE,
-            help="Write down what the command does, step by step: into a log file and, "
-            "dimmed, on the screen. An error then also shows where in the code it came from.",
+            help="Write down what the command does: into a log file and, dimmed, on the "
+            "screen. An error then also shows where in the code it came from. "
+            f"{debug.DEBUG_VARIABLE}=1 does the same for every command.",
+        ),
+    ] = False,
+    debug_all: Annotated[
+        bool,
+        typer.Option(
+            "--debug-all",
+            help="As --debug, with every detail: each file read, each request to the "
+            f"endpoint, each query in full. {debug.DEBUG_VARIABLE}=2 does the same for "
+            "every command.",
         ),
     ] = False,
 ) -> None:
@@ -299,11 +309,25 @@ def main(
     # The value itself is not needed here: `_print_version` has done the work.
     del version
 
+    # The debug mode: 0 is off, 1 the less detailed level, 2 the detailed one.
+    # The variable sets it for every command; an option can only raise it.
+    in_the_variable = os.environ.get(debug.DEBUG_VARIABLE)
+    level = debug.level_from_the_variable(in_the_variable)
+    if level is None:
+        fail(
+            f"{debug.DEBUG_VARIABLE} is '{in_the_variable}'. Set it to 1 for the debug mode, "
+            "to 2 for the debug mode with every detail, or take it away"
+        )
     if debug_mode:
+        level = max(level, 1)
+    if debug_all:
+        level = 2
+
+    if level > 0:
         name, words = _command_typed(ctx, ctx.meta.get(_WORDS_TYPED, []))
         # In a chat the lines go to the log file only: on the screen they
         # would tear the display of the conversation.
-        debug.start(words, name, on_screen=ctx.invoked_subcommand != "chat")
+        debug.start(words, name, on_screen=ctx.invoked_subcommand != "chat", detailed=level == 2)
         # Typer calls this when the command is over, however it ended.
         ctx.call_on_close(debug.end)
 

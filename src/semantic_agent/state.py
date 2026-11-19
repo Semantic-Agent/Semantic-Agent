@@ -47,6 +47,7 @@ from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from semantic_agent.debug import DETAIL
 from semantic_agent.errors import SemanticAgentError
 from semantic_agent.lock import project_lock
 from semantic_agent.ontology import OntologyError, fingerprint_of, load_graph
@@ -155,10 +156,11 @@ def add_ontology(
         # ignored, an entry without its copy would not be.
         base = workspace.ontology_dir(name) / f"base{file.suffix}"
         write_safely(base, file.read_bytes())
-        log.debug("copied %s to %s: the tool's own copy", file, base)
+        log.log(DETAIL, "copied %s to %s: the tool's own copy", file, base)
         try:
             write_safely(workspace.manifest, document.encode("utf-8"))
-            log.debug(
+            log.log(
+                DETAIL,
                 "declared '%s' in the manifest %s, with the source %s",
                 name,
                 workspace.manifest,
@@ -246,7 +248,7 @@ def read_state(workspace: Workspace) -> ProjectState | None:
     try:
         text = state_file.read_text(encoding="utf-8")
     except FileNotFoundError:
-        log.debug("there is no %s yet: nothing is recorded about the ontologies", state_file)
+        log.log(DETAIL, "there is no %s yet: nothing is recorded about the ontologies", state_file)
         return None
     except OSError as error:
         msg = f"cannot read {state_file}: {error.strerror or error}"
@@ -269,7 +271,9 @@ def read_state(workspace: Workspace) -> ProjectState | None:
         )
         raise StateError(msg)
     recorded = ", ".join(sorted(state.ontologies)) or "none"
-    log.debug("read %s: layout %d; ontologies recorded: %s", state_file, state.format, recorded)
+    log.log(
+        DETAIL, "read %s: layout %d; ontologies recorded: %s", state_file, state.format, recorded
+    )
     return state
 
 
@@ -317,7 +321,7 @@ def write_state(workspace: Workspace, state: ProjectState) -> None:
     # indent=2 makes the file readable for people and for `git diff`.
     text = state.model_dump_json(indent=2) + "\n"
     write_safely(workspace.space / STATE_FILE, text.encode("utf-8"))
-    log.debug("wrote %s", workspace.space / STATE_FILE)
+    log.log(DETAIL, "wrote %s", workspace.space / STATE_FILE)
 
 
 def state_problems(workspace: Workspace) -> list[str]:
@@ -342,7 +346,9 @@ def state_problems(workspace: Workspace) -> list[str]:
     for name in sorted(workspace.config.ontologies):
         recorded = state.ontologies.get(name)
         if recorded is None:
-            log.debug("'%s' has no entry in state.json: there is nothing to compare it with", name)
+            log.log(
+                DETAIL, "'%s' has no entry in state.json: there is nothing to compare it with", name
+            )
             continue
 
         started = monotonic()  # working the fingerprints out reads the ontology's files
@@ -354,7 +360,7 @@ def state_problems(workspace: Workspace) -> list[str]:
             continue
         seconds = monotonic() - started
         if now == recorded:
-            log.debug("'%s' is as recorded: %s (%.2f s)", name, state_in_short(now), seconds)
+            log.log(DETAIL, "'%s' is as recorded: %s (%.2f s)", name, state_in_short(now), seconds)
         else:
             log.debug(
                 "'%s' is NOT as recorded (%.2f s)\nrecorded:  %s\nthe files: %s",

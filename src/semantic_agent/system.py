@@ -46,6 +46,7 @@ from typing import Any, Self
 
 from pydantic import ValidationError, model_validator
 
+from semantic_agent.debug import DETAIL
 from semantic_agent.errors import SemanticAgentError
 from semantic_agent.lock import project_lock
 from semantic_agent.ontology.formats import write_safely
@@ -166,7 +167,7 @@ def load_system_config() -> SystemConfig:
         with path.open("rb") as stream:
             data = tomllib.load(stream)
     except FileNotFoundError:
-        log.debug("there is no system settings file at %s: it sets nothing", path)
+        log.log(DETAIL, "there is no system settings file at %s: it sets nothing", path)
         return SystemConfig()
     except tomllib.TOMLDecodeError as error:
         msg = f"{path} is not valid TOML: {error}"
@@ -182,7 +183,7 @@ def load_system_config() -> SystemConfig:
         msg = f"{path} is not valid:\n{describe_problems(error)}"
         raise SystemConfigError(msg) from error
 
-    log.debug("read the system settings file %s: %s", path, tables_in_short(config))
+    log.log(DETAIL, "read the system settings file %s: %s", path, tables_in_short(config))
     return config
 
 

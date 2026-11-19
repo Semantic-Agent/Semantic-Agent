@@ -40,6 +40,7 @@ from time import monotonic
 from rdflib import OWL, RDF, RDFS, SKOS, Graph, Literal, URIRef
 from rdflib.term import Node
 
+from semantic_agent.debug import level_for
 from semantic_agent.ontology.expressions import list_members, read_expression
 from semantic_agent.ontology.graph import load_graph
 from semantic_agent.ontology.records import (
@@ -150,13 +151,15 @@ def read_records(graph: Graph, content_hash: str) -> Ontology:
     # Step 5: what the ontology says about itself.
     ontology_iri, version_iri, imports = _read_header(graph)
 
-    log.debug(
+    seconds = monotonic() - started
+    log.log(
+        level_for(seconds),
         "made the records of %d statements: %d classes, %d properties, %d individuals (%.2f s)",
         len(graph),
         len(classes),
         len(properties),
         len(individuals),
-        monotonic() - started,
+        seconds,
     )
 
     # Sort by IRI so that the result is always in the same order.

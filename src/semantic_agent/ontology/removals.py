@@ -53,6 +53,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 from rdflib import OWL, BNode, Graph, URIRef
 from rdflib.collection import Collection
 
+from semantic_agent.debug import DETAIL
 from semantic_agent.ontology.formats import OntologyError, write_safely
 from semantic_agent.ontology.formulas import (
     as_graph,
@@ -136,7 +137,7 @@ def read_removals(path: Path | None) -> list[Removal]:
     except ValidationError as error:
         msg = f"{path} is not a valid removed list: {error}"
         raise OntologyError(msg) from error
-    log.debug("read the removed list %s: %d entries", path, len(removals))
+    log.log(DETAIL, "read the removed list %s: %d entries", path, len(removals))
     return removals
 
 
