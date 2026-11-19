@@ -659,8 +659,10 @@ second terminal with `tail -f`.
 | outside any project | `~/.semantic-agent/logs/` |
 
 `export SEMANTIC_AGENT_DEBUG=1` switches the mode on for every command of that terminal.
-So far a log holds a command's first and last line, its project, and its errors; the steps in
-between are being added.
+So far a log holds a command's first and last line, how its project was found, what the two
+settings files say and which of them each setting comes from, the project's lock, the
+comparison with `state.json`, and errors. Ontologies, the endpoint, tools and models are
+being added.
 
 ## Develop
 

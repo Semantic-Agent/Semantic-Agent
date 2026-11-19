@@ -39,8 +39,10 @@ workspace that a newer one has written, instead of damaging it.
 
 from __future__ import annotations
 
+import logging
 import os
 import re
+from time import monotonic
 from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -57,6 +59,9 @@ from semantic_agent.workspace import Workspace, WorkspaceConfig
 if TYPE_CHECKING:
     from pathlib import Path
 
+
+# What this file writes down in debug mode (see debug.py).
+log = logging.getLogger(__name__)
 
 # The summary file, inside the project workspace.
 STATE_FILE = "state.json"
@@ -114,6 +119,7 @@ def add_ontology(
         # Step 1: the name.
         if name is None:
             name = name_from(file)
+        log.debug("taking the file %s into the project as the ontology '%s'", file, name)
         # Read the manifest again: another program may have changed it since
         # `workspace` was loaded.
         workspace = Workspace.load(workspace.root)
@@ -149,8 +155,15 @@ def add_ontology(
         # ignored, an entry without its copy would not be.
         base = workspace.ontology_dir(name) / f"base{file.suffix}"
         write_safely(base, file.read_bytes())
+        log.debug("copied %s to %s: the tool's own copy", file, base)
         try:
             write_safely(workspace.manifest, document.encode("utf-8"))
+            log.debug(
+                "declared '%s' in the manifest %s, with the source %s",
+                name,
+                workspace.manifest,
+                recorded,
+            )
         except OSError as error:
             base.unlink(missing_ok=True)  # leave nothing half-done behind
             msg = f"cannot write {workspace.manifest}: {error}"
@@ -233,6 +246,7 @@ def read_state(workspace: Workspace) -> ProjectState | None:
     try:
         text = state_file.read_text(encoding="utf-8")
     except FileNotFoundError:
+        log.debug("there is no %s yet: nothing is recorded about the ontologies", state_file)
         return None
     except OSError as error:
         msg = f"cannot read {state_file}: {error.strerror or error}"
@@ -254,6 +268,8 @@ def read_state(workspace: Workspace) -> ProjectState | None:
             "Update Semantic Agent to work on it"
         )
         raise StateError(msg)
+    recorded = ", ".join(sorted(state.ontologies)) or "none"
+    log.debug("read %s: layout %d; ontologies recorded: %s", state_file, state.format, recorded)
     return state
 
 
@@ -291,6 +307,7 @@ def record_state(workspace: Workspace, name: str, changes: int) -> None:
     state = read_state(workspace) or ProjectState()
     ontologies = dict(state.ontologies)
     ontologies[name] = state_of(workspace, name, changes)
+    log.debug("'%s' now stands at: %s", name, _in_short(ontologies[name]))
     write_state(workspace, ProjectState(ontologies=ontologies))
 
 
@@ -300,6 +317,7 @@ def write_state(workspace: Workspace, state: ProjectState) -> None:
     # indent=2 makes the file readable for people and for `git diff`.
     text = state.model_dump_json(indent=2) + "\n"
     write_safely(workspace.space / STATE_FILE, text.encode("utf-8"))
+    log.debug("wrote %s", workspace.space / STATE_FILE)
 
 
 def state_problems(workspace: Workspace) -> list[str]:
@@ -324,13 +342,27 @@ def state_problems(workspace: Workspace) -> list[str]:
     for name in sorted(workspace.config.ontologies):
         recorded = state.ontologies.get(name)
         if recorded is None:
+            log.debug("'%s' has no entry in state.json: there is nothing to compare it with", name)
             continue
 
+        started = monotonic()  # working the fingerprints out reads the ontology's files
         try:
             now = state_of(workspace, name, recorded.changes)
         except OntologyError as error:
+            log.debug("'%s' cannot be compared with state.json: its files cannot be read", name)
             problems.append(f"the ontology '{name}' cannot be read: {error}")
             continue
+        seconds = monotonic() - started
+        if now == recorded:
+            log.debug("'%s' is as recorded: %s (%.2f s)", name, _in_short(now), seconds)
+        else:
+            log.debug(
+                "'%s' is NOT as recorded (%.2f s)\nrecorded:  %s\nthe files: %s",
+                name,
+                seconds,
+                _in_short(recorded),
+                _in_short(now),
+            )
 
         if now.base != recorded.base:
             source = workspace.ontology_source(name)
@@ -350,6 +382,19 @@ def state_problems(workspace: Workspace) -> list[str]:
                 "a file was edited by hand, or a change was interrupted"
             )
     return problems
+
+
+def _in_short(state: OntologyState) -> str:
+    """Write where an ontology stands in one line, for the debug log.
+
+    A fingerprint is long; its first twelve characters are enough to see
+    whether two of them are the same.
+    Example: ``base 9f2c41ab07d3, current 41ab9f2c11e0, 3 accepted change(s)``.
+    """
+
+    return (
+        f"base {state.base[:12]}, current {state.current[:12]}, {state.changes} accepted change(s)"
+    )
 
 
 def shown_path(path: Path, workspace: Workspace) -> str:

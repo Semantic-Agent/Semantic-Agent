@@ -290,6 +290,55 @@ def layer_settings(system: SettingsTables, project: SettingsTables) -> Settings:
     return Settings(your_name=your_name, models=models, agents=agents, origins=origins)
 
 
+def tables_in_short(tables: SettingsTables) -> str:
+    """Say in one line what a settings file sets. Written into the debug log.
+
+    Example: ``models: chatgpt, local; [agents] sets max_steps, model; [you] sets name``.
+    """
+
+    parts = []
+    if tables.models:
+        parts.append("models: " + ", ".join(sorted(tables.models)))
+    # `model_fields_set` is pydantic's list of the fields the file really wrote.
+    written = sorted(tables.agents.model_fields_set)
+    if written:
+        parts.append("[agents] sets " + ", ".join(written))
+    if tables.you.name is not None:
+        parts.append("[you] sets name")
+    return "; ".join(parts) or "no settings"
+
+
+def settings_in_force(settings: Settings) -> str:
+    """List the settings in use, one per line, each with where it comes from.
+
+    Written into the debug log. "Where it comes from" is the project's
+    manifest, the system settings file, or built in. Example::
+
+        you.name = Ann  (system)
+        models.local = qwen, at http://localhost:8000/v1  (system)
+        agents.model = local  (system)
+        agents.max_steps = 10  (project)
+    """
+
+    name = settings.your_name if settings.your_name is not None else "not set"
+    lines = [f"you.name = {name}  ({settings.origins['you.name']})"]
+    for model_name in sorted(settings.models):
+        described = describe_model(settings.models[model_name])
+        lines.append(
+            f"models.{model_name} = {described}  ({settings.origins[f'models.{model_name}']})"
+        )
+    for field in AgentsConfig.model_fields:
+        value = getattr(settings.agents, field)
+        if value is None:
+            shown = "not set"
+        elif isinstance(value, float):
+            shown = f"{value:g}"  # `:g` writes 600.0 as "600"
+        else:
+            shown = str(value)
+        lines.append(f"agents.{field} = {shown}  ({settings.origins[f'agents.{field}']})")
+    return "\n".join(lines)
+
+
 # ---------------------------------------------------------------------------
 # Changing a settings file
 # ---------------------------------------------------------------------------

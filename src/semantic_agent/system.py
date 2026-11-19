@@ -36,6 +36,7 @@ The folder can be put elsewhere with the environment variable
 real one.
 """
 
+import logging
 import os
 import tomllib
 from collections.abc import Iterator
@@ -55,7 +56,11 @@ from semantic_agent.settings import (
     SettingsTables,
     describe_problems,
     put_settings,
+    tables_in_short,
 )
+
+# What this file writes down in debug mode (see debug.py).
+log = logging.getLogger(__name__)
 
 # The folder, inside your home folder.
 SYSTEM_DIR_NAME = ".semantic-agent"
@@ -161,6 +166,7 @@ def load_system_config() -> SystemConfig:
         with path.open("rb") as stream:
             data = tomllib.load(stream)
     except FileNotFoundError:
+        log.debug("there is no system settings file at %s: it sets nothing", path)
         return SystemConfig()
     except tomllib.TOMLDecodeError as error:
         msg = f"{path} is not valid TOML: {error}"
@@ -171,10 +177,13 @@ def load_system_config() -> SystemConfig:
 
     # Step 2: let pydantic check the dictionaries against SystemConfig.
     try:
-        return SystemConfig.model_validate(data)
+        config = SystemConfig.model_validate(data)
     except ValidationError as error:
         msg = f"{path} is not valid:\n{describe_problems(error)}"
         raise SystemConfigError(msg) from error
+
+    log.debug("read the system settings file %s: %s", path, tables_in_short(config))
+    return config
 
 
 def create_system_config() -> Path:
@@ -200,6 +209,7 @@ def create_system_config() -> Path:
     except OSError as error:
         msg = f"cannot write {path}: {error}"
         raise SystemConfigError(msg) from error
+    log.debug("wrote a starter system settings file: %s", path)
     return path
 
 
@@ -296,8 +306,9 @@ def _edit_settings(path: Path) -> Iterator[Any]:
             yield document
             # Check the result before writing it: every project reads this
             # file, so a mistake in it would stop every command.
-            SystemConfig.model_validate(document.unwrap())
+            changed = SystemConfig.model_validate(document.unwrap())
             write_safely(path, tomlkit.dumps(document).encode("utf-8"))
+            log.debug("wrote the system settings file %s: %s", path, tables_in_short(changed))
     except ValidationError as error:
         msg = f"invalid settings in {path}:\n{describe_problems(error)}"
         raise SystemConfigError(msg) from error

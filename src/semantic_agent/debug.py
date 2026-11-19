@@ -121,21 +121,32 @@ class _Line(logging.Formatter):
         return "\n".join(lines)
 
 
+# The part of the tool that a file of the code speaks as, where that is not
+# the file's own name. Both settings files are "settings"; the file that
+# finds and loads a project speaks as "project".
+_PART_OF_FILE = {
+    "debug": "command",
+    "system": "settings",
+    "workspace": "project",
+}
+
+
 def _part_of(logger_name: str) -> str:
     """Return the part of the tool a logger belongs to, for the second column.
 
     The part follows the code's files and folders: the logger
-    "semantic_agent.endpoints.process" belongs to "endpoints". The files of
-    the command line (``cli.py``, ``cli_block.py``, ...) and this file all
-    speak as "command".
+    "semantic_agent.lock" belongs to "lock", and
+    "semantic_agent.endpoints.process" to "endpoints". The files of the
+    command line (``cli.py``, ``cli_block.py``, ...) all speak as "command";
+    a few files have a part of another name (``_PART_OF_FILE``).
     """
 
     names = logger_name.split(".")
     # names[0] is "semantic_agent"; the name after it is the file or folder.
     name = names[1] if len(names) > 1 else names[0]
-    if name.startswith("cli") or name == "debug":
+    if name.startswith("cli"):
         return "command"
-    return name
+    return _PART_OF_FILE.get(name, name)
 
 
 # ---------------------------------------------------------------------------

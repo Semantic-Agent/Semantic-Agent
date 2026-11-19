@@ -18,12 +18,16 @@ from typing import Annotated, NoReturn
 import typer
 
 from semantic_agent import debug
+from semantic_agent.settings import settings_in_force
 from semantic_agent.state import StateError, state_problems
 from semantic_agent.system import SystemConfigError
 from semantic_agent.workspace import SPACE_DIR_NAME, ManifestError, Workspace, find_project
 
-# What this file writes down in debug mode (see debug.py).
+# What this file writes down in debug mode (see debug.py). The list of the
+# settings in force is written as the part "settings", like everything else
+# that is said about settings.
 log = logging.getLogger(__name__)
+settings_log = logging.getLogger("semantic_agent.settings")
 
 # In Typer, `Annotated[<type>, typer.Option(...)]` describes a command-line
 # option: its Python type first, then how it appears on the command line.
@@ -94,6 +98,13 @@ def load_workspace(folder: Path | None) -> Workspace:
         # file can be made in the project's cache folder.
         debug.log_into(workspace.cache_dir)
         log.debug("project: %s", workspace.root)
+        # Every setting in use, and which of the two files it comes from.
+        # (Asking first keeps the list from being made when nobody reads it.)
+        if debug.is_on():
+            settings_log.debug(
+                "the settings in force, and where each comes from:\n%s",
+                settings_in_force(workspace.settings),
+            )
         # Is every ontology as the tool left it? (See `state.py`.)
         problems = state_problems(workspace)
     except (ManifestError, SystemConfigError, StateError) as error:

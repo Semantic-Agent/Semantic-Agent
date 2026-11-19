@@ -9,15 +9,19 @@ read the log file and what was printed.
 what it prints on the error stream, and ``result.output`` both together.
 """
 
+import subprocess
+import sys
+import threading
 from datetime import datetime
 from pathlib import Path
 
 import pytest
 from typer.testing import CliRunner
 
-from semantic_agent import __version__, debug
+from semantic_agent import __version__, debug, lock
 from semantic_agent.cli import app
-from semantic_agent.workspace import write_manifest
+from semantic_agent.lock import LockError, project_lock
+from semantic_agent.workspace import space_dir, write_manifest
 
 runner = CliRunner()
 
@@ -34,6 +38,52 @@ def _logs_of(project: Path) -> list[Path]:
     """Return the debug logs of a project, oldest first."""
 
     return sorted((project / ".semantic-space" / "cache" / "logs").glob("*.log"))
+
+
+def _newest_log(folder: Path) -> str:
+    """Return the text of the newest debug log in the folder ``folder``.
+
+    The newest is the file written last. (The names would not do: two
+    commands begun in the same second sort by the command's name.)
+    """
+
+    logs = sorted(folder.glob("*.log"), key=lambda log_file: log_file.stat().st_mtime_ns)
+    return logs[-1].read_text(encoding="utf-8")
+
+
+# A small ontology, for the tests that need one in a project.
+LIBRARY = (
+    "@prefix : <http://example.org/lib#> .\n"
+    "@prefix owl: <http://www.w3.org/2002/07/owl#> .\n"
+    ":Book a owl:Class .\n"
+)
+
+# What "another program" runs in the tests of the lock: take the lock of the
+# workspace named on its command line, say so, and hold it until its input
+# is closed.
+HOLD_THE_LOCK = """
+import sys
+from pathlib import Path
+from semantic_agent.lock import project_lock
+
+with project_lock(Path(sys.argv[1])):
+    print("locked", flush=True)
+    sys.stdin.read()
+"""
+
+
+def _another_program_with_the_lock(space: Path) -> subprocess.Popen[str]:
+    """Start another program that holds the lock of the workspace ``space``."""
+
+    program = subprocess.Popen(
+        [sys.executable, "-c", HOLD_THE_LOCK, str(space)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    assert program.stdout is not None
+    assert program.stdout.readline().strip() == "locked"  # wait until it has the lock
+    return program
 
 
 # ---------------------------------------------------------------------------
@@ -273,3 +323,198 @@ def test_a_secret_in_the_shell_never_appears_in_a_log(
     [log_file] = _logs_of(project)
     assert made_up_key not in log_file.read_text(encoding="utf-8")
     assert made_up_key not in result.output
+
+
+# ---------------------------------------------------------------------------
+# Step 2: the settings, the project, the lock, state.json
+# ---------------------------------------------------------------------------
+
+
+def test_a_line_names_the_part_of_the_tool_that_speaks() -> None:
+    assert debug._part_of("semantic_agent.cli_block") == "command"
+    assert debug._part_of("semantic_agent.debug") == "command"
+    assert debug._part_of("semantic_agent.system") == "settings"
+    assert debug._part_of("semantic_agent.settings") == "settings"
+    assert debug._part_of("semantic_agent.workspace") == "project"
+    assert debug._part_of("semantic_agent.lock") == "lock"
+    assert debug._part_of("semantic_agent.endpoints.process") == "endpoints"
+
+
+def test_the_log_says_how_the_project_was_found_and_what_it_declares(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project = _new_project(tmp_path).resolve()
+    inside = project / "notes" / "2026"
+    inside.mkdir(parents=True)
+    monkeypatch.chdir(inside)  # the command is run two folders below the project
+
+    runner.invoke(app, ["--debug", "status"])
+
+    text = _newest_log(project / ".semantic-space" / "cache" / "logs")
+    assert f"project    looked for a project from {inside} upwards: it is {project}" in text
+    manifest = project / ".semantic-space" / "config.toml"
+    assert f"project    read the manifest {manifest}: ontologies: none; " in text
+    assert "endpoints: workspace (port 7878)" in text
+
+
+def test_the_log_says_what_each_file_sets_and_where_each_setting_comes_from(
+    tmp_path: Path, system_home: Path
+) -> None:
+    (system_home / "config.toml").write_text(
+        '[you]\nname = "Ann"\n'
+        '[models.local]\nprovider = "openai"\nmodel = "qwen"\n'
+        '[agents]\nmodel = "local"\nmax_steps = 40\n',
+        encoding="utf-8",
+    )
+    write_manifest(tmp_path, "[agents]\nmax_steps = 10\n")
+
+    runner.invoke(app, ["--debug", "status", "--project", str(tmp_path)])
+
+    text = _newest_log(tmp_path / ".semantic-space" / "cache" / "logs")
+    # What each of the two files sets.
+    assert (
+        f"settings   read the system settings file {system_home / 'config.toml'}: "
+        "models: local; [agents] sets max_steps, model; [you] sets name"
+    ) in text
+    assert "ontologies: none; endpoints: none; [agents] sets max_steps" in text
+    # What is in force, and which file each value comes from.
+    assert "settings   the settings in force, and where each comes from:" in text
+    assert "you.name = Ann  (system)" in text
+    assert "agents.model = local  (system)" in text
+    assert "agents.max_steps = 10  (project)" in text
+    assert "agents.max_seconds = 600  (built in)" in text
+
+
+def test_the_log_says_when_there_is_no_system_settings_file(
+    tmp_path: Path, system_home: Path
+) -> None:
+    project = _new_project(tmp_path)
+
+    runner.invoke(app, ["--debug", "status", "--project", str(project)])
+
+    text = _newest_log(project / ".semantic-space" / "cache" / "logs")
+    missing = system_home / "config.toml"
+    assert f"settings   there is no system settings file at {missing}: it sets nothing" in text
+    assert "models.claude = claude-opus-5-5, at Anthropic, effort medium  (built in)" in text
+
+
+def test_the_log_says_when_a_project_stands_by_itself(tmp_path: Path, system_home: Path) -> None:
+    (system_home / "config.toml").write_text('[you]\nname = "Ann"\n', encoding="utf-8")
+    write_manifest(tmp_path, "[system]\nsystem_workspace = false\n")
+
+    runner.invoke(app, ["--debug", "status", "--project", str(tmp_path)])
+
+    text = _newest_log(tmp_path / ".semantic-space" / "cache" / "logs")
+    assert "this project does not use the system workspace: only its manifest counts" in text
+    assert "read the system settings file" not in text
+    assert "you.name = not set  (built in)" in text
+
+
+def test_the_log_follows_an_ontology_into_the_project(tmp_path: Path) -> None:
+    project = _new_project(tmp_path)
+    (project / "library.ttl").write_text(LIBRARY, encoding="utf-8")
+
+    result = runner.invoke(
+        app, ["--debug", "add", str(project / "library.ttl"), "--project", str(project)]
+    )
+
+    assert result.exit_code == 0
+    lines = _newest_log(project / ".semantic-space" / "cache" / "logs").splitlines()
+    # The steps of `add`, in the order they happen: the lock around all of them.
+    wanted = [
+        "lock       took the lock",
+        "as the ontology 'library'",
+        "base.ttl: the tool's own copy",
+        "state      declared 'library' in the manifest",
+        "state      'library' now stands at: base ",
+        "state.json",
+        "lock       gave the lock",
+    ]
+    position = 0
+    for line in lines:
+        if position < len(wanted) and wanted[position] in line:
+            position += 1
+    assert position == len(wanted), f"not found, in this order: {wanted[position:]}"
+    assert any("took the lock" in line and line.endswith("at once") for line in lines)
+
+
+def test_the_log_compares_each_ontology_with_what_was_recorded(tmp_path: Path) -> None:
+    project = _new_project(tmp_path)
+    (project / "library.ttl").write_text(LIBRARY, encoding="utf-8")
+    runner.invoke(app, ["add", str(project / "library.ttl"), "--project", str(project)])
+    logs = project / ".semantic-space" / "cache" / "logs"
+
+    # As the tool left it.
+    runner.invoke(app, ["--debug", "status", "--project", str(project)])
+    assert "state      'library' is as recorded: base " in _newest_log(logs)
+
+    # Someone edits the tool's own copy by hand.
+    base = project / ".semantic-space" / "ontologies" / "library" / "base.ttl"
+    base.write_text(LIBRARY + ":Author a owl:Class .\n", encoding="utf-8")
+    result = runner.invoke(app, ["--debug", "inspect", "library", "--project", str(project)])
+
+    assert "Warning:" in result.stderr  # what every command says, as before
+    text = _newest_log(logs)
+    assert "state      'library' is NOT as recorded" in text
+    assert "recorded:  base " in text
+    assert "the files: base " in text
+
+
+def test_the_log_says_how_long_a_command_waited_for_the_lock(
+    tmp_path: Path, system_home: Path
+) -> None:
+    space = space_dir(_new_project(tmp_path))
+    other = _another_program_with_the_lock(space)
+    debug.start(["a", "step"], "a-step", on_screen=False)
+
+    # The other program lets go a little later (it ends when its input is
+    # closed). Until then this one asks for the lock in vain.
+    assert other.stdin is not None
+    later = threading.Timer(0.3, other.stdin.close)
+    later.start()
+    with project_lock(space):
+        pass
+    later.join()
+    other.communicate()  # wait until the other program has ended
+    debug.end()
+
+    text = _newest_log(system_home / "logs")
+    [took] = [line for line in text.splitlines() if "took the lock" in line]
+    assert "after waiting 0." in took
+    assert took.endswith("s for another program")
+    assert "lock       gave the lock" in text
+
+
+def test_the_log_says_when_a_command_gave_up_on_the_lock(
+    tmp_path: Path, system_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    space = space_dir(_new_project(tmp_path))
+    monkeypatch.setattr(lock, "LOCK_WAIT_SECONDS", 0.2)  # do not wait ten seconds in a test
+    other = _another_program_with_the_lock(space)
+    debug.start(["a", "step"], "a-step", on_screen=False)
+
+    with pytest.raises(LockError), project_lock(space):
+        pass
+    other.communicate()  # closes its input, which ends it
+    debug.end()
+
+    text = _newest_log(system_home / "logs")
+    assert "lock       gave up on the lock" in text
+    assert "another program still holds it" in text
+    assert "took the lock" not in text
+
+
+def test_a_step_inside_a_step_says_that_the_lock_is_held_already(
+    tmp_path: Path, system_home: Path
+) -> None:
+    space = space_dir(_new_project(tmp_path))
+    debug.start(["a", "step"], "a-step", on_screen=False)
+
+    with project_lock(space), project_lock(space):
+        pass
+    debug.end()
+
+    text = _newest_log(system_home / "logs")
+    assert text.count("took the lock") == 1
+    assert "is held by this program already: going on" in text
+    assert text.count("gave the lock") == 1

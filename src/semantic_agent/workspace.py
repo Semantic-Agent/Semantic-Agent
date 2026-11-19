@@ -66,6 +66,7 @@ Example manifest::
     port = 7878
 """
 
+import logging
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -88,12 +89,16 @@ from semantic_agent.settings import (
     describe_problems,
     layer_settings,
     put_settings,
+    tables_in_short,
 )
 from semantic_agent.system import SystemConfig, load_system_config, system_config_path
 
 # ---------------------------------------------------------------------------
 # Fixed names and defaults
 # ---------------------------------------------------------------------------
+
+# What this file writes down in debug mode (see debug.py).
+log = logging.getLogger(__name__)
 
 # The hidden folder, inside a project folder, that is the project workspace.
 # The system workspace has another name (``.semantic-agent``, see
@@ -381,6 +386,8 @@ class Workspace:
             msg = f"{manifest} is not valid:\n{describe_problems(error)}"
             raise ManifestError(msg) from error
 
+        log.debug("read the manifest %s: %s", manifest, _manifest_in_short(config))
+
         # Step 3: read the settings shared by all projects, unless this
         # project has turned the system workspace off. An empty SystemConfig
         # stands for "the system says nothing".
@@ -388,6 +395,7 @@ class Workspace:
             system = load_system_config()
             elsewhere = f"here or in {system_config_path()}"
         else:
+            log.debug("this project does not use the system workspace: only its manifest counts")
             system = SystemConfig()
             elsewhere = "here (this project does not use the system workspace)"
 
@@ -667,8 +675,26 @@ def find_project(start: Path) -> Path | None:
     start = start.resolve()
     for folder in (start, *start.parents):
         if manifest_path(folder).is_file():
+            log.debug("looked for a project from %s upwards: it is %s", start, folder)
             return folder
+    log.debug("looked for a project from %s upwards: there is none", start)
     return None
+
+
+def _manifest_in_short(config: WorkspaceConfig) -> str:
+    """Say in one line what a manifest declares. Written into the debug log.
+
+    Example: ``ontologies: crm; endpoints: workspace (port 7878); models: local``.
+    """
+
+    ontologies = ", ".join(sorted(config.ontologies)) or "none"
+    endpoints = [
+        f"{name} (port {config.endpoints[name].port})" for name in sorted(config.endpoints)
+    ]
+    return (
+        f"ontologies: {ontologies}; endpoints: {', '.join(endpoints) or 'none'}; "
+        f"{tables_in_short(config)}"
+    )
 
 
 def write_manifest(root: Path, text: str) -> Path:
@@ -683,6 +709,7 @@ def write_manifest(root: Path, text: str) -> Path:
     # exist_ok=True means "no error if the folder is already there".
     manifest.parent.mkdir(parents=True, exist_ok=True)
     manifest.write_text(text, encoding="utf-8")
+    log.debug("wrote the manifest %s", manifest)
     return manifest
 
 
@@ -758,3 +785,9 @@ def save_settings(
             raise ManifestError(msg) from error
 
         write_safely(workspace.manifest, tomlkit.dumps(document).encode("utf-8"))
+        log.debug(
+            "wrote the agent settings into the manifest %s: model %s, max_steps %d",
+            workspace.manifest,
+            model_name,
+            max_steps,
+        )

@@ -30,6 +30,7 @@ Linux and macOS.
 from __future__ import annotations
 
 import fcntl
+import logging
 from contextlib import contextmanager
 from time import monotonic, sleep
 from typing import TYPE_CHECKING
@@ -42,6 +43,9 @@ if TYPE_CHECKING:
     from collections.abc import Iterator
     from pathlib import Path
     from typing import IO
+
+# What this file writes down in debug mode (see debug.py).
+log = logging.getLogger(__name__)
 
 # Where the lock file is, inside the project workspace. It is in the cache
 # because it holds nothing: it only has to exist while a program runs.
@@ -75,15 +79,33 @@ def wait_for_lock(stream: IO[str], message: str) -> None:
     # Ask for the lock without waiting (LOCK_NB), again and again until
     # we get it or time is up. Asking without waiting lets us give up;
     # a plain request would wait forever.
-    give_up_at = monotonic() + LOCK_WAIT_SECONDS
+    started = monotonic()
+    give_up_at = started + LOCK_WAIT_SECONDS
+    had_to_wait = False
     while True:
         try:
             fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            return
         except BlockingIOError:
+            had_to_wait = True
             if monotonic() >= give_up_at:
+                log.debug(
+                    "gave up on the lock %s after %.2f s: another program still holds it",
+                    stream.name,
+                    monotonic() - started,
+                )
                 raise LockError(message) from None
             sleep(0.05)
+            continue  # ask again
+
+        if had_to_wait:
+            log.debug(
+                "took the lock %s after waiting %.2f s for another program",
+                stream.name,
+                monotonic() - started,
+            )
+        else:
+            log.debug("took the lock %s at once", stream.name)
+        return
 
 
 # `@contextmanager` turns a function with one `yield` into something usable
@@ -102,6 +124,7 @@ def project_lock(space: Path) -> Iterator[None]:
 
     # This program holds the lock already: go on, and keep count.
     if _held.get(lock_file, 0) > 0:
+        log.debug("the lock %s is held by this program already: going on", lock_file)
         _held[lock_file] += 1
         try:
             yield
@@ -125,3 +148,4 @@ def project_lock(space: Path) -> Iterator[None]:
         finally:
             del _held[lock_file]
             fcntl.flock(stream, fcntl.LOCK_UN)  # give the lock back
+            log.debug("gave the lock %s back", lock_file)
