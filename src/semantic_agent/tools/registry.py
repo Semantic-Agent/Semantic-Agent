@@ -29,11 +29,15 @@ group. ``tools/__init__.py`` puts them all into one registry.
 
 from __future__ import annotations
 
+import json
+import logging
 from dataclasses import dataclass
+from time import monotonic
 from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
+from semantic_agent.debug import DETAIL, in_one_line
 from semantic_agent.errors import SemanticAgentError
 
 # Imports under TYPE_CHECKING are only used by the type checker (mypy), not
@@ -53,6 +57,10 @@ if TYPE_CHECKING:
 #              accepts it.
 # No tool changes an ontology directly, and none verifies or accepts.
 Effect = Literal["read", "write", "propose"]
+
+
+# What this file writes down in debug mode (see debug.py).
+log = logging.getLogger(__name__)
 
 
 class ToolError(SemanticAgentError):
@@ -161,7 +169,32 @@ class ToolRegistry:
         back as a result with ``ok`` set to False and an explanation. That
         is what an agent needs, because the explanation is shown to the
         model, which can then try again.
+
+        The work itself is done by ``_carry_out``; this method writes the
+        call into the debug log around it. Every way to use a tool (an
+        agent, a chat, ``tool run``, the MCP server) goes through here.
         """
+
+        started = monotonic()
+        result = self._carry_out(context, name, arguments)
+        seconds = monotonic() - started
+
+        # The less detailed level: the tool, its arguments on one line, and
+        # how it went. (Asking first keeps the texts from being made when
+        # the debug mode is off.)
+        if log.isEnabledFor(logging.DEBUG):
+            given = in_one_line(json.dumps(arguments, ensure_ascii=False), 200)
+            if result.ok:
+                went = f"answered {len(result.text.splitlines())} line(s)"
+            else:
+                went = f"could not: {in_one_line(result.text, 200)}"
+            log.debug("%s %s: %s (%.2f s)", name, given, went, seconds)
+        # The detailed level: the answer in full.
+        log.log(DETAIL, "%s answered:\n%s", name, result.text)
+        return result
+
+    def _carry_out(self, context: ToolContext, name: str, arguments: dict[str, Any]) -> ToolResult:
+        """Do what ``run`` describes: find the tool, check the arguments, call it."""
 
         tool = self.find(name)
         if tool is None:

@@ -30,10 +30,13 @@ What to expect from a local server
 from __future__ import annotations
 
 import json
+import logging
 import os
+from time import monotonic
 from typing import TYPE_CHECKING, Any
 
 from semantic_agent.agents.provider import ProviderError, Reply, Stop, ToolCall, Usage
+from semantic_agent.debug import DETAIL, as_json
 
 # Imports under TYPE_CHECKING are only used by the type checker (mypy), not
 # when the program runs.
@@ -42,6 +45,9 @@ if TYPE_CHECKING:
 
     from semantic_agent.agents.provider import Exchange, ToolAnswer, ToolSpec
     from semantic_agent.settings import ModelConfig
+
+# What this file writes down in debug mode (see debug.py).
+log = logging.getLogger(__name__)
 
 # The name of a tool call whose arguments could not be read as JSON. The loop
 # finds no such tool and answers with an error, which the model reads.
@@ -192,10 +198,34 @@ class OpenAIConversation:
             name = "max_tokens" if self._config.base_url else "max_completion_tokens"
             request[name] = self._config.max_tokens
 
+        # The debug log: what goes over the wire, and what comes back. The
+        # request holds no key: the library sends that in a header of its own.
+        # (Asking first keeps the text from being made when the mode is off.)
+        if log.isEnabledFor(logging.DEBUG):
+            size = len(as_json(request, packed=True).encode("utf-8"))
+            log.debug(
+                "request to %s at %s: %d message(s), %d tool(s), about %d bytes",
+                self._config.model,
+                self._config.location,
+                len(self._messages),
+                len(self._tools),
+                size,
+            )
+            if log.isEnabledFor(DETAIL):
+                log.log(DETAIL, "the request in full:\n%s", as_json(request))
+        started = monotonic()
+
         try:
             response = _explained(
                 lambda: self._client.chat.completions.create(**request), self._config
             )
+            if log.isEnabledFor(DETAIL):
+                log.log(
+                    DETAIL,
+                    "the reply in full, after %.2f s:\n%s",
+                    monotonic() - started,
+                    as_json(response),
+                )
             if not response.choices:
                 msg = f"the server sent no reply for model '{self._config.model}'"
                 raise ProviderError(msg)

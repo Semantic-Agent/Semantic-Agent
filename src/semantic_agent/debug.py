@@ -81,6 +81,7 @@ one function that prints an "Error: ..." line.
 
 from __future__ import annotations
 
+import json
 import logging
 import platform
 import sys
@@ -194,11 +195,13 @@ class _Line(logging.Formatter):
 # the file's own name. Both settings files are "settings"; the file that
 # finds and loads a project speaks as "project"; the folder of the endpoint's
 # code is called ``endpoints``, and speaks about the one endpoint in use.
+# (The folder ``agents`` speaks as two parts; see ``_part_of``.)
 _PART_OF_FILE = {
     "debug": "command",
     "system": "settings",
     "workspace": "project",
     "endpoints": "endpoint",
+    "mcp_server": "mcp",
 }
 
 
@@ -217,6 +220,14 @@ def _part_of(logger_name: str) -> str:
     name = names[1] if len(names) > 1 else names[0]
     if name.startswith("cli"):
         return "command"
+    if name == "agents":
+        # The folder holds two things: the connections to the models (the
+        # files whose names end in "provider" or "providers"), which speak
+        # as "model", and the loop and the chat, which speak as "agent".
+        file = names[2] if len(names) > 2 else ""
+        if file.endswith(("provider", "providers")):
+            return "model"
+        return "agent"
     return _PART_OF_FILE.get(name, name)
 
 
@@ -396,6 +407,32 @@ def in_one_line(text: str, limit: int = 300) -> str:
     if len(line) > limit:
         return f"{line[:limit]} ... ({len(line)} characters in all)"
     return line
+
+
+def as_json(value: object, *, packed: bool = False) -> str:
+    """Write a request to a model, or its reply, as JSON text for the debug log.
+
+    What a library hands us is not always plain data: a reply of Claude is
+    an object of Anthropic's library. Such an object can write itself as a
+    dictionary (``model_dump``), and is written that way; anything else
+    that JSON does not know is written as its text.
+
+    Normally every value stands on a line of its own, which is easy to
+    read. With ``packed=True`` the text has no spaces or line breaks, the
+    way it travels over the wire: its length is about the size of the
+    request that is sent.
+    """
+
+    def plain(thing: object) -> object:
+        dump = getattr(thing, "model_dump", None)
+        if callable(dump):
+            return dump()
+        return str(thing)
+
+    # ensure_ascii=False keeps letters such as "é" as they are.
+    if packed:
+        return json.dumps(value, ensure_ascii=False, separators=(",", ":"), default=plain)
+    return json.dumps(value, ensure_ascii=False, indent=2, default=plain)
 
 
 def log_into(cache_dir: Path) -> None:

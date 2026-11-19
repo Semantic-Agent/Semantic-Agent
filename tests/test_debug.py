@@ -9,11 +9,13 @@ read the log file and what was printed.
 what it prints on the error stream, and ``result.output`` both together.
 """
 
+import json
 import logging
 import os
 import subprocess
 import sys
 import threading
+from collections.abc import Iterator
 from datetime import datetime
 from pathlib import Path
 
@@ -21,11 +23,16 @@ import pytest
 from typer.testing import CliRunner
 
 from semantic_agent import __version__, debug, lock
+from semantic_agent.agents import FINISH, ToolAnswer, ToolSpec
+from semantic_agent.agents.anthropic_provider import AnthropicProvider
+from semantic_agent.agents.scripted import ScriptedProvider, calls
 from semantic_agent.cli import app
 from semantic_agent.endpoints import EndpointDriver, EndpointError, driver_for
 from semantic_agent.endpoints.process import ManagedProcess
 from semantic_agent.lock import LockError, project_lock
+from semantic_agent.settings import ModelConfig
 from semantic_agent.workspace import Workspace, space_dir, write_manifest
+from standin import StandIn, claude_stream, openai_answer
 
 runner = CliRunner()
 
@@ -347,6 +354,13 @@ def test_a_line_names_the_part_of_the_tool_that_speaks() -> None:
     assert debug._part_of("semantic_agent.lock") == "lock"
     assert debug._part_of("semantic_agent.blocks.store") == "blocks"
     assert debug._part_of("semantic_agent.endpoints.process") == "endpoint"
+    # The folder "agents" speaks as two parts: the connections to the
+    # models as "model", the loop and the chat as "agent".
+    assert debug._part_of("semantic_agent.agents.anthropic_provider") == "model"
+    assert debug._part_of("semantic_agent.agents.providers") == "model"
+    assert debug._part_of("semantic_agent.agents.loop") == "agent"
+    assert debug._part_of("semantic_agent.agents.chat") == "agent"
+    assert debug._part_of("semantic_agent.tools.registry") == "tools"
 
 
 def test_the_log_says_how_the_project_was_found_and_what_it_declares(
@@ -979,6 +993,274 @@ def test_a_long_text_is_written_on_one_line_and_cut_short() -> None:
     shown = debug.in_one_line(long_query)
     assert len(shown) < 350
     assert shown.endswith(f"... ({len(' '.join(long_query.split()))} characters in all)")
+
+
+# ---------------------------------------------------------------------------
+# Step 5: tools, the agent loop, the models
+# ---------------------------------------------------------------------------
+#
+# No test asks a real model. A model is played by the stand-in server of
+# ``standin.py``, which the real libraries talk to over HTTP, or by a
+# scripted model whose replies are fixed in advance.
+
+# A key nobody has: the tests make sure it never reaches a log.
+MADE_UP_KEY = "sk-made-up-0123456789abcdef"
+
+# What the person in the chat tests types first.
+QUESTION = "Which classes are there?"
+
+
+@pytest.fixture
+def server() -> Iterator[StandIn]:
+    """A stand-in for a model service, on this machine."""
+
+    stand_in = StandIn()
+    yield stand_in
+    stand_in.stop()
+
+
+def _project_with_a_model(folder: Path, server: StandIn) -> Path:
+    """Make a project with the library and one model, reached at the stand-in server."""
+
+    (folder / "library.ttl").write_text(LIBRARY, encoding="utf-8")
+    write_manifest(
+        folder,
+        '[ontologies.library]\nsource = "library.ttl"\n\n'
+        '[models.local]\nprovider = "openai"\nmodel = "qwen"\n'
+        f'base_url = "{server.url}/v1"\napi_key_env = "TEST_KEY"\n',
+    )
+    return folder
+
+
+def _a_chat_with_one_tool_call(
+    project: Path, server: StandIn, level: str, monkeypatch: pytest.MonkeyPatch
+) -> str:
+    """Have a short chat in debug mode and return the text of its log.
+
+    The person asks one question; the model searches once, then answers.
+    """
+
+    monkeypatch.setenv("TEST_KEY", MADE_UP_KEY)
+    search = json.dumps({"ontology": "library", "text": "book"})
+    server.answer_json(openai_answer(None, [("c1", "search_entities", search)]))
+    server.answer_json(openai_answer("There is one class, Book."))
+
+    result = runner.invoke(
+        app, [level, "chat", "--plain", "--project", str(project)], input=f"{QUESTION}\n/quit\n"
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "There is one class, Book." in result.output
+    return _newest_log(project / ".semantic-space" / "cache" / "logs")
+
+
+def test_the_log_of_a_tool_run_by_hand_has_two_levels(tmp_path: Path) -> None:
+    project = _project_with_the_library(tmp_path)
+    arguments = '{"ontology": "library", "text": "book"}'
+
+    short = _debug(project, "tool", "run", "search_entities", "--args", arguments, level="--debug")
+    detailed = _debug(project, "tool", "run", "search_entities", "--args", arguments)
+
+    # The less detailed level: the tool, its arguments, and how it went.
+    line = (
+        'tools      search_entities {"ontology": "library", "text": "book"}: answered 1 line(s) ('
+    )
+    assert line in short
+    assert "search_entities answered:" not in short
+    # The detailed level: the answer in full as well.
+    assert line in detailed
+    _in_this_order(detailed, ["tools      search_entities answered:", "class  Book  <"])
+
+
+def test_the_log_says_why_a_tool_could_not_do_what_was_asked(tmp_path: Path) -> None:
+    project = _project_with_the_library(tmp_path)
+
+    # The tool needs to be told what to search for.
+    runner.invoke(
+        app,
+        ["--debug", "tool", "run", "search_entities", "--args", "{}", "--project", str(project)],
+    )
+
+    text = _newest_log(project / ".semantic-space" / "cache" / "logs")
+    assert (
+        "tools      search_entities {}: could not: the arguments of 'search_entities' are not"
+        in (text)
+    )
+
+
+def test_the_less_detailed_log_follows_a_chat_step_by_step(
+    tmp_path: Path, server: StandIn, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project = _project_with_a_model(tmp_path, server)
+
+    text = _a_chat_with_one_tool_call(project, server, "--debug", monkeypatch)
+
+    _in_this_order(
+        text,
+        [
+            f"model      the model: qwen, at {server.url}/v1 (provider 'openai')",
+            "agent      chat r-",
+            "begins with the model qwen; the assistant has ",
+            f"agent      the person typed a message of {len(QUESTION)} character(s)",
+            # What goes over the wire, and what comes back.
+            f"model      request to qwen at {server.url}/v1: 2 message(s), ",
+            "model      reply 1 from qwen: stopped for 'tools'; 0 character(s) of words, "
+            "1 tool call(s); ",
+            'tools      search_entities {"ontology": "library", "text": "book"}: answered ',
+            f"model      request to qwen at {server.url}/v1: 4 message(s), ",
+            "model      reply 2 from qwen: stopped for 'end'; 25 character(s) of words, "
+            "0 tool call(s); ",
+            "agent      the turn ended: the model answered in words",
+            "agent      the person typed a command: /quit",
+        ],
+    )
+    # The conversation itself is not in this log: it is in the run record.
+    assert QUESTION not in text
+    assert "There is one class, Book." not in text
+    assert MADE_UP_KEY not in text
+    assert len(text.splitlines()) < 20
+
+
+def test_the_detailed_log_holds_each_request_and_reply_in_full(
+    tmp_path: Path, server: StandIn, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project = _project_with_a_model(tmp_path, server)
+
+    text = _a_chat_with_one_tool_call(project, server, "--debug-all", monkeypatch)
+
+    _in_this_order(
+        text,
+        [
+            "agent      step 1: sending 0 answer(s) to tool calls and ",
+            "model      the request in full:",
+            QUESTION,  # the person's words, as they were sent
+            "model      the reply in full, after ",
+            '"name": "search_entities"',  # the tool call, as it came
+            "tools      search_entities answered:",
+            "class  Book  <",
+            "agent      step 2: sending 1 answer(s) to tool calls and 0 character(s) of text",
+            "model      the request in full:",
+            "model      the reply in full, after ",
+            "There is one class, Book.",
+            "agent      wrote the record of r-",
+        ],
+    )
+    # Every request to a model carries a key, in a header. It is never written down.
+    assert MADE_UP_KEY not in text
+
+
+def test_the_reply_of_claude_is_written_in_full_too(
+    server: StandIn, system_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("TEST_CLAUDE_KEY", MADE_UP_KEY)
+    claude = AnthropicProvider(
+        ModelConfig(
+            provider="anthropic",
+            model="claude-opus-5-5",
+            base_url=server.url,
+            api_key_env="TEST_CLAUDE_KEY",
+        )
+    )
+    tool = ToolSpec("search_entities", "Find things by name.", {"type": "object"})
+    server.answer_stream(claude_stream({"type": "text", "text": "Found it."}))
+    debug.start(["a", "step"], "a-step", on_screen=False, detailed=True)
+
+    reply = claude.start("Be useful.", [tool]).send("Find x.")
+    debug.end()
+
+    assert reply.text == "Found it."
+    text = _newest_log(system_home / "logs")
+    _in_this_order(
+        text,
+        [
+            f"model      request to claude-opus-5-5 at {server.url}: 1 message(s), 1 tool(s), ",
+            "model      the request in full:",
+            '"system": "Be useful."',
+            "Find x.",
+            "model      the reply in full, after ",
+            '"text": "Found it."',  # the library's own object, written as JSON
+        ],
+    )
+    assert MADE_UP_KEY not in text
+
+
+def test_the_log_follows_a_run_of_an_agent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    project = _project_with_the_library(tmp_path)
+    # The command would reach Claude; here it gets a model whose replies are fixed.
+    model = ScriptedProvider(
+        [
+            calls(("search_entities", {"ontology": "library", "text": "book"})),
+            calls((FINISH, {"answer": "Book.", "terms": ["http://example.org/lib#Book"]})),
+        ]
+    )
+    monkeypatch.setattr("semantic_agent.cli_agent.provider_for", lambda _config, *, report: model)
+
+    text = _debug(project, "agent", "run", "explorer", "Which classes are there?", level="--debug")
+
+    _in_this_order(
+        text,
+        [
+            "agent      run r-",
+            ": the agent 'explorer' with the model scripted and ",
+            "model      reply 1 from scripted: stopped for 'tools'; ",
+            'tools      search_entities {"ontology": "library", "text": "book"}: answered ',
+            "model      reply 2 from scripted: stopped for 'tools'; ",
+            "agent      the turn ended: the model called finish or give_up",
+            "agent      run r-",
+            "ended after 2 step(s): finished",
+        ],
+    )
+
+
+def test_the_log_says_when_the_model_cannot_be_asked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "library.ttl").write_text(LIBRARY, encoding="utf-8")
+    # Nothing listens on port 9 of this machine.
+    write_manifest(
+        tmp_path,
+        '[ontologies.library]\nsource = "library.ttl"\n\n'
+        '[models.local]\nprovider = "openai"\nmodel = "qwen"\n'
+        'base_url = "http://127.0.0.1:9/v1"\n',
+    )
+
+    result = runner.invoke(
+        app, ["--debug-all", "chat", "--plain", "--project", str(tmp_path)], input="Hello.\n/quit\n"
+    )
+
+    assert "cannot reach http://127.0.0.1:9/v1" in result.output  # what the person is told
+    text = _newest_log(tmp_path / ".semantic-space" / "cache" / "logs")
+    _in_this_order(
+        text,
+        [
+            "model      request to qwen at http://127.0.0.1:9/v1: ",
+            "model      step 1: the model could not be asked: cannot reach http://127.0.0.1:9/v1",
+            # At the detailed level: where in the code the error came from.
+            "model      where that came from:",
+            "Traceback (most recent call last)",
+            "ProviderError",
+            "agent      the turn ended: the model could not be asked",
+        ],
+    )
+
+
+def test_a_request_is_written_as_json_whatever_it_holds() -> None:
+    class FromALibrary:
+        """Stands for an object of a model's library, which can write itself as a dictionary."""
+
+        def model_dump(self) -> dict[str, str]:
+            return {"type": "text", "text": "é"}
+
+    request = {"model": "qwen", "messages": [FromALibrary(), ToolAnswer("c1", True, "done")]}
+
+    readable = debug.as_json(request)
+    packed = debug.as_json(request, packed=True)
+
+    assert '"text": "é"' in readable  # the object as a dictionary; letters as they are
+    assert "ToolAnswer(call_id='c1'" in readable  # anything else as its text
+    assert "\n" in readable
+    assert "\n" not in packed
+    assert packed.startswith('{"model":"qwen","messages":[{"type":"text","text":"é"},')
 
 
 # ---------------------------------------------------------------------------

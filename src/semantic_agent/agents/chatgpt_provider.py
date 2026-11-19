@@ -34,14 +34,17 @@ The parts, in the order of the file:
 from __future__ import annotations
 
 import json
+import logging
 from codecs import BOM_UTF8
 from contextlib import closing
 from itertools import chain
+from time import monotonic
 from typing import TYPE_CHECKING, Any
 
 from semantic_agent import chatgpt_auth, chatgpt_oauth
 from semantic_agent.agents.openai_provider import UNREADABLE_CALL
 from semantic_agent.agents.provider import ProviderError, Reply, Stop, ToolCall, Usage
+from semantic_agent.debug import DETAIL, as_json
 
 # Imports under TYPE_CHECKING are only used by the type checker (mypy), not
 # when the program runs.
@@ -51,6 +54,9 @@ if TYPE_CHECKING:
     import httpx2
 
     from semantic_agent.agents.provider import Exchange, ToolAnswer, ToolSpec
+
+# What this file writes down in debug mode (see debug.py).
+log = logging.getLogger(__name__)
 
 # Our tools are declared to the model as one group, a "namespace", of this name.
 NAMESPACE = "semantic_agent"
@@ -189,6 +195,25 @@ class ChatGPTConversation:
             "include": ["reasoning.encrypted_content"],
         }
         endpoint = f"{chatgpt_oauth.RESOURCE}/responses"
+
+        # The debug log: what goes over the wire, and what comes back. The
+        # payload holds no token: that travels in a header, which is never
+        # written down. (Asking first keeps the text from being made when
+        # the mode is off.)
+        if log.isEnabledFor(logging.DEBUG):
+            size = len(as_json(payload, packed=True).encode("utf-8"))
+            log.debug(
+                "request to %s on a ChatGPT plan, at %s: %d item(s), %d tool(s), about %d bytes",
+                self.model,
+                endpoint,
+                len(self.history) + len(pending),
+                len(self.tools),
+                size,
+            )
+            if log.isEnabledFor(DETAIL):
+                log.log(DETAIL, "the request in full:\n%s", as_json(payload))
+        started = monotonic()
+
         with chatgpt_oauth.connection("receive the ChatGPT reply", endpoint) as client:
             import httpx2
 
@@ -208,6 +233,13 @@ class ChatGPTConversation:
             # outside the retry so an interruption cannot submit the same turn twice.
             with closing(chatgpt_oauth.send(client, request, stream=True)) as response:
                 data = _completed_response(_reply_events(response), on_text)
+        if log.isEnabledFor(DETAIL):
+            log.log(
+                DETAIL,
+                "the reply in full, after %.2f s:\n%s",
+                monotonic() - started,
+                as_json(data),
+            )
         try:
             reply = _read_reply(data, self.model)
         except (KeyError, TypeError, ValueError, AttributeError):
@@ -276,8 +308,18 @@ def _reply_events(response: httpx2.Response) -> Iterator[httpx2.ServerSentEvent]
     chatgpt_oauth.check_response(response)
     media_type = response.headers.get("Content-Type", "").partition(";")[0].strip().lower()
     if media_type == "text/event-stream":
+        log.log(DETAIL, "the reply has status %d and is a stream of events", response.status_code)
         yield from httpx2.EventSource(response, max_event_size=MAX_EVENT_BYTES)
         return
+
+    # Out of the ordinary, so it is in the less detailed log as well: the
+    # reply is not labelled as the stream of events it should be.
+    log.debug(
+        "the reply has status %d and is labelled '%s', not 'text/event-stream': "
+        "it is read by what its first bytes say",
+        response.status_code,
+        media_type,
+    )
 
     chunks = response.iter_bytes()
     prefix = _first_reply_bytes(chunks)

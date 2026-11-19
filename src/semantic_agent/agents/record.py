@@ -17,12 +17,14 @@ did it take, how many tokens did it cost, and how did it end.
 from __future__ import annotations
 
 import hashlib
+import logging
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from semantic_agent import __version__
+from semantic_agent.debug import DETAIL
 from semantic_agent.errors import SemanticAgentError
 from semantic_agent.ontology.formats import write_safely
 
@@ -30,6 +32,9 @@ from semantic_agent.ontology.formats import write_safely
 # when the program runs.
 if TYPE_CHECKING:
     from pathlib import Path
+
+# What this file writes down in debug mode (see debug.py).
+log = logging.getLogger(__name__)
 
 # How a run can end. "running" means it has not ended yet.
 Outcome = Literal[
@@ -166,6 +171,14 @@ class RunStore:
         except OSError as error:
             msg = f"cannot write {self.path_of(run.id)}: {error.strerror or error}"
             raise RunError(msg) from error
+        log.log(
+            DETAIL,
+            "wrote the record of %s to %s: %d step(s), %s",
+            run.id,
+            self.path_of(run.id),
+            len(run.steps),
+            run.outcome,
+        )
 
     def get(self, run_id: str) -> Run:
         """Return the run with this id.

@@ -24,6 +24,7 @@ else may be printed there, or the chat program could not read the answers.
 
 from __future__ import annotations
 
+import logging
 from typing import TYPE_CHECKING, Any
 
 import anyio
@@ -39,6 +40,9 @@ from semantic_agent.tools import ToolContext, ToolRegistry, default_registry
 # when the program runs.
 if TYPE_CHECKING:
     from semantic_agent.workspace import Workspace
+
+# What this file writes down in debug mode (see debug.py).
+log = logging.getLogger(__name__)
 
 # Who is written into the records (blocks, proposals) that tools create here.
 CALLER = "a chat program, through MCP"
@@ -119,6 +123,9 @@ def serve(workspace: Workspace) -> None:
     """Run the MCP server on standard input and output until the chat program closes it."""
 
     server = build_server(workspace)
+    # Standard output carries the conversation with the chat program; the
+    # debug lines go to the error stream and to the log file, as always.
+    log.debug("offering the tools to a chat program through MCP, on standard input and output")
 
     async def run() -> None:
         # `stdio_server` connects the server to standard input and output.

@@ -27,6 +27,8 @@ counts against the limit, so a model that never finishes ends the run.
 
 from __future__ import annotations
 
+import logging
+import traceback
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from time import monotonic
@@ -37,6 +39,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from semantic_agent.agents.context import briefing, instructions_for
 from semantic_agent.agents.provider import ProviderError, Reply, ToolAnswer, ToolCall, ToolSpec
 from semantic_agent.agents.record import CallRecord, Run, RunStore, StepRecord, new_run
+from semantic_agent.debug import DETAIL
 from semantic_agent.errors import SemanticAgentError
 from semantic_agent.tools import ToolContext, ToolRegistry
 
@@ -48,6 +51,24 @@ if TYPE_CHECKING:
     from semantic_agent.agents.catalog import Agent
     from semantic_agent.agents.provider import Conversation, Provider
     from semantic_agent.workspace import Workspace
+
+# What this file writes down in debug mode (see debug.py). It speaks as two
+# parts of the tool: as "agent" about a turn and a run, and as "model" about
+# each reply, because a reply is told here in the same words for every model.
+log = logging.getLogger(__name__)
+model_log = logging.getLogger("semantic_agent.agents.provider")
+
+# How a turn can end, in words for the debug log (see ``Turn.ended``).
+_HOW_A_TURN_ENDS = {
+    "answered": "the model answered in words",
+    "ending": "the model called finish or give_up",
+    "refused": "the model declined to go on",
+    "cut_off": "a reply ran into the limit on its length",
+    "step_limit": "all the steps allowed were used",
+    "time_limit": "the time allowed ran out",
+    "interrupted": "stopped from the keyboard",
+    "error": "the model could not be asked",
+}
 
 # The two tools that end a run.
 FINISH = "finish"
@@ -155,12 +176,25 @@ def take_turn(
         # conversation is left as it was (see ``Conversation.send``), so
         # what we tried to send is still owed.
         started = monotonic()
+        number = len(record.steps) + 1  # for the debug log: which step of the record this is
+        log.log(
+            DETAIL,
+            "step %d: sending %d answer(s) to tool calls and %d character(s) of text",
+            number,
+            len(answers),
+            len(text),
+        )
         try:
             reply = conversation.send(text, answers, on_text)
         except ProviderError as error:
-            return Turn(ended="error", unsent_text=text, unsent=tuple(answers), problem=str(error))
+            model_log.debug("step %d: the model could not be asked: %s", number, error)
+            # At the detailed level: where in the code the error came from.
+            model_log.log(DETAIL, "where that came from:\n%s", traceback.format_exc().rstrip())
+            return _ended(
+                Turn(ended="error", unsent_text=text, unsent=tuple(answers), problem=str(error))
+            )
         except KeyboardInterrupt:
-            return Turn(ended="interrupted", unsent_text=text, unsent=tuple(answers))
+            return _ended(Turn(ended="interrupted", unsent_text=text, unsent=tuple(answers)))
 
         step = StepRecord(
             sent=text,
@@ -173,13 +207,26 @@ def take_turn(
             seconds=round(monotonic() - started, 2),
         )
         record.steps.append(step)
+        model_log.debug(
+            "reply %d from %s: stopped for '%s'; %d character(s) of words, %d tool call(s); "
+            "%d tokens in (%d of them kept from before), %d out (%.2f s)",
+            number,
+            reply.model,
+            reply.stop,
+            len(reply.text),
+            len(reply.calls),
+            reply.usage.input_tokens,
+            reply.usage.cached_tokens,
+            reply.usage.output_tokens,
+            monotonic() - started,
+        )
 
         if reply.stop == "refused":
             # A refused exchange is not kept in the conversation, so the
             # answers we sent with it are still owed. The text is dropped:
             # sending the same words again would be refused again.
             _report(step, on_step)
-            return Turn(ended="refused", reply=reply, unsent=tuple(answers))
+            return _ended(Turn(ended="refused", reply=reply, unsent=tuple(answers)))
 
         if reply.stop == "cut_off":
             # A reply that was cut off may hold half a tool call, so its
@@ -189,11 +236,11 @@ def take_turn(
                 ToolAnswer(call.id, ok=False, text="Not run: your reply was cut off.")
                 for call in reply.calls
             )
-            return Turn(ended="cut_off", reply=reply, unsent=not_run)
+            return _ended(Turn(ended="cut_off", reply=reply, unsent=not_run))
 
         if not reply.calls:
             _report(step, on_step)
-            return Turn(ended="answered", reply=reply)
+            return _ended(Turn(ended="answered", reply=reply))
 
         # The model called finish or give_up, and nothing else: the turn
         # ends, and the caller decides what to answer.
@@ -203,7 +250,7 @@ def take_turn(
                 CallRecord(id=only_call.id, name=only_call.name, arguments=only_call.arguments)
             )
             _report(step, on_step)
-            return Turn(ended="ending", reply=reply, ending_call=only_call)
+            return _ended(Turn(ended="ending", reply=reply, ending_call=only_call))
 
         # Run every tool the model asked for, in order.
         new_answers: list[ToolAnswer] = []
@@ -241,11 +288,11 @@ def take_turn(
         _report(step, on_step)
 
         if interrupted:
-            return Turn(ended="interrupted", reply=reply, unsent=tuple(new_answers))
+            return _ended(Turn(ended="interrupted", reply=reply, unsent=tuple(new_answers)))
         if len(record.steps) >= max_steps:
-            return Turn(ended="step_limit", reply=reply, unsent=tuple(new_answers))
+            return _ended(Turn(ended="step_limit", reply=reply, unsent=tuple(new_answers)))
         if deadline is not None and monotonic() > deadline:
-            return Turn(ended="time_limit", reply=reply, unsent=tuple(new_answers))
+            return _ended(Turn(ended="time_limit", reply=reply, unsent=tuple(new_answers)))
 
         # Go round again: all the answers go back together.
         text, answers = "", new_answers
@@ -296,9 +343,24 @@ def run_agent(
         run.problem = problem
         run.ended_at = datetime.now(UTC)
         store.save(run)
+        if problem:
+            log.debug(
+                "run %s ended after %d step(s): %s (%s)", run.id, len(run.steps), outcome, problem
+            )
+        else:
+            log.debug("run %s ended after %d step(s): %s", run.id, len(run.steps), outcome)
         return run
 
     store.save(run)
+    log.debug(
+        "run %s: the agent '%s' with the model %s and %d tool(s); at most %d steps and %g s",
+        run.id,
+        agent.name,
+        provider.model,
+        len(specs),
+        limits.max_steps,
+        limits.max_seconds,
+    )
     deadline = monotonic() + limits.max_seconds
     answers: list[ToolAnswer] = []
 
@@ -341,6 +403,7 @@ def run_agent(
 
             if turn.ended == "answered":
                 # The model stopped without finish or give_up: remind it.
+                log.debug("the model stopped without finish or give_up: it is reminded")
                 text, answers = _REMINDER, []
                 continue
 
@@ -355,6 +418,7 @@ def run_agent(
             if problem is None:
                 return end("finished")
             # Not accepted: say why, as the answer to the finish call.
+            log.debug("the result the agent handed in was not accepted: %s", problem)
             text = ""
             answers = [
                 ToolAnswer(call.id, ok=False, text=f"Your result was not accepted: {problem}")
@@ -420,6 +484,13 @@ _GIVE_UP_SPEC = ToolSpec(
     ),
     schema=GiveUpArguments.model_json_schema(),
 )
+
+
+def _ended(turn: Turn) -> Turn:
+    """Write into the debug log how a turn ended, and hand the turn on."""
+
+    log.debug("the turn ended: %s", _HOW_A_TURN_ENDS[turn.ended])
+    return turn
 
 
 def _report(step: StepRecord, on_step: Callable[[StepRecord], None] | None) -> None:

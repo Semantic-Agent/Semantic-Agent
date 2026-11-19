@@ -38,6 +38,7 @@ terminal.
 
 from __future__ import annotations
 
+import logging
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -54,6 +55,7 @@ from semantic_agent.agents.providers import provider_for
 from semantic_agent.agents.record import RunStore, new_run
 from semantic_agent.blocks import BlockStore, block_as_text, unverify_block, verify_block
 from semantic_agent.check import check_as_text
+from semantic_agent.debug import in_one_line
 from semantic_agent.errors import SemanticAgentError
 from semantic_agent.lock import project_lock
 from semantic_agent.memory import refresh_running_endpoints
@@ -78,6 +80,9 @@ if TYPE_CHECKING:
     from semantic_agent.agents.catalog import Agent
     from semantic_agent.agents.provider import Conversation, Provider
     from semantic_agent.agents.record import CallRecord, Run, StepRecord
+
+# What this file writes down in debug mode (see debug.py).
+log = logging.getLogger(__name__)
 
 HELP = """\
 Type a message to talk with the assistant. Text pasted with line breaks arrives as one
@@ -275,6 +280,28 @@ class ChatSession:
         if self.provider is not None:
             self.conversation = self.provider.start(self.instructions, self.specs, history)
 
+        # The debug log: which chat this is, and what it starts with.
+        if self.config is None:
+            with_model = "without a model yet"
+        else:
+            with_model = f"with the model {self.config.model}"
+        if resume is None:
+            log.debug(
+                "chat %s begins %s; the assistant has %d tool(s)",
+                self.record.id,
+                with_model,
+                len(self.specs),
+            )
+        else:
+            log.debug(
+                "chat %s is reopened %s; its %d earlier step(s) are handed to the model as "
+                "%d exchange(s)",
+                self.record.id,
+                with_model,
+                len(self.record.steps),
+                len(history),
+            )
+
     def how_to_choose_a_model(self) -> str:
         """Return the sentence that says no model is chosen yet, and how to choose one."""
 
@@ -347,7 +374,9 @@ class ChatSession:
         if not line:
             return True
         if line.startswith("/"):
+            log.debug("the person typed a command: %s", in_one_line(line, 120))
             return self._command(line)
+        log.debug("the person typed a message of %d character(s)", len(line))
         self._talk(line)
         self._put_new_proposals()
         return True
@@ -491,6 +520,7 @@ class ChatSession:
             self.io.show(proposal_as_text(self.workspace, proposal))
             answer = self.io.ask(f"Accept {proposal.id}? [y]es / [n]o / [l]ater: ")
             choice = answer.strip().lower()[:1]
+            log.debug("asked whether to accept %s; the person answered '%s'", proposal.id, answer)
             if choice == "y":
                 self._accept(proposal.id)
             elif choice == "n":
@@ -918,6 +948,12 @@ class ChatSession:
         self.model_name, self.config = name, config
         self.provider, self.conversation = provider, conversation
         self.record.model = config.model
+        log.debug(
+            "the chat goes on with the model '%s' (%s); the %d step(s) so far are handed to it",
+            name,
+            config.model,
+            len(self.record.steps),
+        )
         return True
 
     def _set_steps(self, text: str) -> None:

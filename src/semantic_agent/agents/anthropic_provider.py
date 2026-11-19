@@ -39,11 +39,14 @@ Choices made here, following Anthropic's current guidance for Claude Opus 5.5
 
 from __future__ import annotations
 
+import logging
 import os
 import re
+from time import monotonic
 from typing import TYPE_CHECKING, Any
 
 from semantic_agent.agents.provider import ProviderError, Reply, Stop, ToolCall, Usage
+from semantic_agent.debug import DETAIL, as_json
 
 # Imports under TYPE_CHECKING are only used by the type checker (mypy), not
 # when the program runs.
@@ -52,6 +55,9 @@ if TYPE_CHECKING:
 
     from semantic_agent.agents.provider import Exchange, ToolAnswer, ToolSpec
     from semantic_agent.settings import ModelConfig
+
+# What this file writes down in debug mode (see debug.py).
+log = logging.getLogger(__name__)
 
 # The beta feature that lets the API answer a declined request with another
 # Claude model. "default" lets Anthropic choose that model by the kind of refusal.
@@ -241,7 +247,31 @@ class AnthropicConversation:
                         on_text(piece)
                 return stream.get_final_message()
 
-        return _explained(ask, self._config)
+        # The debug log: what goes over the wire, and what comes back. The
+        # request holds no key: the library sends that in a header of its own.
+        # (Asking first keeps the text from being made when the mode is off.)
+        if log.isEnabledFor(logging.DEBUG):
+            size = len(as_json(request, packed=True).encode("utf-8"))
+            log.debug(
+                "request to %s at %s: %d message(s), %d tool(s), about %d bytes",
+                self._config.model,
+                self._config.location,
+                len(self._messages),
+                len(self._tools),
+                size,
+            )
+            if log.isEnabledFor(DETAIL):
+                log.log(DETAIL, "the request in full:\n%s", as_json(request))
+        started = monotonic()
+        response = _explained(ask, self._config)
+        if log.isEnabledFor(DETAIL):
+            log.log(
+                DETAIL,
+                "the reply in full, after %.2f s:\n%s",
+                monotonic() - started,
+                as_json(response),
+            )
+        return response
 
 
 # ---------------------------------------------------------------------------

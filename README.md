@@ -666,8 +666,11 @@ There are two levels:
 | in a project | `.semantic-space/cache/logs/`, one file per command, the newest 50 kept |
 | outside any project | `~/.semantic-agent/logs/` |
 
-So far the log covers the project, the settings, the lock, `state.json`, ontologies, blocks,
-proposals, `check`, the endpoint and the memory. Tools and models are being added.
+The log covers the project, the settings, the lock, `state.json`, ontologies, blocks,
+proposals, `check`, the endpoint, the memory, every tool call, the agent loop, and each
+request to a model with its reply. At the less detailed level a request is told by its size
+and a reply by its tokens and its time; `--debug-all` writes both in full. A key or a token
+is never written. The conversation of a chat is kept in its run record either way.
 
 ## Develop
 

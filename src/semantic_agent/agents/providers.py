@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import logging
 from typing import TYPE_CHECKING
 
 from semantic_agent.agents.anthropic_provider import AnthropicProvider
 from semantic_agent.agents.chatgpt_provider import ChatGPTProvider
 from semantic_agent.agents.openai_provider import OpenAIProvider
+from semantic_agent.settings import describe_model
 
 # Imports under TYPE_CHECKING are only used by the type checker (mypy), not
 # when the program runs.
@@ -15,6 +17,10 @@ if TYPE_CHECKING:
 
     from semantic_agent.agents.provider import Provider
     from semantic_agent.settings import ModelConfig
+
+
+# What this file writes down in debug mode (see debug.py).
+log = logging.getLogger(__name__)
 
 
 def provider_for(config: ModelConfig, *, report: Callable[[str], None] | None = None) -> Provider:
@@ -26,6 +32,7 @@ def provider_for(config: ModelConfig, *, report: Callable[[str], None] | None = 
     Nothing is sent and no key is looked up until a conversation starts.
     """
 
+    log.debug("the model: %s (provider '%s')", describe_model(config), config.provider)
     if config.provider == "anthropic":
         return AnthropicProvider(config)
     if config.provider == "chatgpt":
