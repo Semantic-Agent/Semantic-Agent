@@ -42,7 +42,7 @@ nothing is read from the system workspace for it: no settings, no name, no
 notes for the agents. Everything then comes from the manifest and the
 project folder, so the project behaves the same on every machine.
 
-This module does four things:
+This module does five things:
 
 1. describes what a valid manifest looks like (the ``...Config`` classes;
    those for models and agents are in ``settings.py``),
@@ -51,7 +51,9 @@ This module does four things:
 3. says where every file of the workspace is, and loads an ontology
    (``Workspace.load_graph``, ``Workspace.load_snapshot``),
 4. writes a manifest: a starter one for a new project (``create_manifest``),
-   and changed agent settings into an existing one (``save_settings``).
+   and changed agent settings into an existing one (``save_settings``),
+5. writes what a project declares as text (``status_as_text``): the command
+   ``status`` and the chat's /status both print it.
 
 Example manifest::
 
@@ -565,6 +567,63 @@ class Workspace:
         return load_snapshot(
             self.ontology_source(name), self.ontology_overlay(name), self.ontology_removed(name)
         )
+
+
+# ---------------------------------------------------------------------------
+# What a project declares, as text
+# ---------------------------------------------------------------------------
+
+
+def status_as_text(workspace: Workspace) -> tuple[str, str | None]:
+    """Write as text what a project declares: its folders, ontologies and endpoints.
+
+    The command ``status`` and the chat's /status both print this text, so
+    the two cannot come to differ.
+
+    Returns:
+        The text, and the problem: None when every ontology file is there,
+        otherwise one sentence that says how many are missing and what to
+        do about it.
+    """
+
+    # resolve() gives the full path. The workspace is the hidden folder in the project.
+    lines = [
+        f"Project:   {workspace.root.resolve()}",
+        f"Workspace: {workspace.space.resolve()}",
+    ]
+
+    # List the ontologies, and count the ones whose file does not exist.
+    missing_files = 0
+    lines.append(f"Ontologies ({len(workspace.config.ontologies)}):")
+    for name in sorted(workspace.config.ontologies):
+        # The file the ontology is read from: the tool's own copy if it
+        # has one, and your file otherwise.
+        source = workspace.ontology_source(name)
+        if not source.is_file():
+            lines.append(f"  {name}: {source}  [file not found]")
+            missing_files += 1
+        elif source == workspace.ontology_base(name):
+            origin = workspace.ontology_origin(name)
+            lines.append(f"  {name}: {source}  (the tool's copy of {origin})")
+        else:
+            lines.append(f"  {name}: {source}")
+
+    # List the endpoints.
+    lines.append(f"Endpoints ({len(workspace.config.endpoints)}):")
+    for name in sorted(workspace.config.endpoints):
+        endpoint = workspace.config.endpoints[name]
+        lines.append(f"  {name}: {endpoint.kind} {endpoint.engine} at {endpoint.url}")
+
+    text = "\n".join(lines)
+    if missing_files == 0:
+        return text, None
+    # Say what to do next: a missing file can be put back, or the manifest
+    # can be told where the file is now.
+    problem = (
+        f"{missing_files} ontology file(s) not found; put each file back at the place "
+        f"shown above, or correct its source in {workspace.manifest}"
+    )
+    return text, problem
 
 
 # ---------------------------------------------------------------------------

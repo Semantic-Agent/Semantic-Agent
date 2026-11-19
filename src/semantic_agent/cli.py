@@ -78,7 +78,13 @@ from semantic_agent.ontology import (
 )
 from semantic_agent.ontology.records import short_name
 from semantic_agent.state import StateError, add_ontology, shown_path
-from semantic_agent.workspace import ManifestError, Workspace, create_manifest, ontology_graph
+from semantic_agent.workspace import (
+    ManifestError,
+    Workspace,
+    create_manifest,
+    ontology_graph,
+    status_as_text,
+)
 
 # The main application. Commands are attached to it with `@app.command()`.
 app = typer.Typer(
@@ -287,34 +293,12 @@ def status(workspace: ProjectDir = None) -> None:
     """
 
     ws = load_workspace(workspace)
-    # resolve() gives the full path. The workspace is the hidden folder in the project.
-    typer.echo(f"Project:   {ws.root.resolve()}")
-    typer.echo(f"Workspace: {ws.space.resolve()}")
-
-    # List the ontologies, and count the ones whose file does not exist.
-    missing_files = 0
-    typer.echo(f"Ontologies ({len(ws.config.ontologies)}):")
-    for name in sorted(ws.config.ontologies):
-        # The file the ontology is read from: the tool's own copy if it
-        # has one, and your file otherwise.
-        source = ws.ontology_source(name)
-        if not source.is_file():
-            typer.echo(f"  {name}: {source}  [file not found]")
-            missing_files += 1
-        elif source == ws.ontology_base(name):
-            typer.echo(f"  {name}: {source}  (the tool's copy of {ws.ontology_origin(name)})")
-        else:
-            typer.echo(f"  {name}: {source}")
-
-    # List the endpoints.
-    typer.echo(f"Endpoints ({len(ws.config.endpoints)}):")
-    for name in sorted(ws.config.endpoints):
-        endpoint = ws.config.endpoints[name]
-        typer.echo(f"  {name}: {endpoint.kind} {endpoint.engine} at {endpoint.url}")
-
+    # The chat's /status prints the same text (see workspace.py).
+    text, problem = status_as_text(ws)
+    typer.echo(text)
     # Report failure at the very end, so the user still sees the full listing.
-    if missing_files > 0:
-        fail(f"{missing_files} ontology file(s) not found")
+    if problem is not None:
+        fail(problem)
 
 
 @app.command()

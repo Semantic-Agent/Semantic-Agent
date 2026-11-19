@@ -457,6 +457,7 @@ Lines that start with `/` are carried out by the program and never sent to the m
 | `/verify ID` | keep a block in long-term memory |
 | `/unverify ID` | take a verified block out of long-term memory again |
 | `/check` | check that every ontology's files say what the project's records say, as `semantic-agent check` does |
+| `/status` | the project, its ontologies and endpoints, as `semantic-agent status` shows them |
 | `/model`, `/model NAME` | list the models; go on with another one, which is given the conversation so far |
 | `/model NAME MODEL-ID` | for a ChatGPT plan: go on with another model that the plan offers; `/model` lists them when you are signed in |
 | `/effort LEVEL` | how hard Claude thinks: `low`, `medium`, `high`, `xhigh` or `max` |

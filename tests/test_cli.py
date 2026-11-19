@@ -151,3 +151,20 @@ def test_status_fails_when_an_ontology_file_is_missing(tmp_path: Path) -> None:
     assert "absent.ttl  [file not found]" in result.output
     assert "present.ttl  [file not found]" not in result.output
     assert "1 ontology file(s) not found" in result.output
+    # The error says what to do next, and names the manifest to correct.
+    assert "put each file back at the place shown above" in result.output
+    assert f"or correct its source in {manifest_path(tmp_path)}" in result.output
+
+
+def test_status_is_clean_again_once_the_manifest_names_the_file(tmp_path: Path) -> None:
+    # The file is called moved.ttl, but the manifest still says absent.ttl.
+    (tmp_path / "moved.ttl").write_text("", encoding="utf-8")
+    write_manifest(tmp_path, '[ontologies.absent]\nsource = "absent.ttl"\n')
+    assert runner.invoke(app, ["status", "--project", str(tmp_path)]).exit_code == 1
+
+    # The second way the error names: correct `source` in the manifest.
+    write_manifest(tmp_path, '[ontologies.absent]\nsource = "moved.ttl"\n')
+    result = runner.invoke(app, ["status", "--project", str(tmp_path)])
+
+    assert result.exit_code == 0
+    assert "[file not found]" not in result.output

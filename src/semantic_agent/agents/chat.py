@@ -9,7 +9,7 @@ What a chat adds
 ----------------
 * **Lines that start with "/" are for the program**, not the model. They
   decide (/accept, /reject, /verify, /unverify), look (/show, /proposals,
-  /history, /check, /cost), change
+  /history, /check, /status, /cost), change
   settings (/model, /effort, /steps, /config, /save) and manage the
   conversation (/file, /clear, /resume). This is how deciding stays with the
   person: the model has no tool that accepts a proposal or verifies a block.
@@ -68,7 +68,7 @@ from semantic_agent.proposals import (
 from semantic_agent.settings import PLAN_MODEL_NAME, ModelConfig, describe_model
 from semantic_agent.system import save_system_settings, system_config_path
 from semantic_agent.tools import ToolContext, ToolRegistry
-from semantic_agent.workspace import Workspace, save_settings
+from semantic_agent.workspace import Workspace, save_settings, status_as_text
 
 # Imports under TYPE_CHECKING are only used by the type checker (mypy), not
 # when the program runs.
@@ -92,6 +92,7 @@ Deciding
   /verify ID             keep a block in long-term memory
   /unverify ID           take a verified block out of long-term memory again
   /check                 check that every ontology's files say what the records say
+  /status                the project, its ontologies and endpoints
 
 Settings
   /model                 the models you can use; the one in use is marked
@@ -565,6 +566,8 @@ class ChatSession:
             self._history()
         elif word == "check":
             self._check()
+        elif word == "status":
+            self._status()
         elif word == "show" and rest:
             self._show(rest)
         elif word == "accept" and rest:
@@ -648,6 +651,19 @@ class ChatSession:
         self.io.show(text)
         if problem is not None:
             # The command prints this sentence as an error; so does the chat.
+            self.io.show(f"Error: {problem}")
+
+    def _status(self) -> None:
+        """Print the project, its ontologies and its endpoints.
+
+        The same lines as the command ``status`` prints. It only looks:
+        the assistant is told nothing.
+        """
+
+        text, problem = status_as_text(self.workspace)
+        self.io.show(text)
+        if problem is not None:
+            # A missing ontology file: the sentence says how to put it right.
             self.io.show(f"Error: {problem}")
 
     def _show(self, identifier: str) -> None:

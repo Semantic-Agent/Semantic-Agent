@@ -265,6 +265,53 @@ def test_check_finds_a_file_edited_by_hand(workspace: Workspace) -> None:
     assert result.output.endswith(f"{text}\n{error}\n")
 
 
+def test_status_lists_the_project_as_the_command_does(workspace: Workspace) -> None:
+    model = ScriptedProvider([])
+    person = Person()
+    chat = start_chat(workspace, model, person)
+
+    chat.handle("/status")
+
+    # The status is the last thing on the screen: the folders, then what is declared.
+    text = person.shown[-1]
+    assert text.startswith(f"Project:   {workspace.root.resolve()}\n")
+    assert f"Ontologies (1):\n  library: {workspace.root / 'library.ttl'}\n" in text
+    assert text.endswith("Endpoints (0):")
+    # The command prints the same text.
+    result = runner.invoke(app, ["status", "--project", str(workspace.root)])
+    assert result.output == text + "\n"
+    # Looking at the status tells the model nothing and asks it nothing.
+    assert model.sent == []
+
+
+def test_status_says_what_to_do_about_a_missing_ontology_file(workspace: Workspace) -> None:
+    model = ScriptedProvider([])
+    person = Person()
+    chat = start_chat(workspace, model, person)
+
+    # The file of the ontology is moved away while the chat is open.
+    (workspace.root / "library.ttl").rename(workspace.root / "elsewhere.ttl")
+    chat.handle("/status")
+
+    # The listing marks the file, and the last line says how to put it right.
+    text, error = person.shown[-2:]
+    assert f"  library: {workspace.root / 'library.ttl'}  [file not found]" in text
+    assert error == (
+        "Error: 1 ontology file(s) not found; put each file back at the place shown "
+        f"above, or correct its source in {workspace.manifest}"
+    )
+    # The command prints the same lines, and ends with status 1.
+    result = runner.invoke(app, ["status", "--project", str(workspace.root)])
+    assert result.exit_code == 1
+    assert result.output.endswith(f"{text}\n{error}\n")
+
+    # Putting the file back is one of the two ways: the status is then clean.
+    (workspace.root / "elsewhere.ttl").rename(workspace.root / "library.ttl")
+    chat.handle("/status")
+    assert "[file not found]" not in person.shown[-1]
+    assert not person.shown[-1].startswith("Error")
+
+
 # ----- the person's commands ---------------------------------------------------------
 
 
