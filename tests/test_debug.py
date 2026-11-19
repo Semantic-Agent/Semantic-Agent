@@ -361,6 +361,8 @@ def test_a_line_names_the_part_of_the_tool_that_speaks() -> None:
     assert debug._part_of("semantic_agent.agents.loop") == "agent"
     assert debug._part_of("semantic_agent.agents.chat") == "agent"
     assert debug._part_of("semantic_agent.tools.registry") == "tools"
+    assert debug._part_of("semantic_agent.chatgpt_oauth") == "chatgpt"
+    assert debug._part_of("semantic_agent.chatgpt_auth") == "chatgpt"
 
 
 def test_the_log_says_how_the_project_was_found_and_what_it_declares(

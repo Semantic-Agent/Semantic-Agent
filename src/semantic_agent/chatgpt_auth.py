@@ -38,6 +38,7 @@ so two programs renewing at once would each invalidate the other's.
 
 from __future__ import annotations
 
+import logging
 import os
 import tempfile
 import time
@@ -52,6 +53,7 @@ from pydantic import BaseModel, Field, ValidationError
 
 from semantic_agent import chatgpt_oauth as oauth
 from semantic_agent.agents.provider import ProviderError
+from semantic_agent.debug import DETAIL
 from semantic_agent.lock import LockError, wait_for_lock
 
 # Imports under TYPE_CHECKING are only used by the type checker (mypy), not
@@ -59,6 +61,13 @@ from semantic_agent.lock import LockError, wait_for_lock
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
 
+
+# What this file writes down in debug mode (see debug.py).
+#
+# A rule for every line written here, at either level: it says which step
+# was taken and how it went. It never holds a token, the ID OpenAI issued
+# to this tool, or the name of an account (see also chatgpt_oauth.py).
+log = logging.getLogger(__name__)
 
 # In the classes below, `repr=False` keeps a field out of the object's
 # printed form, so that a token cannot slip into a log or a traceback.
@@ -121,6 +130,11 @@ class Accounts(BaseModel):
                 stream.flush()
                 os.fsync(stream.fileno())
                 temporary.replace(directory / "accounts.json")  # the rename
+                log.log(
+                    DETAIL,
+                    "wrote the saved sign-ins to %s, readable by their owner only",
+                    directory / "accounts.json",
+                )
             finally:
                 # After the rename there is nothing left under the temporary
                 # name; if something failed before it, remove the leftover.
@@ -167,12 +181,22 @@ def _locked_accounts() -> Iterator[Accounts]:
             try:
                 state = Accounts.model_validate_json((directory / "accounts.json").read_bytes())
             except FileNotFoundError:
+                log.log(DETAIL, "there is no saved sign-in in %s yet", directory)
                 state = Accounts()
             except ValidationError:
                 # Validation details could include tokens.
+                log.debug("the saved sign-ins in %s cannot be read as such", directory)
                 raise ProviderError(
                     f"Cannot read the ChatGPT registration in {directory}."
                 ) from None
+            else:
+                log.log(
+                    DETAIL,
+                    "read the saved sign-ins in %s: %d registration(s), %s",
+                    directory,
+                    len(state.registrations),
+                    "one of them active" if state.active else "none of them active",
+                )
             yield state
     except LockError as error:
         # The agent loop and the chat expect a provider's own kind of error.
@@ -219,6 +243,23 @@ def _tokens(data: dict[str, Any], previous: Tokens | None = None) -> Tokens | No
         raise ProviderError("OpenAI returned incomplete ChatGPT plan credentials.") from None
 
 
+def _how_long(tokens: Tokens) -> str:
+    """Say for how long a session's access token is good, for the debug log.
+
+    Only the time is said, and whether the session can be given new tokens;
+    nothing of the tokens themselves.
+    """
+
+    seconds = int(tokens.expires_at - time.time())
+    if tokens.refresh is None:
+        after = "after that the person has to sign in again"
+    else:
+        after = "after that it can be given new ones"
+    if seconds <= 0:
+        return f"its access token has run out; {after}"
+    return f"its access token is good for another {seconds} s; {after}"
+
+
 def sign_in(
     choose: Callable[[dict[str, str], str | None], str | None],
     show_link: Callable[[str, int], None],
@@ -251,6 +292,10 @@ def sign_in(
     labels = {key: reg.label for key, reg in before.registrations.items()}
     selected = choose(labels, before.active)
     saved = before.registrations.get(selected) if selected else None
+    if selected is None:
+        log.debug("signing in for a new registration; %d are saved already", len(labels))
+    else:
+        log.debug("signing in for one of the %d registration(s) saved already", len(labels))
     grant = oauth.browser_grant(
         before.host_id,
         selected,
@@ -286,9 +331,11 @@ def sign_in(
         state.active = grant.client_id
         state.save()
         if registration.tokens is None:
+            log.debug("signed in, but OpenAI did not grant the use of the plan")
             raise ProviderError(
                 f"Signed in, but plan usage was not granted. To enable it, {oauth.LOGIN_HELP}."
             )
+        log.debug("signed in, with the use of the plan: %s", _how_long(registration.tokens))
         return grant.client_id
 
 
@@ -306,7 +353,9 @@ def signed_in() -> str | None:
         selected = state.active
         registration = state.registrations.get(selected) if selected else None
         if registration is None or registration.tokens is None:
+            log.log(DETAIL, "nobody is signed in to a ChatGPT plan")
             return None
+        log.log(DETAIL, "somebody is signed in to a ChatGPT plan")
         return selected
 
 
@@ -326,15 +375,19 @@ def active_session(expected: str | None = None, *, renew_early: bool = True) -> 
     with _locked_accounts() as state:
         selected = state.active
         if expected is not None and selected != expected:
+            log.debug("another account became the active one since this conversation began")
             raise ProviderError("The active ChatGPT account changed. Reopen the chat or run.")
         reg = state.registrations.get(selected) if selected else None
         if selected is None or reg is None or reg.tokens is None:
+            log.debug("nobody is signed in to a ChatGPT plan")
             raise ProviderError(f"To use your ChatGPT plan, {oauth.LOGIN_HELP}.")
         tokens = reg.tokens
         now = time.time()
+        log.log(DETAIL, "the saved session: %s", _how_long(tokens))
 
         # A session that cannot be renewed ends when its access token does.
         if tokens.refresh is None and tokens.expires_at <= now:
+            log.debug("the session has run out and cannot be given new tokens: it is ended here")
             reg.tokens = None
             state.save()
             raise ProviderError(f"ChatGPT access expired. Please {oauth.LOGIN_HELP}.")
@@ -344,6 +397,7 @@ def active_session(expected: str | None = None, *, renew_early: bool = True) -> 
         else:
             renew_by = now
         if tokens.refresh is not None and tokens.expires_at <= renew_by:
+            log.debug("the access token has run out, or is about to: asking OpenAI for new tokens")
             try:
                 data = oauth.token_exchange(
                     {
@@ -357,6 +411,11 @@ def active_session(expected: str | None = None, *, renew_early: bool = True) -> 
                 # Renewal starts a minute early. A network failure during that minute
                 # can still leave a usable access token for the current request.
                 if error.before_send and tokens.expires_at > time.time():
+                    log.debug(
+                        "OpenAI could not be reached for new tokens; the access token is "
+                        "still good for %d s and is used",
+                        tokens.expires_at - time.time(),
+                    )
                     return Session(selected, reg.label, tokens.access)
                 raise
             except oauth.PlanError as error:
@@ -371,6 +430,11 @@ def active_session(expected: str | None = None, *, renew_early: bool = True) -> 
                     "refresh_token_reused",
                 }:
                     raise
+                log.debug(
+                    "OpenAI refused new tokens (%s): the session is ended here, and the "
+                    "person has to sign in again",
+                    error.code,
+                )
                 reg.tokens = None
                 reg.id_token = None
                 state.save()
@@ -380,10 +444,12 @@ def active_session(expected: str | None = None, *, renew_early: bool = True) -> 
             reg.tokens = _tokens(data, tokens)
             state.save()
             if reg.tokens is None:
+                log.debug("OpenAI no longer grants the use of the plan: the session is ended here")
                 raise ProviderError(
                     f"ChatGPT plan permission is no longer granted. Please {oauth.LOGIN_HELP}."
                 )
             tokens = reg.tokens
+            log.debug("the session has new tokens: %s", _how_long(tokens))
         return Session(selected, reg.label, tokens.access)
 
 
@@ -411,6 +477,12 @@ def available_models(client_id: str) -> list[tuple[str, str]]:
             slug = model.get("slug")
             if isinstance(slug, str) and slug:
                 choices.append((slug, model.get("display_name") or slug))
+    log.log(
+        DETAIL,
+        "OpenAI lists %d model(s) for the account; %d of them are meant to be chosen from",
+        len(models),
+        len(choices),
+    )
     if not choices:
         raise ProviderError("OpenAI lists no selectable ChatGPT models for this account.")
     return choices
@@ -427,12 +499,14 @@ def sign_out() -> None:
     with _locked_accounts() as state:
         selected = state.active
         if selected is None:
+            log.debug("nobody is signed in: there is nothing to sign out of")
             return
         reg = state.registrations[selected]
         try:
             if reg.tokens is not None and reg.tokens.refresh is not None:
                 oauth.revoke(selected, reg.tokens.refresh)
         except ProviderError:
+            log.debug("OpenAI did not confirm that the session is ended")
             raise ProviderError(
                 "Signed out locally. Remote revocation could not be confirmed. "
                 "You can disconnect semantic-agent in ChatGPT Settings → Security and login."
@@ -444,3 +518,4 @@ def sign_out() -> None:
             reg.id_token = None
             state.active = None
             state.save()
+            log.debug("the tokens are removed from this machine; the registration is kept")

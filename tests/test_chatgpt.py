@@ -50,7 +50,7 @@ from typer.testing import CliRunner
 from chatgpt_standin import PlanServer
 from semantic_agent import chatgpt_auth as auth
 from semantic_agent import chatgpt_oauth as oauth
-from semantic_agent import cli_login, lock
+from semantic_agent import cli_login, debug, lock
 from semantic_agent.agents import ProviderError
 from semantic_agent.agents.chatgpt_provider import ChatGPTConversation, ChatGPTProvider
 from semantic_agent.cli import app
@@ -1229,3 +1229,152 @@ def test_someone_who_is_not_signed_in_sees_nothing_of_a_plan(
     assert "ChatGPT plan" not in output.split("Error:")[0]  # the listing says nothing of it
     assert "Error: nobody is signed in with ChatGPT; run 'semantic-agent chatgpt login'" in output
     assert not plan.requests  # nothing was sent to OpenAI at all
+
+
+# ---------------------------------------------------------------------------
+# The debug mode: every step of the sign-in, and no secret
+# ---------------------------------------------------------------------------
+#
+# In debug mode a command writes what it does into a log file (``debug.py``).
+# For the sign-in that log must say what happened without holding anything
+# that gives access to the plan, or says whose plan it is.
+
+
+def all_logs(*folders: Path) -> str:
+    """Return the text of every debug log in these folders, one after another."""
+
+    return "".join(
+        log_file.read_text(encoding="utf-8")
+        for folder in folders
+        for log_file in sorted(folder.glob("*.log"))
+    )
+
+
+def test_the_detailed_debug_log_follows_a_sign_in_and_holds_no_secret(
+    plan: PlanServer, tmp_path: Path, system_home: Path
+) -> None:
+    project = tmp_path / "library-project"
+    write_manifest(project, '[ontologies.library]\nsource = "library.ttl"\n')
+    (project / "library.ttl").write_text(
+        "<https://example.org/Book> a <http://www.w3.org/2002/07/owl#Class> .\n"
+    )
+    chat = ["--debug-all", "chat", "--plain", "--project", str(project), "--model", "chatgpt"]
+
+    # Sign in, with every detail written down.
+    signed_in = runner.invoke(app, ["--debug-all", "chatgpt", "login"], input="1\n")
+    assert signed_in.exit_code == 0, (signed_in.output, signed_in.exception)
+    [link] = [line for line in signed_in.output.splitlines() if line.startswith("http://127.")]
+    saved = json.loads(accounts_file(tmp_path).read_text())["registrations"]["issued-id"]
+
+    # A chat in which the model calls a tool and then answers.
+    plan.reply(tool_call("list_ontologies", {}))
+    plan.reply(message("The library has one class."))
+    first = runner.invoke(app, chat, input="Which ontologies are here?\n/quit\n")
+    assert "The library has one class." in first.output
+
+    # The access token runs out: whatever uses the plan next asks for new
+    # tokens first. (The stand-in is asked directly, in debug mode, because
+    # it answers a conversation only under the first access token.)
+    let_the_access_token_run_out(accounts_file(tmp_path))
+    debug.start(["a", "step"], "a-step", on_screen=False, detailed=True)
+    auth.active_session()
+    debug.end()
+    assert plan.refreshes == 1
+
+    # Sign out.
+    signed_out = runner.invoke(app, ["--debug-all", "chatgpt", "logout"])
+    assert signed_out.exit_code == 0, signed_out.output
+
+    logs = all_logs(system_home / "logs", project / ".semantic-space" / "cache" / "logs")
+
+    # The log says what happened, step by step.
+    for step in (
+        "chatgpt    signing in for a new registration; 0 are saved already",
+        "chatgpt    the sign-in link is shown (a first sign-in for this terminal); waiting",
+        "chatgpt    the browser opened the sign-in link: it is sent on to OpenAI",
+        "chatgpt    the browser came back from OpenAI after ",
+        "chatgpt    it brought a one-time sign-in code, and a registration issued just now",
+        "chatgpt    POST auth.openai.com/api/accounts/oauth/token: status 200",
+        "chatgpt    OpenAI answered the request to exchange the sign-in code",
+        "chatgpt    its reply has these fields (their values are not written): access_token, "
+        "expires_in, id_token, refresh_token, scope, token_type",
+        "chatgpt    the identity token is verified: ",
+        "chatgpt    signed in, with the use of the plan: its access token is good for another ",
+        "chatgpt    wrote the saved sign-ins to ",
+        "chatgpt    GET api.openai.com/v1/models: status 200",
+        "model      request to plan-model on a ChatGPT plan, at https://api.openai.com/v1/responses",
+        "chatgpt    the access token has run out, or is about to: asking OpenAI for new tokens",
+        "chatgpt    OpenAI answered the request to renew the saved ChatGPT session",
+        "chatgpt    the session has new tokens: its access token is good for another ",
+        "chatgpt    OpenAI confirmed the end of the session",
+        "chatgpt    the tokens are removed from this machine; the registration is kept",
+    ):
+        assert step in logs, step
+
+    # And it holds nothing that gives access to the plan, or says whose it is.
+    secrets = {
+        "the access token": "plan-access",
+        "the refresh token": "plan-refresh",
+        "the access token after the renewal": "renewed",
+        "the refresh token after the renewal": "rotated",
+        "the one-time sign-in code": "one-time-code",
+        "the ID OpenAI issued to this tool": "issued-id",
+        "the name of the account": "reader@example.org",
+        "OpenAI's identifier of the account": "user-1",
+        "the identity token": saved["id_token"],
+        "the state of the sign-in": plan.authorization["state"],
+        "the nonce of the sign-in": plan.authorization["nonce"],
+        "the fingerprint of the sign-in's secret": plan.authorization["code_challenge"],
+        "the path of the sign-in link": urlsplit(link).path,
+    }
+    for what, secret in secrets.items():
+        assert secret, what  # each of them really exists in this test
+        assert secret not in logs, f"{what} is in a debug log"
+
+
+def test_the_less_detailed_debug_log_of_a_sign_in_is_a_short_account(
+    plan: PlanServer, system_home: Path
+) -> None:
+    result = runner.invoke(app, ["--debug", "chatgpt", "login"], input="1\n")
+    assert result.exit_code == 0, (result.output, result.exception)
+
+    logs = all_logs(system_home / "logs")
+    wanted = [
+        "command    semantic-agent ",
+        "chatgpt    signing in for a new registration; 0 are saved already",
+        "chatgpt    the sign-in link is shown (a first sign-in for this terminal); waiting",
+        "chatgpt    the browser came back from OpenAI after ",
+        "chatgpt    it brought a one-time sign-in code, and a registration issued just now",
+        "chatgpt    OpenAI answered the request to exchange the sign-in code",
+        "chatgpt    the identity token is verified: ",
+        "chatgpt    signed in, with the use of the plan: ",
+        "command    ended with exit status 0 after ",
+    ]
+    lines = logs.splitlines()
+    # These lines, in this order; apart from them the log holds only the
+    # system settings file that the chosen model is saved in.
+    position = 0
+    for line in lines:
+        if position < len(wanted) and wanted[position] in line:
+            position += 1
+    assert position == len(wanted), f"not found, in this order: {wanted[position:]}"
+    assert len(lines) <= len(wanted) + 2
+    # Each request, and the fields of a reply, are details: not in this log.
+    assert "POST auth.openai.com" not in logs
+    assert "these fields" not in logs
+    for secret in ("plan-access", "plan-refresh", "one-time-code", "issued-id", "reader@"):
+        assert secret not in logs
+
+
+def test_the_debug_log_says_why_a_sign_in_did_not_go_through(
+    plan: PlanServer, system_home: Path
+) -> None:
+    plan.decline = True  # the person says no on OpenAI's page
+
+    result = runner.invoke(app, ["--debug", "chatgpt", "login"])
+
+    assert result.exit_code == 1
+    assert "ChatGPT sign-in was declined or cancelled." in result.output
+    logs = all_logs(system_home / "logs")
+    assert "chatgpt    it came back with an error: the sign-in was declined or cancelled" in logs
+    assert "command    ended with exit status 1" in logs

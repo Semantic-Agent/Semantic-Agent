@@ -667,10 +667,11 @@ There are two levels:
 | outside any project | `~/.semantic-agent/logs/` |
 
 The log covers the project, the settings, the lock, `state.json`, ontologies, blocks,
-proposals, `check`, the endpoint, the memory, every tool call, the agent loop, and each
-request to a model with its reply. At the less detailed level a request is told by its size
+proposals, `check`, the endpoint, the memory, every tool call, the agent loop, each request
+to a model with its reply, and every step of signing in with ChatGPT. At the less detailed level a request is told by its size
 and a reply by its tokens and its time; `--debug-all` writes both in full. A key or a token
-is never written. The conversation of a chat is kept in its run record either way.
+is never written, nor a sign-in code, the sign-in link or the name of an account. The
+conversation of a chat is kept in its run record either way.
 
 ## Develop
 

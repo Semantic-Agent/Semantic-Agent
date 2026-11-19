@@ -220,6 +220,8 @@ def _part_of(logger_name: str) -> str:
     name = names[1] if len(names) > 1 else names[0]
     if name.startswith("cli"):
         return "command"
+    if name.startswith("chatgpt"):
+        return "chatgpt"  # the two files of the ChatGPT sign-in
     if name == "agents":
         # The folder holds two things: the connections to the models (the
         # files whose names end in "provider" or "providers"), which speak
