@@ -430,6 +430,11 @@ uv run semantic-agent chat
 answers, takes and writes blocks, and proposes changes. The first line says which model is
 used and where the conversation will be sent.
 
+If your settings declare several models and `[agents]` names none of them, the chat starts
+without a model. The `/` commands work at once. A message is not sent anywhere until you
+have chosen a model with `/model NAME`; `/save` then keeps it for next time. `agent run` has
+no conversation to choose in, so there it takes `--model NAME`.
+
 - **You watch the turn as it happens.** The assistant's words appear while they are written,
   and each tool it uses is shown as soon as it has run. A model reached through the OpenAI
   protocol, such as vLLM, still answers in one piece.

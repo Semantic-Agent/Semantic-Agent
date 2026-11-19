@@ -112,10 +112,15 @@ def chat(
         fail(str(error))
 
     # Say where the conversation will be sent, before anything is sent.
+    # With several models and none chosen, the chat starts without one, and
+    # says how to choose.
     config = session.config
-    where = config.location
     names = ", ".join(sorted(ws.config.ontologies)) or "none yet"
-    io.show(f"Semantic Agent chat · model '{session.model_name}' ({config.model}, at {where})")
+    if config is None:
+        io.show(f"Semantic Agent chat · {session.how_to_choose_a_model()}")
+    else:
+        where = config.location
+        io.show(f"Semantic Agent chat · model '{session.model_name}' ({config.model}, at {where})")
     io.show(f"Ontologies: {names}. Nothing changes until you accept it. /help for commands.")
     if earlier is not None:
         io.show(f"Reopened chat {earlier.id}.")

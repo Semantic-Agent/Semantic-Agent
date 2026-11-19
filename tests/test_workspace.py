@@ -308,6 +308,25 @@ def test_with_several_models_one_must_be_chosen(tmp_path: Path) -> None:
     assert Workspace.load(tmp_path).model()[0] == "claude"
 
 
+def test_the_usual_model_is_the_one_named_or_the_only_one(tmp_path: Path) -> None:
+    models = (
+        '[models.claude]\nprovider = "anthropic"\nmodel = "claude-opus-5-5"\n'
+        '[models.local]\nprovider = "openai"\nmodel = "qwen"\n'
+    )
+
+    # No model declared: the only one there is, is Claude.
+    write_manifest(tmp_path, "")
+    assert Workspace.load(tmp_path).usual_model_name() == "claude"
+
+    # Several, and none named in [agents]: there is no usual one.
+    write_manifest(tmp_path, models)
+    assert Workspace.load(tmp_path).usual_model_name() is None
+
+    # Several, and one named in [agents].
+    write_manifest(tmp_path, models + '[agents]\nmodel = "local"\n')
+    assert Workspace.load(tmp_path).usual_model_name() == "local"
+
+
 def test_agents_must_name_a_declared_model(tmp_path: Path) -> None:
     write_manifest(tmp_path, '[agents]\nmodel = "gpt"\n')
 

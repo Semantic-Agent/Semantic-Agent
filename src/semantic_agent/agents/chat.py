@@ -26,6 +26,10 @@ What a chat adds
 * **A chat can be reopened, and its model changed.** Both rebuild the
   conversation from the record (``history.py``) and hand it to a provider:
   the same one for reopening, another one for a change of model.
+* **A chat can start without a model.** When the settings declare several
+  models and name none of them as the usual one, the chat starts all the
+  same. The "/" commands work, and a message is not sent anywhere until
+  the person has chosen a model with /model NAME.
 
 The session talks to the terminal only through the functions of a
 ``ChatIO``. That is how the tests drive a whole conversation without a
@@ -162,7 +166,10 @@ class ChatSession:
         """Start a chat, or reopen one.
 
         ``model_name`` names one of the manifest's models; without it, the
-        workspace's usual one is used. ``make_provider`` turns a model's
+        workspace's usual one is used. If there is no usual one (several
+        models are declared and none is named in [agents]), the chat starts
+        without a model, and the person chooses one with /model NAME.
+        ``make_provider`` turns a model's
         settings into a provider; by default the real ones (the tests pass a
         scripted one). ``resume`` is the record of an earlier chat to go on
         with.
@@ -188,9 +195,19 @@ class ChatSession:
         # Per turn: how many steps the assistant may take, and for how long.
         self.limits = limits if limits is not None else Limits()
 
-        # The model in use: its name in the manifest, and its settings.
-        self.model_name, self.config = workspace.model(model_name)
-        self.provider = self.make_provider(self.config)
+        # The model in use: its name in the settings, its settings, and the
+        # provider that reaches it. All three are None while no model is
+        # chosen. That is the case when the settings declare several models
+        # and name none of them as the usual one: the chat starts all the
+        # same, and the person chooses a model in it (see ``_use_model``).
+        self.model_name: str | None = None
+        self.config: ModelConfig | None = None
+        self.provider: Provider | None = None
+        if model_name is None:
+            model_name = workspace.usual_model_name()
+        if model_name is not None:
+            self.model_name, self.config = workspace.model(model_name)
+            self.provider = self.make_provider(self.config)
 
         # The agent may only use the tools it names.
         self.tools = ToolRegistry(
@@ -204,7 +221,7 @@ class ChatSession:
 
         # Set by `_begin`, again on /clear and /resume.
         self.record: Run
-        self.conversation: Conversation
+        self.conversation: Conversation | None  # None while no model is chosen
         self.context: ToolContext
         # What goes in front of the person's next message: the briefing at
         # first, later notes about decisions and attached files.
@@ -229,7 +246,9 @@ class ChatSession:
             self.record = new_run(
                 self.agent.name,
                 "(chat)",
-                self.config.model,
+                # Without a model the record names none for now. A record is
+                # first saved after a reply, and by then one has been chosen.
+                self.config.model if self.config is not None else "",
                 self.instructions,
                 [spec.name for spec in self.specs],
             )
@@ -242,13 +261,24 @@ class ChatSession:
             self.record = resume
             self.record.outcome = "running"
             self.record.ended_at = None
-            self.record.model = self.config.model
+            if self.config is not None:
+                self.record.model = self.config.model
             history = history_of(resume)
             self.pending_text = self._reopening_note()
 
         self.pending_answers = []
         self.context = ToolContext(workspace=self.workspace, caller=self.record.caller)
-        self.conversation = self.provider.start(self.instructions, self.specs, history)
+        # Without a model there is nobody to talk with yet: the conversation
+        # starts when the person has chosen one (see ``_switch``).
+        self.conversation = None
+        if self.provider is not None:
+            self.conversation = self.provider.start(self.instructions, self.specs, history)
+
+    def how_to_choose_a_model(self) -> str:
+        """Return the sentence that says no model is chosen yet, and how to choose one."""
+
+        names = ", ".join(sorted(self.workspace.settings.models))
+        return f"No model is chosen yet. Choose one with /model NAME: {names}."
 
     def _reopening_note(self) -> str:
         """Write the note that tells the model a conversation was reopened.
@@ -323,6 +353,12 @@ class ChatSession:
 
     def _talk(self, line: str) -> None:
         """Send what the person said, and let the assistant take its turn."""
+
+        # Without a model, nothing is sent anywhere. What waits to go in
+        # front of the person's next message (the briefing) keeps waiting.
+        if self.conversation is None:
+            self.io.show(f"Your message was not sent. {self.how_to_choose_a_model()}")
+            return
 
         # What goes in front of the person's words: the briefing at first,
         # later notes about what they decided.
@@ -683,15 +719,19 @@ class ChatSession:
         settings = self.workspace.settings
         # A copy, because one entry is replaced on the next line.
         models = dict(settings.models)
-        models[self.model_name] = self.config  # as it is now, a changed effort included
-
-        self.io.show("Models (the one in use is marked with *):")
+        if self.model_name is not None and self.config is not None:
+            models[self.model_name] = self.config  # as it is now, a changed effort included
+            self.io.show("Models (the one in use is marked with *):")
+        else:
+            self.io.show("Models (none is chosen yet):")
         for name in sorted(models):
             mark = "*" if name == self.model_name else " "
             # Where the model is declared: "system", "project" or "built in".
             origin = settings.origins.get(f"models.{name}", "")
             self.io.show(f"  {mark} {name:<10} {describe_model(models[name])}  [{origin}]")
-        if len(models) > 1:
+        if self.config is None:
+            self.io.show("Choose one: /model NAME.")
+        elif len(models) > 1:
             self.io.show("Go on with another one: /model NAME.")
         else:
             # Nothing to switch to yet: say where and how a model is added.
@@ -728,7 +768,7 @@ class ChatSession:
             return
 
         # Leave out the plan's model this chat is using now, if it is using one.
-        if self.config.provider == "chatgpt":
+        if self.config is not None and self.config.provider == "chatgpt":
             in_use = self.config.model
             others = [model_id for model_id, _label in offered if model_id != in_use]
             self.io.show(f"Your ChatGPT plan also offers: {', '.join(others)}")
@@ -754,6 +794,9 @@ class ChatSession:
     def _use_model(self, rest: str) -> None:
         """Go on with another model. It is given the conversation so far.
 
+        In a chat that started without a model, this is how the person
+        chooses one.
+
         ``rest`` is what followed "/model": the name of a model in the
         settings, and, for a ChatGPT plan, optionally the ID of another
         model that the plan offers.
@@ -769,7 +812,15 @@ class ChatSession:
         except SemanticAgentError as error:
             self.io.show(f"Error: {error}")
             return
-        if self._switch(name, config):
+        first_choice = self.config is None  # looked at before the switch changes it
+        if not self._switch(name, config):
+            return
+        if first_choice:
+            self.io.show(
+                f"Now using '{name}': {describe_model(config)}. "
+                "/save keeps it as your model for next time."
+            )
+        else:
             self.io.show(
                 f"Now using '{name}': {describe_model(config)}. "
                 "It has been given the conversation so far."
@@ -815,6 +866,9 @@ class ChatSession:
     def _set_effort(self, level: str) -> None:
         """Set how hard Claude thinks, for the rest of the chat."""
 
+        if self.model_name is None or self.config is None:
+            self.io.show(self.how_to_choose_a_model())
+            return
         if self.config.provider != "anthropic":
             self.io.show("Effort can only be set for Claude; this model has no such setting.")
             return
@@ -837,7 +891,7 @@ class ChatSession:
             provider = self.make_provider(config)
             conversation = provider.start(self.instructions, self.specs, history_of(self.record))
         except SemanticAgentError as error:
-            self.io.show(f"Error: {error}")  # the chat goes on with the model it had
+            self.io.show(f"Error: {error}")  # the chat goes on as it was
             return False
 
         if self.pending_answers:
@@ -862,12 +916,17 @@ class ChatSession:
     def _show_config(self) -> None:
         """Print the settings in use."""
 
-        self.io.show(f"  model:      {self.model_name}: {describe_model(self.config)}")
-        if self.config.provider == "anthropic":
-            state = "on" if self.config.fallback else "off"
-            self.io.show(f"  fallback:   {state} (another Claude model answers a declined request)")
-        limit = self.config.max_tokens or "the usual"
-        self.io.show(f"  max tokens: {limit} per reply")
+        if self.model_name is None or self.config is None:
+            self.io.show("  model:      none chosen yet; choose one with /model NAME")
+        else:
+            self.io.show(f"  model:      {self.model_name}: {describe_model(self.config)}")
+            if self.config.provider == "anthropic":
+                state = "on" if self.config.fallback else "off"
+                self.io.show(
+                    f"  fallback:   {state} (another Claude model answers a declined request)"
+                )
+            limit = self.config.max_tokens or "the usual"
+            self.io.show(f"  max tokens: {limit} per reply")
         self.io.show(
             f"  limits:     {self.limits.max_steps} steps and "
             f"{self.limits.max_seconds:g} seconds per turn"
@@ -892,6 +951,9 @@ class ChatSession:
                 "Type /save to keep the settings for all your work, "
                 "or /save project for this workspace only."
             )
+            return
+        if self.model_name is None or self.config is None:
+            self.io.show(f"There is no model to keep yet. {self.how_to_choose_a_model()}")
             return
         if not self.workspace.uses_system:
             where = "project"

@@ -848,6 +848,121 @@ def test_save_project_does_not_copy_a_model_of_the_system(
     assert Workspace.load(workspace.root).settings.origins["models.local"] == "system"
 
 
+# ----- a chat that starts without a model ------------------------------------------------
+
+
+@pytest.fixture
+def no_usual_model(workspace: Workspace) -> Workspace:
+    """The library workspace, with two models declared and none named as the usual one."""
+
+    write_manifest(workspace.root, TWO_MODELS.replace('[agents]\nmodel = "claude"\n', ""))
+    return Workspace.load(workspace.root)
+
+
+def test_a_chat_starts_without_a_model_and_the_person_chooses_one(
+    no_usual_model: Workspace,
+) -> None:
+    local = ScriptedProvider([says("Novel is a kind of Book.")])
+    models = Models(local=local)
+    person = Person()
+    chat = chat_with(no_usual_model, models, person)
+
+    # The chat has started, and no model was reached for.
+    assert chat.model_name is None
+    assert models.configs == []
+
+    # Commands work without a model.
+    chat.handle("/proposals")
+    assert person.shown[-1] == "No proposals are waiting."
+
+    # A message is not sent anywhere; the chat says how to choose a model.
+    chat.handle("Is there a class for novels?")
+    assert person.shown[-1] == (
+        "Your message was not sent. No model is chosen yet. "
+        "Choose one with /model NAME: claude, local."
+    )
+    assert local.sent == []
+
+    # The person chooses a model, and the chat goes on as any other.
+    chat.handle("/model local")
+    assert person.shown[-1] == (
+        "Now using 'local': qwen, at http://localhost:8000/v1. "
+        "/save keeps it as your model for next time."
+    )
+    chat.handle("Is there a class for novels?")
+    assert person.shown[-1] == "Novel is a kind of Book."
+    # Only the chosen model was reached for, and its first message carries the briefing.
+    assert [config.model for config in models.configs] == ["qwen"]
+    assert "Ontology library" in local.sent[0].text
+    assert local.sent[0].text.endswith("Is there a class for novels?")
+    assert chat.record.model == "qwen"
+
+
+def test_without_a_model_the_settings_say_that_none_is_chosen(no_usual_model: Workspace) -> None:
+    person = Person()
+    chat = chat_with(no_usual_model, Models(), person)
+
+    chat.handle("/model")
+    assert "Models (none is chosen yet):" in person.shown
+    assert "    claude     claude-opus-5-5, at Anthropic  [project]" in person.shown
+    assert "    local      qwen, at http://localhost:8000/v1  [project]" in person.shown
+    assert "Choose one: /model NAME." in person.shown
+
+    chat.handle("/config")
+    assert "  model:      none chosen yet; choose one with /model NAME" in person.shown
+
+    how_to_choose = "No model is chosen yet. Choose one with /model NAME: claude, local."
+    chat.handle("/effort high")
+    assert person.shown[-1] == how_to_choose
+    chat.handle("/save")
+    assert person.shown[-1] == f"There is no model to keep yet. {how_to_choose}"
+    assert not system_config_path().exists()  # nothing was written
+
+
+def test_a_chat_reopened_without_a_model_is_handed_over_once_one_is_chosen(
+    no_usual_model: Workspace,
+) -> None:
+    # An earlier chat, held with the local model and closed.
+    first = Models(local=ScriptedProvider([says("Novel is a kind of Book.")]))
+    earlier = chat_with(no_usual_model, first, Person(), model_name="local")
+    earlier.handle("Is there a class for novels?")
+    record = earlier.close()
+    assert record is not None
+
+    # It is reopened without naming a model.
+    claude = ScriptedProvider([says("Yes, I agree.")])
+    person = Person()
+    chat = chat_with(
+        no_usual_model,
+        Models(claude=claude),
+        person,
+        resume=RunStore(no_usual_model.runs_dir).get(record.id),
+    )
+    assert chat.record.model == "qwen"  # still the model it was held with
+
+    chat.handle("/model claude")
+    chat.handle("Do you agree?")
+
+    # The model that was chosen was handed the earlier exchange.
+    (exchange,) = claude.history
+    assert exchange.reply == "Novel is a kind of Book."
+    assert person.shown[-1] == "Yes, I agree."
+    assert chat.record.model == "claude-opus-5-5"
+
+
+def test_the_chat_command_starts_without_a_model(no_usual_model: Workspace) -> None:
+    # No provider is put in place of the real ones: none may be reached for.
+    result = runner.invoke(
+        app, ["chat", "--plain", "--project", str(no_usual_model.root)], input="Hi\n/quit\n"
+    )
+
+    assert result.exit_code == 0
+    assert (
+        "Semantic Agent chat · No model is chosen yet. Choose one with /model NAME: claude, local."
+    ) in result.output
+    assert "Your message was not sent." in result.output
+
+
 # ----- attaching a file ------------------------------------------------------------------
 
 

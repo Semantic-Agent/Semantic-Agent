@@ -480,31 +480,46 @@ class Workspace:
             msg = f"no ontology named '{name}' in {self.manifest} (declared: {declared})"
             raise ManifestError(msg)
 
+    def usual_model_name(self) -> str | None:
+        """Return the name of the model that is used when none is named.
+
+        That is the model named in [agents]; else the only model there is.
+        (With no model declared anywhere, the only one is Claude, through
+        Anthropic.)
+
+        With several models and none named in [agents] there is no usual
+        one, and this returns ``None``: somebody has to say which. A chat
+        then starts without a model, and the person chooses one in it.
+        """
+
+        settings = self.settings
+        if settings.agents.model is not None:
+            return settings.agents.model
+        if len(settings.models) > 1:
+            return None
+        return next(iter(settings.models))
+
     def model(self, name: str | None = None) -> tuple[str, ModelConfig]:
         """Return the model agents should use, with its name.
 
         ``name`` names one of the models declared in the manifest or in the
-        system settings file. Without it, the choice is: the model named in
-        [agents]; else the only model there is. (With no model declared
-        anywhere, the only one is Claude, through Anthropic.)
+        system settings file. Without it, the usual model is taken (see
+        ``usual_model_name``).
 
         Raises:
             ManifestError: if there is no model of that name, or there are
                 several and none is chosen.
         """
 
-        settings = self.settings
-        models = settings.models
+        models = self.settings.models
 
-        chosen = name or settings.agents.model
+        chosen = name or self.usual_model_name()
         if chosen is None:
-            if len(models) > 1:
-                msg = (
-                    "there are several models; choose one with --model, "
-                    "or set model in [agents]: " + ", ".join(sorted(models))
-                )
-                raise ManifestError(msg)
-            chosen = next(iter(models))
+            msg = (
+                "there are several models; choose one with --model, "
+                "or set model in [agents]: " + ", ".join(sorted(models))
+            )
+            raise ManifestError(msg)
 
         if chosen not in models:
             where = str(self.manifest)
