@@ -217,6 +217,54 @@ def test_history_lists_what_was_decided(workspace: Workspace) -> None:
     assert len(model.sent) == 4
 
 
+def test_check_says_that_everything_is_as_recorded(workspace: Workspace) -> None:
+    model = ScriptedProvider([calls(ADD_ESSAY), says("Proposed.")])
+    person = Person(answers=["y"])
+    chat = start_chat(workspace, model, person)
+    chat.handle("Add a class Essay.")  # accepted: the ontology now has one change
+
+    chat.handle("/check")
+
+    # The check is the last thing on the screen: the ontology, then its findings.
+    text = person.shown[-1]
+    assert text.startswith("library\n  ok       read from your file library.ttl directly")
+    assert "  ok       1 accepted change(s); carried out again, they give exactly" in text
+    assert text.endswith("Everything is as recorded.")
+    # The command prints the same text.
+    result = runner.invoke(app, ["check", "--project", str(workspace.root)])
+    assert result.output == text + "\n"
+    # Checking tells the model nothing and asks it nothing.
+    assert len(model.sent) == 2
+
+
+def test_check_finds_a_file_edited_by_hand(workspace: Workspace) -> None:
+    model = ScriptedProvider([calls(ADD_ESSAY), says("Proposed.")])
+    person = Person(answers=["y"])
+    chat = start_chat(workspace, model, person)
+    chat.handle("Add a class Essay.")  # accepted: the overlay holds the class Essay
+
+    # Someone adds a statement to the overlay by hand; no proposal put it there.
+    overlay = workspace.ontology_overlay("library")
+    overlay.write_text(
+        overlay.read_text(encoding="utf-8")
+        + f"<{NS}Poem> a <http://www.w3.org/2002/07/owl#Class> .\n",
+        encoding="utf-8",
+    )
+    chat.handle("/check")
+
+    # The findings, then how many of them are problems, said as an error.
+    text, error = person.shown[-2:]
+    assert "  PROBLEM  the overlay holds 2 statement(s); the accepted proposals give 1" in text
+    assert "Everything is as recorded." not in text
+    assert error == "Error: 2 problem(s) found; nothing was changed"
+    # The command prints the same lines, and ends with status 1. (Before them
+    # comes the warning that every command gives at its start in such a project.)
+    result = runner.invoke(app, ["check", "--project", str(workspace.root)])
+    assert result.exit_code == 1
+    assert result.output.startswith("Warning: the accepted changes of 'library' are not as")
+    assert result.output.endswith(f"{text}\n{error}\n")
+
+
 # ----- the person's commands ---------------------------------------------------------
 
 

@@ -9,7 +9,7 @@ What a chat adds
 ----------------
 * **Lines that start with "/" are for the program**, not the model. They
   decide (/accept, /reject, /verify, /unverify), look (/show, /proposals,
-  /history, /cost), change
+  /history, /check, /cost), change
   settings (/model, /effort, /steps, /config, /save) and manage the
   conversation (/file, /clear, /resume). This is how deciding stays with the
   person: the model has no tool that accepts a proposal or verifies a block.
@@ -49,6 +49,7 @@ from semantic_agent.agents.provider import Exchange, ProviderError, ToolAnswer, 
 from semantic_agent.agents.providers import provider_for
 from semantic_agent.agents.record import RunStore, new_run
 from semantic_agent.blocks import BlockStore, block_as_text, unverify_block, verify_block
+from semantic_agent.check import check_as_text
 from semantic_agent.errors import SemanticAgentError
 from semantic_agent.lock import project_lock
 from semantic_agent.memory import refresh_running_endpoints
@@ -86,6 +87,7 @@ Deciding
   /history               the proposals decided so far, oldest first
   /verify ID             keep a block in long-term memory
   /unverify ID           take a verified block out of long-term memory again
+  /check                 check that every ontology's files say what the records say
 
 Settings
   /model                 the models you can use; the one in use is marked
@@ -525,6 +527,8 @@ class ChatSession:
             self._list_proposals()
         elif word == "history":
             self._history()
+        elif word == "check":
+            self._check()
         elif word == "show" and rest:
             self._show(rest)
         elif word == "accept" and rest:
@@ -596,6 +600,19 @@ class ChatSession:
             self.io.show(f"Error: {error}")
             return
         self.io.show(history_as_text(decisions))
+
+    def _check(self) -> None:
+        """Print whether every ontology's files say what the project's records say.
+
+        The same lines as the command ``check`` prints. It only looks:
+        nothing is changed, and the assistant is told nothing.
+        """
+
+        text, problem = check_as_text(self.workspace)
+        self.io.show(text)
+        if problem is not None:
+            # The command prints this sentence as an error; so does the chat.
+            self.io.show(f"Error: {problem}")
 
     def _show(self, identifier: str) -> None:
         try:

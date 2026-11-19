@@ -47,7 +47,7 @@ from typing import Annotated
 import typer
 
 from semantic_agent import __version__
-from semantic_agent.check import check_ontology
+from semantic_agent.check import check_as_text
 from semantic_agent.cli_agent import agent_app, run_app
 from semantic_agent.cli_block import block_app
 from semantic_agent.cli_chat import chat
@@ -330,23 +330,14 @@ def check(workspace: ProjectDir = None) -> None:
     """
 
     ws = load_workspace(workspace)
-    if not ws.config.ontologies:
-        typer.echo("The project has no ontologies yet.")
-        return
 
-    problems = 0
-    for name in sorted(ws.config.ontologies):
-        typer.echo(name)
-        for finding in check_ontology(ws, name):
-            mark = "ok     " if finding.ok else "PROBLEM"
-            typer.echo(f"  {mark}  {finding.text}")
-            if not finding.ok:
-                problems += 1
+    # The chat's /check prints the same text (see check.py).
+    text, problem = check_as_text(ws)
+    typer.echo(text)
 
     # Report failure at the very end, so the user still sees the full listing.
-    if problems > 0:
-        fail(f"{problems} problem(s) found; nothing was changed")
-    typer.echo("Everything is as recorded.")
+    if problem is not None:
+        fail(problem)
 
 
 @app.command()

@@ -16,8 +16,10 @@ A difference means a file was edited by hand, a change was interrupted, or a
 record is missing. ``check_ontology`` also compares the ontology with its
 entry in ``state.json`` (see ``state.py``).
 
-This module only looks. It returns its findings as sentences; the command
-``semantic-agent check`` prints them.
+This module only looks. It returns its findings as sentences.
+``check_as_text`` puts the findings of every ontology of a project into one
+text; the command ``semantic-agent check`` and the chat's ``/check`` both
+print it.
 """
 
 from __future__ import annotations
@@ -92,6 +94,48 @@ def check_ontology(workspace: Workspace, name: str) -> list[Finding]:
         findings.append(Finding(False, str(error)))
 
     return findings
+
+
+def check_as_text(workspace: Workspace) -> tuple[str, str | None]:
+    """Check every ontology of a project and write what was found as text.
+
+    The command ``check`` and the chat's ``/check`` both print this, so that
+    the two cannot drift apart. The text looks like this::
+
+        library
+          ok       read from the tool's own copy, .semantic-space/ontologies/library/base.ttl
+          PROBLEM  the removed list lacks 1 entry that accepted proposals call for
+
+    Returns:
+        Two things.
+
+        The text: the name of each ontology with its findings below it and,
+        when nothing is wrong, a closing sentence that says so.
+
+        The problem: ``None`` when nothing is wrong, otherwise one sentence
+        that says how many problems were found. It is kept apart from the
+        text because it is an error: the command prints it as one, and ends
+        with status 1.
+    """
+
+    if not workspace.config.ontologies:
+        return "The project has no ontologies yet.", None
+
+    lines = []
+    problems = 0
+    for name in sorted(workspace.config.ontologies):
+        lines.append(name)
+        for finding in check_ontology(workspace, name):
+            mark = "ok     " if finding.ok else "PROBLEM"
+            lines.append(f"  {mark}  {finding.text}")
+            if not finding.ok:
+                problems += 1
+
+    if problems > 0:
+        return "\n".join(lines), f"{problems} problem(s) found; nothing was changed"
+
+    lines.append("Everything is as recorded.")
+    return "\n".join(lines), None
 
 
 def replay(workspace: Workspace, name: str) -> tuple[list[Removal], Graph, list[str]]:
