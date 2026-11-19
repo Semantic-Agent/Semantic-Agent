@@ -9,6 +9,7 @@ authors = [
 ]
 dependencies = [
     "oxigraph>=0.5",
+    "prompt-toolkit>=3.0",
     "py-horned-owl>=1.0",
     "pydantic>=2.11.0",
     "rdflib>=7.1.4",

@@ -3,9 +3,12 @@
 The conversation itself is in ``agents/chat.py``. This file connects it to
 the terminal:
 
-* **What you type.** Text is read with the ``readline`` library, which gives
-  line editing and a history (the up arrow recalls earlier messages). Text
-  that is pasted with line breaks in it arrives as one message.
+* **What you type.** Text is read with the ``prompt_toolkit`` library, which
+  gives line editing and a history (the up arrow recalls earlier messages).
+  Text that is pasted with line breaks in it arrives as one message. The
+  library is written in Python and brings all of this itself, so the chat
+  does not depend on what the Python it runs on was built with
+  (``_line_reader``).
 * **What you see.** The assistant's words appear while they are written,
   and each tool it uses is shown, dimmed, as soon as it has run; a spinner
   turns while nothing is being written (``_TurnDisplay``). The assistant
@@ -22,11 +25,13 @@ the terminal:
 
 from __future__ import annotations
 
-import contextlib
 import getpass
+import sys
 from typing import TYPE_CHECKING, Annotated
 
 import typer
+from prompt_toolkit import PromptSession
+from prompt_toolkit.history import FileHistory, History, InMemoryHistory
 from rich.console import Console
 from rich.live import Live
 from rich.markdown import Markdown
@@ -49,6 +54,8 @@ from semantic_agent.tools import default_registry
 # Imports under TYPE_CHECKING are only used by the type checker (mypy), not
 # when the program runs.
 if TYPE_CHECKING:
+    import contextlib
+    from collections.abc import Callable
     from pathlib import Path
     from typing import Self
 
@@ -57,9 +64,6 @@ if TYPE_CHECKING:
 
     from semantic_agent.agents import Run
     from semantic_agent.workspace import Workspace
-
-# How many earlier messages the up arrow can recall.
-_HISTORY_LENGTH = 500
 
 
 def chat(
@@ -91,7 +95,8 @@ def chat(
 
     ws = load_workspace(workspace)
     earlier = _chat_to_reopen(ws, continue_, resume)
-    io = _terminal(plain)
+    read_line = _line_reader(ws.cache_dir / "chat-history")
+    io = _terminal(plain, read_line)
 
     try:
         session = ChatSession(
@@ -126,27 +131,22 @@ def chat(
         io.show(f"Reopened chat {earlier.id}.")
         session.show_recent()
 
-    history_file = ws.cache_dir / "chat-history"
-    _prepare_input(history_file)
-    try:
-        while True:
-            try:
-                line = input("\nyou> ")
-            except EOFError:  # Ctrl-D
-                io.show("")
-                break
-            except KeyboardInterrupt:  # Ctrl-C while nothing is running: just a new line
-                io.show("")
-                continue
+    while True:
+        try:
+            line = read_line("\nyou> ")
+        except EOFError:  # Ctrl-D
             io.show("")
-            try:
-                if not session.handle(line):
-                    break
-            except KeyboardInterrupt:
-                # Ctrl-C at a question such as "accept this?": nothing is decided.
-                io.show("\n(Stopped. Nothing was decided; /proposals lists what is waiting.)")
-    finally:
-        _keep_input_history(history_file)
+            break
+        except KeyboardInterrupt:  # Ctrl-C while nothing is running: just a new line
+            io.show("")
+            continue
+        io.show("")
+        try:
+            if not session.handle(line):
+                break
+        except KeyboardInterrupt:
+            # Ctrl-C at a question such as "accept this?": nothing is decided.
+            io.show("\n(Stopped. Nothing was decided; /proposals lists what is waiting.)")
 
     record = session.close()
     if record is not None:
@@ -193,12 +193,15 @@ def _chat_to_reopen(workspace: Workspace, continue_: bool, resume: str | None) -
 # ---------------------------------------------------------------------------
 
 
-def _terminal(plain: bool) -> ChatIO:
-    """Return the functions with which the session writes to the terminal."""
+def _terminal(plain: bool, read_line: Callable[[str], str]) -> ChatIO:
+    """Return the functions with which the session writes to the terminal.
+
+    ``read_line`` reads the answer to a question (see ``_line_reader``).
+    """
 
     def ask(question: str) -> str:
         try:
-            return input(question)
+            return read_line(question)
         except EOFError:
             return ""  # Ctrl-D at a question: no answer
 
@@ -351,36 +354,47 @@ class _TurnDisplay:
 # ---------------------------------------------------------------------------
 
 
-def _prepare_input(history_file: Path) -> None:
-    """Set up line editing, pasting and the history of earlier messages.
+def _line_reader(history_file: Path) -> Callable[[str], str]:
+    """Return the function that reads one line from the person.
 
-    Does nothing on a system without the ``readline`` library; typing still
-    works there, only without these comforts.
+    It is called as ``read_line("you> ")``: it shows that text, waits, and
+    returns what was typed, without the Enter at its end.
+
+    In a terminal the line is read with ``prompt_toolkit``. That gives:
+
+    * line editing (the arrow keys, Home and End);
+    * a history: the up arrow recalls earlier messages, also those of
+      earlier chats, which are kept in ``history_file``;
+    * pasting: a terminal can mark text that is pasted, so that a program can
+      tell it from text that is typed. ``prompt_toolkit`` asks the terminal
+      to do so. A paste with line breaks in it then arrives as one piece,
+      instead of every line break counting as the Enter key.
+
+    When the lines do not come from a terminal (from a file, or from another
+    program, as in most tests) there is nothing to edit, and Python's own
+    ``input`` reads them.
+    """
+
+    if not sys.stdin.isatty():
+        return input
+
+    # A "session" remembers the history from one line to the next.
+    session: PromptSession[str] = PromptSession(history=_history(history_file))
+    return session.prompt
+
+
+def _history(history_file: Path) -> History:
+    """Return the history of earlier messages, kept in ``history_file`` if that is possible.
+
+    Each line is added to the file as soon as it is entered.
+
+    The history is a comfort. If its file cannot be made, in a folder that
+    may not be written to for example, the history lasts for this chat only.
     """
 
     try:
-        import readline
-    except ImportError:
-        return
-
-    # A terminal can mark text that is pasted, so that a program can tell it
-    # from text that is typed. Python switches this off. Switched on, a paste
-    # with line breaks in it arrives as one piece, instead of every line
-    # break counting as the Enter key.
-    readline.parse_and_bind("set enable-bracketed-paste on")
-
-    readline.set_history_length(_HISTORY_LENGTH)
-    with contextlib.suppress(OSError):  # no history yet, or it cannot be read
-        readline.read_history_file(history_file)
-
-
-def _keep_input_history(history_file: Path) -> None:
-    """Write the messages typed in this chat to the history file, for next time."""
-
-    try:
-        import readline
-    except ImportError:
-        return
-    with contextlib.suppress(OSError):  # the history is a comfort; failing to keep it is fine
         history_file.parent.mkdir(parents=True, exist_ok=True)
-        readline.write_history_file(history_file)
+        history_file.touch()  # make the file if it is missing
+    except OSError:
+        return InMemoryHistory()
+    return FileHistory(history_file)
