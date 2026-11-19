@@ -18,12 +18,16 @@ of the original file: comments and the order of statements are not kept.
 That is why the export always goes to a new file.
 """
 
+import logging
 from pathlib import Path
 
 from semantic_agent.ontology.formats import OntologyError
 from semantic_agent.ontology.graph import load_graph, save_graph
 from semantic_agent.ontology.loader import load_ontology, read_records
 from semantic_agent.ontology.records import same_records
+
+# What this file writes down in debug mode (see debug.py).
+log = logging.getLogger(__name__)
 
 
 def export_ontology(
@@ -77,4 +81,5 @@ def export_ontology(
         msg = f"the export to {target} did not read back the same, so it was not kept"
         raise OntologyError(msg)
 
+    log.debug("exported to %s; read back, the file gives the same records", target)
     return len(graph)

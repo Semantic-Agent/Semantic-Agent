@@ -31,12 +31,17 @@ added. The fingerprint covers all three files, so accepting a change gives
 a new fingerprint.
 """
 
+import logging
 from dataclasses import dataclass
 from pathlib import Path
+from time import monotonic
 
 from semantic_agent.ontology.classes import ClassCore, build_class_core
 from semantic_agent.ontology.loader import load_ontology
 from semantic_agent.ontology.records import Ontology
+
+# What this file writes down in debug mode (see debug.py).
+log = logging.getLogger(__name__)
 
 
 # `frozen=True` makes the object read-only after it is created.
@@ -63,7 +68,14 @@ def load_snapshot(
     """
 
     ontology = load_ontology(source, overlay, removed)
+    started = monotonic()  # for the debug log: how long building the classes takes
     classes = build_class_core(ontology)
+    log.debug(
+        "built the Python classes for the %d classes of %s (%.2f s)",
+        len(ontology.classes),
+        source,
+        monotonic() - started,
+    )
 
     return Snapshot(
         content_hash=ontology.content_hash,

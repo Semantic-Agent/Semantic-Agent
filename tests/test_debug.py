@@ -518,3 +518,274 @@ def test_a_step_inside_a_step_says_that_the_lock_is_held_already(
     assert text.count("took the lock") == 1
     assert "is held by this program already: going on" in text
     assert text.count("gave the lock") == 1
+
+
+# ---------------------------------------------------------------------------
+# Step 3: ontologies, blocks, proposals, check
+# ---------------------------------------------------------------------------
+
+# The same ontology as a file in an OWL-only format (functional syntax),
+# which has to be converted before it can be read.
+LIBRARY_IN_FUNCTIONAL_SYNTAX = """\
+Prefix(:=<http://example.org/lib#>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Ontology(<http://example.org/lib>
+Declaration(Class(:Book))
+)
+"""
+
+
+def _project_with_the_library(folder: Path) -> Path:
+    """Make ``folder`` a project that holds the ontology "library", and return it."""
+
+    project = _new_project(folder)
+    (project / "library.ttl").write_text(LIBRARY, encoding="utf-8")
+    added = runner.invoke(app, ["add", str(project / "library.ttl"), "--project", str(project)])
+    assert added.exit_code == 0
+    return project
+
+
+def _debug(project: Path, *words: str) -> str:
+    """Run a command of the project in debug mode and return the text of its log."""
+
+    result = runner.invoke(app, ["--debug", *words, "--project", str(project)])
+    assert result.exit_code == 0, result.output
+    return _newest_log(project / ".semantic-space" / "cache" / "logs")
+
+
+def _in_this_order(text: str, wanted: list[str]) -> None:
+    """Make sure each of ``wanted`` is found in a line of ``text``, in this order.
+
+    Two of them may be parts of one line.
+    """
+
+    position = 0
+    for line in text.splitlines():
+        while position < len(wanted) and wanted[position] in line:
+            position += 1
+    assert position == len(wanted), f"not found, in this order: {wanted[position:]}"
+
+
+def _only_proposal(project: Path) -> str:
+    """Return the id of the one proposal the project holds."""
+
+    [file] = (project / ".semantic-space" / "proposals").glob("p-*.json")
+    return file.stem
+
+
+def _only_block(project: Path) -> str:
+    """Return the id of the one block the project holds."""
+
+    [file] = (project / ".semantic-space" / "blocks").glob("b-*.json")
+    return file.stem
+
+
+def _propose_a_new_class(project: Path) -> str:
+    """Propose to add the class Author to the library; return the proposal's id."""
+
+    (project / "more.ttl").write_text(
+        "@prefix : <http://example.org/lib#> .\n"
+        "@prefix owl: <http://www.w3.org/2002/07/owl#> .\n"
+        ":Author a owl:Class .\n",
+        encoding="utf-8",
+    )
+    made = runner.invoke(
+        app, ["propose", "add", "library", str(project / "more.ttl"), "--project", str(project)]
+    )
+    assert made.exit_code == 0, made.output
+    return _only_proposal(project)
+
+
+def test_the_log_says_what_was_read_of_an_ontology_and_how_long_it_took(tmp_path: Path) -> None:
+    project = _project_with_the_library(tmp_path)
+    base = project / ".semantic-space" / "ontologies" / "library" / "base.ttl"
+
+    text = _debug(project, "inspect", "library")
+
+    assert (
+        f"ontology   read {base}: 1 statements in the file, 0 taken out by the removed "
+        "list, 0 more from the overlay; 1 in all; fingerprint "
+    ) in text
+    assert (
+        "ontology   made the records of 1 statements: 1 classes, 0 properties, 0 individuals"
+        in text
+    )
+    assert "ontology   built the Python classes for the 1 classes of" in text
+    # Each of these steps says how long it took.
+    for line in text.splitlines():
+        if "ontology   " in line:
+            assert line.endswith(" s)")
+
+
+def test_the_log_says_when_a_file_had_to_be_converted(tmp_path: Path) -> None:
+    project = _new_project(tmp_path)
+    (project / "library.ofn").write_text(LIBRARY_IN_FUNCTIONAL_SYNTAX, encoding="utf-8")
+    runner.invoke(app, ["add", str(project / "library.ofn"), "--project", str(project)])
+    base = project / ".semantic-space" / "ontologies" / "library" / "base.ofn"
+
+    text = _debug(project, "inspect", "library")
+
+    assert f"ontology   converted {base} from ofn to RDF: " in text
+
+
+def test_the_log_follows_a_block_being_taken_listed_and_verified(tmp_path: Path) -> None:
+    project = _project_with_the_library(tmp_path)
+
+    first = _debug(project, "block", "get", "library", "--about", "Book")
+    block = _only_block(project)
+    again = _debug(project, "block", "get", "library", "--about", "Book")
+    listed = _debug(project, "block", "list")
+    verified = _debug(project, "block", "verify", block, "--by", "ann")
+
+    _in_this_order(
+        first,
+        [
+            "blocks     took everything about <http://example.org/lib#Book> from 'library': "
+            "1 statement(s), version ",
+            f"this is a new block, {block}",
+            f"blocks     wrote the block {block} to ",
+        ],
+    )
+    assert f"the block {block} holds that version already" in again
+    assert "wrote the block" not in again  # nothing new, so nothing is written
+    # A list reads every block and says so once, not once per block.
+    assert "blocks     read all 1 block file(s) in " in listed
+    assert "read the block" not in listed
+    _in_this_order(
+        verified,
+        [
+            "lock       took the lock",
+            f"blocks     read the block {block}: 1 version(s)",
+            f"blocks     marking the block {block}@",
+            "as verified by ann",
+            f"blocks     wrote the block {block} to ",
+            "lock       gave the lock",
+        ],
+    )
+
+
+def test_the_log_follows_a_note_being_written_down(tmp_path: Path) -> None:
+    project = _project_with_the_library(tmp_path)
+
+    text = _debug(project, "block", "write", "--text", "Books are counted by title.")
+
+    assert "blocks     writing down a new block b-" in text
+    assert ": text, about 0 thing(s), resting on 0 block(s)" in text
+    assert "blocks     wrote the block b-" in text
+
+
+def test_the_log_follows_a_proposal_from_made_to_accepted(tmp_path: Path) -> None:
+    project = _project_with_the_library(tmp_path)
+    (project / "more.ttl").write_text(
+        "@prefix : <http://example.org/lib#> .\n"
+        "@prefix owl: <http://www.w3.org/2002/07/owl#> .\n"
+        ":Author a owl:Class .\n",
+        encoding="utf-8",
+    )
+
+    made = _debug(project, "propose", "add", "library", str(project / "more.ttl"))
+    proposal = _only_proposal(project)
+    accepted = _debug(project, "proposal", "accept", proposal, "--by", "ann")
+
+    _in_this_order(
+        made,
+        [
+            f"proposals  made the proposal {proposal}: 'add' on the ontology 'library'; "
+            "takes out 0 thing(s), puts in 1 statement(s); made from no block",
+            f"proposals  wrote the proposal {proposal} to ",
+        ],
+    )
+    # Accepting, step by step, with the lock around all of it.
+    _in_this_order(
+        accepted,
+        [
+            "lock       took the lock",
+            f"proposals  read the proposal {proposal}: 'add' on the ontology 'library', proposed",
+            "ontology   tried a change on a copy of the ontology: 0 thing(s) taken out, "
+            "1 statement(s) put in",
+            f"proposals  the proposal {proposal} still fits",
+            "ontology   wrote the overlay ",
+            "reads back as intended; its fingerprint is now ",
+            f"proposals  accepting {proposal}: the ontology 'library' goes from fingerprint ",
+            f"proposals  wrote the proposal {proposal} to ",
+            "proposals  added a line to the change log ",
+            f"{proposal} accepted by ann",
+            "state      'library' now stands at: base ",
+            "1 accepted change(s)",
+            "lock       gave the lock",
+        ],
+    )
+
+
+def test_the_log_says_when_a_proposal_is_rejected(tmp_path: Path) -> None:
+    project = _project_with_the_library(tmp_path)
+    proposal = _propose_a_new_class(project)
+
+    text = _debug(project, "proposal", "reject", proposal)
+
+    assert f"proposals  rejecting {proposal}: the ontology 'library' is not touched" in text
+    assert "rejected by" in text  # the line added to the change log
+    assert "wrote the overlay" not in text
+
+
+def test_the_log_shows_a_removal_going_to_the_removed_list(tmp_path: Path) -> None:
+    project = _project_with_the_library(tmp_path)
+    runner.invoke(app, ["block", "get", "library", "--about", "Book", "--project", str(project)])
+    block = _only_block(project)
+    runner.invoke(app, ["propose", "remove", block, "--project", str(project)])
+    proposal = _only_proposal(project)
+    removed = project / ".semantic-space" / "ontologies" / "library" / "removed.json"
+
+    accepted = _debug(project, "proposal", "accept", proposal)
+    afterwards = _debug(project, "inspect", "library")
+
+    assert f"proposals  the block {block} still says what its version " in accepted
+    assert f"ontology   wrote the removed list {removed}: 1 entries" in accepted
+    # From now on a reading takes that statement out.
+    assert f"ontology   read the removed list {removed}: 1 entries" in afterwards
+    assert "1 statements in the file, 1 taken out by the removed list" in afterwards
+
+
+def test_the_log_says_what_check_compares(tmp_path: Path) -> None:
+    project = _project_with_the_library(tmp_path)
+    proposal = _propose_a_new_class(project)
+    runner.invoke(app, ["proposal", "accept", proposal, "--project", str(project)])
+
+    text = _debug(project, "check")
+
+    _in_this_order(
+        text,
+        [
+            "check      'library': carried its 1 accepted proposal(s) out again, from the file "
+            "alone: they give a removed list of 0 entries and an overlay of 1 statements; "
+            "0 gave trouble",
+            "check      'library': the removed list holds 0 entries, 0 of them unexplained, and "
+            "lacks 0; the overlay holds 1 statements, which are the ones the accepted "
+            "proposals give",
+            "check      'library': state.json recorded base ",
+            "check      checked 'library': 3 finding(s), 0 of them a problem",
+        ],
+    )
+
+
+def test_the_log_says_what_check_found_wrong(tmp_path: Path) -> None:
+    project = _project_with_the_library(tmp_path)
+    proposal = _propose_a_new_class(project)
+    runner.invoke(app, ["proposal", "accept", proposal, "--project", str(project)])
+    # Someone adds a statement to the overlay by hand.
+    overlay = project / ".semantic-space" / "ontologies" / "library" / "accepted.ttl"
+    overlay.write_text(
+        overlay.read_text(encoding="utf-8") + "<http://example.org/lib#Shelf> a owl:Class .\n",
+        encoding="utf-8",
+    )
+
+    result = runner.invoke(app, ["--debug", "check", "--project", str(project)])
+
+    assert result.exit_code == 1  # `check` found problems, as it does without the mode
+    text = _newest_log(project / ".semantic-space" / "cache" / "logs")
+    assert (
+        "the overlay holds 2 statements, which are not the ones the accepted proposals give"
+    ) in text
+    assert "check      checked 'library': " in text
+    assert "0 of them a problem" not in text
+    assert "ended with exit status 1" in text

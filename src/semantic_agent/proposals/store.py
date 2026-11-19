@@ -11,12 +11,16 @@ A proposal file is written once when the proposal is made, and once more
 when it is accepted or rejected. The change log only ever grows.
 """
 
+import logging
 from pathlib import Path
 
 from pydantic import ValidationError
 
 from semantic_agent.ontology.formats import write_safely
 from semantic_agent.proposals.model import Decision, Proposal, ProposalError
+
+# What this file writes down in debug mode (see debug.py).
+log = logging.getLogger(__name__)
 
 
 class ProposalStore:
@@ -32,6 +36,28 @@ class ProposalStore:
 
     def get(self, proposal_id: str) -> Proposal:
         """Return the proposal with this id.
+
+        Raises:
+            ProposalError: if there is no such proposal, or its file cannot
+                be read as one.
+        """
+
+        proposal = self._read(proposal_id)
+        log.debug(
+            "read the proposal %s: '%s' on the ontology '%s', %s",
+            proposal.id,
+            proposal.kind,
+            proposal.ontology,
+            proposal.status,
+        )
+        return proposal
+
+    def _read(self, proposal_id: str) -> Proposal:
+        """Read one proposal file.
+
+        ``get`` reads one proposal and says so in the debug log; ``all``
+        reads every proposal and says so once. Both read a file with this
+        method.
 
         Raises:
             ProposalError: if there is no such proposal, or its file cannot
@@ -65,19 +91,27 @@ class ProposalStore:
         except OSError as error:
             msg = f"cannot write {self.path_of(proposal.id)}: {error.strerror or error}"
             raise ProposalError(msg) from error
+        log.debug(
+            "wrote the proposal %s to %s: %s",
+            proposal.id,
+            self.path_of(proposal.id),
+            proposal.status,
+        )
 
     def all(self) -> list[Proposal]:
         """Return every stored proposal, oldest first."""
 
         if not self.folder.is_dir():
+            log.debug("there is no folder %s yet: no proposal has been made", self.folder)
             return []  # no proposal has been made yet
 
         proposals = []
         # `glob` lists the files that match the pattern.
         for path in self.folder.glob("p-*.json"):
             # `stem` is the file name without ".json", which is the proposal id.
-            proposals.append(self.get(path.stem))
+            proposals.append(self._read(path.stem))
         proposals.sort(key=lambda proposal: proposal.created_at)
+        log.debug("read all %d proposal file(s) in %s", len(proposals), self.folder)
         return proposals
 
 
@@ -98,6 +132,13 @@ def append_to_change_log(log_file: Path, decision: Decision) -> None:
     except OSError as error:
         msg = f"cannot write {log_file}: {error.strerror or error}"
         raise ProposalError(msg) from error
+    log.debug(
+        "added a line to the change log %s: %s %s by %s",
+        log_file,
+        decision.proposal,
+        decision.decision,
+        decision.by,
+    )
 
 
 def read_change_log(log_file: Path) -> list[Decision]:
@@ -111,6 +152,7 @@ def read_change_log(log_file: Path) -> list[Decision]:
     try:
         text = log_file.read_text(encoding="utf-8")
     except FileNotFoundError:
+        log.debug("there is no change log %s yet: nothing has been decided", log_file)
         return []
     except OSError as error:
         msg = f"cannot read {log_file}: {error.strerror or error}"
@@ -125,4 +167,5 @@ def read_change_log(log_file: Path) -> list[Decision]:
         except ValidationError as error:
             msg = f"{log_file} holds a line that is not a decision: {error}"
             raise ProposalError(msg) from error
+    log.debug("read the change log %s: %d decision(s)", log_file, len(decisions))
     return decisions

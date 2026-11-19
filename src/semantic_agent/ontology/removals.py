@@ -45,6 +45,7 @@ The removed list only ever applies to the original file. Statements that
 were added through the overlay are deleted from the overlay directly.
 """
 
+import logging
 from pathlib import Path
 from typing import Literal
 
@@ -62,6 +63,9 @@ from semantic_agent.ontology.formulas import (
     text_to_term,
     units_of,
 )
+
+# What this file writes down in debug mode (see debug.py).
+log = logging.getLogger(__name__)
 
 # The predicates that hold the member list of a free-standing group.
 # OWL 2 uses owl:members; OWL 1 used owl:distinctMembers for "all different".
@@ -128,10 +132,12 @@ def read_removals(path: Path | None) -> list[Removal]:
 
     try:
         # pydantic reads the JSON and checks every field.
-        return list(_RemovedList.model_validate_json(text).removals)
+        removals = list(_RemovedList.model_validate_json(text).removals)
     except ValidationError as error:
         msg = f"{path} is not a valid removed list: {error}"
         raise OntologyError(msg) from error
+    log.debug("read the removed list %s: %d entries", path, len(removals))
+    return removals
 
 
 def write_removals(path: Path, removals: list[Removal]) -> None:
@@ -140,6 +146,7 @@ def write_removals(path: Path, removals: list[Removal]) -> None:
     # indent=2 makes the file readable for people and for `git diff`.
     text = _RemovedList(removals=tuple(removals)).model_dump_json(indent=2) + "\n"
     write_safely(path, text.encode("utf-8"))
+    log.debug("wrote the removed list %s: %d entries", path, len(removals))
 
 
 # ---------------------------------------------------------------------------

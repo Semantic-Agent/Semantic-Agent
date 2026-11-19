@@ -14,10 +14,14 @@ There is deliberately no agent tool for either. Like accepting a proposal,
 deciding what is worth keeping is for a person.
 """
 
+import logging
 from datetime import UTC, datetime
 
 from semantic_agent.blocks.model import Block, BlockError, BlockVersion
 from semantic_agent.blocks.store import BlockStore
+
+# What this file writes down in debug mode (see debug.py).
+log = logging.getLogger(__name__)
 
 
 def verify_block(
@@ -44,6 +48,7 @@ def verify_block(
     # `model_copy(update=...)` makes a copy with some fields replaced; the
     # records themselves cannot be changed.
     marked = version.model_copy(update={"verified_by": by, "verified_at": datetime.now(UTC)})
+    log.debug("marking the block %s@%s as verified by %s", block.id, version.version, by)
     return _save_with(store, block, marked), marked
 
 
@@ -64,6 +69,7 @@ def unverify_block(store: BlockStore, block_ref: str) -> tuple[Block, BlockVersi
         raise BlockError(msg)
 
     unmarked = version.model_copy(update={"verified_by": "", "verified_at": None})
+    log.debug("taking the verified mark off the block %s@%s", block.id, version.version)
     return _save_with(store, block, unmarked), unmarked
 
 

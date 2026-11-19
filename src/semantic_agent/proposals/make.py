@@ -20,6 +20,7 @@ workspace has no ontology of the given name.
 
 from __future__ import annotations
 
+import logging
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Literal
 
@@ -41,6 +42,9 @@ from semantic_agent.proposals.store import ProposalStore
 # when the program runs.
 if TYPE_CHECKING:
     from semantic_agent.workspace import Workspace
+
+# What this file writes down in debug mode (see debug.py).
+log = logging.getLogger(__name__)
 
 
 # ---------------------------------------------------------------------------
@@ -275,12 +279,19 @@ def fresh_block(workspace: Workspace, graph: Graph, fingerprint: str, block_ref:
         raise ProposalError(msg) from error
 
     if block.latest.version != version:
+        log.debug(
+            "the block %s is at version %s now, no longer at %s: the ontology has changed",
+            block_id,
+            block.latest.version,
+            version,
+        )
         msg = (
             f"block {block_id} is not at version {version} any more: the ontology "
             f"has changed since. Look at it again with 'block show {block_id}' "
             "and make the proposal from what it says now"
         )
         raise ProposalError(msg)
+    log.debug("the block %s still says what its version %s says", block_id, version)
     return block
 
 
@@ -414,5 +425,15 @@ def _save(
     # record itself cannot be changed.
     proposal = draft.model_copy(update={"id": proposal_id(draft)})
 
+    log.debug(
+        "made the proposal %s: '%s' on the ontology '%s'; takes out %d thing(s), puts in "
+        "%d statement(s); made from %s",
+        proposal.id,
+        kind,
+        ontology_name,
+        len(removals),
+        len(additions),
+        ", ".join(based_on) or "no block",
+    )
     ProposalStore(workspace.proposals_dir).save(proposal)
     return proposal

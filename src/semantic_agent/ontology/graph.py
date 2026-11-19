@@ -30,8 +30,10 @@ original file; comments and the order of statements are not kept.
 """
 
 import hashlib
+import logging
 import tempfile
 from pathlib import Path
+from time import monotonic
 
 from rdflib import Graph
 
@@ -42,6 +44,9 @@ from semantic_agent.ontology.formats import (
     write_safely,
 )
 from semantic_agent.ontology.removals import apply_removals, read_removals
+
+# What this file writes down in debug mode (see debug.py).
+log = logging.getLogger(__name__)
 
 
 def load_graph(
@@ -67,6 +72,8 @@ def load_graph(
             a valid ontology file.
     """
 
+    started = monotonic()  # for the debug log: how long the reading takes
+
     # Step 1: read the bytes and compute the fingerprint.
     content, removed_content, overlay_content = _read_files(source, overlay, removed)
     content_hash = _fingerprint(content, removed_content, overlay_content)
@@ -87,6 +94,7 @@ def load_graph(
             # so we catch them all and report one clear message.
             msg = f"cannot parse {source}: {error}"
             raise OntologyError(msg) from error
+    in_the_file = len(graph)  # how many statements the original file holds
 
     # Step 3: take out what the removed list names. Removals apply to the
     # original file only, which is why this happens before the overlay is
@@ -94,6 +102,7 @@ def load_graph(
     # file no longer contains that statement.
     if removed_content:
         apply_removals(graph, read_removals(removed))
+    after_removals = len(graph)
 
     # Step 4: add the overlay. It is always Turtle, because we write it ourselves.
     if overlay_content:
@@ -103,6 +112,17 @@ def load_graph(
             msg = f"cannot parse {overlay}: {error}"
             raise OntologyError(msg) from error
 
+    log.debug(
+        "read %s: %d statements in the file, %d taken out by the removed list, "
+        "%d more from the overlay; %d in all; fingerprint %s (%.2f s)",
+        source,
+        in_the_file,
+        in_the_file - after_removals,
+        len(graph) - after_removals,
+        len(graph),
+        content_hash[:12],
+        monotonic() - started,
+    )
     return graph, content_hash
 
 
@@ -145,6 +165,7 @@ def save_graph(graph: Graph, target: Path) -> None:
         raise OntologyError(msg) from error
 
     write_safely(target, content)
+    log.debug("wrote %s: %d statements, as %s", target, len(graph), rdf_format)
 
 
 def _read_files(

@@ -33,7 +33,9 @@ RDFS and SKOS vocabularies are read the same way; they simply use fewer of
 these features.
 """
 
+import logging
 from pathlib import Path
+from time import monotonic
 
 from rdflib import OWL, RDF, RDFS, SKOS, Graph, Literal, URIRef
 from rdflib.term import Node
@@ -48,6 +50,9 @@ from semantic_agent.ontology.records import (
     Ontology,
     PropertyRecord,
 )
+
+# What this file writes down in debug mode (see debug.py).
+log = logging.getLogger(__name__)
 
 # The types that mark something as a class.
 # owl:DeprecatedClass is the OWL 1 way of marking an outdated class.
@@ -115,6 +120,8 @@ def read_records(graph: Graph, content_hash: str) -> Ontology:
     it is stored in the returned ``Ontology``.
     """
 
+    started = monotonic()  # for the debug log: how long making the records takes
+
     # Step 1: facts that are stated once for a whole group of classes or
     # properties. We collect them first, so that each record can look up its part.
     disjoint_classes = _collect_disjoint_classes(graph)
@@ -142,6 +149,15 @@ def read_records(graph: Graph, content_hash: str) -> Ontology:
 
     # Step 5: what the ontology says about itself.
     ontology_iri, version_iri, imports = _read_header(graph)
+
+    log.debug(
+        "made the records of %d statements: %d classes, %d properties, %d individuals (%.2f s)",
+        len(graph),
+        len(classes),
+        len(properties),
+        len(individuals),
+        monotonic() - started,
+    )
 
     # Sort by IRI so that the result is always in the same order.
     return Ontology(

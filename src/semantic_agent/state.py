@@ -307,7 +307,7 @@ def record_state(workspace: Workspace, name: str, changes: int) -> None:
     state = read_state(workspace) or ProjectState()
     ontologies = dict(state.ontologies)
     ontologies[name] = state_of(workspace, name, changes)
-    log.debug("'%s' now stands at: %s", name, _in_short(ontologies[name]))
+    log.debug("'%s' now stands at: %s", name, state_in_short(ontologies[name]))
     write_state(workspace, ProjectState(ontologies=ontologies))
 
 
@@ -354,14 +354,14 @@ def state_problems(workspace: Workspace) -> list[str]:
             continue
         seconds = monotonic() - started
         if now == recorded:
-            log.debug("'%s' is as recorded: %s (%.2f s)", name, _in_short(now), seconds)
+            log.debug("'%s' is as recorded: %s (%.2f s)", name, state_in_short(now), seconds)
         else:
             log.debug(
                 "'%s' is NOT as recorded (%.2f s)\nrecorded:  %s\nthe files: %s",
                 name,
                 seconds,
-                _in_short(recorded),
-                _in_short(now),
+                state_in_short(recorded),
+                state_in_short(now),
             )
 
         if now.base != recorded.base:
@@ -384,7 +384,7 @@ def state_problems(workspace: Workspace) -> list[str]:
     return problems
 
 
-def _in_short(state: OntologyState) -> str:
+def state_in_short(state: OntologyState) -> str:
     """Write where an ontology stands in one line, for the debug log.
 
     A fingerprint is long; its first twelve characters are enough to see

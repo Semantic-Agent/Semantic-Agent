@@ -29,6 +29,7 @@ Deciding *whether* a change should be made is not done here; that is the job
 of proposals (``proposals/``).
 """
 
+import logging
 from pathlib import Path
 
 from rdflib import Graph, URIRef
@@ -44,6 +45,9 @@ from semantic_agent.ontology.removals import (
     read_removals,
     write_removals,
 )
+
+# What this file writes down in debug mode (see debug.py).
+log = logging.getLogger(__name__)
 
 # A made-up address. Turtle text may contain a relative IRI such as <#Book>,
 # which only means something next to the address of the file it is in. Text
@@ -135,6 +139,12 @@ def try_change(ontology: Graph, removals: list[Removal], additions: Graph) -> Gr
         msg = f"with this change the ontology can no longer be read: {error}"
         raise OntologyError(msg) from error
 
+    log.debug(
+        "tried a change on a copy of the ontology: %d thing(s) taken out, %d statement(s) "
+        "put in; the copy still gives records and Python classes",
+        len(removals),
+        len(additions),
+    )
     return changed
 
 
@@ -180,6 +190,7 @@ def write_change(
         # A file is only created when there is something to put into it.
         if len(added) > 0 or overlay.exists():
             write_safely(overlay, added.serialize(format="turtle", encoding="utf-8"))
+            log.debug("wrote the overlay %s: %d statements", overlay, len(added))
         if removed_list or removed.exists():
             write_removals(removed, removed_list)
 
@@ -193,8 +204,14 @@ def write_change(
     except Exception:
         for path, contents in old_contents.items():
             _put_back(path, contents)
+        log.debug("the change failed: %s and %s are put back as they were", overlay, removed)
         raise  # pass the same error on to the caller
 
+    log.debug(
+        "the change to %s reads back as intended; its fingerprint is now %s",
+        source,
+        fingerprint[:12],
+    )
     return fingerprint
 
 

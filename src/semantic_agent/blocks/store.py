@@ -11,12 +11,16 @@ Nothing in a block file is ever removed. Saving a block that already exists
 writes the file again with one more version at the end.
 """
 
+import logging
 from pathlib import Path
 
 from pydantic import ValidationError
 
 from semantic_agent.blocks.model import Block, BlockError
 from semantic_agent.ontology.formats import write_safely
+
+# What this file writes down in debug mode (see debug.py).
+log = logging.getLogger(__name__)
 
 
 class BlockStore:
@@ -37,7 +41,26 @@ class BlockStore:
             BlockError: if the file exists but cannot be read as a block.
         """
 
-        path = self.path_of(block_id)
+        block = self._read(self.path_of(block_id))
+        if block is not None:
+            log.debug(
+                "read the block %s: %d version(s), the latest is %s",
+                block.id,
+                len(block.versions),
+                block.latest.version,
+            )
+        return block
+
+    def _read(self, path: Path) -> Block | None:
+        """Read one block file. Returns ``None`` if the file is not there.
+
+        ``find`` reads one block and says so in the debug log; ``all`` reads
+        every block and says so once. Both read a file with this method.
+
+        Raises:
+            BlockError: if the file exists but cannot be read as a block.
+        """
+
         try:
             text = path.read_text(encoding="utf-8")
         except FileNotFoundError:
@@ -76,16 +99,30 @@ class BlockStore:
         except OSError as error:
             msg = f"cannot write {self.path_of(block.id)}: {error.strerror or error}"
             raise BlockError(msg) from error
+        log.debug(
+            "wrote the block %s to %s: %d version(s), the latest is %s",
+            block.id,
+            self.path_of(block.id),
+            len(block.versions),
+            block.latest.version,
+        )
 
     def all(self) -> list[Block]:
         """Return every stored block, in order of id."""
 
         if not self.folder.is_dir():
+            log.debug("there is no folder %s yet: no block has been taken", self.folder)
             return []  # no block has been taken yet
 
         blocks = []
         # `glob` lists the files that match the pattern; sorted for a fixed order.
         for path in sorted(self.folder.glob("b-*.json")):
-            # `stem` is the file name without ".json", which is the block id.
-            blocks.append(self.get(path.stem))
+            block = self._read(path)
+            if block is None:
+                # The file was there a moment ago: another program took it away.
+                # `stem` is the file name without ".json", which is the block id.
+                msg = f"no block '{path.stem}' in {self.folder}"
+                raise BlockError(msg)
+            blocks.append(block)
+        log.debug("read all %d block file(s) in %s", len(blocks), self.folder)
         return blocks

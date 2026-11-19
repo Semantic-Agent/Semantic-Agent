@@ -17,6 +17,7 @@ Rejecting only does step 3.
 
 from __future__ import annotations
 
+import logging
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Literal
 
@@ -37,6 +38,9 @@ if TYPE_CHECKING:
     from rdflib import Graph
 
     from semantic_agent.workspace import Workspace
+
+# What this file writes down in debug mode (see debug.py).
+log = logging.getLogger(__name__)
 
 
 def check_proposal(workspace: Workspace, proposal: Proposal) -> None:
@@ -87,6 +91,14 @@ def accept_proposal(
             read_turtle(proposal.additions, graph),
         )
 
+        log.debug(
+            "accepting %s: the ontology '%s' goes from fingerprint %s to %s",
+            proposal.id,
+            proposal.ontology,
+            fingerprint_before[:12],
+            fingerprint_after[:12],
+        )
+
         # Step 3: record the decision.
         accepted = _record(
             workspace,
@@ -126,6 +138,7 @@ def reject_proposal(
         store = ProposalStore(workspace.proposals_dir)
         proposal = store.get(proposal_id)
         _require_undecided(proposal)
+        log.debug("rejecting %s: the ontology '%s' is not touched", proposal.id, proposal.ontology)
         return _record(workspace, store, proposal, "rejected", decided_by, reason=reason)
 
 
@@ -177,6 +190,13 @@ def _checked_graph(workspace: Workspace, proposal: Proposal) -> tuple[Graph, str
         msg = f"proposal {proposal.id} no longer fits the ontology: {error}"
         raise ProposalError(msg) from error
 
+    log.debug(
+        "the proposal %s still fits: its %d block(s) say the same, and its change works on "
+        "the ontology '%s' as it is now",
+        proposal.id,
+        len(proposal.based_on),
+        proposal.ontology,
+    )
     return graph, fingerprint
 
 

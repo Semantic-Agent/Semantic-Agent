@@ -32,9 +32,11 @@ which one. Everything after it can then simply go by the file ending.
 """
 
 import hashlib
+import logging
 import re
 import tempfile
 from pathlib import Path
+from time import monotonic
 from typing import Literal
 
 import pyhornedowl
@@ -42,6 +44,9 @@ import pyhornedowl.model as model
 from rdflib import OWL, Graph, URIRef
 
 from semantic_agent.errors import SemanticAgentError
+
+# What this file writes down in debug mode (see debug.py).
+log = logging.getLogger(__name__)
 
 
 class OntologyError(SemanticAgentError):
@@ -183,6 +188,12 @@ def rdf_version_of(source: Path, folder: Path) -> Path:
         target = folder / f"{source.stem}-{fingerprint}{truthful_suffixes[0]}"
         if not target.exists():
             write_safely(target, content)
+        log.debug(
+            "%s is %s under another ending: read from a copy with a truthful one, %s",
+            source,
+            file_format,
+            target,
+        )
         return target
 
     # Case 3: an OWL-only format. Convert it, e.g. to "pizza-3f2a9c81d0e4.nt".
@@ -190,6 +201,7 @@ def rdf_version_of(source: Path, folder: Path) -> Path:
     if target.exists():
         return target  # converted on an earlier run
 
+    started = monotonic()  # for the debug log: how long the conversion takes
     try:
         graph = _convert_to_graph(source, file_format)
         # N-Triples is the simplest RDF format: one triple per line.
@@ -200,6 +212,13 @@ def rdf_version_of(source: Path, folder: Path) -> Path:
         # them all and give one clear message.
         msg = f"cannot convert {source} to RDF: {error}"
         raise OntologyError(msg) from error
+    log.debug(
+        "converted %s from %s to RDF: %d statements (%.2f s)",
+        source,
+        file_format,
+        len(graph),
+        monotonic() - started,
+    )
     return target
 
 

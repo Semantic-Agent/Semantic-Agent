@@ -24,6 +24,7 @@ written blocks about it.
 
 from __future__ import annotations
 
+import logging
 import secrets
 from typing import TYPE_CHECKING
 
@@ -48,6 +49,9 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
 
     from semantic_agent.blocks.store import BlockStore
+
+# What this file writes down in debug mode (see debug.py).
+log = logging.getLogger(__name__)
 
 
 def write_block(
@@ -111,6 +115,13 @@ def write_block(
         based_on=tuple(evidence),
         versions=(version,),
     )
+    log.debug(
+        "writing down a new block %s: %s, about %d thing(s), resting on %d block(s)",
+        block.id,
+        version.form,
+        len(block.about),
+        len(evidence),
+    )
     store.save(block)
     return block
 
@@ -148,6 +159,12 @@ def revise_block(
     # `model_copy(update=...)` makes a copy with some fields replaced; the
     # records themselves cannot be changed.
     revised = block.model_copy(update={"versions": (*block.versions, version)})
+    log.debug(
+        "giving the written block %s a new version: %s, after %s",
+        block.id,
+        version.version,
+        block.latest.version,
+    )
     store.save(revised)
     return revised
 

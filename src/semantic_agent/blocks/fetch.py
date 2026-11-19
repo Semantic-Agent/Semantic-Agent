@@ -17,6 +17,7 @@ still up to date are all the same steps:
 """
 
 import hashlib
+import logging
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
@@ -27,6 +28,9 @@ from rdflib.compare import to_isomorphic
 from semantic_agent.blocks.model import Block, BlockVersion, Selector, block_id
 from semantic_agent.blocks.select import Selection, select
 from semantic_agent.blocks.store import BlockStore
+
+# What this file writes down in debug mode (see debug.py).
+log = logging.getLogger(__name__)
 
 # What `fetch_block` found out about the block, compared with the store.
 Outcome = Literal["new", "unchanged", "new version"]
@@ -65,15 +69,30 @@ def fetch_block(
     identifier = block_id(ontology_name, selector)
     stored = store.find(identifier)
 
+    # For the debug log: what was taken, in words.
+    taken = (
+        f"took {selector.describe()} from '{ontology_name}': {version.statement_count} "
+        f"statement(s), version {version.version}"
+    )
+
     if stored is not None and stored.latest.version == version.version:
+        log.debug("%s; the block %s holds that version already", taken, identifier)
         return stored, "unchanged"
 
     if stored is not None:
         # `model_copy(update=...)` makes a copy with some fields replaced;
         # the records themselves cannot be changed.
         block = stored.model_copy(update={"versions": (*stored.versions, version)})
+        log.debug(
+            "%s; the block %s was at version %s, so this is a new version of it",
+            taken,
+            identifier,
+            stored.latest.version,
+        )
         store.save(block)
         return block, "new version"
+
+    log.debug("%s; this is a new block, %s", taken, identifier)
 
     block = Block(
         id=identifier,

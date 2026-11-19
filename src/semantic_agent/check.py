@@ -24,7 +24,9 @@ print it.
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
+from time import monotonic
 from typing import TYPE_CHECKING
 
 from rdflib import Graph
@@ -40,13 +42,16 @@ from semantic_agent.ontology import (
 )
 from semantic_agent.proposals.decide import accepted_changes
 from semantic_agent.proposals.store import ProposalStore, read_change_log
-from semantic_agent.state import read_state, shown_path, state_of
+from semantic_agent.state import read_state, shown_path, state_in_short, state_of
 
 # Imports under TYPE_CHECKING are only used by the type checker (mypy), not
 # when the program runs.
 if TYPE_CHECKING:
     from semantic_agent.ontology import Removal
     from semantic_agent.workspace import Workspace
+
+# What this file writes down in debug mode (see debug.py).
+log = logging.getLogger(__name__)
 
 
 # `frozen=True` makes the object read-only after it is created.
@@ -62,10 +67,12 @@ def check_ontology(workspace: Workspace, name: str) -> list[Finding]:
     """Check the ontology called ``name`` and return what was found, in order."""
 
     findings = []
+    started = monotonic()  # for the debug log: how long the check takes
 
     # 1. Which file is it read from, and is that file there?
     source = workspace.ontology_source(name)
     if not source.is_file():
+        log.debug("'%s': its file %s is not there; nothing else can be checked", name, source)
         return [Finding(False, f"its file {shown_path(source, workspace)} is not there")]
     if source == workspace.ontology_base(name):
         findings.append(
@@ -93,6 +100,14 @@ def check_ontology(workspace: Workspace, name: str) -> list[Finding]:
     except SemanticAgentError as error:
         findings.append(Finding(False, str(error)))
 
+    problems = sum(1 for finding in findings if not finding.ok)
+    log.debug(
+        "checked '%s': %d finding(s), %d of them a problem (%.2f s)",
+        name,
+        len(findings),
+        problems,
+        monotonic() - started,
+    )
     return findings
 
 
@@ -160,10 +175,12 @@ def replay(workspace: Workspace, name: str) -> tuple[list[Removal], Graph, list[
     removed_list: list[Removal] = []
 
     troubles = []
+    carried_out = 0  # for the debug log: how many accepted proposals there were
     store = ProposalStore(workspace.proposals_dir)
     for decision in read_change_log(workspace.change_log):
         if decision.ontology != name or decision.decision != "accepted":
             continue
+        carried_out += 1
 
         try:
             proposal = store.get(decision.proposal)
@@ -185,6 +202,15 @@ def replay(workspace: Workspace, name: str) -> tuple[list[Removal], Graph, list[
                 "that the ontology does not hold at that point"
             )
 
+    log.debug(
+        "'%s': carried its %d accepted proposal(s) out again, from the file alone: they give "
+        "a removed list of %d entries and an overlay of %d statements; %d gave trouble",
+        name,
+        carried_out,
+        len(removed_list),
+        len(added),
+        len(troubles),
+    )
     return removed_list, added, troubles
 
 
@@ -234,6 +260,16 @@ def _compare_with_the_record(workspace: Workspace, name: str) -> list[Finding]:
             msg = f"cannot parse {overlay_file}: {error}"
             raise OntologyError(msg) from error
     overlay_differs = not isomorphic(actual_added, expected_added)
+    log.debug(
+        "'%s': the removed list holds %d entries, %d of them unexplained, and lacks %d; "
+        "the overlay holds %d statements, which are %s the accepted proposals give",
+        name,
+        len(actual_entries),
+        unexplained,
+        missing,
+        len(actual_added),
+        "not the ones" if overlay_differs else "the ones",
+    )
     if overlay_differs:
         findings.append(
             Finding(
@@ -265,6 +301,12 @@ def _compare_with_the_summary(workspace: Workspace, name: str) -> list[Finding]:
         return [Finding(True, "nothing is recorded about it in state.json yet")]
 
     now = state_of(workspace, name, changes=accepted_changes(workspace, name))
+    log.debug(
+        "'%s': state.json recorded %s; the files and the change log give %s",
+        name,
+        state_in_short(recorded),
+        state_in_short(now),
+    )
     findings = []
     if now.base != recorded.base:
         findings.append(
