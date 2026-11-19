@@ -640,6 +640,28 @@ The endpoint is an [Oxigraph](https://github.com/oxigraph/oxigraph) server, inst
 `.semantic-space/cache/endpoints/<name>/`, and the store is kept when the endpoint stops.
 Linux and macOS only.
 
+## Debug mode
+
+To see what a command does, put `--debug` before it:
+
+```bash
+uv run semantic-agent --debug check
+```
+
+The command then writes what it does into a log file, shows the same lines dimmed on the
+screen, and says where the file is. When it stops with an error, the place in the code the
+error came from follows the error. In a chat the lines go to the file only; follow it from a
+second terminal with `tail -f`.
+
+| Command run | Its log |
+|---|---|
+| in a project | `.semantic-space/cache/logs/`, one file per command, the newest 50 kept |
+| outside any project | `~/.semantic-agent/logs/` |
+
+`export SEMANTIC_AGENT_DEBUG=1` switches the mode on for every command of that terminal.
+So far a log holds a command's first and last line, its project, and its errors; the steps in
+between are being added.
+
 ## Develop
 
 ```bash

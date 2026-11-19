@@ -1,0 +1,409 @@
+"""Debug mode: a command writes down what it does, step by step.
+
+The mode is switched on for one command with ``semantic-agent --debug ...``,
+or for every command with the variable ``SEMANTIC_AGENT_DEBUG=1``. Then:
+
+* every step is written as one line into a **log file**, one file per command;
+* the same lines are shown **on the screen**, dimmed, on the error stream.
+  In a chat they go to the file only, because they would tear its display;
+* an error meant for the user still shows its one line, and below it **where
+  in the code it came from**.
+
+Switched off, nothing in this file does anything: no file is made, and a
+command prints exactly what it printed before the mode existed.
+
+A line looks like this: the time, the part of the tool that speaks, and a
+plain sentence::
+
+    04:41:58.120  command    semantic-agent 0.1.0 · Python 3.14.4 · check
+    04:41:58.133  command    project: /home/ann/coins
+    04:41:59.033  command    ended with exit status 0 after 0.91 s
+
+Where the log file goes::
+
+    a command in a project    .semantic-space/cache/logs/2026-11-19_04-41-58_check.log
+    any other command         ~/.semantic-agent/logs/2026-11-19_04-41-58_chatgpt-login.log
+
+The project's ``cache/`` folder belongs to one machine and can be deleted at
+any time; so can a log. Only the newest 50 files of a folder are kept.
+
+How the parts fit together
+--------------------------
+The lines are written with Python's own ``logging`` library. A file of the
+tool that has something to say asks for a logger and uses it::
+
+    log = logging.getLogger(__name__)
+    log.debug("project: %s", workspace.root)
+
+While the mode is off, such a line costs almost nothing and goes nowhere.
+``start`` switches the mode on: it gives the logger of the whole package two
+receivers, one for the log file (``_LogFile``) and one for the screen
+(``_Screen``). ``end`` writes the last line and takes them away again.
+
+One difficulty: when a command starts, the program does not know yet which
+project it works on, and so not where the log file belongs. ``_LogFile``
+therefore keeps the lines until the place is known:
+
+1. ``start``     the command begins; the first line is written (and kept).
+2. ``log_into``  the command has found its project; the file is made in the
+                 project's cache folder and receives the lines kept so far.
+3. ``end``       the command is over. If no project was found, the file is
+                 made now, in the system workspace.
+
+``where_an_error_came_from`` is called by ``fail`` (``cli_common.py``), the
+one function that prints an "Error: ..." line.
+"""
+
+from __future__ import annotations
+
+import logging
+import platform
+import sys
+import traceback
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+from time import monotonic
+from typing import TYPE_CHECKING
+
+import typer
+
+from semantic_agent import __version__
+from semantic_agent.system import system_dir
+
+# Imports under TYPE_CHECKING are only used by the type checker (mypy), not
+# when the program runs.
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+# The variable that switches the mode on for every command: SEMANTIC_AGENT_DEBUG=1.
+DEBUG_VARIABLE = "SEMANTIC_AGENT_DEBUG"
+
+# Name of the folder that holds the log files, in a project's cache folder
+# and in the system workspace.
+LOGS_DIR_NAME = "logs"
+
+# How many log files a folder keeps. When a new one is made, the oldest go.
+KEPT_LOGS = 50
+
+# The logger of this file, and the logger of the whole package. A logger's
+# name is the name of its file ("semantic_agent.debug"); what is written to
+# any logger of the package also reaches the package's logger.
+log = logging.getLogger(__name__)
+_PACKAGE_LOGGER = logging.getLogger("semantic_agent")
+
+# How wide the first two columns of a line are: "04:41:58.120  command    ".
+# The following lines of a text of several lines are indented by this much.
+_PART_WIDTH = 9
+_INDENT = " " * (len("04:41:58.120") + 2 + _PART_WIDTH + 2)
+
+
+# ---------------------------------------------------------------------------
+# How a line is written
+# ---------------------------------------------------------------------------
+
+
+class _Line(logging.Formatter):
+    """Writes one step as a line: the time, the part of the tool, the sentence."""
+
+    def format(self, record: logging.LogRecord) -> str:
+        # `record.created` is the moment the step was written down, in
+        # seconds; we show it as the time of day with milliseconds.
+        moment = datetime.fromtimestamp(record.created)
+        time = moment.strftime("%H:%M:%S") + f".{moment.microsecond // 1000:03d}"
+        part = _part_of(record.name).ljust(_PART_WIDTH)
+
+        # A text of several lines (a traceback) keeps its lines, indented so
+        # that they stand below the sentence of the first one.
+        first, *others = record.getMessage().splitlines() or [""]
+        lines = [f"{time}  {part}  {first}"]
+        lines.extend(_INDENT + other for other in others)
+        return "\n".join(lines)
+
+
+def _part_of(logger_name: str) -> str:
+    """Return the part of the tool a logger belongs to, for the second column.
+
+    The part follows the code's files and folders: the logger
+    "semantic_agent.endpoints.process" belongs to "endpoints". The files of
+    the command line (``cli.py``, ``cli_block.py``, ...) and this file all
+    speak as "command".
+    """
+
+    names = logger_name.split(".")
+    # names[0] is "semantic_agent"; the name after it is the file or folder.
+    name = names[1] if len(names) > 1 else names[0]
+    if name.startswith("cli") or name == "debug":
+        return "command"
+    return name
+
+
+# ---------------------------------------------------------------------------
+# The two receivers of the lines
+# ---------------------------------------------------------------------------
+
+
+class _LogFile(logging.Handler):
+    """Receives every line and writes it into the log file of this command.
+
+    Until ``open_in`` has named the folder, the lines are kept in a list.
+    """
+
+    def __init__(self, command: str, started_at: datetime) -> None:
+        super().__init__()
+        self.setFormatter(_Line())
+        self.command = command  # for the file's name, e.g. "block-verify"
+        self.started_at = started_at
+        self.path: Path | None = None  # the log file, once it exists
+        self.waiting: list[str] = []  # the lines written before it exists
+        self.given_up = False  # True if the file could not be made
+
+    def emit(self, record: logging.LogRecord) -> None:
+        """Called by ``logging`` for every step that is written down."""
+
+        line = self.format(record)
+        if self.path is None:
+            if not self.given_up:
+                self.waiting.append(line)
+            return
+        # The file is opened and closed for each line. A command writes few
+        # lines, and so the file is complete at every moment: it can be
+        # followed from a second terminal with `tail -f`.
+        with self.path.open("a", encoding="utf-8") as file:
+            file.write(line + "\n")
+
+    def open_in(self, folder: Path) -> Path | None:
+        """Make the log file in ``folder`` and write the lines kept so far into it.
+
+        Returns:
+            The path of the file, or ``None`` if it could not be made (the
+            folder cannot be written to). The lines are then dropped: the
+            command itself must not fail because of its log.
+        """
+
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+            path = _new_log_path(folder, self.started_at, self.command)
+            path.write_text("".join(line + "\n" for line in self.waiting), encoding="utf-8")
+            _delete_the_oldest(folder)
+        except OSError:
+            self.given_up = True
+            self.waiting = []
+            return None
+
+        self.path = path
+        self.waiting = []
+        return path
+
+
+class _Screen(logging.Handler):
+    """Receives every line and shows it on the screen, dimmed."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setFormatter(_Line())
+
+    def emit(self, record: logging.LogRecord) -> None:
+        # err=True writes to the error stream, so that what a command prints
+        # as its result stays clean and can still be piped into a file.
+        # `secho` leaves the dimming out when the stream is not a terminal.
+        typer.secho(self.format(record), err=True, dim=True)
+
+
+def _new_log_path(folder: Path, started_at: datetime, command: str) -> Path:
+    """Return the path for a new log file: the moment the command began, then its name.
+
+    Example: ``2026-11-19_04-41-58_check.log``. Two commands of the same
+    name begun in the same second would get the same name; the second one
+    is then called ``..._check_2.log``.
+    """
+
+    name = f"{started_at.strftime('%Y-%m-%d_%H-%M-%S')}_{command}"
+    path = folder / f"{name}.log"
+    number = 2
+    while path.exists():
+        path = folder / f"{name}_{number}.log"
+        number += 1
+    return path
+
+
+def _delete_the_oldest(folder: Path) -> None:
+    """Delete the oldest log files of ``folder``, so that ``KEPT_LOGS`` remain.
+
+    A file's name starts with the moment its command began, so sorting the
+    names puts the oldest first.
+    """
+
+    logs = sorted(folder.glob("*.log"))
+    # With 50 files or fewer, `logs[:-50]` is an empty list.
+    for old in logs[:-KEPT_LOGS]:
+        old.unlink(missing_ok=True)  # another command may have deleted it just now
+
+
+# ---------------------------------------------------------------------------
+# Switching the mode on and off
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class _Session:
+    """The debug mode of the command that is running."""
+
+    started: float  # when the command began, on the clock that measures durations
+    file: _LogFile
+    screen: _Screen | None  # None when the lines go to the file only
+
+
+# The session of the running command, or None while the mode is off.
+_session: _Session | None = None
+
+
+def is_on() -> bool:
+    """True while the debug mode is switched on."""
+
+    return _session is not None
+
+
+def start(words: Sequence[str], command: str, *, on_screen: bool) -> None:
+    """Switch the debug mode on for the command that begins now.
+
+    ``words`` is what was typed after ``semantic-agent``, for the first line
+    of the log. ``command`` names the command for the log file's name, such
+    as "check" or "block-verify". With ``on_screen=False`` the lines go to
+    the file only.
+    """
+
+    # `global` lets this function replace the variable defined above.
+    global _session
+    if _session is not None:
+        end()  # a command before this one did not finish its session
+
+    file = _LogFile(command, datetime.now())
+    screen = _Screen() if on_screen else None
+    _session = _Session(started=monotonic(), file=file, screen=screen)
+
+    # From now on every `log.debug(...)` of the package reaches the two
+    # receivers. `propagate = False`: and nobody else, in case the program
+    # that uses this package has set up logging of its own.
+    _PACKAGE_LOGGER.setLevel(logging.DEBUG)
+    _PACKAGE_LOGGER.propagate = False
+    _PACKAGE_LOGGER.addHandler(file)
+    if screen is not None:
+        _PACKAGE_LOGGER.addHandler(screen)
+
+    log.debug(
+        "semantic-agent %s · Python %s · %s",
+        __version__,
+        platform.python_version(),
+        " ".join(words),
+    )
+
+
+def log_into(cache_dir: Path) -> None:
+    """Say that the command works on a project: its log belongs in ``cache_dir``.
+
+    Called once the project is found. Does nothing while the mode is off,
+    or if the log file exists already.
+    """
+
+    if _session is None or _session.file.path is not None:
+        return
+    _open_the_file(_session.file, cache_dir / LOGS_DIR_NAME)
+
+
+def where_an_error_came_from(message: str) -> None:
+    """Write down where in the code an error meant for the user came from.
+
+    Called by ``fail`` just after it has printed "Error: ``message``". Does
+    nothing while the mode is off.
+
+    Usually ``fail`` is called while an error is being handled
+    (``except ManifestError as error: fail(str(error))``); that error's
+    traceback is the answer. When ``fail`` is called directly, the answer is
+    the chain of calls in our own code that led to it.
+    """
+
+    if _session is None:
+        return
+
+    error = sys.exc_info()[1]  # the error being handled right now, if any
+    if error is not None:
+        origin = "".join(traceback.format_exception(error))
+    else:
+        # The last two calls are `fail` and this function: left out.
+        calls = traceback.extract_stack()[:-2]
+        # Only the calls in the tool's own files: those of the libraries
+        # that started the command say nothing about the error.
+        own_files = str(Path(__file__).parent)
+        ours = [call for call in calls if call.filename.startswith(own_files)]
+        origin = "Reached by these calls (the last one stopped the command):\n"
+        origin += "".join(traceback.format_list(ours))
+
+    log.debug("Error: %s\n%s", message, origin.rstrip())
+
+
+def end() -> None:
+    """Write the last line of the command's log, and switch the mode off.
+
+    Called when the command is over, however it ended. Does nothing while
+    the mode is off.
+    """
+
+    global _session
+    if _session is None:
+        return
+    session = _session
+    seconds = monotonic() - session.started
+
+    # How did the command end? If it was stopped by an error, that error is
+    # still in flight at this moment, and `sys.exc_info` shows it.
+    error = sys.exc_info()[1]
+    # Two kinds of error carry an exit status: `typer.Exit`, with which a
+    # command of ours stops on purpose (for instance after `fail` has
+    # printed an error), and the errors Typer raises when the command line
+    # itself is wrong (an unknown option, a missing argument).
+    exit_status = getattr(error, "exit_code", None)
+    if error is None:
+        outcome = "ended with exit status 0"
+    elif isinstance(error, typer.Abort | KeyboardInterrupt):
+        outcome = "stopped from the keyboard"
+    elif isinstance(exit_status, int):
+        outcome = f"ended with exit status {exit_status}"
+    else:
+        # Anything else is a bug. Python prints its traceback on the screen
+        # by itself, so here it is written into the file only.
+        if session.screen is not None:
+            _PACKAGE_LOGGER.removeHandler(session.screen)
+        origin = "".join(traceback.format_exception(error))
+        log.debug("stopped by an error that is a bug in the tool\n%s", origin.rstrip())
+        outcome = "ended"
+    log.debug("%s after %.2f s", outcome, seconds)
+
+    # A command that found no project: its log goes to the system workspace.
+    if session.file.path is None:
+        _open_the_file(session.file, system_dir() / LOGS_DIR_NAME)
+
+    # Leave the logging as it was found.
+    _PACKAGE_LOGGER.removeHandler(session.file)
+    if session.screen is not None:
+        _PACKAGE_LOGGER.removeHandler(session.screen)
+    _PACKAGE_LOGGER.setLevel(logging.NOTSET)
+    _PACKAGE_LOGGER.propagate = True
+    _session = None
+
+
+def _open_the_file(file: _LogFile, folder: Path) -> None:
+    """Make the log file in ``folder`` and say on the screen where it is."""
+
+    path = file.open_in(folder)
+    # This one line is shown in a chat as well: it is how the person learns
+    # which file to follow from a second terminal.
+    if path is None:
+        typer.secho(
+            f"The debug log could not be written into {folder}: check that you may "
+            "write there. The command goes on without a log file.",
+            err=True,
+            dim=True,
+        )
+    else:
+        typer.secho(f"debug log: {path}", err=True, dim=True)

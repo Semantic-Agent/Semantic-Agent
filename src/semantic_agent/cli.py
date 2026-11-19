@@ -9,6 +9,7 @@ command files are in ``cli_common.py``.
 Commands defined here::
 
     semantic-agent --version
+    semantic-agent --debug COMMAND ...   write down what the command does (see debug.py)
     semantic-agent init                  make a folder a project, with a starter manifest
     semantic-agent add FILE              take an ontology file of yours into the project
     semantic-agent status                check the manifest and list its contents
@@ -42,11 +43,12 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any
 
 import typer
+from typer.core import TyperGroup
 
-from semantic_agent import __version__
+from semantic_agent import __version__, debug
 from semantic_agent.check import check_as_text
 from semantic_agent.cli_agent import agent_app, run_app
 from semantic_agent.cli_block import block_app
@@ -86,12 +88,40 @@ from semantic_agent.workspace import (
     status_as_text,
 )
 
+# Under this name the words typed after "semantic-agent" are kept for the
+# debug mode (see `_CommandsThatKeepTheWords` and `main`).
+_WORDS_TYPED = "semantic_agent.words_typed"
+
+
+class _CommandsThatKeepTheWords(TyperGroup):
+    """The program's commands, which also keep the words that were typed.
+
+    Typer builds the program as a *group*: an object that holds the commands
+    and reads the command line. Its method ``parse_args`` is handed every
+    word typed after "semantic-agent". This class is Typer's own group with
+    one addition: before reading the words, it puts a copy of them aside.
+
+    The debug mode needs them, for the first line of its log and for the
+    log file's name. Nothing else tells them to the function that runs
+    before the command (``main``).
+    """
+
+    # `ctx` is the context of the command line, the same object that `main`
+    # receives as a `typer.Context`. It is typed `Any` here because the
+    # class Typer names in its own method has no public name.
+    def parse_args(self, ctx: Any, args: list[str]) -> list[str]:
+        # `ctx.meta` is a place the library offers for a program's own notes.
+        ctx.meta[_WORDS_TYPED] = list(args)
+        return super().parse_args(ctx, args)
+
+
 # The main application. Commands are attached to it with `@app.command()`.
 app = typer.Typer(
     name="semantic-agent",
     help="Agents that work on OWL ontologies through a shared toolbox.",
     no_args_is_help=True,  # typing just "semantic-agent" shows the help text
     add_completion=False,  # do not add Typer's shell-completion options to the help
+    cls=_CommandsThatKeepTheWords,  # Typer's group, which also keeps the words typed
 )
 
 # A group of sub-commands: "semantic-agent endpoint up", "... endpoint down", etc.
@@ -209,10 +239,41 @@ def _print_version(requested: bool) -> None:
 # ---------------------------------------------------------------------------
 
 
+def _command_typed(ctx: typer.Context, words: list[str]) -> tuple[str, list[str]]:
+    """Find the command among the words typed after "semantic-agent".
+
+    Returns:
+        The command's name for a log file, and the words from the command on.
+        For ``--debug block verify b-0d0162bffa`` that is "block-verify" and
+        ``["block", "verify", "b-0d0162bffa"]``.
+    """
+
+    # Options of the program itself, such as --debug, stand before the command.
+    start = 0
+    while start < len(words) and words[start].startswith("-"):
+        start += 1
+
+    # Follow the words down the groups of commands: "block" is a group,
+    # "verify" a command in it, and what comes after are its arguments.
+    names = []
+    command = ctx.command
+    for word in words[start:]:
+        if not isinstance(command, TyperGroup):
+            break  # a command was reached; the other words are its arguments
+        found = command.get_command(ctx, word)
+        if found is None:
+            break  # not a command of this group
+        names.append(word)
+        command = found
+
+    return "-".join(names) or "semantic-agent", words[start:]
+
+
 # A "callback" in Typer is a function that runs before any command. We use it
-# only to add the --version option to the program itself.
+# for the options of the program itself: --version and --debug.
 @app.callback()
 def main(
+    ctx: typer.Context,
     version: Annotated[
         bool,
         typer.Option(
@@ -222,11 +283,29 @@ def main(
             help="Show the installed version and exit.",
         ),
     ] = False,
+    debug_mode: Annotated[
+        bool,
+        typer.Option(
+            "--debug",
+            # The variable does the same as the option, for every command.
+            envvar=debug.DEBUG_VARIABLE,
+            help="Write down what the command does, step by step: into a log file and, "
+            "dimmed, on the screen. An error then also shows where in the code it came from.",
+        ),
+    ] = False,
 ) -> None:
     """Run and manage Semantic Agent workspaces."""
 
     # The value itself is not needed here: `_print_version` has done the work.
     del version
+
+    if debug_mode:
+        name, words = _command_typed(ctx, ctx.meta.get(_WORDS_TYPED, []))
+        # In a chat the lines go to the log file only: on the screen they
+        # would tear the display of the conversation.
+        debug.start(words, name, on_screen=ctx.invoked_subcommand != "chat")
+        # Typer calls this when the command is over, however it ended.
+        ctx.call_on_close(debug.end)
 
 
 @app.command()

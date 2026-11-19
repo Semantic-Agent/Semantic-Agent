@@ -17,6 +17,7 @@ from pathlib import Path
 
 import pytest
 
+from semantic_agent import debug
 from semantic_agent.endpoints import EndpointDriver, driver_for
 from semantic_agent.endpoints import oxigraph as oxigraph_module
 from semantic_agent.system import HOME_VARIABLE
@@ -59,6 +60,27 @@ def private_sign_in_folder(
     folder = tmp_path_factory.mktemp("private-settings")
     monkeypatch.setenv("XDG_CONFIG_HOME", str(folder))
     return folder
+
+
+@pytest.fixture(autouse=True)
+def debug_mode_off(system_home: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """No test runs in debug mode unless it switches the mode on itself.
+
+    The developer may have ``SEMANTIC_AGENT_DEBUG=1`` set in the shell for an
+    afternoon of testing by hand. With it, every command a test runs would
+    print debug lines and write a log file, and tests that compare what a
+    command prints would fail. So the variable is taken away for each test.
+
+    After the test, a debug mode that the test switched on and did not
+    switch off is ended, so that it cannot reach the next test. (This
+    fixture asks for ``system_home`` so that the system workspace is still
+    the test's own folder at that moment: a last log file may be written
+    there.)
+    """
+
+    monkeypatch.delenv(debug.DEBUG_VARIABLE, raising=False)
+    yield
+    debug.end()
 
 
 @pytest.fixture

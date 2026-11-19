@@ -5,16 +5,25 @@ The commands are spread over several files (``cli.py`` for the main ones,
 share: the ``--project`` and ``--by`` options, finding and loading the
 project's workspace, and the helpers that stop the program with a readable
 error.
+
+Two places here speak to the debug mode (``debug.py``): ``load_workspace``
+tells it which project the command works on, and ``fail`` lets it write
+down where an error came from. While the mode is off, neither does anything.
 """
 
+import logging
 from pathlib import Path
 from typing import Annotated, NoReturn
 
 import typer
 
+from semantic_agent import debug
 from semantic_agent.state import StateError, state_problems
 from semantic_agent.system import SystemConfigError
 from semantic_agent.workspace import SPACE_DIR_NAME, ManifestError, Workspace, find_project
+
+# What this file writes down in debug mode (see debug.py).
+log = logging.getLogger(__name__)
 
 # In Typer, `Annotated[<type>, typer.Option(...)]` describes a command-line
 # option: its Python type first, then how it appears on the command line.
@@ -52,6 +61,8 @@ def fail(message: str) -> NoReturn:
     """
 
     typer.echo(f"Error: {message}", err=True)  # err=True prints to the error stream
+    # In debug mode, the place in the code the error came from follows.
+    debug.where_an_error_came_from(message)
     raise typer.Exit(code=1)
 
 
@@ -79,6 +90,10 @@ def load_workspace(folder: Path | None) -> Workspace:
 
     try:
         workspace = Workspace.load(folder)
+        # In debug mode: the project is known now, so the command's log
+        # file can be made in the project's cache folder.
+        debug.log_into(workspace.cache_dir)
+        log.debug("project: %s", workspace.root)
         # Is every ontology as the tool left it? (See `state.py`.)
         problems = state_problems(workspace)
     except (ManifestError, SystemConfigError, StateError) as error:
