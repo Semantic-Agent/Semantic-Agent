@@ -34,6 +34,15 @@ straight after starting it, so it can meet that moment. An empty command
 line of a process that exists is therefore read again a little later
 (``_command_line_once_shown``), before we decide that it is not our server.
 
+Leaving the server running
+--------------------------
+The server is started with ``subprocess.Popen``, which gives back an object
+that stands for the new process. ``Popen`` is made for helper programs that
+one waits for: when such an object is thrown away while its program still
+runs, Python gives a warning. We leave the server running on purpose, so we
+keep the object for as long as this Python program runs
+(``_started_by_this_program``).
+
 This file works on Linux and macOS. It does not work on Windows.
 """
 
@@ -58,6 +67,15 @@ _CHECK_EVERY_S = 0.05
 # How long to wait, at most, for a just-started program to show its command
 # line (in seconds). It normally appears within a few thousandths of a second.
 _COMMAND_LINE_WAIT_S = 0.5
+
+# The servers that this very Python program has started, by pid (see "Leaving
+# the server running" at the top of the file). A server leaves this list once
+# it has finished and we have asked how it ended (`_collect_if_our_child`).
+#
+# What is still in the list when the program ends is a server left running
+# on purpose. Python says nothing about it then, unless it was asked to show
+# every warning (`python -X dev` or `python -W error`).
+_started_by_this_program: dict[int, subprocess.Popen[bytes]] = {}
 
 
 @dataclass(frozen=True)
@@ -107,45 +125,39 @@ class ManagedProcess:
         # The operating system wants every part of the command as text.
         arguments = [str(part) for part in command]
 
-        # Every program has three standard "streams", numbered 0, 1 and 2:
-        #   0 = input (normally the keyboard)
-        #   1 = normal output (normally the screen)
-        #   2 = error output (normally the screen)
-        # A background server must not use our keyboard and screen, so we tell
-        # the operating system how to connect them instead:
-        no_input = (os.POSIX_SPAWN_OPEN, 0, os.devnull, os.O_RDONLY, 0)
-        output_to_log_file = (
-            os.POSIX_SPAWN_OPEN,
-            1,
-            str(self.log_file),
-            # open for writing, create the file if missing, empty it first
-            os.O_WRONLY | os.O_CREAT | os.O_TRUNC,
-            0o644,  # file permissions: owner may read and write, others may read
-        )
-        errors_to_same_place_as_output = (os.POSIX_SPAWN_DUP2, 1, 2)
+        # Every program has three standard "streams":
+        #   input         (normally the keyboard)
+        #   normal output (normally the screen)
+        #   error output  (normally the screen)
+        # A background server must not use our keyboard and screen. So it gets
+        # no input, and everything it prints goes into the log file.
+        #
+        # "wb" opens the log file for writing, creates it if it is missing and
+        # empties it first. The server gets its own connection to the file, so
+        # we can close ours as soon as the server has been started.
+        with self.log_file.open("wb") as log:
+            # Start the program. `Popen` returns at once with an object that
+            # stands for the new process; it does not wait for the program
+            # to finish.
+            #
+            # `start_new_session=True` puts the server in its own "session",
+            # detached from the terminal. Without it, closing the terminal
+            # window (or pressing Ctrl+C) would stop the server too.
+            process = subprocess.Popen(
+                arguments,  # the program to run, followed by its arguments
+                stdin=subprocess.DEVNULL,  # no input
+                stdout=log,  # normal output goes to the log file
+                stderr=subprocess.STDOUT,  # errors go to the same place as the output
+                start_new_session=True,
+            )
 
-        # Start the program. `posix_spawn` returns immediately with the pid of
-        # the new process; it does not wait for the program to finish.
-        #
-        # `setsid=True` puts the server in its own "session", detached from the
-        # terminal. Without it, closing the terminal window (or pressing
-        # Ctrl+C) would stop the server too.
-        #
-        # We use `os.posix_spawn` and not the more common `subprocess.Popen`
-        # because Popen is made for helper programs that we wait for. It
-        # prints a warning when a program it started is left running, which
-        # is exactly what we want to do here.
-        pid = os.posix_spawn(
-            arguments[0],  # the program to run
-            arguments,  # the full command; by convention it repeats the program first
-            os.environ,  # give the server the same environment variables we have
-            file_actions=[no_input, output_to_log_file, errors_to_same_place_as_output],
-            setsid=True,
-        )
+        # Keep the object, so that Python does not warn that the server is
+        # left running (see the top of the file).
+        _started_by_this_program[process.pid] = process
 
         # Remember the pid for later commands.
-        self.pid_file.write_text(f"{pid}\n", encoding="ascii")
-        return pid
+        self.pid_file.write_text(f"{process.pid}\n", encoding="ascii")
+        return process.pid
 
     def stop(self, *, timeout_s: float = 10.0) -> None:
         """Stop the server if it is running. Does nothing if it is not."""
@@ -328,10 +340,13 @@ def _collect_if_our_child(pid: int) -> None:
     the time the server stops, and the operating system tidies up by itself.
     """
 
-    try:
-        # WNOHANG means "do not wait": return at once if it is still running.
-        os.waitpid(pid, os.WNOHANG)
-    except ChildProcessError:
+    process = _started_by_this_program.get(pid)
+    if process is None:
         # The process was not started by this Python program (or is already
         # tidied up), so there is nothing for us to do.
-        pass
+        return
+
+    # `poll` does not wait: it answers None at once if the process is still
+    # running. Any other answer means it has finished, and the record is gone.
+    if process.poll() is not None:
+        del _started_by_this_program[pid]

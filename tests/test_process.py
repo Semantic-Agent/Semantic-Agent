@@ -73,6 +73,27 @@ def test_started_process_is_found_again_and_can_be_stopped(background: ManagedPr
     assert not background.pid_file.exists()
 
 
+def test_started_process_is_detached_from_the_terminal(background: ManagedProcess) -> None:
+    pid = start_and_wait_until_ready(background, SLEEPER)
+
+    # Every process belongs to a "session"; a terminal window and the programs
+    # started in it share one, and closing the window stops them all. The
+    # server is in a session of its own, which carries the server's own pid.
+    assert os.getsid(pid) == pid
+    assert os.getsid(pid) != os.getsid(0)  # 0 means: this test run
+
+
+def test_stopped_process_is_no_longer_kept(background: ManagedProcess) -> None:
+    # While a server runs, the object that stands for it is kept, so that
+    # Python does not warn about a program left running (see `process.py`).
+    pid = start_and_wait_until_ready(background, SLEEPER)
+    assert pid in process_module._started_by_this_program
+
+    background.stop()
+
+    assert pid not in process_module._started_by_this_program
+
+
 def test_process_with_the_same_pid_but_another_command_line_is_not_ours(
     background: ManagedProcess,
 ) -> None:
