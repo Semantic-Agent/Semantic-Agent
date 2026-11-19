@@ -9,6 +9,7 @@ read the log file and what was printed.
 what it prints on the error stream, and ``result.output`` both together.
 """
 
+import os
 import subprocess
 import sys
 import threading
@@ -20,8 +21,10 @@ from typer.testing import CliRunner
 
 from semantic_agent import __version__, debug, lock
 from semantic_agent.cli import app
+from semantic_agent.endpoints import EndpointDriver, EndpointError, driver_for
+from semantic_agent.endpoints.process import ManagedProcess
 from semantic_agent.lock import LockError, project_lock
-from semantic_agent.workspace import space_dir, write_manifest
+from semantic_agent.workspace import Workspace, space_dir, write_manifest
 
 runner = CliRunner()
 
@@ -337,7 +340,8 @@ def test_a_line_names_the_part_of_the_tool_that_speaks() -> None:
     assert debug._part_of("semantic_agent.settings") == "settings"
     assert debug._part_of("semantic_agent.workspace") == "project"
     assert debug._part_of("semantic_agent.lock") == "lock"
-    assert debug._part_of("semantic_agent.endpoints.process") == "endpoints"
+    assert debug._part_of("semantic_agent.blocks.store") == "blocks"
+    assert debug._part_of("semantic_agent.endpoints.process") == "endpoint"
 
 
 def test_the_log_says_how_the_project_was_found_and_what_it_declares(
@@ -789,3 +793,173 @@ def test_the_log_says_what_check_found_wrong(tmp_path: Path) -> None:
     assert "check      checked 'library': " in text
     assert "0 of them a problem" not in text
     assert "ended with exit status 1" in text
+
+
+# ---------------------------------------------------------------------------
+# Step 4: the endpoint and the memory
+# ---------------------------------------------------------------------------
+#
+# The fixtures ``driver``, ``endpoint_workspace``, ``free_port`` and
+# ``oxigraph_installed`` come from ``conftest.py``. The tests that start a
+# real server are skipped on a machine without Oxigraph.
+
+
+@pytest.mark.usefixtures("oxigraph_installed")
+def test_the_log_follows_the_server_being_started_asked_and_stopped(
+    driver: EndpointDriver, endpoint_workspace: Workspace
+) -> None:
+    project = endpoint_workspace.root
+    address = driver.status().sparql_url  # e.g. http://127.0.0.1:41231/query
+    store_address = address.removesuffix("/query") + "/store"
+
+    up = _debug(project, "endpoint", "up")
+    status = _debug(project, "endpoint", "status")
+    down = _debug(project, "endpoint", "down")
+
+    _in_this_order(
+        up,
+        [
+            "endpoint   the oxigraph program is ",
+            "endpoint   started the server as pid ",
+            " serve --location ",
+            "its pid is kept in ",
+            "what it prints goes to ",
+            f"endpoint   the server of the endpoint 'main' answers at {address}, ",
+            f"endpoint   the endpoint 'main' is running at {address} (pid ",
+            # Each request to the server: what was asked, the status, the time.
+            f"endpoint   PUT {store_address}?graph=urn%3Asemantic-agent%3Avocabulary: status 20",
+            "endpoint   query: SELECT (COUNT(*) AS ?n) WHERE "
+            "{ GRAPH <urn:semantic-agent:vocabulary>",
+            f"endpoint   POST {address}: status 200, ",
+            "into the graph <urn:semantic-agent:vocabulary>, in place of what was there: "
+            "it now holds ",
+            "memory     the files say: 0 verified block version(s) and 0 decided proposal(s), "
+            "which call for 0 memory graph(s)",
+            "memory     the endpoint holds 0 memory graph(s)",
+            "memory     the memory graphs are as the files say: none added, none removed",
+            "memory     the records graph is written anew: 0 statements; the memory is up to date",
+        ],
+    )
+    assert f"endpoint   the endpoint 'main' is running at {address} (pid " in status
+    _in_this_order(
+        down,
+        [
+            "endpoint   asked the server (pid ",
+            "to stop; it was gone after ",
+            "endpoint   the endpoint 'main' is not running",
+        ],
+    )
+
+
+@pytest.mark.usefixtures("oxigraph_installed")
+def test_the_log_shows_what_goes_into_the_endpoint_and_what_comes_out(
+    tmp_path: Path, free_port: int
+) -> None:
+    (tmp_path / "library.ttl").write_text(LIBRARY, encoding="utf-8")
+    write_manifest(
+        tmp_path,
+        '[ontologies.library]\nsource = "library.ttl"\n'
+        f'[endpoints.main]\nkind = "managed"\nport = {free_port}\n',
+    )
+    server = driver_for(Workspace.load(tmp_path), "main")
+    try:
+        up = _debug(tmp_path, "endpoint", "up")
+        runner.invoke(
+            app, ["block", "get", "library", "--about", "Book", "--project", str(tmp_path)]
+        )
+        block = _only_block(tmp_path)
+        verified = _debug(tmp_path, "block", "verify", block)
+        asked = _debug(tmp_path, "memory", "query", "ASK { GRAPH ?g { ?block sa:title ?title } }")
+        unverified = _debug(tmp_path, "block", "unverify", block)
+    finally:
+        server.stop()  # whatever happened: no server is left running
+
+    # The ontology goes into a graph of its own.
+    assert (
+        "memory     loaded the ontology 'library' as it is now into "
+        "<urn:semantic-agent:ontology:library>: 1 triples"
+    ) in up
+    # Verifying a block puts its statements into the memory...
+    _in_this_order(
+        verified,
+        [
+            "memory     the files say: 1 verified block version(s) and 0 decided proposal(s), "
+            "which call for 1 memory graph(s)",
+            "memory     the endpoint holds 0 memory graph(s)",
+            "memory     added the 1 memory graph(s) that were missing:",
+            f"urn:semantic-agent:memory:block:{block}@",
+        ],
+    )
+    # ...where a query finds them. The query is shown as it was written.
+    _in_this_order(
+        asked,
+        [
+            "memory     asking the memory, a ASK query: "
+            "ASK { GRAPH ?g { ?block sa:title ?title } }",
+            "endpoint   query: PREFIX sa: <urn:semantic-agent:term:>",
+            "memory     the answer: yes",
+        ],
+    )
+    # Taking the mark off takes them out again.
+    _in_this_order(
+        unverified,
+        [
+            "endpoint   removed the graph <urn:semantic-agent:memory:block:",
+            "memory     removed the 1 memory graph(s) that no file stands for:",
+            f"urn:semantic-agent:memory:block:{block}@",
+        ],
+    )
+
+
+@pytest.mark.usefixtures("oxigraph_installed")
+def test_the_log_holds_what_the_server_says_when_it_refuses(
+    driver: EndpointDriver, tmp_path: Path, system_home: Path
+) -> None:
+    broken = tmp_path / "broken.ttl"
+    broken.write_text("this is not Turtle", encoding="utf-8")
+    driver.start()
+    debug.start(["a", "step"], "a-step", on_screen=False)
+
+    with pytest.raises(EndpointError):
+        driver.load("urn:example:graph", broken)
+    debug.end()
+
+    text = _newest_log(system_home / "logs")
+    _in_this_order(
+        text,
+        [
+            "endpoint   PUT ",
+            "/store?graph=urn%3Aexample%3Agraph: status 400",
+            "the server says: ",
+        ],
+    )
+
+
+def test_the_log_says_when_a_pid_file_is_out_of_date(tmp_path: Path, system_home: Path) -> None:
+    # A pid file left behind: its number now belongs to another program (this test).
+    pid_file = tmp_path / "server.pid"
+    pid_file.write_text(f"{os.getpid()}\n", encoding="ascii")
+    server = ManagedProcess(
+        pid_file=pid_file, log_file=tmp_path / "server.log", marker="/a/store/of/ours"
+    )
+    debug.start(["a", "step"], "a-step", on_screen=False)
+
+    assert server.running_pid() is None
+    debug.end()
+
+    text = _newest_log(system_home / "logs")
+    assert (
+        f"endpoint   the pid file {pid_file} names pid {os.getpid()}, which is not our "
+        "server (any more): the file is removed"
+    ) in text
+    assert not pid_file.exists()
+
+
+def test_a_long_text_is_written_on_one_line_and_cut_short() -> None:
+    query = "SELECT ?s\n  WHERE {\n    ?s ?p ?o\n  }"
+    assert debug.in_one_line(query) == "SELECT ?s WHERE { ?s ?p ?o }"
+
+    long_query = "SELECT * WHERE { " + "?s ?p ?o . " * 100 + "}"
+    shown = debug.in_one_line(long_query)
+    assert len(shown) < 350
+    assert shown.endswith(f"... ({len(' '.join(long_query.split()))} characters in all)")

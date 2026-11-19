@@ -662,8 +662,8 @@ second terminal with `tail -f`.
 So far a log holds a command's first and last line, how its project was found, what the two
 settings files say and which of them each setting comes from, the project's lock, the
 comparison with `state.json`, every ontology file read (with how long it took), blocks,
-proposals, what `check` compares, and errors. The endpoint, tools and models are being
-added.
+proposals, what `check` compares, the endpoint's server and every request to it, what goes
+into the memory and comes out of it, and errors. Tools and models are being added.
 
 ## Develop
 

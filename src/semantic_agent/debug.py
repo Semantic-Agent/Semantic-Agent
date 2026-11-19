@@ -123,11 +123,13 @@ class _Line(logging.Formatter):
 
 # The part of the tool that a file of the code speaks as, where that is not
 # the file's own name. Both settings files are "settings"; the file that
-# finds and loads a project speaks as "project".
+# finds and loads a project speaks as "project"; the folder of the endpoint's
+# code is called ``endpoints``, and speaks about the one endpoint in use.
 _PART_OF_FILE = {
     "debug": "command",
     "system": "settings",
     "workspace": "project",
+    "endpoints": "endpoint",
 }
 
 
@@ -136,7 +138,7 @@ def _part_of(logger_name: str) -> str:
 
     The part follows the code's files and folders: the logger
     "semantic_agent.lock" belongs to "lock", and
-    "semantic_agent.endpoints.process" to "endpoints". The files of the
+    "semantic_agent.blocks.store" to "blocks". The files of the
     command line (``cli.py``, ``cli_block.py``, ...) all speak as "command";
     a few files have a part of another name (``_PART_OF_FILE``).
     """
@@ -308,6 +310,19 @@ def start(words: Sequence[str], command: str, *, on_screen: bool) -> None:
         platform.python_version(),
         " ".join(words),
     )
+
+
+def in_one_line(text: str, limit: int = 300) -> str:
+    """Write a text on one line for the log, cut short if it is long.
+
+    A query, for instance, is often written over several lines. In the log
+    it is one step, so its line breaks and indentation become single spaces.
+    """
+
+    line = " ".join(text.split())
+    if len(line) > limit:
+        return f"{line[:limit]} ... ({len(line)} characters in all)"
+    return line
 
 
 def log_into(cache_dir: Path) -> None:

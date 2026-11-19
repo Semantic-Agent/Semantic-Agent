@@ -15,12 +15,14 @@ first so that the person, or the model, gets a clear explanation.
 from __future__ import annotations
 
 import json
+import logging
 import re
 from typing import TYPE_CHECKING
 
 from rdflib.plugins.sparql.algebra import translateQuery
 from rdflib.plugins.sparql.parser import parseQuery
 
+from semantic_agent.debug import in_one_line
 from semantic_agent.errors import SemanticAgentError
 from semantic_agent.memory.vocabulary import SA
 
@@ -29,6 +31,8 @@ from semantic_agent.memory.vocabulary import SA
 if TYPE_CHECKING:
     from semantic_agent.endpoints import EndpointDriver
 
+# What this file writes down in debug mode (see debug.py).
+log = logging.getLogger(__name__)
 # Prefixes a query may use without declaring them.
 _KNOWN_PREFIXES = {
     "sa": str(SA),
@@ -75,16 +79,24 @@ def ask_memory(driver: EndpointDriver, query: str, *, limit: int = 200) -> str:
         EndpointError: if the endpoint is not running or cannot answer.
     """
 
+    as_written = query  # for the debug log: the query before prefixes are put in front
     query = _with_known_prefixes(query)
     kind = _kind_of(query)
+    log.debug("asking the memory, a %s query: %s", kind, in_one_line(as_written))
 
     if kind in ("CONSTRUCT", "DESCRIBE"):
-        return driver.query(query, "text/turtle").decode("utf-8").strip()
+        turtle = driver.query(query, "text/turtle").decode("utf-8").strip()
+        log.debug("the answer: %d line(s) of Turtle", len(turtle.splitlines()))
+        return turtle
 
     answer = json.loads(driver.query(query, "application/sparql-results+json"))
     if kind == "ASK":
         # The JSON answer of an ASK query is {"boolean": true} or {"boolean": false}.
+        log.debug("the answer: %s", "yes" if answer["boolean"] else "no")
         return "yes" if answer["boolean"] else "no"
+    log.debug(
+        "the answer: %d row(s); at most %d are shown", len(answer["results"]["bindings"]), limit
+    )
     return _as_table(answer, limit)
 
 
@@ -104,6 +116,7 @@ def _kind_of(query: str) -> str:
     """Return "SELECT", "ASK", "CONSTRUCT" or "DESCRIBE"; refuse everything else."""
 
     if _SERVICE_KEYWORD.search(query):
+        log.debug("refused a query on the memory: it uses SERVICE")
         msg = "a query on the memory may not use SERVICE: the data stays on this endpoint"
         raise MemoryQueryError(msg)
 
@@ -113,6 +126,7 @@ def _kind_of(query: str) -> str:
         algebra_name = translateQuery(parseQuery(query)).algebra.name
     except Exception as error:
         # rdflib raises several different error types here.
+        log.debug("refused a query on the memory: it is not a reading query, or not SPARQL")
         msg = (
             "only reading queries (SELECT, ASK, CONSTRUCT, DESCRIBE) can be asked, "
             f"and this could not be read as one: {_first_line(str(error))}"

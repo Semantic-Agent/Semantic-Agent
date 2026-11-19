@@ -29,6 +29,7 @@ The methods of ``OxigraphDriver`` are the four actions required by
 from __future__ import annotations
 
 import json
+import logging
 import re
 import shutil
 import socket
@@ -41,6 +42,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from semantic_agent.debug import in_one_line
 from semantic_agent.endpoints.driver import EndpointError, EndpointStatus
 from semantic_agent.endpoints.process import ManagedProcess
 from semantic_agent.workspace import MANAGED_HOST
@@ -48,6 +50,9 @@ from semantic_agent.workspace import MANAGED_HOST
 # Only needed by the type checker, not when the program runs.
 if TYPE_CHECKING:
     from semantic_agent.workspace import ManagedEndpointConfig
+
+# What this file writes down in debug mode (see debug.py).
+log = logging.getLogger(__name__)
 
 ENGINE = "oxigraph"
 
@@ -139,6 +144,7 @@ class OxigraphDriver:
 
         # Step 1: if our server is already running, there is nothing to do.
         if process.running_pid() is not None:
+            log.debug("the server of the endpoint '%s' is running already", self.name)
             return self.status()
 
         # Step 2: find the oxigraph program.
@@ -159,7 +165,10 @@ class OxigraphDriver:
             )
             raise EndpointError(msg)
 
+        log.debug("the oxigraph program is %s; port %d is free", program, self.config.port)
+
         # Step 4: start the server in the background.
+        started = time.monotonic()  # for the debug log: how long until it answers
         command: list[str | Path] = [
             program,
             "serve",
@@ -179,6 +188,12 @@ class OxigraphDriver:
 
         # Step 5: the server needs a moment before it can answer. Wait for it.
         if self._wait_until_ready(process, timeout_s):
+            log.debug(
+                "the server of the endpoint '%s' answers at %s, %.2f s after it was started",
+                self.name,
+                self.sparql_url,
+                time.monotonic() - started,
+            )
             return self.status()
 
         # Step 6: it did not become ready. Work out why, clean up, and report.
@@ -187,6 +202,7 @@ class OxigraphDriver:
         else:
             reason = f"did not answer within {timeout_s:g}s"
             process.stop()
+        log.debug("the server of the endpoint '%s' %s during start-up", self.name, reason)
 
         msg = f"endpoint '{self.name}' {reason} during start-up; see {self.log_file}"
         log_lines = process.last_log_lines()
@@ -205,6 +221,12 @@ class OxigraphDriver:
         """Say whether the server is running. Changes nothing."""
 
         pid = self._process().running_pid()
+        if pid is None:
+            log.debug("the endpoint '%s' is not running", self.name)
+        else:
+            log.debug(
+                "the endpoint '%s' is running at %s (pid %d)", self.name, self.sparql_url, pid
+            )
         return EndpointStatus(
             name=self.name,
             engine=ENGINE,
@@ -268,7 +290,17 @@ class OxigraphDriver:
             raise EndpointError(msg) from error
 
         # Finally, ask the server how many triples the graph now holds.
-        return self._count_triples(graph_iri)
+        count = self._count_triples(graph_iri)
+        log.debug(
+            "loaded %s (%d bytes, %s) into the graph <%s>, in place of what was there: "
+            "it now holds %d triples",
+            source,
+            source.stat().st_size,
+            media_type,
+            graph_iri,
+            count,
+        )
+        return count
 
     def load_dataset(self, source: Path) -> None:
         """Add the contents of the N-Quads file ``source`` to the endpoint.
@@ -301,6 +333,11 @@ class OxigraphDriver:
         except OSError as error:
             msg = f"cannot read {source}: {error.strerror or error}"
             raise EndpointError(msg) from error
+        log.debug(
+            "added the statements of %s (%d bytes) to the graphs it names",
+            source,
+            source.stat().st_size,
+        )
 
     def drop_graph(self, graph_iri: str) -> None:
         """Remove the graph ``graph_iri`` and everything in it.
@@ -320,6 +357,7 @@ class OxigraphDriver:
         address = f"{self.config.url}/store?graph={urllib.parse.quote(graph_iri, safe='')}"
         request = urllib.request.Request(address, method="DELETE")
         self._send(request, problem=f"could not remove <{graph_iri}>")
+        log.debug("removed the graph <%s> and everything in it", graph_iri)
 
     def query(self, query: str, accept: str) -> bytes:
         """Send one SPARQL query and return the server's answer as it came.
@@ -333,6 +371,7 @@ class OxigraphDriver:
 
         self._require_running()
 
+        log.debug("query: %s", in_one_line(query))
         request = urllib.request.Request(
             self.sparql_url,
             data=query.encode(),  # text must be turned into bytes before sending
@@ -379,9 +418,21 @@ class OxigraphDriver:
             EndpointError: if the server refuses the request or cannot be reached.
         """
 
+        # For the debug log: what was asked of the server, and how long it took.
+        asked = f"{request.get_method()} {request.full_url}"
+        started = time.monotonic()
+
         try:
             with urllib.request.urlopen(request, timeout=_REQUEST_TIMEOUT_S) as response:
-                return bytes(response.read())
+                answer = bytes(response.read())
+                log.debug(
+                    "%s: status %d, %d bytes back (%.2f s)",
+                    asked,
+                    response.status,
+                    len(answer),
+                    time.monotonic() - started,
+                )
+                return answer
         except urllib.error.HTTPError as error:
             # The server answered, but with an error (for example: the file
             # is not valid Turtle). Its answer contains the explanation.
@@ -393,10 +444,18 @@ class OxigraphDriver:
                 explanation = error.read().decode(errors="replace").strip()
             if not explanation:
                 explanation = str(error.reason)
+            log.debug(
+                "%s: status %d (%.2f s)\nthe server says: %s",
+                asked,
+                error.code,
+                time.monotonic() - started,
+                explanation,
+            )
             msg = f"endpoint '{self.name}' {problem}: {explanation}"
             raise EndpointError(msg) from error
         except urllib.error.URLError as error:
             # We could not reach the server at all.
+            log.debug("%s: the server could not be reached: %s", asked, error.reason)
             msg = f"endpoint '{self.name}' {problem}: {error.reason}"
             raise EndpointError(msg) from error
 

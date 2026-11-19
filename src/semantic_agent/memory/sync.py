@@ -31,7 +31,9 @@ up. So only the graphs that are missing are sent.
 from __future__ import annotations
 
 import json
+import logging
 from dataclasses import dataclass
+from time import monotonic
 from typing import TYPE_CHECKING
 
 from semantic_agent.blocks import BlockStore
@@ -61,6 +63,9 @@ from semantic_agent.workspace import ontology_graph
 if TYPE_CHECKING:
     from semantic_agent.endpoints import EndpointDriver
     from semantic_agent.workspace import Workspace
+
+# What this file writes down in debug mode (see debug.py).
+log = logging.getLogger(__name__)
 
 
 # `frozen=True` makes the object read-only after it is created.
@@ -93,10 +98,19 @@ def load_ontology_graph(workspace: Workspace, driver: EndpointDriver, name: str)
     # Combine the ontology's files into one graph and write it as N-Triples
     # into the workspace's state folder; that file is what gets uploaded. The
     # endpoint then holds exactly the statements that every command sees.
+    started = monotonic()  # for the debug log: how long reading and loading take
     combined, _fingerprint = workspace.load_graph(name)
     upload_file = workspace.cache_dir / "graphs" / f"{name}.nt"
     save_graph(combined, upload_file)
-    return driver.load(ontology_graph(name), upload_file)
+    count = driver.load(ontology_graph(name), upload_file)
+    log.debug(
+        "loaded the ontology '%s' as it is now into <%s>: %d triples (%.2f s)",
+        name,
+        ontology_graph(name),
+        count,
+        monotonic() - started,
+    )
+    return count
 
 
 def sync_memory(workspace: Workspace, driver: EndpointDriver) -> SyncReport:
@@ -109,6 +123,8 @@ def sync_memory(workspace: Workspace, driver: EndpointDriver) -> SyncReport:
         EndpointError: if the endpoint is not running or refuses something.
         BlockError, ProposalError: if a record file cannot be read.
     """
+
+    started = monotonic()  # for the debug log: how long the whole of it takes
 
     # The files we upload are written into the workspace's state folder first.
     folder = workspace.cache_dir / "graphs"
@@ -148,8 +164,17 @@ def sync_memory(workspace: Workspace, driver: EndpointDriver) -> SyncReport:
                 graph_name = proposal_graph(proposal.id, part)
                 wanted_graphs[graph_name] = as_n_quads(statements, graph_name)
 
+    log.debug(
+        "the files say: %d verified block version(s) and %d decided proposal(s), "
+        "which call for %d memory graph(s)",
+        verified,
+        decided,
+        len(wanted_graphs),
+    )
+
     # Step 2: which memory graphs does the endpoint hold now?
     held_graphs = _memory_graphs_in(driver)
+    log.debug("the endpoint holds %d memory graph(s)", len(held_graphs))
 
     # Step 3: add what is missing, all in one upload.
     missing = sorted(set(wanted_graphs) - held_graphs)
@@ -158,16 +183,32 @@ def sync_memory(workspace: Workspace, driver: EndpointDriver) -> SyncReport:
         text = "".join(wanted_graphs[graph_name] for graph_name in missing)
         write_safely(new_file, text.encode("utf-8"))
         driver.load_dataset(new_file)
+        log.debug(
+            "added the %d memory graph(s) that were missing:\n%s", len(missing), "\n".join(missing)
+        )
 
     # Step 4: remove what should no longer be there.
     extra = sorted(held_graphs - set(wanted_graphs))
     for graph_name in extra:
         driver.drop_graph(graph_name)
+    if extra:
+        log.debug(
+            "removed the %d memory graph(s) that no file stands for:\n%s",
+            len(extra),
+            "\n".join(extra),
+        )
+    if not missing and not extra:
+        log.debug("the memory graphs are as the files say: none added, none removed")
 
     # Step 5: replace the records graph.
     records_file = folder / "memory-records.nt"
     write_safely(records_file, records_text.encode("utf-8"))
     record_statements = driver.load(RECORDS_GRAPH, records_file)
+    log.debug(
+        "the records graph is written anew: %d statements; the memory is up to date (%.2f s)",
+        record_statements,
+        monotonic() - started,
+    )
 
     return SyncReport(
         verified=verified,
@@ -199,6 +240,11 @@ def refresh_running_endpoints(
     for name in sorted(workspace.config.endpoints):
         driver = driver_for(workspace, name)
         if not driver.status().running:
+            log.debug(
+                "the endpoint '%s' is not running: it is brought up to date by the next "
+                "'endpoint up'",
+                name,
+            )
             continue
         if changed_ontology is not None:
             load_ontology_graph(workspace, driver, changed_ontology)

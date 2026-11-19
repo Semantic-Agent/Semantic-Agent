@@ -48,6 +48,7 @@ This file works on Linux and macOS. It does not work on Windows.
 
 from __future__ import annotations
 
+import logging
 import os
 import signal
 import subprocess
@@ -60,6 +61,9 @@ from typing import TYPE_CHECKING
 # when the program runs. `Sequence` means "a list or a tuple".
 if TYPE_CHECKING:
     from collections.abc import Sequence
+
+# What this file writes down in debug mode (see debug.py).
+log = logging.getLogger(__name__)
 
 # While waiting for the server to stop, check this often (in seconds).
 _CHECK_EVERY_S = 0.05
@@ -96,6 +100,7 @@ class ManagedProcess:
         except FileNotFoundError:
             return None  # no pid file: the server was never started, or was stopped
         except ValueError:
+            log.debug("the pid file %s holds no number: taken as 'not running'", self.pid_file)
             return None  # the file does not contain a number: treat as not running
 
         # Step 2: is the process with this pid really our server? A server
@@ -108,6 +113,11 @@ class ManagedProcess:
         # belongs to another program. In both cases the pid file is out of
         # date, so remove it. We never touch the other program.
         _collect_if_our_child(pid)
+        log.debug(
+            "the pid file %s names pid %d, which is not our server (any more): the file is removed",
+            self.pid_file,
+            pid,
+        )
         self.pid_file.unlink(missing_ok=True)  # missing_ok: no error if already gone
         return None
 
@@ -135,7 +145,7 @@ class ManagedProcess:
         # "wb" opens the log file for writing, creates it if it is missing and
         # empties it first. The server gets its own connection to the file, so
         # we can close ours as soon as the server has been started.
-        with self.log_file.open("wb") as log:
+        with self.log_file.open("wb") as server_log:
             # Start the program. `Popen` returns at once with an object that
             # stands for the new process; it does not wait for the program
             # to finish.
@@ -146,7 +156,7 @@ class ManagedProcess:
             process = subprocess.Popen(
                 arguments,  # the program to run, followed by its arguments
                 stdin=subprocess.DEVNULL,  # no input
-                stdout=log,  # normal output goes to the log file
+                stdout=server_log,  # normal output goes to the log file
                 stderr=subprocess.STDOUT,  # errors go to the same place as the output
                 start_new_session=True,
             )
@@ -157,6 +167,13 @@ class ManagedProcess:
 
         # Remember the pid for later commands.
         self.pid_file.write_text(f"{process.pid}\n", encoding="ascii")
+        log.debug(
+            "started the server as pid %d: %s\nits pid is kept in %s\nwhat it prints goes to %s",
+            process.pid,
+            " ".join(arguments),
+            self.pid_file,
+            self.log_file,
+        )
         return process.pid
 
     def stop(self, *, timeout_s: float = 10.0) -> None:
@@ -164,16 +181,30 @@ class ManagedProcess:
 
         pid = self.running_pid()
         if pid is None:
+            log.debug("no server of ours is running (%s): nothing to stop", self.pid_file)
             return
 
         # First ask politely. SIGTERM means "please finish your work and
         # exit"; the server can still save its data and close its files.
+        asked_at = time.monotonic()
         _send_signal(pid, signal.SIGTERM)
         stopped = _wait_until_gone(pid, timeout_s)
 
-        if not stopped:
+        if stopped:
+            log.debug(
+                "asked the server (pid %d) to stop; it was gone after %.2f s",
+                pid,
+                time.monotonic() - asked_at,
+            )
+        else:
             # It ignored the request for too long. SIGKILL stops a process
             # immediately; the process cannot refuse it.
+            log.debug(
+                "asked the server (pid %d) to stop; it was still there after %g s, so it is "
+                "stopped at once (SIGKILL)",
+                pid,
+                timeout_s,
+            )
             _send_signal(pid, signal.SIGKILL)
             _wait_until_gone(pid, timeout_s)
 
@@ -248,17 +279,33 @@ def _command_line_once_shown(pid: int) -> str:
     Returns "" if no command line appeared.
     """
 
-    give_up_at = time.monotonic() + _COMMAND_LINE_WAIT_S
+    started = time.monotonic()
+    give_up_at = started + _COMMAND_LINE_WAIT_S
+    was_empty = False  # for the debug log: did we meet that moment?
 
     while True:
         command_line = _command_line(pid)
         if command_line:
+            if was_empty:
+                log.debug(
+                    "the command line of pid %d was empty at first; it showed after %.2f s",
+                    pid,
+                    time.monotonic() - started,
+                )
             return command_line
 
         # Empty. If the process is gone, or we have waited long enough,
         # there is nothing more to wait for.
-        if not _process_exists(pid) or time.monotonic() >= give_up_at:
+        if not _process_exists(pid):
             return ""
+        if time.monotonic() >= give_up_at:
+            log.debug(
+                "pid %d exists, but showed no command line within %g s",
+                pid,
+                _COMMAND_LINE_WAIT_S,
+            )
+            return ""
+        was_empty = True
         time.sleep(_CHECK_EVERY_S)
 
 
