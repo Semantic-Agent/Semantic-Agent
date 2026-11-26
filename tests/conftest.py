@@ -62,6 +62,42 @@ def private_sign_in_folder(
     return folder
 
 
+# The variables in which a shell may hold a key for a model service, or the
+# address requests to it are sent to. The Anthropic and OpenAI libraries
+# read them by themselves, whatever our own settings say.
+MODEL_VARIABLES = (
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+    "ANTHROPIC_BASE_URL",
+    "OPENAI_API_KEY",
+    "OPENAI_BASE_URL",
+)
+
+
+@pytest.fixture(autouse=True)
+def no_model_keys(
+    tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No test holds the developer's keys for a model service.
+
+    The developer's shell usually has a key set, such as ``ANTHROPIC_API_KEY``.
+    A test that builds a client for a model service would hold that real key,
+    and one mistake in what is being tested could send a request with it:
+    that costs money, and it sends text off the machine. So the variables are
+    taken away for each test. A test that needs a key sets a made-up one
+    itself.
+
+    The home folder is replaced as well, by an empty one. The Anthropic
+    library also looks under the home folder for a saved sign-in, and
+    anything else that looks there finds nothing of the developer's.
+    Programs a test starts inherit all of this.
+    """
+
+    for name in MODEL_VARIABLES:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path_factory.mktemp("home")))
+
+
 @pytest.fixture(autouse=True)
 def debug_mode_off(system_home: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """No test runs in debug mode unless it switches the mode on itself.
