@@ -6,6 +6,7 @@ real command, ``semantic-agent mcp``, and talks to it over standard input
 and output, exactly as Claude Code would.
 """
 
+import os
 import sys
 from pathlib import Path
 
@@ -162,12 +163,27 @@ def test_the_model_is_told_how_to_work(workspace: Workspace) -> None:
     assert anyio.run(scenario) == instructions
 
 
-def test_the_real_command_speaks_mcp(workspace: Workspace) -> None:
+def test_the_real_command_speaks_mcp(
+    workspace: Workspace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A home folder whose settings file is not valid. The program we start
+    # must not look there: like every test, it has a system workspace of its
+    # own (the `system_home` fixture). If it read this file it would refuse
+    # to start, and on the developer's machine it would read the real one.
+    home = tmp_path / "home"
+    (home / ".semantic-agent").mkdir(parents=True)
+    (home / ".semantic-agent" / "config.toml").write_text("this is not TOML [", encoding="utf-8")
+    monkeypatch.setenv("HOME", str(home))
+
     # Start "python -m semantic_agent mcp" as a separate program, the way a
-    # chat program would, and use one tool through it.
+    # chat program would, and use one tool through it. The MCP library hands
+    # a program it starts only a few variables (HOME, PATH and the like), so
+    # the test's own environment is passed on in full: with it goes the
+    # variable that says where this test's system workspace is.
     command = StdioServerParameters(
         command=sys.executable,
         args=["-m", "semantic_agent", "mcp", "--project", str(workspace.root)],
+        env=dict(os.environ),
     )
 
     async def scenario() -> tuple[int, str]:
