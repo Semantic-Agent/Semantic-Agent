@@ -16,7 +16,9 @@ What a chat adds
   person: the model has no tool that accepts a proposal or verifies a block.
 * **Proposals are put to the person at once.** After every turn, each new
   proposal the model made is shown, with the question "accept this?"
-  (yes / no / later).
+  (yes / no / later). Only those whole words decide. Anything else typed
+  there decides nothing: it is taken as the person's next line, a message
+  for the model or a command.
 * **The model is told what the person decided**, in a short note in front of
   their next message, so that it knows when an ontology has changed.
 * **Ctrl-C stops the turn, not the chat.** So does a model that cannot be
@@ -132,6 +134,13 @@ _FILE_LIMIT = 200_000
 
 # The levels of effort Claude knows (the same as ModelConfig.effort allows).
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
+
+# The answers that count at the question "Accept ...? [y]es / [n]o / [l]ater",
+# compared in small letters. Only these whole words decide; a sentence that
+# happens to begin with "y" or "n" does not. Just Enter means later.
+_YES = ("y", "yes")
+_NO = ("n", "no")
+_LATER = ("", "l", "later")
 
 
 @dataclass
@@ -384,7 +393,12 @@ class ChatSession:
             return self._command(line)
         log.debug("the person typed a message of %d character(s)", len(line))
         self._talk(line)
-        self._put_new_proposals()
+        # At the question about a proposal the person may type something
+        # other than yes, no or later. That decides nothing: it is their next
+        # line, a message for the assistant or a command, and is handled as one.
+        typed_instead = self._put_new_proposals()
+        if typed_instead:
+            return self.handle(typed_instead)
         return True
 
     def _talk(self, line: str) -> None:
@@ -512,8 +526,17 @@ class ChatSession:
 
     # ----- proposals: put to the person at once --------------------------------
 
-    def _put_new_proposals(self) -> None:
-        """Show each new proposal of this chat and ask whether to accept it."""
+    def _put_new_proposals(self) -> str:
+        """Show each new proposal of this chat and ask whether to accept it.
+
+        Only a whole word decides: yes, no or later (or their first letter,
+        or just Enter for later). Anything else decides nothing. It is what
+        the person wants to say or do next, so it is handed back.
+
+        Returns:
+            What the person typed instead of a decision, or "" if every
+            question was answered with yes, no or later.
+        """
 
         for proposal in ProposalStore(self.workspace.proposals_dir).all():
             if proposal.created_by != self.record.caller or proposal.id in self.asked:
@@ -524,16 +547,28 @@ class ChatSession:
 
             self.io.show("")
             self.io.show(proposal_as_text(self.workspace, proposal))
-            answer = self.io.ask(f"Accept {proposal.id}? [y]es / [n]o / [l]ater: ")
-            choice = answer.strip().lower()[:1]
+            answer = self.io.ask(f"Accept {proposal.id}? [y]es / [n]o / [l]ater: ").strip()
+            choice = answer.lower()  # "Yes" and "yes" are the same answer
             log.debug("asked whether to accept %s; the person answered '%s'", proposal.id, answer)
-            if choice == "y":
+            if choice in _YES:
                 self._accept(proposal.id)
-            elif choice == "n":
+            elif choice in _NO:
                 reason = self.io.ask("Why not? (optional, Enter to skip): ").strip()
                 self._reject(proposal.id, reason)
-            else:
+            elif choice in _LATER:
                 self.io.show(f"Left for later. Decide with /accept {proposal.id} or /reject.")
+            else:
+                # A sentence, or a command. The proposal stays open; the
+                # proposals after it are asked about after the next turn.
+                self.io.show(f"Left open. Decide with /accept {proposal.id} or /reject.")
+                if not answer.startswith("/"):
+                    # The words go to the assistant, which should know that
+                    # they are not a decision. A command is for the program.
+                    self._note(
+                        f"The person has not decided on proposal {proposal.id}; it is still open."
+                    )
+                return answer
+        return ""
 
     def _accept(self, proposal_id: str) -> None:
         """Accept a proposal, tell the person and, at the next message, the model."""

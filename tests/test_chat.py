@@ -21,7 +21,7 @@ from semantic_agent.agents.scripted import ScriptedProvider, calls, says
 from semantic_agent.blocks import BlockStore
 from semantic_agent.cli import app
 from semantic_agent.cli_chat import _TurnDisplay
-from semantic_agent.proposals import ProposalStore
+from semantic_agent.proposals import ProposalStore, read_change_log
 from semantic_agent.settings import ModelConfig
 from semantic_agent.system import load_system_config, system_config_path
 from semantic_agent.tools import Arguments, Tool, ToolContext, ToolRegistry, default_registry
@@ -187,6 +187,118 @@ def test_a_proposal_can_be_left_for_later(workspace: Workspace) -> None:
     assert ProposalStore(workspace.proposals_dir).get(proposal.id).status == "accepted"
     # It is not asked about a second time.
     assert len(person.questions) == 1
+
+
+# Only the whole word decides. Before, the first letter of anything typed did:
+# "yesterday I asked about something else" accepted a proposal.
+
+
+@pytest.mark.parametrize("answer", ["y", "yes", "Y", " Yes "])
+def test_a_plain_yes_accepts_a_proposal(workspace: Workspace, answer: str) -> None:
+    model = ScriptedProvider([calls(ADD_ESSAY), says("Proposed.")])
+    chat = start_chat(workspace, model, Person(answers=[answer]))
+
+    chat.handle("Add a class Essay.")
+
+    (proposal,) = ProposalStore(workspace.proposals_dir).all()
+    assert proposal.status == "accepted"
+    assert NS + "Essay" in workspace.load_snapshot("library").ontology.classes
+
+
+@pytest.mark.parametrize("answer", ["n", "no", "N", " No "])
+def test_a_plain_no_rejects_a_proposal(workspace: Workspace, answer: str) -> None:
+    model = ScriptedProvider([calls(ADD_ESSAY), says("Proposed.")])
+    person = Person(answers=[answer, "essays are not books"])
+    chat = start_chat(workspace, model, person)
+
+    chat.handle("Add a class Essay.")
+
+    (proposal,) = ProposalStore(workspace.proposals_dir).all()
+    assert proposal.status == "rejected"
+    assert proposal.reason == "essays are not books"
+    assert NS + "Essay" not in workspace.load_snapshot("library").ontology.classes
+
+
+@pytest.mark.parametrize("answer", ["l", "later", "Later", ""])
+def test_later_or_just_enter_leaves_a_proposal_open(workspace: Workspace, answer: str) -> None:
+    model = ScriptedProvider([calls(ADD_ESSAY), says("Proposed.")])
+    person = Person(answers=[answer])
+    chat = start_chat(workspace, model, person)
+
+    chat.handle("Add a class Essay.")
+
+    (proposal,) = ProposalStore(workspace.proposals_dir).all()
+    assert proposal.status == "proposed"
+    assert f"Left for later. Decide with /accept {proposal.id}" in person.screen
+    # Nothing more was sent to the model: "later" is not a message for it.
+    assert len(model.sent) == 2
+
+
+@pytest.mark.parametrize(
+    "sentence",
+    [
+        "yesterday I asked about something else",
+        "not today",
+        "let it be a kind of Book first",
+    ],
+)
+def test_a_sentence_decides_nothing_and_goes_to_the_assistant(
+    workspace: Workspace, sentence: str
+) -> None:
+    model = ScriptedProvider([calls(ADD_ESSAY), says("Proposed."), says("I see.")])
+    person = Person(answers=[sentence])
+    chat = start_chat(workspace, model, person)
+
+    chat.handle("Add a class Essay.")
+
+    # Nothing was decided: the proposal is open, the ontology and the change log as before.
+    (proposal,) = ProposalStore(workspace.proposals_dir).all()
+    assert proposal.status == "proposed"
+    assert NS + "Essay" not in workspace.load_snapshot("library").ontology.classes
+    assert read_change_log(workspace.change_log) == []
+    # Only the one question was asked: no "Why not?", which is for a plain no.
+    assert person.questions == [f"Accept {proposal.id}? [y]es / [n]o / [l]ater: "]
+    assert f"Left open. Decide with /accept {proposal.id} or /reject." in person.screen
+
+    # The person's words went to the assistant as their next message, behind a
+    # note that says the proposal is still open.
+    assert model.sent[-1].text.startswith(
+        f"[Note from the program: The person has not decided on proposal {proposal.id}; "
+        "it is still open.]"
+    )
+    assert model.sent[-1].text.endswith(sentence)
+    assert "I see." in person.shown
+    # The same proposal is not asked about a second time.
+    assert len(person.questions) == 1
+
+
+def test_a_command_typed_at_the_question_is_carried_out(workspace: Workspace) -> None:
+    model = ScriptedProvider([calls(ADD_ESSAY), says("Proposed.")])
+    person = Person(answers=["/proposals"])
+    chat = start_chat(workspace, model, person)
+
+    goes_on = chat.handle("Add a class Essay.")
+
+    (proposal,) = ProposalStore(workspace.proposals_dir).all()
+    assert goes_on
+    assert proposal.status == "proposed"
+    assert f"  {proposal.id}  library  add" in person.screen  # what /proposals prints
+    assert len(model.sent) == 2  # a command is for the program, not for the model
+
+
+def test_quit_typed_at_the_question_ends_the_chat_and_decides_nothing(
+    workspace: Workspace,
+) -> None:
+    model = ScriptedProvider([calls(ADD_ESSAY), says("Proposed.")])
+    person = Person(answers=["/quit"])
+    chat = start_chat(workspace, model, person)
+
+    goes_on = chat.handle("Add a class Essay.")
+
+    (proposal,) = ProposalStore(workspace.proposals_dir).all()
+    assert not goes_on
+    assert proposal.status == "proposed"
+    assert read_change_log(workspace.change_log) == []
 
 
 def test_history_lists_what_was_decided(workspace: Workspace) -> None:
