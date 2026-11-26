@@ -97,6 +97,25 @@ def _another_program_with_the_lock(space: Path) -> subprocess.Popen[str]:
     return program
 
 
+def _let_go(program: subprocess.Popen[str]) -> None:
+    """Make the other program give the lock back, and wait until it has ended.
+
+    This is the one place that stops the other program. A test calls it in a
+    ``finally``, so that the program is stopped and its pipes are closed
+    even when the test fails half-way; a program left running would keep
+    the lock, and its open pipes would show as warnings in a later test.
+    """
+
+    assert program.stdin is not None
+    assert program.stdout is not None
+    # The program ends when its input is closed. A test may have closed it
+    # already (one does so from a timer).
+    if not program.stdin.closed:
+        program.stdin.close()
+    program.wait(timeout=10)
+    program.stdout.close()
+
+
 # ---------------------------------------------------------------------------
 # The switch and the log file
 # ---------------------------------------------------------------------------
@@ -490,17 +509,19 @@ def test_the_log_says_how_long_a_command_waited_for_the_lock(
 ) -> None:
     space = space_dir(_new_project(tmp_path))
     other = _another_program_with_the_lock(space)
-    debug.start(["a", "step"], "a-step", on_screen=False, detailed=True)
+    try:
+        debug.start(["a", "step"], "a-step", on_screen=False, detailed=True)
 
-    # The other program lets go a little later (it ends when its input is
-    # closed). Until then this one asks for the lock in vain.
-    assert other.stdin is not None
-    later = threading.Timer(0.3, other.stdin.close)
-    later.start()
-    with project_lock(space):
-        pass
-    later.join()
-    other.communicate()  # wait until the other program has ended
+        # The other program lets go a little later (it ends when its input is
+        # closed). Until then this one asks for the lock in vain.
+        assert other.stdin is not None
+        later = threading.Timer(0.3, other.stdin.close)
+        later.start()
+        with project_lock(space):
+            pass
+        later.join()
+    finally:
+        _let_go(other)  # wait until the other program has ended
     debug.end()
 
     text = _newest_log(system_home / "logs")
@@ -516,11 +537,13 @@ def test_the_log_says_when_a_command_gave_up_on_the_lock(
     space = space_dir(_new_project(tmp_path))
     monkeypatch.setattr(lock, "LOCK_WAIT_SECONDS", 0.2)  # do not wait ten seconds in a test
     other = _another_program_with_the_lock(space)
-    debug.start(["a", "step"], "a-step", on_screen=False)  # the less detailed level
+    try:
+        debug.start(["a", "step"], "a-step", on_screen=False)  # the less detailed level
 
-    with pytest.raises(LockError), project_lock(space):
-        pass
-    other.communicate()  # closes its input, which ends it
+        with pytest.raises(LockError), project_lock(space):
+            pass
+    finally:
+        _let_go(other)
     debug.end()
 
     text = _newest_log(system_home / "logs")

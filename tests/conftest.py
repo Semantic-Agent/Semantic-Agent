@@ -206,6 +206,20 @@ def no_connection_to_another_machine(monkeypatch: pytest.MonkeyPatch) -> Iterato
 
 
 @pytest.fixture(autouse=True)
+def the_same_terminal_everywhere(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every test sees a terminal of 80 columns and 24 lines.
+
+    A command wraps what it prints to the width of the terminal, and several
+    tests compare that text. Started in a narrow window, or with ``COLUMNS``
+    set in the shell, those tests would fail though nothing is wrong. So the
+    size is fixed for each test. Programs a test starts inherit it.
+    """
+
+    monkeypatch.setenv("COLUMNS", "80")
+    monkeypatch.setenv("LINES", "24")
+
+
+@pytest.fixture(autouse=True)
 def debug_mode_off(system_home: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """No test runs in debug mode unless it switches the mode on itself.
 

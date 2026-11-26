@@ -15,6 +15,7 @@ fixture switched off:
 import os
 import pwd
 import re
+import shutil
 import socket
 from pathlib import Path
 
@@ -128,3 +129,12 @@ def test_the_anthropic_library_cannot_send_a_request(
 
     assert no_connection_to_another_machine == ["api.anthropic.com"]
     no_connection_to_another_machine.clear()  # tried on purpose
+
+
+# ----- the same terminal for every test ------------------------------------------------
+
+
+def test_the_terminal_of_a_test_is_80_columns_wide() -> None:
+    # Whatever the window the tests are started in: text that a command wraps
+    # to the width of the terminal comes out the same everywhere.
+    assert shutil.get_terminal_size() == (80, 24)
