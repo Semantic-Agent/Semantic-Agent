@@ -11,9 +11,11 @@ pytest also provides fixtures of its own. The one used most here is
 ``tmp_path``: a fresh, empty temporary folder, different for every test.
 """
 
+import ipaddress
 import socket
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -96,6 +98,111 @@ def no_model_keys(
     for name in MODEL_VARIABLES:
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("HOME", str(tmp_path_factory.mktemp("home")))
+
+
+def _is_this_machine(host: object) -> bool:
+    """Say whether ``host`` names this machine: "localhost", or an address such as 127.0.0.1."""
+
+    if isinstance(host, bytes):
+        host = host.decode("ascii", "replace")
+    if not isinstance(host, str):
+        return False
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False  # a name, and not "localhost": some other machine
+
+
+def _is_an_address_in_numbers(host: str) -> bool:
+    """Say whether ``host`` is an address written in numbers, such as 192.0.2.1, not a name."""
+
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return True
+
+
+@pytest.fixture(autouse=True)
+def no_connection_to_another_machine(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[str]]:
+    """No test reaches another machine. One that tries is stopped, and fails.
+
+    Tests talk to stand-in servers on this machine only. A test that reached
+    a real model service would send text off the machine, and with a real
+    key it would cost money. Taking the keys away (``no_model_keys``) is one
+    guard; this is the other, and it does not depend on what a test or the
+    code under test intends.
+
+    Two things are watched, in the test's own program:
+
+    * **connecting**: a connection to an address that is not this machine is
+      refused with an ``OSError``;
+    * **looking up a name**: asking for the address of a name other than
+      "localhost" is refused too, because the question itself is sent to
+      another machine.
+
+    The code under test may catch that error and report "cannot reach the
+    server". So what was tried is also kept in a list, and at the end the
+    test fails if the list is not empty. The list is what a test receives
+    when it asks for this fixture by name; a test that tries on purpose
+    empties it.
+
+    Not watched: a program that a test starts. It is a separate program, and
+    is kept from harm by having no key and no settings of the developer's.
+    """
+
+    tried: list[str] = []
+    real_connect = socket.socket.connect
+    real_connect_ex = socket.socket.connect_ex
+    real_getaddrinfo = socket.getaddrinfo
+
+    def refusal(host: object) -> OSError:
+        """Note that ``host`` was tried, and make the error that stops the try."""
+
+        name = host.decode("ascii", "replace") if isinstance(host, bytes) else str(host)
+        tried.append(name)
+        return OSError(f"a test tried to reach another machine: {name}")
+
+    def host_of(address: Any) -> object:
+        """Return the machine an address names, or "localhost" for a socket file."""
+
+        # Internet addresses are (host, port, ...). Anything else, such as
+        # the path of a Unix socket, cannot lead to another machine.
+        return address[0] if isinstance(address, tuple) else "localhost"
+
+    def connect(self: socket.socket, address: Any) -> None:
+        if not _is_this_machine(host_of(address)):
+            raise refusal(host_of(address))
+        real_connect(self, address)
+
+    def connect_ex(self: socket.socket, address: Any) -> int:
+        if not _is_this_machine(host_of(address)):
+            raise refusal(host_of(address))
+        return real_connect_ex(self, address)
+
+    def getaddrinfo(host: Any, *arguments: Any, **named: Any) -> Any:
+        # No host at all means "this machine" (a server asking where to
+        # listen). An address in numbers needs no question to anyone; if it
+        # is another machine's, connecting to it is refused above.
+        local = host is None or host == "" or _is_this_machine(host)
+        if not local and not _is_an_address_in_numbers(str(host)):
+            raise refusal(host)
+        return real_getaddrinfo(host, *arguments, **named)
+
+    monkeypatch.setattr(socket.socket, "connect", connect)
+    monkeypatch.setattr(socket.socket, "connect_ex", connect_ex)
+    monkeypatch.setattr(socket, "getaddrinfo", getaddrinfo)
+
+    yield tried
+
+    if tried:
+        pytest.fail(
+            "this test tried to reach another machine: "
+            + ", ".join(tried)
+            + ". Tests use stand-in servers on 127.0.0.1 only."
+        )
 
 
 @pytest.fixture(autouse=True)

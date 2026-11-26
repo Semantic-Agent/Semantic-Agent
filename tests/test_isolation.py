@@ -14,6 +14,8 @@ fixture switched off:
 
 import os
 import pwd
+import re
+import socket
 from pathlib import Path
 
 import anthropic
@@ -64,3 +66,65 @@ def test_the_anthropic_library_finds_no_key() -> None:
 def test_the_openai_library_finds_no_key() -> None:
     with pytest.raises(openai.OpenAIError, match="api_key"):
         openai.OpenAI()
+
+
+# ----- no connection to another machine ------------------------------------------------
+#
+# These tests ask for the fixture by name, to be handed its list of what was
+# tried. A test that tries on purpose empties the list again: otherwise the
+# fixture would fail it at its end, as it fails any test that tried.
+
+
+def test_a_connection_to_this_machine_is_let_through(
+    no_connection_to_another_machine: list[str],
+) -> None:
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+
+        with socket.create_connection(listener.getsockname(), timeout=2):
+            pass
+
+    assert no_connection_to_another_machine == []
+
+
+def test_a_connection_to_another_machine_is_refused(
+    no_connection_to_another_machine: list[str],
+) -> None:
+    # 192.0.2.1 is one of the addresses set aside for examples: no machine has it.
+    refused = re.escape("a test tried to reach another machine: 192.0.2.1")
+    with pytest.raises(OSError, match=refused):
+        socket.create_connection(("192.0.2.1", 80), timeout=1)
+
+    assert no_connection_to_another_machine == ["192.0.2.1"]
+    no_connection_to_another_machine.clear()  # tried on purpose
+
+
+def test_looking_up_the_name_of_another_machine_is_refused(
+    no_connection_to_another_machine: list[str],
+) -> None:
+    # Asking for a name's address already sends a question off this machine.
+    refused = re.escape("a test tried to reach another machine: api.anthropic.com")
+    with pytest.raises(OSError, match=refused):
+        socket.create_connection(("api.anthropic.com", 443), timeout=1)
+
+    assert no_connection_to_another_machine == ["api.anthropic.com"]
+    no_connection_to_another_machine.clear()  # tried on purpose
+
+
+def test_the_anthropic_library_cannot_send_a_request(
+    no_connection_to_another_machine: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The case the guard is for: a client that holds a key and is asked to
+    # send. The key is made up; even so, nothing may leave.
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "made-up-key")
+    client = anthropic.Anthropic(max_retries=0)
+
+    with pytest.raises(anthropic.APIConnectionError):
+        client.messages.create(
+            model="any", max_tokens=1, messages=[{"role": "user", "content": "Hello"}]
+        )
+    client.close()
+
+    assert no_connection_to_another_machine == ["api.anthropic.com"]
+    no_connection_to_another_machine.clear()  # tried on purpose
