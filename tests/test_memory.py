@@ -440,6 +440,7 @@ def test_an_agent_can_read_the_memory_but_not_write_it(
     workspace: Workspace, running: EndpointDriver
 ) -> None:
     verify(workspace, take(workspace, "Author"))
+    working_material = take(workspace, "Book")  # taken, and not verified
     registry = default_registry()
     context = ToolContext(workspace=workspace, caller="agent tester, run 1")
 
@@ -456,6 +457,10 @@ def test_an_agent_can_read_the_memory_but_not_write_it(
     assert "only reading queries" in write.text
     # There is no tool that verifies a block: that is for a person.
     assert not [tool.name for tool in registry.all() if "verif" in tool.name]
+    # And using the memory tool verified nothing: the block that was only
+    # taken is still working material, and the answer above does not hold it.
+    kept = BlockStore(workspace.blocks_dir).get(working_material.id)
+    assert not [version for version in kept.versions if version.verified]
 
 
 def test_the_memory_tool_explains_a_stopped_endpoint(workspace: Workspace) -> None:
