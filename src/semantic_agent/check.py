@@ -25,6 +25,7 @@ print it.
 from __future__ import annotations
 
 import logging
+from collections import Counter
 from dataclasses import dataclass
 from time import monotonic
 from typing import TYPE_CHECKING
@@ -163,7 +164,8 @@ def replay(workspace: Workspace, name: str) -> tuple[list[Removal], Graph, list[
 
     Returns:
         What the removed list should hold, what the overlay should hold, and
-        a sentence for every proposal that could not be carried out again.
+        a sentence for every proposal that could not be carried out again,
+        or whose own record does not say what the change log says of it.
 
     Raises:
         OntologyError: if the ontology's file cannot be read.
@@ -196,6 +198,15 @@ def replay(workspace: Workspace, name: str) -> tuple[list[Removal], Graph, list[
             troubles.append(f"accepted proposal {decision.proposal} cannot be read: {error}")
             continue
 
+        # The proposal's own record must say what the change log says of it.
+        # The change is carried out all the same: the log is what gives the
+        # order of the changes, and so only this disagreement is reported.
+        if proposal.status != "accepted" or proposal.ontology != name:
+            troubles.append(
+                f"the change log says that proposal {proposal.id} was accepted on '{name}'; "
+                f"the proposal itself says: {proposal.status}, on '{proposal.ontology}'"
+            )
+
         matched_nothing = carry_out(original, added, removed_list, removals, additions)
         if matched_nothing:
             troubles.append(
@@ -224,14 +235,22 @@ def _compare_with_the_record(workspace: Workspace, name: str) -> list[Finding]:
     count = accepted_changes(workspace, name)
 
     # The removed list. Two lists are the same if they hold the same
-    # entries; the order does not matter. An entry is compared as its JSON
-    # text, which says everything about it.
+    # entries in the same order. The order matters: entries are applied one
+    # after the other, and an entry that takes a thing out of every group
+    # has to come after the entries that remove a group whole (see
+    # `_removals_for_mentions` in proposals/make.py). An entry is compared
+    # as its JSON text, which says everything about it.
     removed_file = workspace.ontology_removed(name)
     actual_removed = read_removals(removed_file) if removed_file.exists() else []
-    expected_entries = {entry.model_dump_json() for entry in expected_removed}
-    actual_entries = {entry.model_dump_json() for entry in actual_removed}
-    unexplained = len(actual_entries - expected_entries)
-    missing = len(expected_entries - actual_entries)
+    expected_entries = [entry.model_dump_json() for entry in expected_removed]
+    actual_entries = [entry.model_dump_json() for entry in actual_removed]
+    # First, which entries each list holds. A `Counter` counts how often
+    # each entry occurs, so an entry that is there twice is noticed too;
+    # subtracting one counter from another leaves what the first has more of.
+    unexplained = sum((Counter(actual_entries) - Counter(expected_entries)).values())
+    missing = sum((Counter(expected_entries) - Counter(actual_entries)).values())
+    # Then, if both hold the same entries, their order.
+    wrong_order = not unexplained and not missing and actual_entries != expected_entries
     if unexplained:
         findings.append(
             Finding(
@@ -246,6 +265,14 @@ def _compare_with_the_record(workspace: Workspace, name: str) -> list[Finding]:
                 False,
                 f"the removed list lacks {missing} entr{'y' if missing == 1 else 'ies'} "
                 "that accepted proposals call for",
+            )
+        )
+    if wrong_order:
+        findings.append(
+            Finding(
+                False,
+                "the removed list holds its entries in another order than the accepted "
+                "proposals give them",
             )
         )
 
@@ -282,7 +309,8 @@ def _compare_with_the_record(workspace: Workspace, name: str) -> list[Finding]:
             )
         )
 
-    if not troubles and not unexplained and not missing and not overlay_differs:
+    removed_list_differs = unexplained > 0 or missing > 0 or wrong_order
+    if not troubles and not removed_list_differs and not overlay_differs:
         findings.append(
             Finding(
                 True,
@@ -298,12 +326,22 @@ def _compare_with_the_summary(workspace: Workspace, name: str) -> list[Finding]:
 
     state = read_state(workspace)
     recorded = None if state is None else state.ontologies.get(name)
+    count = accepted_changes(workspace, name)
+    if recorded is None and count > 0:
+        # Every accepted change writes the entry, so it has gone missing.
+        return [
+            Finding(
+                False,
+                f"nothing is recorded about it in state.json, though {count} change(s) "
+                "were accepted on it",
+            )
+        ]
     if recorded is None:
         # Nothing was recorded, so nothing can differ. This is the case for
         # an ontology declared by hand on which no change was accepted yet.
         return [Finding(True, "nothing is recorded about it in state.json yet")]
 
-    now = state_of(workspace, name, changes=accepted_changes(workspace, name))
+    now = state_of(workspace, name, changes=count)
     log.log(
         DETAIL,
         "'%s': state.json recorded %s; the files and the change log give %s",

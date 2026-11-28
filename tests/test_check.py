@@ -5,6 +5,7 @@ the result with the removed list, the overlay and ``state.json``. It only
 looks; nothing is changed.
 """
 
+import json
 from pathlib import Path
 
 import pytest
@@ -14,13 +15,19 @@ from semantic_agent.blocks import BlockStore, Selector, fetch_block
 from semantic_agent.check import check_ontology, replay
 from semantic_agent.cli import app
 from semantic_agent.ontology import read_removals
-from semantic_agent.proposals import accept_proposal, propose_add, propose_remove
+from semantic_agent.proposals import (
+    accept_proposal,
+    propose_add,
+    propose_remove,
+    read_change_log,
+)
 from semantic_agent.state import add_ontology
 from semantic_agent.workspace import Workspace, create_manifest
 
 runner = CliRunner()
 
 NS = "http://example.org/lib#"
+SUBCLASS_OF = "http://www.w3.org/2000/01/rdf-schema#subClassOf"
 
 LIBRARY_TTL = """\
 @prefix : <http://example.org/lib#> .
@@ -128,6 +135,59 @@ def test_a_removed_list_emptied_by_hand_is_found(project: Workspace) -> None:
     assert problems_of(project) == [
         "the removed list lacks 1 entry that accepted proposals call for",
         "its removed list or overlay is not as recorded in state.json",
+    ]
+
+
+def test_a_removed_list_put_in_another_order_by_hand_is_found(project: Workspace) -> None:
+    # A third accepted change takes a second statement out, so that the
+    # removed list has two entries.
+    graph, fingerprint = project.load_graph("library")
+    block, _outcome = fetch_block(
+        BlockStore(project.blocks_dir),
+        "library",
+        graph,
+        fingerprint,
+        Selector(kind="statement", statement=(NS + "Novel", SUBCLASS_OF, NS + "Book")),
+        project.root,
+    )
+    accept_proposal(project, propose_remove(project, block.id).id)
+
+    # Someone swaps the two entries with an editor. Entries are applied in
+    # order, so the order is part of what the list says.
+    removed_file = project.ontology_removed("library")
+    removed_list = json.loads(removed_file.read_text(encoding="utf-8"))
+    removed_list["removals"].reverse()
+    removed_file.write_text(json.dumps(removed_list), encoding="utf-8")
+
+    assert problems_of(project) == [
+        "the removed list holds its entries in another order than the accepted proposals give them",
+        "its removed list or overlay is not as recorded in state.json",
+    ]
+
+
+def test_an_accepted_proposal_that_says_rejected_is_found(project: Workspace) -> None:
+    # The change log says that the first proposal was accepted. Someone
+    # changes the proposal's own record with an editor.
+    first = read_change_log(project.change_log)[0].proposal
+    proposal_file = project.proposals_dir / f"{first}.json"
+    proposal_file.write_text(
+        proposal_file.read_text(encoding="utf-8").replace(
+            '"status": "accepted"', '"status": "rejected"'
+        ),
+        encoding="utf-8",
+    )
+
+    assert problems_of(project) == [
+        f"the change log says that proposal {first} was accepted on 'library'; "
+        "the proposal itself says: rejected, on 'library'"
+    ]
+
+
+def test_a_missing_entry_in_state_json_is_found(project: Workspace) -> None:
+    (project.root / ".semantic-space" / "state.json").unlink()
+
+    assert problems_of(project) == [
+        "nothing is recorded about it in state.json, though 2 change(s) were accepted on it"
     ]
 
 
