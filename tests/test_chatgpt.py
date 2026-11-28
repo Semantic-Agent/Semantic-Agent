@@ -944,6 +944,25 @@ def test_persistent_dns_and_trust_errors_name_the_chat_request_and_hide_raw_deta
     assert len(model_requests(plan)) == 1
 
 
+def test_a_socks_proxy_is_explained_and_a_logout_still_says_what_it_could_not_do(
+    plan: PlanServer, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    login()
+    # The terminal names a SOCKS proxy, which the HTTP library cannot use here.
+    monkeypatch.setenv("ALL_PROXY", "socks5://127.0.0.1:9")
+    requests_before = len(plan.requests)
+
+    with pytest.raises(oauth.NetworkError, match="SOCKS proxy") as error:
+        auth.available_models("issued-id")
+    assert "list the models for this ChatGPT account (api.openai.com)" in str(error.value)
+
+    # Signing out says that OpenAI could not be told, and the tokens are gone all the same.
+    result = runner.invoke(app, ["chatgpt", "logout"])
+    assert result.exit_code == 1 and "Remote revocation could not be confirmed" in result.output
+    assert "plan-refresh" not in accounts_file(tmp_path).read_text()
+    assert len(plan.requests) == requests_before  # nothing was sent anywhere
+
+
 def test_large_completed_event_can_deliver_the_first_chat_reply(plan: PlanServer) -> None:
     login()
     chat = new_chat()

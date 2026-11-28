@@ -187,6 +187,14 @@ def connection(operation: str, endpoint: str) -> Iterator[httpx2.Client]:
             f"{stage} Invalid proxy configuration. Check HTTPS_PROXY and ALL_PROXY.",
             before_send=True,
         ) from None
+    except ImportError:
+        # The HTTP library raises this for a socks5:// proxy: it would need
+        # a package that semantic-agent does not install.
+        raise NetworkError(
+            f"{stage} A SOCKS proxy is set, and semantic-agent cannot use one. "
+            "Check HTTPS_PROXY and ALL_PROXY: use an HTTP proxy there, or none.",
+            before_send=True,
+        ) from None
     try:
         with client:
             yield client
