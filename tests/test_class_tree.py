@@ -130,6 +130,78 @@ def test_a_loop_in_the_hierarchy_does_not_hang(tmp_path: Path) -> None:
     assert list(tree.lines) == ["Top", "  A", "    B", "      A  (shown above)"]
 
 
+# Three branches of eight classes. The top classes of two branches have a
+# parent that is not a class of this file: owl:Thing and foaf:Person.
+ZOO_TTL = """\
+@prefix : <http://example.org/zoo#> .
+@prefix foaf: <http://xmlns.com/foaf/0.1/> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+
+:Animal a owl:Class ; rdfs:subClassOf owl:Thing .
+:Dog a owl:Class ; rdfs:subClassOf :Animal .
+:Cat a owl:Class ; rdfs:subClassOf :Animal .
+:Author a owl:Class ; rdfs:subClassOf foaf:Person .
+:Poet a owl:Class ; rdfs:subClassOf :Author .
+:Plant a owl:Class .
+:Tree a owl:Class ; rdfs:subClassOf :Plant .
+:Oak a owl:Class ; rdfs:subClassOf :Tree .
+"""
+
+
+def test_a_branch_under_a_parent_from_outside_the_file_is_shown(tmp_path: Path) -> None:
+    (tmp_path / "zoo.ttl").write_text(ZOO_TTL, encoding="utf-8")
+
+    tree = class_tree(load_ontology(tmp_path / "zoo.ttl"))
+
+    assert list(tree.lines) == [
+        "Animal",
+        "  Cat",
+        "  Dog",
+        "Author",
+        "  Poet",
+        "Plant",
+        "  Tree",
+        "    Oak",
+    ]
+    assert tree.complete
+    assert (tree.shown, tree.total) == (8, 8)
+
+
+def test_a_class_whose_only_parent_is_outside_the_file_is_shown(tmp_path: Path) -> None:
+    # Nothing is below Stone, but it has a parent, so it is part of the hierarchy.
+    (tmp_path / "zoo.ttl").write_text(
+        ZOO_TTL + ":Stone a owl:Class ; rdfs:subClassOf owl:Thing .\n", encoding="utf-8"
+    )
+
+    tree = class_tree(load_ontology(tmp_path / "zoo.ttl"))
+
+    assert tree.lines[-1] == "Stone"
+    assert tree.complete
+    assert (tree.shown, tree.total) == (9, 9)
+
+
+def test_a_tree_with_classes_that_no_root_leads_to_is_not_complete(tmp_path: Path) -> None:
+    # A and B are each other's parent, so neither is a root: the tree cannot
+    # show them, and must not say that it shows everything.
+    (tmp_path / "loop.ttl").write_text(
+        "@prefix : <http://example.org/crm#> .\n"
+        "@prefix owl: <http://www.w3.org/2002/07/owl#> .\n"
+        "@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n"
+        ":Top a owl:Class .\n"
+        ":Under a owl:Class ; rdfs:subClassOf :Top .\n"
+        ":A a owl:Class ; rdfs:subClassOf :B .\n"
+        ":B a owl:Class ; rdfs:subClassOf :A .\n",
+        encoding="utf-8",
+    )
+
+    tree = class_tree(load_ontology(tmp_path / "loop.ttl"))
+
+    assert list(tree.lines) == ["Top", "  Under"]
+    assert not tree.complete
+    assert (tree.shown, tree.total) == (2, 4)
+
+
 # ----- the tool ---------------------------------------------------------------------
 
 
@@ -162,3 +234,21 @@ def test_the_class_tree_tool_explains_problems(workspace: Workspace) -> None:
 
     assert not result.ok
     assert "nothing is called 'Poem'" in result.text
+
+
+def test_the_class_tree_tool_shows_a_hierarchy_under_owl_thing(tmp_path: Path) -> None:
+    (tmp_path / "small.ttl").write_text(
+        "@prefix : <http://example.org/small#> .\n"
+        "@prefix owl: <http://www.w3.org/2002/07/owl#> .\n"
+        "@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n"
+        ":Parent a owl:Class ; rdfs:subClassOf owl:Thing .\n"
+        ":Child a owl:Class ; rdfs:subClassOf :Parent .\n",
+        encoding="utf-8",
+    )
+    write_manifest(tmp_path, '[ontologies.small]\nsource = "small.ttl"\n')
+    context = ToolContext(workspace=Workspace.load(tmp_path))
+
+    result = default_registry().run(context, "class_tree", {"ontology": "small"})
+
+    assert result.ok
+    assert result.text.splitlines() == ["Parent", "  Child"]

@@ -63,9 +63,9 @@ def class_tree(
     """Write the class hierarchy of ``ontology`` as an indented tree.
 
     ``roots`` are the IRIs of the classes to start from; by default, every
-    class that has no parent but has children. ``max_lines`` limits the size
-    of the tree and ``max_levels`` its depth; the tree is cut at the deepest
-    level that respects both.
+    class of the hierarchy that has no parent among the classes of the
+    ontology. ``max_lines`` limits the size of the tree and ``max_levels`` its
+    depth; the tree is cut at the deepest level that respects both.
     """
 
     # Who are the children of each class? The records only say who the
@@ -77,22 +77,40 @@ def class_tree(
     for children in children_of.values():
         children.sort(key=short_name)
 
+    # The classes of the hierarchy: every class that has a parent or a child.
+    # (A class with no parent and nothing below it is not part of it.)
+    in_hierarchy = [
+        record
+        for record in ontology.classes.values()
+        if record.parents or record.iri in children_of
+    ]
+
+    whole_hierarchy = roots is None
     if roots is None:
+        # A root has no parent among the classes of the ontology. It may have
+        # a parent from outside, such as owl:Thing or foaf:Person: that one
+        # has no line of its own, so the class is the top of its branch.
         roots = [
             record.iri
-            for record in ontology.classes.values()
-            if not record.parents and record.iri in children_of
+            for record in in_hierarchy
+            if not any(parent in ontology.classes for parent in record.parents)
         ]
         roots.sort(key=short_name)
 
     # Write the whole tree first, to learn how large and how deep it is.
     whole = _Writer(children_of)
     whole.write(roots, level_limit=None)
-    total = len(whole.named)
+    if whole_hierarchy:
+        # Count every class of the hierarchy, also one that no root leads to
+        # (classes that are each other's parent, in a damaged file). The tree
+        # is then not called complete while a class is missing from it.
+        total = len(in_hierarchy)
+    else:
+        total = len(whole.named)
 
     fits = len(whole.lines) <= max_lines
     if fits and (max_levels is None or max_levels >= whole.deepest):
-        return ClassTree(tuple(whole.lines), total, total, whole.deepest, whole.deepest)
+        return ClassTree(tuple(whole.lines), len(whole.named), total, whole.deepest, whole.deepest)
 
     # It does not fit. Try one level, two levels, ... and keep the deepest
     # tree that does.
