@@ -27,7 +27,7 @@ from semantic_agent.agents import (
 from semantic_agent.agents.scripted import ScriptedProvider, calls, says
 from semantic_agent.blocks import BlockStore
 from semantic_agent.proposals import ProposalStore, propose_add
-from semantic_agent.tools import default_registry
+from semantic_agent.tools import Arguments, Tool, ToolContext, ToolRegistry, default_registry
 from semantic_agent.workspace import Workspace, manifest_path, write_manifest
 
 NS = "http://example.org/lib#"  # every name in the test ontology starts with this
@@ -275,6 +275,95 @@ def test_a_run_ends_at_its_time_limit(workspace: Workspace) -> None:
     run = explore(workspace, model, Limits(max_seconds=0))
 
     assert run.outcome == "time limit"
+
+
+class Clock:
+    """A clock that a test moves by hand, in place of the loop's own."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+@pytest.fixture
+def clock(monkeypatch: pytest.MonkeyPatch) -> Clock:
+    """The loop tells the time by this clock: it stands still until a test moves it."""
+
+    a_clock = Clock()
+    monkeypatch.setattr("semantic_agent.agents.loop.monotonic", a_clock)
+    return a_clock
+
+
+def test_a_tool_is_not_run_after_the_time_limit(workspace: Workspace, clock: Clock) -> None:
+    def a_slow_reply() -> Reply:
+        clock.now += 2  # the model took two seconds over this reply
+        return calls(("propose_add", {"ontology": "library", "turtle": ":Essay a owl:Class ."}))
+
+    model = ScriptedProvider([a_slow_reply])
+
+    run = run_agent(
+        AGENTS["editor"],
+        "Add a class Essay.",
+        model,
+        default_registry(),
+        workspace,
+        limits=Limits(max_seconds=1),
+    )
+
+    # One second was allowed, so the call that arrived after two was not carried out.
+    assert run.outcome == "time limit"
+    assert ProposalStore(workspace.proposals_dir).all() == []
+    (call,) = run.steps[0].calls
+    assert (call.ok, call.answer) == (False, "Not run: the time allowed ran out.")
+
+
+def test_the_tools_of_one_reply_stop_when_the_time_runs_out(
+    workspace: Workspace, clock: Clock
+) -> None:
+    def search_slowly(_context: ToolContext, _arguments: Arguments) -> str:
+        clock.now += 2  # the tool took two seconds
+        return "nothing found"
+
+    slow = Tool(
+        name="search_entities",
+        group="test",
+        effect="read",
+        description="Stands in for a tool that takes a long time.",
+        parameters=Arguments,
+        handler=search_slowly,
+    )
+    model = ScriptedProvider([calls(("search_entities", {}), ("search_entities", {}))])
+
+    run = run_agent(
+        AGENTS["explorer"],
+        GOAL,
+        model,
+        ToolRegistry([slow]),
+        workspace,
+        limits=Limits(max_seconds=1),
+    )
+
+    # The first call began in time and was carried out; the second was not begun.
+    first, second = run.steps[0].calls
+    assert (first.ok, first.answer) == (True, "nothing found")
+    assert (second.ok, second.answer) == (False, "Not run: the time allowed ran out.")
+    assert run.outcome == "time limit"
+
+
+def test_a_result_handed_in_after_the_time_limit_is_not_taken(
+    workspace: Workspace, clock: Clock
+) -> None:
+    def a_slow_finish() -> Reply:
+        clock.now += 2  # the model took two seconds over this reply
+        return calls((FINISH, GOOD_ANSWER))
+
+    run = explore(workspace, ScriptedProvider([a_slow_finish]), Limits(max_seconds=1))
+
+    assert run.outcome == "time limit"
+    assert run.result is None
+    assert run.problem == "the run took more than 1 seconds"
 
 
 def test_a_refusal_ends_the_run(workspace: Workspace) -> None:

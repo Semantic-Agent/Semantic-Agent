@@ -159,7 +159,8 @@ def take_turn(
     ``ending_tools`` names tools that end the turn when the model calls one
     on its own (``finish`` and ``give_up`` in a run; none in a chat).
     ``max_steps`` is how many steps the whole record may have, and
-    ``deadline`` (a value of ``time.monotonic()``) when the turn must stop.
+    ``deadline`` (a value of ``time.monotonic()``) when the turn must stop:
+    no tool is begun after it.
 
     Three functions let a caller follow the turn while it happens:
     ``on_text`` is given each piece of the model's words as it arrives,
@@ -255,11 +256,19 @@ def take_turn(
         # Run every tool the model asked for, in order.
         new_answers: list[ToolAnswer] = []
         interrupted = False
+        out_of_time = False
         for call in reply.calls:
             call_started = monotonic()
+            if deadline is not None and call_started > deadline:
+                # The time allowed ran out while the model wrote this reply,
+                # or while an earlier call of it was carried out. No tool is
+                # begun after that: the limit holds for every one of them.
+                out_of_time = True
             if interrupted:
                 # Ctrl-C was pressed during an earlier call of this reply.
                 ok, answer = False, "Not run: the person interrupted."
+            elif out_of_time:
+                ok, answer = False, "Not run: the time allowed ran out."
             elif call.name in ending_tools:
                 # finish or give_up together with other calls: the model
                 # has not seen the results of those yet, so it is too early.
@@ -289,6 +298,8 @@ def take_turn(
 
         if interrupted:
             return _ended(Turn(ended="interrupted", reply=reply, unsent=tuple(new_answers)))
+        if out_of_time:
+            return _ended(Turn(ended="time_limit", reply=reply, unsent=tuple(new_answers)))
         if len(record.steps) >= max_steps:
             return _ended(Turn(ended="step_limit", reply=reply, unsent=tuple(new_answers)))
         if deadline is not None and monotonic() > deadline:
@@ -413,6 +424,11 @@ def run_agent(
                 return end("error", "the turn ended without a finish or give_up call")
             if call.name == GIVE_UP:
                 return end("gave up", str(call.arguments.get("reason", "")))
+
+            # A result that is handed in after the time ran out is not taken:
+            # the limit holds for it as for every tool.
+            if monotonic() > deadline:
+                return end("time limit", f"the run took more than {limits.max_seconds:g} seconds")
 
             problem = _problem_with_result(agent, context, run, call)
             if problem is None:
