@@ -9,9 +9,10 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
+from semantic_agent.blocks import BlockStore, Selector, fetch_block
 from semantic_agent.cli import app
 from semantic_agent.ontology import OntologyError
-from semantic_agent.proposals import accept_proposal, propose_add
+from semantic_agent.proposals import accept_proposal, propose_add, propose_remove
 from semantic_agent.state import (
     StateError,
     add_ontology,
@@ -120,6 +121,149 @@ def test_a_name_is_used_only_once(project: Workspace) -> None:
 
     with pytest.raises(StateError, match="already has an ontology named 'library'"):
         add_ontology(workspace, project.root / "library.ttl")
+
+
+# Two ontologies that share nothing but the class Scroll, to be added one
+# after the other under the same name.
+FIRST_TTL = """\
+@prefix : <http://example.org/shelf#> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+
+:FirstThing a owl:Class .
+:Scroll a owl:Class .
+"""
+SECOND_TTL = """\
+@prefix : <http://example.org/shelf#> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+
+:SecondThing a owl:Class .
+:Scroll a owl:Class .
+"""
+SHELF = "http://example.org/shelf#"
+
+
+def classes_of(workspace: Workspace, name: str) -> list[str]:
+    """The classes of an ontology as it stands, by the last part of their IRIs."""
+
+    ontology = workspace.load_snapshot(name).ontology
+    return sorted(iri.removeprefix(SHELF) for iri in ontology.classes)
+
+
+def test_a_name_is_not_given_again_while_its_folder_holds_accepted_additions(
+    project: Workspace,
+) -> None:
+    (project.root / "first.ttl").write_text(FIRST_TTL, encoding="utf-8")
+    (project.root / "second.ttl").write_text(SECOND_TTL, encoding="utf-8")
+    workspace, _name = add_ontology(project, project.root / "first.ttl", name="shelf")
+    accept_proposal(workspace, propose_add(workspace, "shelf", ":AddedThing a owl:Class .").id)
+    # "semantic-agent init --force" writes a new manifest: the ontology is no
+    # longer declared, but its folder, with the accepted addition, is still there.
+    create_manifest(project.root, force=True)
+    emptied = Workspace.load(project.root)
+    folder = emptied.ontology_dir("shelf")
+
+    with pytest.raises(StateError) as refusal:
+        add_ontology(emptied, project.root / "second.ttl", name="shelf")
+
+    assert "the folder .semantic-space/ontologies/shelf is left from an earlier ontology" in str(
+        refusal.value
+    )
+    assert "Move the folder away" in str(refusal.value)
+    # Nothing was written: the folder is as the first ontology left it.
+    assert (folder / "base.ttl").read_text(encoding="utf-8") == FIRST_TTL
+    assert "AddedThing" in (folder / "accepted.ttl").read_text(encoding="utf-8")
+    assert Workspace.load(project.root).config.ontologies == {}
+
+    # With the folder moved away, the name is free: the new ontology holds
+    # the second file and nothing of the first one or its changes.
+    folder.rename(folder.with_name("shelf-before"))
+    workspace, _name = add_ontology(emptied, project.root / "second.ttl", name="shelf")
+    assert classes_of(workspace, "shelf") == ["Scroll", "SecondThing"]
+    assert state_problems(workspace) == []
+
+
+def test_a_name_is_not_given_again_while_its_folder_holds_accepted_removals(
+    project: Workspace,
+) -> None:
+    (project.root / "first.ttl").write_text(FIRST_TTL, encoding="utf-8")
+    (project.root / "second.ttl").write_text(SECOND_TTL, encoding="utf-8")
+    before = manifest_path(project.root).read_text(encoding="utf-8")
+    workspace, _name = add_ontology(project, project.root / "first.ttl", name="shelf")
+    # The class Scroll is taken out of the first ontology.
+    graph, fingerprint = workspace.load_graph("shelf")
+    scroll, _outcome = fetch_block(
+        BlockStore(workspace.blocks_dir),
+        "shelf",
+        graph,
+        fingerprint,
+        Selector(kind="entity", iri=SHELF + "Scroll"),
+        workspace.root,
+    )
+    accept_proposal(workspace, propose_remove(workspace, scroll.id).id)
+    assert classes_of(workspace, "shelf") == ["FirstThing"]
+    # Someone takes the ontology out of the manifest with an editor.
+    manifest_path(project.root).write_text(before, encoding="utf-8")
+    emptied = Workspace.load(project.root)
+
+    # The second file has a class Scroll too. The removed list of the first
+    # ontology would take it out of the second one.
+    with pytest.raises(StateError, match=r"holds its accepted changes \(removed.json\)"):
+        add_ontology(emptied, project.root / "second.ttl", name="shelf")
+
+    assert Workspace.load(project.root).config.ontologies == {}
+
+
+def test_an_add_that_stopped_before_its_last_step_can_be_run_again(
+    project: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    yours = project.root / "library.ttl"
+
+    # The last step of adding writes state.json. The first time, it fails.
+    def no_room(workspace: Workspace, state: object) -> None:
+        raise OSError("No space left on device")
+
+    with monkeypatch.context() as patch:
+        patch.setattr("semantic_agent.state.write_state", no_room)
+        with pytest.raises(OSError, match="No space left"):
+            add_ontology(project, yours)
+    # The copy and the entry in the manifest are there, the summary is not.
+    stopped = Workspace.load(project.root)
+    assert stopped.ontology_base("library").is_file()
+    assert read_state(stopped) is None
+
+    # The same command again finishes the work.
+    workspace, name = add_ontology(project, yours)
+
+    assert name == "library"
+    state = read_state(workspace)
+    assert state is not None
+    assert state.ontologies["library"].changes == 0
+    assert state_problems(workspace) == []
+    assert workspace.ontology_base("library").read_text(encoding="utf-8") == LIBRARY_TTL
+
+
+def test_an_add_that_stopped_is_not_finished_with_another_file(
+    project: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    yours = project.root / "library.ttl"
+
+    def no_room(workspace: Workspace, state: object) -> None:
+        raise OSError("No space left on device")
+
+    with monkeypatch.context() as patch:
+        patch.setattr("semantic_agent.state.write_state", no_room)
+        with pytest.raises(OSError, match="No space left"):
+            add_ontology(project, yours)
+
+    # The file has changed since: it is no longer what the tool copied.
+    yours.write_text(LIBRARY_TTL + ":Essay a owl:Class .\n", encoding="utf-8")
+
+    with pytest.raises(StateError, match="already has an ontology named 'library'"):
+        add_ontology(project, yours)
+
+    stopped = Workspace.load(project.root)
+    assert stopped.ontology_base("library").read_text(encoding="utf-8") == LIBRARY_TTL
+    assert read_state(stopped) is None
 
 
 def test_a_name_that_cannot_be_used_is_refused_and_nothing_is_written(project: Workspace) -> None:

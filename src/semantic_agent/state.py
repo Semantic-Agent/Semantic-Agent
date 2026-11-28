@@ -107,13 +107,18 @@ def add_ontology(
     name is made from the file's name: ``Pizza Menu.owl`` becomes
     ``pizza-menu``.
 
+    An ``add`` that stopped before its last step can be run again with the
+    same file: the second run finishes the first (see
+    ``_stopped_before_the_summary``).
+
     Returns:
         The workspace, loaded again with the new ontology in it, and the
         ontology's name.
 
     Raises:
-        StateError: if the name is taken or cannot be used, or the manifest
-            cannot be changed.
+        StateError: if the name is taken or cannot be used, if the folder of
+            that name still holds the accepted changes of an earlier
+            ontology, or if the manifest cannot be changed.
         OntologyError: if the file cannot be read as an ontology.
     """
 
@@ -127,6 +132,12 @@ def add_ontology(
         # `workspace` was loaded.
         workspace = Workspace.load(workspace.root)
         if name in workspace.config.ontologies:
+            if _stopped_before_the_summary(workspace, name, file):
+                # An earlier 'add' of this file left its copy and its entry
+                # in the manifest. Only the last step is missing: do it now.
+                log.debug("an earlier 'add' of '%s' stopped before state.json: finishing it", name)
+                record_state(workspace, name, changes=0)
+                return workspace, name
             msg = (
                 f"the project already has an ontology named '{name}'; "
                 "choose another name with --name"
@@ -152,6 +163,25 @@ def add_ontology(
         # Step 4: declare the ontology in the manifest, in memory first.
         document = _manifest_with(workspace, name, recorded)
 
+        # A name stands for one ontology. If the folder of this name still
+        # holds an overlay or a removed list, an ontology of this name was
+        # here before (and left the manifest by 'init --force' or by hand).
+        # Its accepted changes would silently become changes of the new one.
+        left_over = [
+            path.name
+            for path in (workspace.ontology_overlay(name), workspace.ontology_removed(name))
+            if path.exists()
+        ]
+        if left_over:
+            folder = shown_path(workspace.ontology_dir(name), workspace)
+            msg = (
+                f"the folder {folder} is left from an earlier ontology named '{name}' "
+                f"and holds its accepted changes ({', '.join(left_over)}). "
+                "Move the folder away and add the file again, "
+                "or choose another name with --name"
+            )
+            raise StateError(msg)
+
         # Step 5: copy your file into the workspace, then write the manifest,
         # then the summary.
         # The copy comes first: a copy without an entry in the manifest is
@@ -176,6 +206,34 @@ def add_ontology(
         workspace = Workspace.load(workspace.root)
         record_state(workspace, name, changes=0)  # nothing has been accepted on it yet
         return workspace, name
+
+
+def _stopped_before_the_summary(workspace: Workspace, name: str, file: Path) -> bool:
+    """Say whether an earlier ``add`` of ``file`` as ``name`` stopped before its last step.
+
+    The last step of ``add_ontology`` writes the ontology's entry in
+    ``state.json``. An ``add`` that stopped before it (the disk was full,
+    the program was ended) has left the tool's copy and the entry in the
+    manifest, and nothing else. This is the case only if all of this holds:
+
+    * the tool has a copy, and it is still exactly ``file``;
+    * ``state.json`` has no entry for the ontology;
+    * no change has been accepted on it: no overlay and no removed list.
+
+    Raises:
+        StateError: if ``state.json`` cannot be read.
+        OntologyError: if ``file`` cannot be read.
+    """
+
+    base = workspace.ontology_base(name)
+    if not base.is_file():
+        return False  # only declared in the manifest: no 'add' made a copy
+    state = read_state(workspace)
+    if state is not None and name in state.ontologies:
+        return False  # the 'add' was finished
+    if workspace.ontology_overlay(name).exists() or workspace.ontology_removed(name).exists():
+        return False  # changes were accepted on it: it is in use
+    return fingerprint_of(file) == fingerprint_of(base)
 
 
 def name_from(file: Path) -> str:
