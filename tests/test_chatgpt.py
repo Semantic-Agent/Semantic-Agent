@@ -745,6 +745,24 @@ def test_signout_mends_a_file_whose_active_account_is_missing(
     assert accounts["registrations"]["issued-id"]["tokens"] is None
 
 
+def test_a_broken_sign_in_file_names_the_file_to_remove(plan: PlanServer, tmp_path: Path) -> None:
+    path = accounts_file(tmp_path)
+    path.parent.mkdir(parents=True)
+    path.write_text('{"registrations": not json', encoding="utf-8")
+
+    # Neither signing in nor signing out can use the file; both say what to do.
+    for command in ("login", "logout"):
+        result = runner.invoke(app, ["chatgpt", command])
+        assert result.exit_code == 1, result.output
+        assert f"Cannot read the saved ChatGPT sign-in {path}. Remove that file" in result.output
+    assert not plan.requests
+
+    # Once it is removed, signing in works again.
+    path.unlink()
+    login()
+    assert auth.signed_in() == "issued-id"
+
+
 def test_a_second_sign_in_without_the_plan_leaves_the_first_one_in_use(
     plan: PlanServer, tmp_path: Path
 ) -> None:

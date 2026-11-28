@@ -186,8 +186,10 @@ def _locked_accounts() -> Iterator[Accounts]:
             except ValidationError:
                 # Validation details could include tokens.
                 log.debug("the saved sign-ins in %s cannot be read as such", directory)
+                # Neither a sign-in nor a sign-out can mend the file: say how.
                 raise ProviderError(
-                    f"Cannot read the ChatGPT registration in {directory}."
+                    f"Cannot read the saved ChatGPT sign-in {directory / 'accounts.json'}. "
+                    f"Remove that file, then {oauth.LOGIN_HELP}."
                 ) from None
             else:
                 log.log(
