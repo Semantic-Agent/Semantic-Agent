@@ -354,13 +354,14 @@ def put_settings(
     layout as they were. So only the values set here change in the file.
 
     Three things are set: which model agents use (``[agents] model``), how
-    many steps they may take (``[agents] max_steps``), and, in the model's
-    own table, what a chat can have changed about the model: its effort, if
-    it has one, and its ID (a ChatGPT plan offers several models, and a chat
+    many steps they may take (``[agents] max_steps``), and the model's own
+    table, whole, as the model is used now (a chat can have changed its
+    effort, and its ID: a ChatGPT plan offers several models, and a chat
     can go on with another one of them).
 
     ``declare_model`` says what to do if the file has no table for the model
     yet: true writes one, false leaves the model to be declared elsewhere.
+    A table that is there already is always written.
 
     The caller checks the document afterwards and writes it to its file.
     """
@@ -382,10 +383,21 @@ def put_settings(
             entry[key] = value
         document["models"][model_name] = entry
     elif declared:
-        # The table is there. Write what a chat can have changed in it.
-        document["models"][model_name]["model"] = model.model
-        if model.effort is not None:
-            document["models"][model_name]["effort"] = model.effort
+        # The table is there. It becomes the model in use, whole: the table
+        # of this name in this file may be another model than the one in use
+        # (the other file's table of the same name wins), and writing only
+        # its ID would leave a table half the one and half the other.
+        table = document["models"][model_name]
+        set_by_the_model = model.model_dump(exclude_defaults=True)
+        for key, value in model.model_dump().items():
+            if value is None:
+                # The model in use does not set it: out of the table.
+                if key in table:
+                    del table[key]
+            elif key in set_by_the_model or key in table:
+                # Written unless it has its built-in value and the table
+                # did not mention it.
+                table[key] = value
 
     # What agents use unless told otherwise.
     if "agents" not in document:

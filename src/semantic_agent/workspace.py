@@ -749,6 +749,8 @@ def save_settings(
     Raises:
         ManifestError: if the manifest cannot be read, or would not be valid
             afterwards. In both cases it is left as it was.
+        SystemConfigError: if the system settings file has a mistake. The
+            manifest is then left as it was too.
     """
 
     import tomlkit
@@ -767,8 +769,15 @@ def save_settings(
 
         # Does the manifest need a table of its own for this model? Not if the
         # system settings file declares the model exactly as it is used now: a
-        # copy here would hide later changes made there.
-        known_to_system = workspace.system_settings.models.get(model_name) == model
+        # copy here would hide later changes made there. The file is read
+        # afresh: it may have changed since the workspace was loaded, and a
+        # manifest naming a model that the file no longer declares would not
+        # load again.
+        if workspace.uses_system:
+            system_models = load_system_config().models
+        else:
+            system_models = {}
+        known_to_system = system_models.get(model_name) == model
 
         put_settings(
             document,

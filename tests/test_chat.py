@@ -1038,6 +1038,45 @@ def test_save_project_does_not_copy_a_model_of_the_system(
     assert Workspace.load(workspace.root).settings.origins["models.local"] == "system"
 
 
+def test_save_writes_the_whole_model_over_another_of_the_same_name(
+    two_models: Workspace, system_home: Path
+) -> None:
+    # The system file has a model called "local" too, but another one: a Claude model.
+    (system_home / "config.toml").write_text(
+        '[models.local]\nprovider = "anthropic"\nmodel = "claude-a"\neffort = "high"\n',
+        encoding="utf-8",
+    )
+    models = Models(claude=ScriptedProvider([]), local=ScriptedProvider([]))
+    chat = chat_with(Workspace.load(two_models.root), models, Person())
+
+    chat.handle("/model local")  # the manifest's "local", which wins here
+    chat.handle("/save")
+
+    # The system file now holds the model in use, and nothing of the other one.
+    saved = load_system_config()
+    assert saved.agents.model == "local"
+    assert saved.models["local"] == chat.config
+    assert saved.models["local"].provider == "openai"
+    assert saved.models["local"].base_url == "http://localhost:8000/v1"
+
+
+def test_save_project_reads_the_system_file_afresh(workspace: Workspace, system_home: Path) -> None:
+    (system_home / "config.toml").write_text(
+        '[models.local]\nprovider = "openai"\nmodel = "qwen"\n', encoding="utf-8"
+    )
+    person = Person()
+    chat = start_chat(Workspace.load(workspace.root), ScriptedProvider([]), person)
+    in_use = chat.config
+    # While the chat is open, another program takes the model out of the system file.
+    (system_home / "config.toml").write_text("", encoding="utf-8")
+
+    chat.handle("/save project")
+
+    # The manifest now declares the model itself, and the project opens with it.
+    assert person.shown[-1].startswith("Saved to ")
+    assert Workspace.load(workspace.root).model() == ("local", in_use)
+
+
 # ----- a chat that starts without a model ------------------------------------------------
 
 
