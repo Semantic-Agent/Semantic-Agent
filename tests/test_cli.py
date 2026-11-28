@@ -6,6 +6,8 @@ These tests run the command line inside Python, without opening a terminal.
 the command printed (``result.output``) and its exit code (``result.exit_code``).
 """
 
+import subprocess
+import sys
 from importlib.metadata import version
 from pathlib import Path
 
@@ -29,6 +31,32 @@ def test_version_option_prints_version_and_exits_cleanly() -> None:
 
     assert result.exit_code == 0
     assert result.output.strip() == f"semantic-agent {__version__}"
+
+
+# What another program runs: a Typer that shows the local variables in the
+# traceback of a bug by default, as older releases may have done; then the
+# tool's command line. It prints whether that command line shows them.
+TYPER_SHOWING_LOCALS_BY_DEFAULT = """
+import typer
+
+typer.Typer.__init__.__kwdefaults__["pretty_exceptions_show_locals"] = True
+from semantic_agent.cli import app
+
+print(app.pretty_exceptions_show_locals)
+"""
+
+
+def test_a_bugs_traceback_never_shows_local_variables_whatever_typers_default() -> None:
+    # Local variables can hold a token or a sign-in code, so the command
+    # line itself says that they are not shown.
+    shown = subprocess.run(
+        [sys.executable, "-c", TYPER_SHOWING_LOCALS_BY_DEFAULT],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+
+    assert shown.stdout.strip() == "False"
 
 
 def test_help_describes_the_program() -> None:

@@ -124,6 +124,10 @@ app = typer.Typer(
     no_args_is_help=True,  # typing just "semantic-agent" shows the help text
     add_completion=False,  # do not add Typer's shell-completion options to the help
     cls=_CommandsThatKeepTheWords,  # Typer's group, which also keeps the words typed
+    # The traceback of a bug never shows the values of local variables: some
+    # hold a token or a sign-in code. Written out so as not to depend on
+    # what Typer does by default.
+    pretty_exceptions_show_locals=False,
 )
 
 # A group of sub-commands: "semantic-agent endpoint up", "... endpoint down", etc.
