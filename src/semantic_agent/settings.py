@@ -37,8 +37,10 @@ exactly what is wrong. ``describe_problems`` turns that error into lines a
 person can read.
 """
 
+import re
 from dataclasses import dataclass
 from typing import Annotated, Any, Literal, Self
+from urllib.parse import urlsplit, urlunsplit
 
 from pydantic import (
     BaseModel,
@@ -46,6 +48,7 @@ from pydantic import (
     Field,
     StringConstraints,
     ValidationError,
+    field_validator,
     model_validator,
 )
 
@@ -111,6 +114,7 @@ class ModelConfig(StrictModel):
 
     # The environment variable that holds the key. Leave out for the usual
     # one: ANTHROPIC_API_KEY or OPENAI_API_KEY. A local server often needs none.
+    # It must look like the name of a variable (see the check below).
     api_key_env: str | None = None
 
     # Anthropic only: how much effort Claude spends thinking. Leave out for
@@ -129,6 +133,20 @@ class ModelConfig(StrictModel):
     # API answer it with another Claude model instead of stopping. Every
     # step of a run records which model answered.
     fallback: bool = True
+
+    # A "field validator" is an extra check that pydantic runs on one field.
+    # A key pasted into api_key_env by mistake is refused here; the message
+    # does not repeat it, because messages end up on screens and in logs.
+    @field_validator("api_key_env")
+    @classmethod
+    def _api_key_env_names_a_variable(cls, value: str | None) -> str | None:
+        if value is not None and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", value) is None:
+            msg = (
+                "api_key_env must be the name of an environment variable, such as "
+                "OPENAI_API_KEY, not the key itself"
+            )
+            raise ValueError(msg)
+        return value
 
     # A "model validator" is an extra check that pydantic runs after it has
     # checked every field on its own. We need it for a rule that involves
@@ -150,15 +168,33 @@ class ModelConfig(StrictModel):
 
     @property
     def location(self) -> str:
-        """Where requests to this model go, in words: shown before anything is sent."""
+        """Where requests to this model go, in words: shown before anything is sent.
+
+        A password written into ``base_url`` is shown as ``***``.
+        """
 
         if self.provider == "chatgpt":
             return "OpenAI (ChatGPT plan)"
         if self.base_url is not None:
-            return self.base_url
+            return _without_password(self.base_url)
         if self.provider == "anthropic":
             return "Anthropic"
         return "OpenAI"
+
+
+def _without_password(url: str) -> str:
+    """Return ``url`` with its password, if it holds one, written as ``***``.
+
+    Example: ``https://ann:secret@gateway.example.org/v1`` becomes
+    ``https://ann:***@gateway.example.org/v1``.
+    """
+
+    parts = urlsplit(url)
+    if parts.password is None:
+        return url
+    # The part after the last "@" is the host and its port.
+    host = parts.netloc.rpartition("@")[2]
+    return urlunsplit(parts._replace(netloc=f"{parts.username}:***@{host}"))
 
 
 class AgentsConfig(StrictModel):

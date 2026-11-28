@@ -138,3 +138,40 @@ def test_a_mistake_in_a_settings_file_is_reported(tmp_path: Path, system_home: P
 
     assert result.exit_code == 1
     assert "config.toml is not valid" in result.output
+
+
+def test_a_password_in_a_base_url_is_hidden(tmp_path: Path, system_home: Path) -> None:
+    (system_home / "config.toml").write_text(
+        '[models.gateway]\nprovider = "openai"\nmodel = "qwen"\n'
+        'base_url = "https://ann:PASSWORD123@gateway.example.org/v1"\n',
+        encoding="utf-8",
+    )
+    write_manifest(tmp_path, "")
+
+    shown = runner.invoke(app, ["--debug-all", "config", "--project", str(tmp_path)])
+
+    # Where requests go is still said, with the password left out...
+    assert shown.exit_code == 0, shown.output
+    assert "qwen, at https://ann:***@gateway.example.org/v1" in shown.output
+    assert "PASSWORD123" not in shown.output
+    # ...and the debug log, which lists every setting in use, has no password either.
+    [log_file] = (tmp_path / ".semantic-space" / "cache" / "logs").glob("*.log")
+    log_text = log_file.read_text(encoding="utf-8")
+    assert "models.gateway = qwen, at https://ann:***@gateway.example.org/v1" in log_text
+    assert "PASSWORD123" not in log_text
+
+
+def test_a_key_pasted_as_the_name_of_its_variable_is_refused_and_not_repeated(
+    tmp_path: Path, system_home: Path
+) -> None:
+    (system_home / "config.toml").write_text(
+        '[models.local]\nprovider = "openai"\nmodel = "qwen"\napi_key_env = "sk-FAKE-0123456789"\n',
+        encoding="utf-8",
+    )
+
+    result = runner.invoke(app, ["config", "--project", str(tmp_path)])
+
+    assert result.exit_code == 1
+    assert "models.local.api_key_env" in result.output
+    assert "the name of an environment variable" in result.output
+    assert "sk-FAKE-0123456789" not in result.output
