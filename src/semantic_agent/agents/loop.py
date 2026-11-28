@@ -19,7 +19,8 @@ that the tool registry does not know, and the loop watches for them:
 * ``finish``   its arguments are the agent's result. The result is checked;
                if it is not accepted, the model is told why and goes on.
 * ``give_up``  for a task that cannot be done, so that a model is never
-               forced to make a result up.
+               forced to make a result up. Its argument is the reason; if
+               that is missing, the model is told and goes on.
 
 If the model stops without calling either, it is reminded. Every step
 counts against the limit, so a model that never finishes ends the run.
@@ -423,7 +424,20 @@ def run_agent(
             if call is None:  # cannot happen: an "ending" turn always carries the call
                 return end("error", "the turn ended without a finish or give_up call")
             if call.name == GIVE_UP:
-                return end("gave up", str(call.arguments.get("reason", "")))
+                problem = _problem_with_giving_up(call)
+                if problem is None:
+                    return end("gave up", call.arguments["reason"])
+                # Not accepted: say why, as the answer to the give_up call.
+                log.debug("the agent's give_up call was not accepted: %s", problem)
+                text = ""
+                answers = [
+                    ToolAnswer(
+                        call.id, ok=False, text=f"Your give_up call was not accepted: {problem}"
+                    )
+                ]
+                run.steps[-1].calls[-1].ok = False
+                run.steps[-1].calls[-1].answer = answers[0].text
+                continue
 
             # A result that is handed in after the time ran out is not taken:
             # the limit holds for it as for every tool.
@@ -477,6 +491,25 @@ def _problem_with_result(
     if problem is None:
         run.result = result.model_dump()
     return problem
+
+
+def _problem_with_giving_up(call: ToolCall) -> str | None:
+    """Check the arguments of a give_up call. Return what is wrong with them, or None.
+
+    The tool declares one argument, the reason. A run must not end on a call
+    that leaves it out: the record would not say why the agent gave up.
+    """
+
+    try:
+        # pydantic checks the arguments against the model the tool declares.
+        GiveUpArguments.model_validate(call.arguments)
+    except ValidationError as error:
+        problems = "; ".join(
+            f"{'.'.join(str(part) for part in problem['loc']) or 'arguments'}: {problem['msg']}"
+            for problem in error.errors()
+        )
+        return f"its arguments are not right ({problems})"
+    return None
 
 
 def _finish_spec(agent: Agent) -> ToolSpec:

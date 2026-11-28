@@ -240,6 +240,28 @@ def test_the_agent_may_give_up(workspace: Workspace) -> None:
     assert run.result is None
 
 
+def test_giving_up_without_a_reason_is_sent_back(workspace: Workspace) -> None:
+    model = ScriptedProvider(
+        [
+            calls((GIVE_UP, {})),
+            calls((GIVE_UP, {"reason": "The ontology says nothing about prices."})),
+        ]
+    )
+
+    run = explore(workspace, model)
+
+    # The run did not end on the call without a reason: it ended on the one with it.
+    assert run.outcome == "gave up"
+    assert run.problem == "The ontology says nothing about prices."
+    assert len(run.steps) == 2
+    # The model was told what was missing, as the answer to its first call.
+    (answer,) = model.sent[1].answers
+    assert not answer.ok
+    assert answer.text.startswith("Your give_up call was not accepted:")
+    assert "reason: Field required" in answer.text
+    assert run.steps[0].calls[0].ok is False
+
+
 def test_stopping_without_finish_brings_a_reminder(workspace: Workspace) -> None:
     model = ScriptedProvider([says("Novel is a kind of Book."), calls((FINISH, GOOD_ANSWER))])
 
