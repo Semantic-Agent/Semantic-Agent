@@ -200,6 +200,9 @@ class AnthropicConversation:
                 # with the paused reply at the end.
                 self._messages.append({"role": "assistant", "content": response.content})
                 response = self._request(on_text)
+            # Read inside the "try": a reply that cannot be taken (see
+            # ``_reply_from``) is a failed send, and is taken back like one.
+            reply = _reply_from(response)
         except BaseException:
             # Anything at all went wrong, Ctrl-C included: take the send back
             # and pass the error on.
@@ -213,7 +216,7 @@ class AnthropicConversation:
         elif response.content:
             # Claude's reply goes into the history exactly as it came.
             self._messages.append({"role": "assistant", "content": response.content})
-        return _reply_from(response)
+        return reply
 
     def _request(self, on_text: Callable[[str], None] | None = None) -> Any:
         """Send the whole conversation to the API and return its response.
@@ -316,7 +319,11 @@ def _safe_id(call_id: str) -> str:
 
 
 def _reply_from(response: Any) -> Reply:
-    """Turn the API's response into a ``Reply``."""
+    """Turn the API's response into a ``Reply``.
+
+    Raises:
+        ProviderError: if two tool calls of the reply carry the same id.
+    """
 
     words = []
     calls = []
@@ -327,6 +334,12 @@ def _reply_from(response: Any) -> Reply:
             calls.append(ToolCall(id=block.id, name=block.name, arguments=dict(block.input)))
         # Other blocks (thinking, a note that another model took over) are
         # kept in the history but are not part of what Claude says.
+
+    if len({call.id for call in calls}) != len(calls):
+        # An answer is matched to its call by the id, so two calls with one
+        # id cannot both be answered. Such a reply is not taken at all.
+        msg = "Anthropic's reply holds two tool calls with the same id; try again"
+        raise ProviderError(msg)
 
     stop: Stop = _STOP.get(response.stop_reason or "", "end")  # type: ignore[assignment]
     if stop == "end" and calls:

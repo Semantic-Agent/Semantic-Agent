@@ -1094,6 +1094,21 @@ def test_partial_tool_call_leaves_the_turn_retryable(
     assert json.loads(plan.requests[-1].content) == failed_request
 
 
+def test_a_reply_with_one_call_id_twice_is_not_taken(plan: PlanServer) -> None:
+    login()
+    conversation = new_chat()
+    # Both calls carry the id "call-1".
+    twice = [tool_call("write_block", {}), tool_call("write_block", {})]
+    plan.streams.append(
+        [{"type": "response.completed", "response": {"status": "completed", "output": twice}}]
+    )
+
+    with pytest.raises(ProviderError, match="duplicate ChatGPT tool call IDs"):
+        conversation.send("Write it down.")
+
+    assert conversation.history == []  # the conversation is as it was
+
+
 # ---------------------------------------------------------------------------
 # 6. Changing the plan's model inside a chat
 # ---------------------------------------------------------------------------

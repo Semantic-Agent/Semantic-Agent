@@ -235,14 +235,16 @@ class OpenAIConversation:
             if not response.choices:
                 msg = f"the server sent no reply for model '{self._config.model}'"
                 raise ProviderError(msg)
+            # Read inside the "try": a reply that cannot be taken (see
+            # ``_reply_from``) is a failed send, and is taken back like one.
+            choice = response.choices[0]
+            reply = _reply_from(response, choice, choice.message)
         except BaseException:
             # Anything at all went wrong, Ctrl-C included: take the send back
             # and pass the error on.
             del self._messages[length_before:]
             raise
 
-        choice = response.choices[0]
-        reply = _reply_from(response, choice, choice.message)
         if reply.stop == "refused":
             # A refused exchange is not kept.
             del self._messages[length_before:]
@@ -293,7 +295,11 @@ def _as_history(message: Any) -> dict[str, Any]:
 
 
 def _reply_from(response: Any, choice: Any, message: Any) -> Reply:
-    """Turn the API's response into a ``Reply``."""
+    """Turn the API's response into a ``Reply``.
+
+    Raises:
+        ProviderError: if two tool calls of the reply carry the same id.
+    """
 
     calls = []
     for call in message.tool_calls or []:
@@ -308,6 +314,12 @@ def _reply_from(response: Any, choice: Any, message: Any) -> Reply:
             calls.append(ToolCall(id=call.id, name=UNREADABLE_CALL, arguments={}))
             continue
         calls.append(ToolCall(id=call.id, name=call.function.name, arguments=arguments))
+
+    if len({call.id for call in calls}) != len(calls):
+        # An answer is matched to its call by the id, so two calls with one
+        # id cannot both be answered. Such a reply is not taken at all.
+        msg = "the model's reply holds two tool calls with the same id; try again"
+        raise ProviderError(msg)
 
     stop: Stop = _STOP.get(choice.finish_reason or "", "end")  # type: ignore[assignment]
     if stop == "end" and calls:

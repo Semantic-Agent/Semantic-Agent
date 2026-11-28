@@ -20,6 +20,7 @@ from openai.types.chat import ChatCompletion
 from semantic_agent.agents import (
     AGENTS,
     FINISH,
+    GIVE_UP,
     Exchange,
     ProviderError,
     ToolAnswer,
@@ -29,6 +30,7 @@ from semantic_agent.agents import (
 )
 from semantic_agent.agents.anthropic_provider import AnthropicProvider
 from semantic_agent.agents.openai_provider import UNREADABLE_CALL, OpenAIProvider
+from semantic_agent.blocks import BlockStore
 from semantic_agent.settings import ModelConfig
 from semantic_agent.tools import default_registry
 from semantic_agent.workspace import Workspace, write_manifest
@@ -372,6 +374,26 @@ def test_a_refusal_is_not_kept_in_the_conversation() -> None:
     ]
 
 
+def test_a_reply_of_claude_with_one_call_id_twice_is_not_taken() -> None:
+    twice = claude_reply(
+        tool_use("toolu_1", "search_entities", {"text": "x"}),
+        tool_use("toolu_1", "search_entities", {"text": "y"}),
+        stop="tool_use",
+    )
+    client = FakeAnthropic([twice, claude_reply(text("Hello."))])
+    conversation = AnthropicProvider(CLAUDE, client).start("", TOOLS)
+
+    # An answer is matched to its call by the id, so these two cannot both be answered.
+    with pytest.raises(ProviderError, match="two tool calls with the same id"):
+        conversation.send("Find x and y.")
+    conversation.send("Find x and y.")
+
+    # The reply was not kept: the conversation is as it was before.
+    assert client.requests[1]["messages"] == [
+        {"role": "user", "content": [{"type": "text", "text": "Find x and y."}]}
+    ]
+
+
 def test_claudes_max_tokens_follows_the_manifest() -> None:
     client = FakeAnthropic([claude_reply(text("Hello."))])
     config = ModelConfig(provider="anthropic", model="claude-opus-5-5", max_tokens=64000)
@@ -508,6 +530,27 @@ def test_a_failed_send_leaves_the_conversation_as_it_was() -> None:
     assert client.requests[2]["messages"] == [
         {"role": "system", "content": "Be useful."},
         {"role": "user", "content": "Hi"},
+    ]
+
+
+def test_a_reply_with_one_call_id_twice_is_not_taken() -> None:
+    twice = openai_reply(
+        None,
+        [("c1", "search_entities", '{"text": "x"}'), ("c1", "search_entities", '{"text": "y"}')],
+        "tool_calls",
+    )
+    client = FakeOpenAI([twice, openai_reply("Hello.")])
+    conversation = OpenAIProvider(LOCAL, client).start("Be useful.", TOOLS)
+
+    # An answer is matched to its call by the id, so these two cannot both be answered.
+    with pytest.raises(ProviderError, match="two tool calls with the same id"):
+        conversation.send("Find x and y.")
+    conversation.send("Find x and y.")
+
+    # The reply was not kept: the conversation is as it was before.
+    assert client.requests[1]["messages"] == [
+        {"role": "system", "content": "Be useful."},
+        {"role": "user", "content": "Find x and y."},
     ]
 
 
@@ -687,6 +730,58 @@ def test_a_run_through_a_local_server(workspace: Workspace) -> None:
 
     assert run.outcome == "finished"
     assert "class  Book" in run.steps[0].calls[0].answer
+
+
+def test_two_calls_with_one_id_write_nothing_through_claude(workspace: Workspace) -> None:
+    note = {"text": "Novels are books.", "ontology": "library"}
+    client = FakeAnthropic(
+        [
+            claude_reply(
+                tool_use("toolu_1", "write_block", note),
+                tool_use("toolu_1", "write_block", note),
+                stop="tool_use",
+            ),
+            # Asked for only if the reply above is taken.
+            claude_reply(tool_use("toolu_2", GIVE_UP, {"reason": "Done."}), stop="tool_use"),
+        ]
+    )
+
+    run = run_agent(
+        AGENTS["editor"],
+        "Write down what you know.",
+        AnthropicProvider(CLAUDE, client),
+        default_registry(),
+        workspace,
+    )
+
+    # The reply was refused whole: neither call was carried out.
+    assert BlockStore(workspace.blocks_dir).all() == []
+    assert run.outcome == "error"
+    assert "two tool calls with the same id" in run.problem
+
+
+def test_two_calls_with_one_id_write_nothing_through_a_local_server(workspace: Workspace) -> None:
+    note = '{"text": "Novels are books.", "ontology": "library"}'
+    client = FakeOpenAI(
+        [
+            openai_reply(None, [("c1", "write_block", note), ("c1", "write_block", note)]),
+            # Asked for only if the reply above is taken.
+            openai_reply(None, [("c2", GIVE_UP, '{"reason": "Done."}')]),
+        ]
+    )
+
+    run = run_agent(
+        AGENTS["editor"],
+        "Write down what you know.",
+        OpenAIProvider(LOCAL, client),
+        default_registry(),
+        workspace,
+    )
+
+    # The reply was refused whole: neither call was carried out.
+    assert BlockStore(workspace.blocks_dir).all() == []
+    assert run.outcome == "error"
+    assert "two tool calls with the same id" in run.problem
 
 
 # ---------------------------------------------------------------------------
