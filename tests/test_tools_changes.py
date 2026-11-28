@@ -6,7 +6,11 @@ arguments, getting text back. What blocks and proposals themselves do is
 tested in ``test_blocks.py`` and ``test_proposals.py``.
 """
 
+import json
+import os
 import re
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -152,6 +156,41 @@ def test_get_block_query_explains_a_query_that_fails_while_its_rows_are_read(
 
     assert not result.ok
     assert "the query could not be run" in result.text
+
+
+def test_a_select_block_keeps_its_version_from_one_run_of_the_program_to_the_next(
+    context: ToolContext,
+) -> None:
+    # Every statement of the ontology. The query does not say in which order
+    # it wants its rows, and some rows hold a nameless node.
+    arguments = json.dumps({"ontology": "library", "query": "SELECT ?s ?p ?o WHERE { ?s ?p ?o }"})
+
+    # The same call in four runs of the program. Python puts some things in
+    # an order that it draws anew for every run; PYTHONHASHSEED sets what it
+    # draws, so that the four runs differ for certain.
+    for seed in ("1", "2", "3", "4"):
+        subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "semantic_agent",
+                "tool",
+                "run",
+                "get_block_query",
+                "--args",
+                arguments,
+                "--project",
+                str(context.workspace.root),
+            ],
+            env={**os.environ, "PYTHONHASHSEED": seed},
+            check=True,
+            capture_output=True,
+            timeout=60,
+        )
+
+    # The ontology did not change, so the block has the one version.
+    (block,) = BlockStore(context.workspace.blocks_dir).all()
+    assert len(block.versions) == 1
 
 
 def test_combine_show_and_list_blocks(context: ToolContext) -> None:

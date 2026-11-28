@@ -311,13 +311,31 @@ def _select_query(graph: Graph, query: str) -> Selection:
         # with the columns separated by tabs. IRIs are shortened with the
         # ontology's prefixes (`n3` does that), empty cells stay empty.
         names = [str(variable) for variable in (result.vars or [])]
-        table_lines = ["\t".join(names)]
+        row_lines = []
         for row in rows:
             cells = []
             for value in row:  # type: ignore[union-attr]  # a SELECT row is a sequence
-                cells.append("" if value is None else value.n3(graph.namespace_manager))
-            table_lines.append("\t".join(cells))
-        return Selection(form="table", text="\n".join(table_lines))
+                if value is None:
+                    cells.append("")
+                elif isinstance(value, BNode):
+                    # A nameless node gets a new internal name every time a
+                    # file is read. Showing that name would make the same
+                    # content look different each time, so we show "[]",
+                    # which is how Turtle writes a node without a name.
+                    cells.append("[]")
+                else:
+                    cells.append(value.n3(graph.namespace_manager))
+            row_lines.append("\t".join(cells))
+
+        # A query that does not say in which order it wants its rows gets
+        # them from rdflib in an order that can change from one run of the
+        # program to the next. The version of a block is the fingerprint of
+        # its text, so the same rows must always give the same text: we put
+        # them in an order of our own, sorted as text. A query with an
+        # ORDER BY of its own keeps the order it asked for.
+        if not _has_order_by(query):
+            row_lines.sort()
+        return Selection(form="table", text="\n".join(["\t".join(names), *row_lines]))
 
     msg = "an ASK query answers yes or no; it does not give a block"
     raise BlockError(msg)
@@ -412,6 +430,20 @@ def uses_service(query: str) -> bool:
         # rdflib raises many different error types for a bad query.
         return _SERVICE_WORD.search(query) is not None
     return _holds_service(parsed)
+
+
+def _has_order_by(query: str) -> bool:
+    """Say whether a SELECT query puts its rows in an order itself, with ORDER BY.
+
+    ``query`` is a query that rdflib has run, so it can be parsed.
+    """
+
+    # A parsed query has two parts: the prefix declarations, and the query
+    # itself, where rdflib keeps an ORDER BY clause under "orderby". An
+    # ORDER BY further inside, in a sub-query, is not looked for: it does
+    # not order the rows of the whole result.
+    _declarations, the_query = parseQuery(query)
+    return "orderby" in the_query
 
 
 def _holds_service(piece: object) -> bool:

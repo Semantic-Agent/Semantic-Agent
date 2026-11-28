@@ -461,6 +461,34 @@ def test_fetching_again_is_unchanged_even_though_the_file_is_read_afresh(
     assert len(second.versions) == 1
 
 
+def test_select_block_shows_a_nameless_node_without_its_internal_name(
+    library: Library,
+) -> None:
+    # The second parent of Author is a formula, which hangs off a nameless node.
+    parents = query("SELECT ?c ?parent WHERE { ?c rdfs:subClassOf ?parent }")
+    first, _ = fetch_block(
+        library.store, "library", library.graph, library.fingerprint, parents, library.root
+    )
+
+    # Reading the file a second time gives the nameless node a new internal
+    # name. The table must not show that name, or it would differ each time.
+    graph_again, fingerprint_again = load_graph(library.source)
+    second, outcome = fetch_block(
+        library.store, "library", graph_again, fingerprint_again, parents, library.root
+    )
+
+    assert first.latest.content == "c\tparent\n:Author\t:Person\n:Author\t[]\n:Novel\t:Book"
+    assert outcome == "unchanged"
+    assert len(second.versions) == 1
+
+
+def test_select_query_keeps_the_order_it_asks_for(library: Library) -> None:
+    backwards = query("SELECT ?c WHERE { ?c a owl:Class } ORDER BY DESC(?c)")
+    selection = select(library.graph, backwards, library.root)
+
+    assert selection.text == "c\n:Person\n:Novel\n:Book\n:Author"
+
+
 def test_changed_ontology_adds_a_version_and_keeps_the_old_one(library: Library) -> None:
     first, _ = fetch_block(
         library.store,
