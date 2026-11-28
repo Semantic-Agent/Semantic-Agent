@@ -16,7 +16,7 @@ import pytest
 
 from semantic_agent.endpoints import EndpointDriver, EndpointError, driver_for
 from semantic_agent.endpoints import oxigraph as oxigraph_module
-from semantic_agent.workspace import MANAGED_HOST, Workspace
+from semantic_agent.workspace import MANAGED_HOST, Workspace, write_manifest
 
 # Put `@needs_oxigraph` above a test to skip it when Oxigraph is not installed.
 needs_oxigraph = pytest.mark.usefixtures("oxigraph_installed")
@@ -43,6 +43,16 @@ def ask(sparql_url: str) -> bool:
     )
     with urllib.request.urlopen(request, timeout=5) as response:
         return bool(json.load(response)["boolean"])
+
+
+def another_free_port() -> int:
+    """A second port that no program is using right now (``free_port`` gives the first)."""
+
+    # As in the fixture ``free_port``: the operating system picks one.
+    with socket.socket() as probe:
+        probe.bind((MANAGED_HOST, 0))
+        port: int = probe.getsockname()[1]
+    return port
 
 
 def test_unknown_endpoint_name_lists_the_declared_ones(endpoint_workspace: Workspace) -> None:
@@ -138,6 +148,37 @@ def test_endpoint_can_be_restarted_on_its_existing_store(driver: EndpointDriver)
     assert second.running is True
     assert second.pid != first.pid
     assert ask(second.sparql_url) is True
+
+
+@needs_oxigraph
+def test_a_port_changed_in_the_manifest_is_noticed_while_the_server_runs(
+    driver: EndpointDriver, endpoint_workspace: Workspace
+) -> None:
+    started = driver.start()
+    old_port = endpoint_workspace.config.endpoints["main"].port
+    # The port is changed in the manifest while the server runs.
+    new_port = another_free_port()
+    write_manifest(
+        endpoint_workspace.root, f'[endpoints.main]\nkind = "managed"\nport = {new_port}\n'
+    )
+    changed = driver_for(Workspace.load(endpoint_workspace.root), "main")
+
+    # The server is still where it was started, and the status says so.
+    state = changed.status()
+    assert (state.running, state.pid, state.sparql_url) == (True, started.pid, started.sparql_url)
+
+    # Nothing is sent to the new port, where nobody listens: the tool says
+    # where the server runs, and what to do.
+    explained = f"is running at port {old_port}, but the manifest now says port {new_port}"
+    with pytest.raises(EndpointError, match=explained):
+        changed.start()
+    with pytest.raises(EndpointError, match=explained):
+        changed.query("ASK {}", "application/sparql-results+json")
+
+    # As the message says: stopped and started again, it is at the new port.
+    assert changed.stop().running is False
+    assert ask(changed.start().sparql_url) is True
+    assert changed.status().sparql_url == f"http://{MANAGED_HOST}:{new_port}/query"
 
 
 # ----- when the server program misbehaves ---------------------------------------

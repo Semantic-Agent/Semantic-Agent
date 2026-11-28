@@ -84,6 +84,11 @@ _MEDIA_TYPE_FOR_SUFFIX = {
 # the text be read as SPARQL commands.
 _NOT_ALLOWED_IN_IRI = re.compile(r'[\s<>"{}|\\^`]')
 
+# Where a running server listens is on its command line: `start` gives it
+# "--bind 127.0.0.1:<port>" as its last two arguments. The round brackets
+# catch the port.
+_BIND_ON_COMMAND_LINE = re.compile(rf"--bind {re.escape(MANAGED_HOST)}:(\d+)$")
+
 
 # `frozen=True` makes the object read-only after it is created.
 @dataclass(frozen=True)
@@ -136,14 +141,17 @@ class OxigraphDriver:
 
         Raises:
             EndpointError: if Oxigraph is not installed, the port is already
-                used by another program, or the server is not ready within
-                ``timeout_s`` seconds.
+                used by another program, the server is not ready within
+                ``timeout_s`` seconds, or it runs already at another port
+                than the manifest now names.
         """
 
         process = self._process()
 
-        # Step 1: if our server is already running, there is nothing to do.
+        # Step 1: if our server is already running, there is nothing to do,
+        # unless the manifest now names another port than the one it runs at.
         if process.running_pid() is not None:
+            self._require_the_port_of_the_manifest()
             log.debug("the server of the endpoint '%s' is running already", self.name)
             return self.status()
 
@@ -221,21 +229,27 @@ class OxigraphDriver:
         """Say whether the server is running. Changes nothing."""
 
         pid = self._process().running_pid()
+        sparql_url = self.sparql_url
         if pid is None:
             log.log(DETAIL, "the endpoint '%s' is not running", self.name)
         else:
+            # A running server answers at the port it was started with, also
+            # if the port in the manifest has been changed since.
+            running_port = self._running_port()
+            if running_port is not None:
+                sparql_url = f"http://{MANAGED_HOST}:{running_port}/query"
             log.log(
                 DETAIL,
                 "the endpoint '%s' is running at %s (pid %d)",
                 self.name,
-                self.sparql_url,
+                sparql_url,
                 pid,
             )
         return EndpointStatus(
             name=self.name,
             engine=ENGINE,
             running=pid is not None,
-            sparql_url=self.sparql_url,
+            sparql_url=sparql_url,
             pid=pid,
         )
 
@@ -395,11 +409,42 @@ class OxigraphDriver:
     # ----- helpers that talk to the server ------------------------------------
 
     def _require_running(self) -> None:
-        """Raise EndpointError unless the server is running."""
+        """Raise EndpointError unless the server is running, at the port the manifest names."""
 
         if self._process().running_pid() is None:
             msg = (
                 f"endpoint '{self.name}' is not running; start it with 'semantic-agent endpoint up'"
+            )
+            raise EndpointError(msg)
+        self._require_the_port_of_the_manifest()
+
+    def _running_port(self) -> int | None:
+        """Return the port our running server listens on, or None if that cannot be told.
+
+        The port in the manifest says where the next server will listen. A
+        server that runs already listens where it was started, whatever the
+        manifest says now, and that port is on its command line.
+        """
+
+        found = _BIND_ON_COMMAND_LINE.search(self._process().command_line())
+        if found is None:
+            return None  # no server of ours is running, or its command line names no port
+        return int(found.group(1))
+
+    def _require_the_port_of_the_manifest(self) -> None:
+        """Raise EndpointError if the server runs at another port than the manifest names.
+
+        That happens when the port is changed in the manifest while the
+        server runs. Every request would go to the new port, where nobody
+        listens, so we say what is the matter before sending one.
+        """
+
+        running_port = self._running_port()
+        if running_port is not None and running_port != self.config.port:
+            msg = (
+                f"endpoint '{self.name}' is running at port {running_port}, but the manifest "
+                f"now says port {self.config.port}; stop it with 'semantic-agent endpoint down' "
+                "and start it again with 'semantic-agent endpoint up'"
             )
             raise EndpointError(msg)
 

@@ -125,6 +125,17 @@ class ManagedProcess:
         self.pid_file.unlink(missing_ok=True)  # missing_ok: no error if already gone
         return None
 
+    def command_line(self) -> str:
+        """Return the command line our server was started with, or "" if it is not running.
+
+        Example result: ``"/usr/bin/oxigraph serve --location /data/store"``.
+        """
+
+        pid = self.running_pid()
+        if pid is None:
+            return ""
+        return _command_line(pid)
+
     def start(self, command: Sequence[str | Path]) -> int:
         """Run ``command`` in the background, write the pid file, return the pid.
 
