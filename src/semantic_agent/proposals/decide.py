@@ -5,7 +5,8 @@ steps are:
 
 1. Check that the proposal still fits. The ontology may have changed since
    the proposal was made; if a block it was based on no longer says the
-   same, the proposal is refused and has to be made again.
+   same, the proposal is refused and has to be made again. So is the
+   removal of a thing that a statement refers to by now.
 2. Carry the change out (``ontology/changes.py``): removed statements go to
    the removed list, added statements to the overlay. The original file is
    never modified.
@@ -24,7 +25,7 @@ from typing import TYPE_CHECKING, Literal
 from semantic_agent.debug import DETAIL
 from semantic_agent.lock import project_lock
 from semantic_agent.ontology import OntologyError, read_turtle, try_change, write_change
-from semantic_agent.proposals.make import fresh_block
+from semantic_agent.proposals.make import fresh_block, require_nothing_left_of
 from semantic_agent.proposals.model import Decision, Proposal, ProposalError
 from semantic_agent.proposals.store import (
     ProposalStore,
@@ -181,15 +182,27 @@ def _checked_graph(workspace: Workspace, proposal: Proposal) -> tuple[Graph, str
     graph, fingerprint = workspace.load_graph(proposal.ontology)
 
     # Every block the proposal was based on must still say the same.
-    for block_ref in proposal.based_on:
-        fresh_block(workspace, graph, fingerprint, block_ref)
+    blocks = [
+        fresh_block(workspace, graph, fingerprint, block_ref) for block_ref in proposal.based_on
+    ]
 
     # The change must still work on the ontology as it is now.
     try:
-        try_change(graph, list(proposal.removals), read_turtle(proposal.additions, graph))
+        changed = try_change(graph, list(proposal.removals), read_turtle(proposal.additions, graph))
     except OntologyError as error:
         msg = f"proposal {proposal.id} no longer fits the ontology: {error}"
         raise ProposalError(msg) from error
+
+    # A removal that deletes a thing must leave nothing behind that refers
+    # to it. That was so when it was proposed, but a statement that refers
+    # to the thing may have been accepted since. (The first block a removal
+    # is based on is the block it removes; see `propose_remove`.)
+    if proposal.kind == "remove" and blocks and blocks[0].selector.kind == "entity":
+        try:
+            require_nothing_left_of(blocks[0].selector.iri, changed)
+        except ProposalError as error:
+            msg = f"proposal {proposal.id} no longer fits the ontology: {error}"
+            raise ProposalError(msg) from error
 
     log.log(
         DETAIL,

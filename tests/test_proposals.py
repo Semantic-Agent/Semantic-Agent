@@ -257,6 +257,29 @@ def test_remove_is_refused_while_something_refers_to_the_thing(workspace: Worksp
     assert f"block get library --mentions {NS}Book" in str(caught.value)
 
 
+def test_remove_is_refused_at_acceptance_if_something_refers_to_the_thing_by_then(
+    workspace: Workspace,
+) -> None:
+    # When the removal is proposed, nothing refers to Draft.
+    removal = propose_remove(workspace, about(workspace, "Draft").id)
+    # Then a class is accepted that does.
+    added = propose_add(workspace, "library", ":Sketch a owl:Class ; rdfs:subClassOf :Draft .")
+    accept_proposal(workspace, added.id)
+
+    with pytest.raises(ProposalError, match="no longer fits the ontology") as at_acceptance:
+        accept_proposal(workspace, removal.id)
+    with pytest.raises(ProposalError, match="no longer fits the ontology") as at_looking:
+        check_proposal(workspace, removal)
+
+    # The message says what refers to it.
+    assert ":Sketch rdfs:subClassOf :Draft" in str(at_acceptance.value)
+    assert ":Sketch rdfs:subClassOf :Draft" in str(at_looking.value)
+    # Nothing was removed, and the proposal is still open.
+    assert NS + "Draft" in records(workspace).classes
+    assert not workspace.ontology_removed("library").exists()
+    assert ProposalStore(workspace.proposals_dir).get(removal.id).status == "proposed"
+
+
 def test_cascade_removes_everything_that_refers_to_the_thing(workspace: Workspace) -> None:
     block = about(workspace, "Book")
 

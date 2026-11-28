@@ -151,18 +151,7 @@ def propose_remove(
     if is_entity_block:
         # After deleting a thing, no statement may be left about it or
         # referring to it.
-        thing_node = URIRef(block.selector.iri)
-        left_over = [
-            *changed.triples((thing_node, None, None)),
-            *changed.triples((None, None, thing_node)),
-            *changed.triples((None, thing_node, None)),
-        ]
-        if left_over:
-            msg = (
-                f"<{thing_node}> cannot be removed cleanly: {len(left_over)} "
-                "statements about it would be left behind"
-            )
-            raise ProposalError(msg)
+        require_nothing_left_of(block.selector.iri, changed)
 
     return _save(
         workspace, block.ontology, graph, "remove", based_on, removals, Graph(), created_by, note
@@ -294,6 +283,47 @@ def fresh_block(workspace: Workspace, graph: Graph, fingerprint: str, block_ref:
         raise ProposalError(msg)
     log.log(DETAIL, "the block %s still says what its version %s says", block_id, version)
     return block
+
+
+def require_nothing_left_of(thing: str, changed: Graph) -> None:
+    """Make sure that no statement is left about a deleted thing, or referring to it.
+
+    ``thing`` is the IRI of the thing a removal deletes, and ``changed`` the
+    ontology with that removal carried out on it (what ``try_change``
+    returns).
+
+    The rule is checked when the removal is proposed, and again when it is
+    accepted: a statement that refers to the thing may have been accepted
+    in between.
+
+    Raises:
+        ProposalError: if statements are left; the message shows them.
+    """
+
+    thing_node = URIRef(thing)
+    left_over = [
+        *changed.triples((thing_node, None, None)),
+        *changed.triples((None, None, thing_node)),
+        *changed.triples((None, thing_node, None)),
+    ]
+    if not left_over:
+        return
+
+    # Write each statement the way Turtle does, with the short names of the
+    # ontology (":Sketch rdfs:subClassOf :Draft"), in a fixed order. The
+    # first three are enough to show what is in the way.
+    in_words = sorted(
+        " ".join(term.n3(changed.namespace_manager) for term in statement)
+        for statement in left_over
+    )
+    shown = "; ".join(in_words[:3])
+    if len(in_words) > 3:
+        shown += f"; and {len(in_words) - 3} more"
+    msg = (
+        f"<{thing_node}> cannot be removed cleanly: {len(left_over)} "
+        f"statements about it would be left behind ({shown})"
+    )
+    raise ProposalError(msg)
 
 
 # ---------------------------------------------------------------------------
