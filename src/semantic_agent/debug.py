@@ -86,7 +86,9 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import platform
+import re
 import sys
 import traceback
 from dataclasses import dataclass
@@ -267,7 +269,7 @@ class _LogFile(logging.Handler):
         # The file is opened and closed for each line. A command writes few
         # lines, and so the file is complete at every moment: it can be
         # followed from a second terminal with `tail -f`.
-        with self.path.open("a", encoding="utf-8") as file:
+        with open(self.path, "a", encoding="utf-8", opener=_owner_only) as file:
             file.write(line + "\n")
 
     def open_in(self, folder: Path) -> Path | None:
@@ -282,7 +284,8 @@ class _LogFile(logging.Handler):
         try:
             folder.mkdir(parents=True, exist_ok=True)
             path = _new_log_path(folder, self.started_at, self.command)
-            path.write_text("".join(line + "\n" for line in self.waiting), encoding="utf-8")
+            with open(path, "w", encoding="utf-8", opener=_owner_only) as file:
+                file.write("".join(line + "\n" for line in self.waiting))
             _delete_the_oldest(folder)
         except OSError:
             self.given_up = True
@@ -306,6 +309,16 @@ class _Screen(logging.Handler):
         # as its result stays clean and can still be piped into a file.
         # `secho` leaves the dimming out when the stream is not a terminal.
         typer.secho(self.format(record), err=True, dim=True)
+
+
+def _owner_only(path: str, flags: int) -> int:
+    """Open a file for ``open(..., opener=_owner_only)``.
+
+    A file made here is readable and writable by its owner only (mode
+    0600): a log tells much about a person's work.
+    """
+
+    return os.open(path, flags, 0o600)
 
 
 def _new_log_path(folder: Path, started_at: datetime, command: str) -> Path:
@@ -480,6 +493,22 @@ def set_detailed(detailed: bool) -> None:
         log.debug("from here on: the less detailed level")
 
 
+# Pydantic's report of a mistake in a file quotes the value it found there,
+# as in "[type=extra_forbidden, input_value='sk-...', input_type=str]". A
+# settings file or a manifest can hold a secret by mistake (a key pasted
+# into it), so where an error's traceback is written down, that value is
+# left out. pydantic writes each report on one line, and `.` does not go
+# past the end of a line.
+_QUOTED_VALUE = re.compile(r"input_value=.*, input_type=")
+
+
+def _traceback_of(error: BaseException) -> str:
+    """Return the traceback of ``error``, with every value that pydantic quotes in it left out."""
+
+    text = "".join(traceback.format_exception(error))
+    return _QUOTED_VALUE.sub("input_value=(not written), input_type=", text)
+
+
 def where_an_error_came_from(message: str) -> None:
     """Write down where in the code an error meant for the user came from.
 
@@ -497,7 +526,7 @@ def where_an_error_came_from(message: str) -> None:
 
     error = sys.exc_info()[1]  # the error being handled right now, if any
     if error is not None:
-        origin = "".join(traceback.format_exception(error))
+        origin = _traceback_of(error)
     else:
         # The last two calls are `fail` and this function: left out.
         calls = traceback.extract_stack()[:-2]
@@ -550,7 +579,7 @@ def end(because: str = "") -> None:
         # by itself, so here it is written into the file only.
         if session.screen is not None:
             _PACKAGE_LOGGER.removeHandler(session.screen)
-        origin = "".join(traceback.format_exception(error))
+        origin = _traceback_of(error)
         log.debug("stopped by an error that is a bug in the tool\n%s", origin.rstrip())
         outcome = "ended"
     log.debug("%s after %.2f s", outcome, seconds)

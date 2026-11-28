@@ -12,6 +12,7 @@ what it prints on the error stream, and ``result.output`` both together.
 import json
 import logging
 import os
+import stat
 import subprocess
 import sys
 import threading
@@ -20,6 +21,7 @@ from datetime import datetime
 from pathlib import Path
 
 import pytest
+from pydantic import ValidationError
 from typer.testing import CliRunner
 
 from semantic_agent import __version__, debug, lock
@@ -353,6 +355,72 @@ def test_a_secret_in_the_shell_never_appears_in_a_log(
     [log_file] = _logs_of(project)
     assert made_up_key not in log_file.read_text(encoding="utf-8")
     assert made_up_key not in result.output
+
+
+# A key pasted into a settings file by mistake. The tests below make sure it
+# reaches no log and no screen. (It is short: pydantic quotes a long value
+# only in part.)
+KEY_IN_A_FILE = "sk-FAKE-0123456789"
+
+
+@pytest.mark.parametrize(
+    "model_table",
+    [
+        # A field the table does not have: pydantic quotes its value.
+        f'[models.local]\nprovider = "openai"\nmodel = "qwen"\napi_key = "{KEY_IN_A_FILE}"\n',
+        # A rule over two fields: pydantic quotes the whole table, whose
+        # last field holds the key.
+        '[models.local]\nprovider = "openai"\nmodel = "qwen"\neffort = "high"\n'
+        f'api_key_env = "{KEY_IN_A_FILE}"\n',
+    ],
+)
+def test_a_value_in_a_settings_file_with_a_mistake_reaches_no_log(
+    tmp_path: Path, system_home: Path, model_table: str
+) -> None:
+    # The mistake is in the system settings file, then in a project's manifest.
+    (system_home / "config.toml").write_text(model_table, encoding="utf-8")
+    in_the_system_file = runner.invoke(app, ["--debug", "config"])
+    (system_home / "config.toml").unlink()
+    write_manifest(tmp_path, model_table)
+    in_the_manifest = runner.invoke(app, ["--debug", "status", "--project", str(tmp_path)])
+
+    # Both commands say where the mistake is, and where the error came from...
+    for result in (in_the_system_file, in_the_manifest):
+        assert result.exit_code == 1
+        assert "models.local" in result.stderr and "Traceback" in result.stderr
+        assert KEY_IN_A_FILE not in result.output
+    # ...and neither log holds the value.
+    logs = sorted((system_home / "logs").glob("*.log"))
+    assert len(logs) == 2
+    for log_file in logs:
+        assert KEY_IN_A_FILE not in log_file.read_text(encoding="utf-8")
+
+
+def test_a_bug_with_a_value_of_a_settings_file_is_logged_without_the_value(
+    system_home: Path,
+) -> None:
+    debug.start(["config"], "config", on_screen=False)
+
+    # A bug: an error of pydantic, about a value from a file, that nothing catches.
+    try:
+        ModelConfig.model_validate({"provider": "openai", "model": "x", "api_key": KEY_IN_A_FILE})
+    except ValidationError:
+        debug.end()  # as Typer calls it: while the error is still in flight
+
+    [log_file] = sorted((system_home / "logs").glob("*.log"))
+    text = log_file.read_text(encoding="utf-8")
+    assert "stopped by an error that is a bug in the tool" in text
+    assert "api_key" in text  # where the mistake is, is still written
+    assert KEY_IN_A_FILE not in text
+
+
+def test_a_log_file_is_readable_by_its_owner_only(tmp_path: Path) -> None:
+    project = _new_project(tmp_path)
+
+    runner.invoke(app, ["--debug", "status", "--project", str(project)])
+
+    [log_file] = _logs_of(project)
+    assert stat.S_IMODE(log_file.stat().st_mode) == 0o600
 
 
 # ---------------------------------------------------------------------------
