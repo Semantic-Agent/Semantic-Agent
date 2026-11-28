@@ -29,7 +29,7 @@ The functions, in the order of the file:
 * ``active_session``   return the access token to use now, renewing it first
   if it is about to run out;
 * ``available_models`` ask OpenAI which models the account may use;
-* ``sign_out``         end the session, at OpenAI and here.
+* ``sign_out``         end every session, at OpenAI and here.
 
 Every process locks the file before reading or replacing credentials,
 including while it renews a session. A renewal replaces the refresh token,
@@ -328,7 +328,10 @@ def sign_in(
         registration.label = label
         registration.id_token = id_token
         registration.tokens = _tokens(data)
-        state.active = grant.client_id
+        # It becomes the active registration only once it has tokens: a
+        # sign-in that is not granted the plan leaves the one in use as it was.
+        if registration.tokens is not None:
+            state.active = grant.client_id
         state.save()
         if registration.tokens is None:
             log.debug("signed in, but OpenAI did not grant the use of the plan")
@@ -489,33 +492,53 @@ def available_models(client_id: str) -> list[tuple[str, str]]:
 
 
 def sign_out() -> None:
-    """Revoke the renewable session. A network failure still ends the local login.
+    """Revoke every renewable session. A network failure still ends the local login.
+
+    Every registration that holds tokens is signed out, not only the active
+    one: the tokens of an account signed in to before would otherwise stay
+    in the file, still valid.
 
     Raises:
-        ProviderError: if OpenAI could not confirm that the session is
+        ProviderError: if OpenAI could not confirm that a session is
             ended. The tokens are removed from this machine all the same.
     """
 
     with _locked_accounts() as state:
-        selected = state.active
-        if selected is None:
+        # The registrations to sign out: each one that holds tokens, and the
+        # active one.
+        signed_in_ones = [
+            (client_id, reg)
+            for client_id, reg in state.registrations.items()
+            if reg.tokens is not None or client_id == state.active
+        ]
+        if not signed_in_ones and state.active is None:
             log.debug("nobody is signed in: there is nothing to sign out of")
             return
-        reg = state.registrations[selected]
+        unconfirmed = False
         try:
-            if reg.tokens is not None and reg.tokens.refresh is not None:
-                oauth.revoke(selected, reg.tokens.refresh)
-        except ProviderError:
-            log.debug("OpenAI did not confirm that the session is ended")
+            for client_id, reg in signed_in_ones:
+                if reg.tokens is not None and reg.tokens.refresh is not None:
+                    try:
+                        oauth.revoke(client_id, reg.tokens.refresh)
+                    except ProviderError:
+                        # The others are still asked; the person is told at the end.
+                        log.debug("OpenAI did not confirm that the session is ended")
+                        unconfirmed = True
+        finally:
+            # Whatever OpenAI answered: forget the tokens here. The
+            # registrations themselves stay, for the next sign-in.
+            for _client_id, reg in signed_in_ones:
+                reg.tokens = None
+                reg.id_token = None
+            state.active = None
+            state.save()
+            log.debug(
+                "the tokens of %d registration(s) are removed from this machine; "
+                "the registrations are kept",
+                len(signed_in_ones),
+            )
+        if unconfirmed:
             raise ProviderError(
                 "Signed out locally. Remote revocation could not be confirmed. "
                 "You can disconnect semantic-agent in ChatGPT Settings → Security and login."
-            ) from None
-        finally:
-            # Whatever OpenAI answered: forget the tokens here. The
-            # registration itself stays, for the next sign-in.
-            reg.tokens = None
-            reg.id_token = None
-            state.active = None
-            state.save()
-            log.debug("the tokens are removed from this machine; the registration is kept")
+            )

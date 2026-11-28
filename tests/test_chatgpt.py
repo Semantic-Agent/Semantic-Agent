@@ -675,7 +675,7 @@ def test_revoked_refresh_stops_access_even_when_an_api_key_exists(
     assert not model_requests(plan)
 
 
-def test_signout_cli_clears_only_the_selected_account_when_revocation_fails(
+def test_signout_cli_clears_every_account_when_revocation_fails(
     plan: PlanServer, tmp_path: Path
 ) -> None:
     login()
@@ -694,10 +694,71 @@ def test_signout_cli_clears_only_the_selected_account_when_revocation_fails(
 
     assert result.exit_code == 1 and "Signed out locally" in result.output
     registrations = json.loads(accounts_file(tmp_path).read_text())["registrations"]
-    # The active account's tokens are removed; the other account keeps its own.
-    assert registrations["second-workspace"]["tokens"] is None
-    assert registrations["second-workspace"]["id_token"] is None
-    assert registrations["issued-id"]["tokens"]["access"] == "plan-access"
+    # The tokens of both accounts are removed; both registrations are kept.
+    for client_id in ("issued-id", "second-workspace"):
+        assert registrations[client_id]["tokens"] is None
+        assert registrations[client_id]["id_token"] is None
+
+
+def test_signout_ends_the_session_of_every_account_not_only_the_active_one(
+    plan: PlanServer, tmp_path: Path
+) -> None:
+    # Sign in for one account, then for a second; the second is the active one.
+    login()
+    plan.new_client_id = "second-workspace"
+    login("0\n0\n")
+
+    result = runner.invoke(app, ["chatgpt", "logout"])
+
+    assert result.exit_code == 0 and "Signed out of ChatGPT on this computer." in result.output
+    # No token of either account is left on this machine.
+    saved = accounts_file(tmp_path).read_text()
+    assert "plan-access" not in saved and "plan-refresh" not in saved
+    # And OpenAI was asked to end both sessions.
+    revoked = [
+        request.content.decode()
+        for request in plan.requests
+        if request.url.path.endswith("/revoke")
+    ]
+    assert len(revoked) == 2
+    assert any("client_id=issued-id" in form for form in revoked)
+    assert any("client_id=second-workspace" in form for form in revoked)
+    assert auth.signed_in() is None
+
+
+def test_signout_mends_a_file_whose_active_account_is_missing(
+    plan: PlanServer, tmp_path: Path
+) -> None:
+    login()
+    # The file names an active registration that it does not hold.
+    path = accounts_file(tmp_path)
+    accounts = json.loads(path.read_text())
+    accounts["active"] = "gone"
+    path.write_text(json.dumps(accounts))
+
+    result = runner.invoke(app, ["chatgpt", "logout"])
+
+    # The account it does hold is signed out, and the file names none as active.
+    assert result.exit_code == 0, (result.output, result.exception)
+    accounts = json.loads(path.read_text())
+    assert accounts["active"] is None
+    assert accounts["registrations"]["issued-id"]["tokens"] is None
+
+
+def test_a_second_sign_in_without_the_plan_leaves_the_first_one_in_use(
+    plan: PlanServer, tmp_path: Path
+) -> None:
+    login()
+    # Sign in for a second account, which is not granted the use of the plan.
+    plan.new_client_id = "second-workspace"
+    plan.scope = "openid profile email"
+
+    result = runner.invoke(app, ["chatgpt", "login"], input="0\n")
+
+    assert result.exit_code == 1 and "plan usage was not granted" in result.output
+    # The first account is still the one signed in, and it still works.
+    assert auth.signed_in() == "issued-id"
+    assert auth.active_session().client_id == "issued-id"
 
 
 def test_a_busy_sign_in_file_is_waited_for_and_then_given_up(
@@ -1359,7 +1420,8 @@ def test_the_detailed_debug_log_follows_a_sign_in_and_holds_no_secret(
         "chatgpt    OpenAI answered the request to renew the saved ChatGPT session",
         "chatgpt    the session has new tokens: its access token is good for another ",
         "chatgpt    OpenAI confirmed the end of the session",
-        "chatgpt    the tokens are removed from this machine; the registration is kept",
+        "chatgpt    the tokens of 1 registration(s) are removed from this machine; the "
+        "registrations are kept",
     ):
         assert step in logs, step
 
