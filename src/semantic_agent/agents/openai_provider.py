@@ -97,7 +97,13 @@ class OpenAIProvider:
                 raise ProviderError(msg) from None
 
             variable = self.config.api_key_env or "OPENAI_API_KEY"
-            key = os.environ.get(variable)
+            if self.config.api_key_env is None and self.config.base_url is not None:
+                # OPENAI_API_KEY holds the key for OpenAI's own API, and goes
+                # nowhere else. A server at another address is sent a key
+                # only when the settings name the variable that holds it.
+                key = None
+            else:
+                key = os.environ.get(variable)
             if not key:
                 if self.config.base_url is None:
                     # OpenAI's own API always needs a key.
@@ -339,7 +345,14 @@ def _explained(ask: Any, config: ModelConfig) -> Any:
     try:
         return ask()
     except openai.AuthenticationError:
-        msg = f"{where} did not accept the key; check {config.api_key_env or 'OPENAI_API_KEY'}"
+        if config.api_key_env is None and config.base_url is not None:
+            # No key was sent (see ``_get_client``), so there is none to check.
+            msg = (
+                f"{where} asks for a key, and the settings of this model name none; "
+                "set api_key_env to the name of the environment variable that holds the key"
+            )
+        else:
+            msg = f"{where} did not accept the key; check {config.api_key_env or 'OPENAI_API_KEY'}"
     except openai.NotFoundError:
         msg = f"{where} does not know the model '{config.model}'; check the name in the manifest"
     except openai.RateLimitError:

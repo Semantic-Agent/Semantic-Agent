@@ -580,6 +580,44 @@ def test_openais_own_api_needs_a_key(monkeypatch: pytest.MonkeyPatch) -> None:
         OpenAIProvider(config).start("", TOOLS)
 
 
+@pytest.mark.parametrize(
+    ("settings", "key", "address"),
+    [
+        # OpenAI's own address is sent the key in OPENAI_API_KEY.
+        ({}, "the-key-for-openai", "https://api.openai.com/v1/"),
+        # A server at another address that names no key gets the placeholder.
+        ({"base_url": "http://localhost:8000/v1"}, "not-needed", "http://localhost:8000/v1/"),
+        # A server at another address that names its own variable gets that key.
+        (
+            {"base_url": "http://localhost:8000/v1", "api_key_env": "MY_SERVER_KEY"},
+            "the-key-for-my-server",
+            "http://localhost:8000/v1/",
+        ),
+    ],
+)
+def test_the_key_for_openai_goes_only_to_openai(
+    settings: dict[str, str], key: str, address: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", "the-key-for-openai")
+    monkeypatch.setenv("MY_SERVER_KEY", "the-key-for-my-server")
+    config = ModelConfig(provider="openai", model="some-model", **settings)
+
+    conversation = OpenAIProvider(config).start("", TOOLS)  # makes a real client; sends nothing
+
+    assert conversation._client.api_key == key
+    assert str(conversation._client.base_url) == address
+
+
+def test_a_server_that_asks_for_a_key_is_told_how_to_name_one() -> None:
+    # No key was sent to this server, so OPENAI_API_KEY is not the thing to check.
+    client = FakeOpenAI([status_error(openai.AuthenticationError, 401, "no key")])
+
+    with pytest.raises(ProviderError, match="asks for a key") as told:
+        OpenAIProvider(LOCAL, client).start("", TOOLS).send("Hi")
+    assert "set api_key_env to the name of the environment variable" in str(told.value)
+    assert "OPENAI_API_KEY" not in str(told.value)
+
+
 # ---------------------------------------------------------------------------
 # A whole run, through a provider
 # ---------------------------------------------------------------------------
