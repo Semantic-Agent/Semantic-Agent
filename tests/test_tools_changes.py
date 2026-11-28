@@ -238,6 +238,21 @@ def test_block_problems_come_back_as_explanations(context: ToolContext) -> None:
     assert nothing == ToolResult(ok=True, text="No blocks.")
 
 
+def test_show_block_does_not_read_a_file_from_elsewhere(context: ToolContext) -> None:
+    # Taking a block makes the folder of the blocks. Beside the project's
+    # files lies one that is no block and that a model must not be shown.
+    run(context, "get_block_about", ontology="library", entity="Author")
+    secrets = context.workspace.root / "secrets.json"
+    secrets.write_text('{"api_key": "sk-secret-123"}', encoding="utf-8")
+
+    # A model gives a path where the id of a block belongs.
+    result = run(context, "show_block", block="../../secrets")
+
+    assert not result.ok
+    assert "no block '../../secrets'" in result.text
+    assert "sk-secret-123" not in result.text
+
+
 # ----- proposing changes -----------------------------------------------------------
 
 

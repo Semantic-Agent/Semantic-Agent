@@ -12,6 +12,7 @@ writes the file again with one more version at the end.
 """
 
 import logging
+import re
 from pathlib import Path
 
 from pydantic import ValidationError
@@ -22,6 +23,12 @@ from semantic_agent.ontology.formats import write_safely
 
 # What this file writes down in debug mode (see debug.py).
 log = logging.getLogger(__name__)
+
+# The form of a block's id: "b-" and ten characters of a fingerprint (see
+# `block_id` in model.py). An id that a person or a model gives becomes a file
+# name, so the store looks up nothing that has another form: not a path, and
+# not a character that no file name can hold.
+_BLOCK_ID = re.compile(r"b-[0-9a-f]{10}")
 
 
 class BlockStore:
@@ -41,6 +48,10 @@ class BlockStore:
         Raises:
             BlockError: if the file exists but cannot be read as a block.
         """
+
+        # Checked before any file is touched: see `_BLOCK_ID`.
+        if not _BLOCK_ID.fullmatch(block_id):
+            return None
 
         block = self._read(self.path_of(block_id))
         if block is not None:

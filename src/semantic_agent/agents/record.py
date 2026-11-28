@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import re
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -35,6 +36,12 @@ if TYPE_CHECKING:
 
 # What this file writes down in debug mode (see debug.py).
 log = logging.getLogger(__name__)
+
+# The form of a run's id: "r-" and ten characters of a fingerprint (see
+# `new_run`). An id that a person gives becomes a file name, so the store
+# looks up nothing that has another form: not a path, and not a character
+# that no file name can hold.
+_RUN_ID = re.compile(r"r-[0-9a-f]{10}")
 
 # How a run can end. "running" means it has not ended yet.
 Outcome = Literal[
@@ -186,6 +193,11 @@ class RunStore:
         Raises:
             RunError: if there is no such run, or its file cannot be read as one.
         """
+
+        # Checked before any file is touched: see `_RUN_ID`.
+        if not _RUN_ID.fullmatch(run_id):
+            msg = f"no run '{run_id}' in {self.folder}"
+            raise RunError(msg)
 
         path = self.path_of(run_id)
         try:

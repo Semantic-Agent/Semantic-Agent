@@ -519,6 +519,23 @@ def test_damaged_block_file_is_reported(library: Library) -> None:
         library.store.get("b-0000000000")
 
 
+def test_store_looks_up_only_what_has_the_form_of_a_block_id(library: Library) -> None:
+    # A file that is no block, outside the folder of the blocks.
+    library.store.folder.mkdir()
+    secrets = library.root / "secrets.json"
+    secrets.write_text('{"api_key": "sk-secret-123"}', encoding="utf-8")
+
+    upwards = "../secrets"  # from the folder of the blocks up to that file
+    full_path = str(library.root / "secrets")
+    with_a_nul = "b-x\x00y"  # a character that no file name can hold
+
+    # Each of them is simply not a block: the file is not opened.
+    for not_an_id in (upwards, full_path, with_a_nul):
+        assert library.store.find(not_an_id) is None
+        with pytest.raises(BlockError, match="no block"):
+            library.store.get(not_an_id)
+
+
 # ----- "lines" in other situations -----------------------------------------------------
 
 

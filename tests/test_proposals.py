@@ -553,6 +553,23 @@ def test_a_failed_accept_leaves_nothing_behind(
     assert [finding.text for finding in check_ontology(reopened, "library") if not finding.ok] == []
 
 
+def test_store_looks_up_only_what_has_the_form_of_a_proposal_id(workspace: Workspace) -> None:
+    # A file that is no proposal, outside the folder of the proposals.
+    store = ProposalStore(workspace.proposals_dir)
+    store.folder.mkdir(parents=True)
+    secrets = workspace.root / "secrets.json"
+    secrets.write_text('{"api_key": "sk-secret-123"}', encoding="utf-8")
+
+    upwards = "../../secrets"  # from the folder of the proposals up to that file
+    full_path = str(workspace.root / "secrets")
+    with_a_nul = "p-x\x00y"  # a character that no file name can hold
+
+    # Each of them is simply not a proposal: the file is not opened.
+    for not_an_id in (upwards, full_path, with_a_nul):
+        with pytest.raises(ProposalError, match="no proposal"):
+            store.get(not_an_id)
+
+
 def test_every_decision_is_written_to_the_change_log(workspace: Workspace) -> None:
     first = propose_add(workspace, "library", ":Essay a owl:Class .")
     second = propose_add(workspace, "library", ":Letter a owl:Class .")

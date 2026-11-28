@@ -17,6 +17,7 @@ from semantic_agent.agents import (
     Limits,
     Reply,
     Run,
+    RunError,
     RunStore,
     briefing,
     instructions_for,
@@ -334,6 +335,23 @@ def test_a_run_is_kept_as_a_record(workspace: Workspace) -> None:
     assert kept.instructions == instructions_for("explorer")
     assert kept.ended_at is not None
     assert RunStore(workspace.runs_dir).all() == [kept]
+
+
+def test_the_run_store_looks_up_only_what_has_the_form_of_a_run_id(workspace: Workspace) -> None:
+    # A file that is no run, outside the folder of the runs.
+    store = RunStore(workspace.runs_dir)
+    store.folder.mkdir(parents=True)
+    secrets = workspace.root / "secrets.json"
+    secrets.write_text('{"api_key": "sk-secret-123"}', encoding="utf-8")
+
+    upwards = "../../secrets"  # from the folder of the runs up to that file
+    full_path = str(workspace.root / "secrets")
+    with_a_nul = "r-x\x00y"  # a character that no file name can hold
+
+    # Each of them is simply not a run: the file is not opened.
+    for not_an_id in (upwards, full_path, with_a_nul):
+        with pytest.raises(RunError, match="no run"):
+            store.get(not_an_id)
 
 
 def test_records_made_by_a_run_name_the_run(workspace: Workspace) -> None:

@@ -12,6 +12,7 @@ when it is accepted or rejected. The change log only ever grows.
 """
 
 import logging
+import re
 from pathlib import Path
 
 from pydantic import ValidationError
@@ -22,6 +23,12 @@ from semantic_agent.proposals.model import Decision, Proposal, ProposalError
 
 # What this file writes down in debug mode (see debug.py).
 log = logging.getLogger(__name__)
+
+# The form of a proposal's id: "p-" and ten characters of a fingerprint (see
+# `proposal_id` in model.py). An id that a person or a model gives becomes a
+# file name, so the store looks up nothing that has another form: not a path,
+# and not a character that no file name can hold.
+_PROPOSAL_ID = re.compile(r"p-[0-9a-f]{10}")
 
 
 class ProposalStore:
@@ -42,6 +49,11 @@ class ProposalStore:
             ProposalError: if there is no such proposal, or its file cannot
                 be read as one.
         """
+
+        # Checked before any file is touched: see `_PROPOSAL_ID`.
+        if not _PROPOSAL_ID.fullmatch(proposal_id):
+            msg = f"no proposal '{proposal_id}' in {self.folder}"
+            raise ProposalError(msg)
 
         proposal = self._read(proposal_id)
         log.log(
