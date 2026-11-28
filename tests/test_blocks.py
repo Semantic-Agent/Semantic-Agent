@@ -293,6 +293,14 @@ def test_select_query_gives_a_table(library: Library) -> None:
     [
         pytest.param("ASK { :Person a owl:Class }", "answers yes or no", id="ask"),
         pytest.param("SELECT ?c WHERE {", "could not be run", id="not-valid-sparql"),
+        # rdflib works the rows of a SELECT out only when they are read, so
+        # this one fails after the query was started. GRAPH asks for a named
+        # graph, and a block's ontology is one graph without a name.
+        pytest.param(
+            "SELECT ?s WHERE { GRAPH ?g { ?s ?p ?o } }",
+            "could not be run",
+            id="fails-while-its-rows-are-read",
+        ),
         pytest.param(
             "SELECT ?s WHERE { SERVICE <http://example.org/sparql> { ?s ?p ?o } }",
             "may not use SERVICE",

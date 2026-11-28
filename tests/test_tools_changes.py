@@ -138,6 +138,22 @@ def test_get_block_query_returns_statements_or_a_table(context: ToolContext) -> 
     assert content_of(table).splitlines() == ["c", ":Author", ":Novel"]
 
 
+def test_get_block_query_explains_a_query_that_fails_while_its_rows_are_read(
+    context: ToolContext,
+) -> None:
+    # A model that has learned to write GRAPH for the memory writes it here
+    # too. rdflib only notices when the rows of the SELECT are read.
+    result = run(
+        context,
+        "get_block_query",
+        ontology="library",
+        query="SELECT ?s WHERE { GRAPH ?g { ?s ?p ?o } }",
+    )
+
+    assert not result.ok
+    assert "the query could not be run" in result.text
+
+
 def test_combine_show_and_list_blocks(context: ToolContext) -> None:
     author = block_ref(run(context, "get_block_about", ontology="library", entity="Author"))
     person = block_ref(run(context, "get_block_about", ontology="library", entity="Person"))

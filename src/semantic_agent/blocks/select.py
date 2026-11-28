@@ -281,6 +281,10 @@ def _select_query(graph: Graph, query: str) -> Selection:
 
     try:
         result = graph.query(query)
+        # rdflib works the rows of a SELECT out only when they are read, so
+        # a query can still fail at that moment. Reading them here keeps
+        # that failure inside the `try`.
+        rows = list(result) if result.type == "SELECT" else []
     except Exception as error:
         # rdflib raises many different error types for a bad query.
         msg = f"the query could not be run: {error}"
@@ -302,7 +306,7 @@ def _select_query(graph: Graph, query: str) -> Selection:
         # ontology's prefixes (`n3` does that), empty cells stay empty.
         names = [str(variable) for variable in (result.vars or [])]
         table_lines = ["\t".join(names)]
-        for row in result:
+        for row in rows:
             cells = []
             for value in row:  # type: ignore[union-attr]  # a SELECT row is a sequence
                 cells.append("" if value is None else value.n3(graph.namespace_manager))
