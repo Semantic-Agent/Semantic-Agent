@@ -116,6 +116,34 @@ def test_a_file_outside_the_project_can_be_added(
     assert workspace.ontology_source("library").read_text(encoding="utf-8") == LIBRARY_TTL
 
 
+def test_adding_through_a_link_copies_the_file_it_points_to(project: Workspace) -> None:
+    # "current.ttl" is a link to "v2.owl", which holds Turtle.
+    original = project.root / "v2.owl"
+    original.write_text(LIBRARY_TTL, encoding="utf-8")
+    link = project.root / "current.ttl"
+    link.symlink_to(original)
+
+    workspace, name = add_ontology(project, link)
+
+    # The manifest names the file the link points to. The copy has that
+    # file's ending, which is where the tool looks for its copy.
+    folder = project.root / ".semantic-space" / "ontologies" / "current"
+    assert workspace.ontology_origin(name) == original
+    assert [path.name for path in folder.iterdir()] == ["base.owl"]
+    assert workspace.ontology_source(name) == folder / "base.owl"
+    assert (folder / "base.owl").read_text(encoding="utf-8") == LIBRARY_TTL
+    _graph, fingerprint = workspace.load_graph(name)
+
+    # You change the original, and then delete it: the project does not change.
+    original.write_text(LIBRARY_TTL + ":Essay a owl:Class .\n", encoding="utf-8")
+    assert workspace.load_graph(name)[1] == fingerprint
+    original.unlink()
+    graph, after = workspace.load_graph(name)
+    assert after == fingerprint
+    assert len(graph) == 3  # the three statements it had when it was added
+    assert state_problems(workspace) == []
+
+
 def test_a_name_is_used_only_once(project: Workspace) -> None:
     workspace, _name = add_ontology(project, project.root / "library.ttl")
 
@@ -302,6 +330,21 @@ def test_the_add_command(project: Workspace, monkeypatch: pytest.MonkeyPatch) ->
     assert "books: 2 classes" in runner.invoke(app, ["inspect", "books"]).output
     status = runner.invoke(app, ["status"]).output
     assert "(the tool's copy of " in status
+
+
+def test_the_add_command_names_the_copy_it_made_through_a_link(
+    project: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(project.root)
+    (project.root / "v2.owl").write_text(LIBRARY_TTL, encoding="utf-8")
+    (project.root / "current.ttl").symlink_to(project.root / "v2.owl")
+
+    added = runner.invoke(app, ["add", "current.ttl"])
+
+    assert added.exit_code == 0
+    assert "the tool's copy: .semantic-space/ontologies/current/base.owl" in added.output
+    assert (project.root / ".semantic-space/ontologies/current/base.owl").is_file()
+    assert "your file:       v2.owl  (only read, never changed)" in added.output
 
 
 def test_the_add_command_reports_problems(project: Workspace) -> None:

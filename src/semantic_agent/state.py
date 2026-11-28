@@ -186,7 +186,11 @@ def add_ontology(
         # then the summary.
         # The copy comes first: a copy without an entry in the manifest is
         # ignored, an entry without its copy would not be.
-        base = workspace.ontology_dir(name) / f"base{file.suffix}"
+        # The copy gets the ending of the file that the manifest names,
+        # because that is where the tool looks for it afterwards (see
+        # `Workspace.ontology_base`). If `file` is a link, that is the file it
+        # points to, and the link may have another ending.
+        base = workspace.ontology_dir(name) / f"base{full_path.suffix}"
         write_safely(base, file.read_bytes())
         log.log(DETAIL, "copied %s to %s: the tool's own copy", file, base)
         try:
