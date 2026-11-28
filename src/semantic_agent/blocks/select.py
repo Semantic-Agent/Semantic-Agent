@@ -307,6 +307,10 @@ def _select_query(graph: Graph, query: str) -> Selection:
         return Selection(form="statements", statements=picked, editable=_is_part_of(picked, graph))
 
     if result.type == "SELECT":
+        if not rows:
+            msg = "the query returned no rows"
+            raise BlockError(msg)
+
         # Build a table: one line of column names, then one line per row,
         # with the columns separated by tabs. IRIs are shortened with the
         # ontology's prefixes (`n3` does that), empty cells stay empty.

@@ -311,6 +311,11 @@ def test_select_query_gives_a_table(library: Library) -> None:
             "returned no statements",
             id="empty-result",
         ),
+        pytest.param(
+            "SELECT ?c WHERE { ?c a :NoSuchClass }",
+            "returned no rows",
+            id="empty-table",
+        ),
     ],
 )
 def test_query_that_cannot_give_a_block_is_an_error(
