@@ -23,8 +23,8 @@ all of the formats above. Its RDF output has one gap (groups of disjoint
 classes), which ``_restore_disjoint_groups`` repairs.
 
 A file ending is not always enough: a file called ``something.owl`` may be
-RDF/XML, OWL/XML, or even Turtle. So for unclear endings we look at the
-beginning of the file itself.
+RDF/XML, OWL/XML, or even Turtle. So for unclear endings we look at the file
+itself: at its outermost element if it is XML, and otherwise at how it begins.
 
 The one function the rest of the program needs is ``rdf_version_of``. It
 returns a file that is in an RDF format AND whose ending says truthfully
@@ -32,12 +32,14 @@ which one. Everything after it can then simply go by the file ending.
 """
 
 import hashlib
+import io
 import logging
 import re
 import tempfile
 from pathlib import Path
 from time import monotonic
 from typing import Literal
+from xml.etree import ElementTree
 
 import pyhornedowl
 import pyhornedowl.model as model
@@ -101,12 +103,23 @@ _RDFLIB_FORMAT_FOR_SUFFIX = {
     ".jsonld": "json-ld",
 }
 
-# How a functional-syntax file begins: "Prefix(" or "Ontology(" at the start
-# of a line. `re.MULTILINE` makes "^" match at the start of every line.
-_FUNCTIONAL_START = re.compile(r"^\s*(Prefix|Ontology)\(", re.MULTILINE)
+# The outermost element of each of the two XML formats, with its namespace
+# written out. That is how an XML parser names an element, whatever prefix the
+# file uses for it: "rdf:RDF" and "r:RDF" are the same element.
+_RDF_XML_ROOT = "{http://www.w3.org/1999/02/22-rdf-syntax-ns#}RDF"
+_OWL_XML_ROOT = "{http://www.w3.org/2002/07/owl#}Ontology"
+
+# Comment lines that may stand before the first words of a functional-syntax
+# or Manchester-syntax file. A comment starts with "#" and ends with its line.
+_OPENING_COMMENTS = r"(?:\s*#[^\n]*\n)*\s*"
+
+# How a functional-syntax file begins: "Prefix(" or "Ontology(". The patterns
+# are matched at the very start of the file, not at any later line: a line of
+# a comment or of a long text may also begin with one of these words.
+_FUNCTIONAL_START = re.compile(_OPENING_COMMENTS + r"(Prefix|Ontology)\(")
 
 # How a Manchester-syntax file begins: "Prefix:" or "Ontology:".
-_MANCHESTER_START = re.compile(r"^\s*(Prefix|Ontology):", re.MULTILINE)
+_MANCHESTER_START = re.compile(_OPENING_COMMENTS + r"(Prefix|Ontology):")
 
 # How an XML file begins: an XML declaration, a comment or DOCTYPE, or one of
 # the two outermost elements we know. (We cannot simply test for "<", because
@@ -128,19 +141,33 @@ def detect_format(source: Path, content: bytes) -> FileFormat:
     if suffix in _FORMAT_FOR_CLEAR_SUFFIX:
         return _FORMAT_FOR_CLEAR_SUFFIX[suffix]
 
-    # Unclear endings such as ".owl" or ".xml": look at the start of the file.
-    # The first few thousand characters are enough to tell. We drop leading
-    # white space and the invisible "byte order mark" some editors put first.
+    # Unclear endings such as ".owl" or ".xml": look at the file itself.
+    #
+    # XML first. The outermost element says which of the two XML formats it
+    # is. What stands before that element (comments, a DOCTYPE) and inside it
+    # says nothing: a comment may hold any words.
+    outermost = _outermost_xml_element(content)
+    if outermost == _OWL_XML_ROOT:
+        return "owx"
+    if outermost == _RDF_XML_ROOT:
+        return "rdfxml"
+
+    # For the other formats, the first few thousand characters are enough to
+    # tell. We drop leading white space and the invisible "byte order mark"
+    # some editors put first.
     beginning = content[:4000].decode("utf-8", errors="replace").lstrip("﻿ \t\r\n")
 
-    if _FUNCTIONAL_START.search(beginning):
-        return "ofn"
-    if _MANCHESTER_START.search(beginning):
-        return "omn"
     if beginning.startswith(_XML_STARTS):
+        # XML whose outermost element the parser could not name: for example
+        # a file with an empty line before the XML declaration, which the
+        # reader of OWL/XML accepts. Then the words at its start decide.
         if _looks_like_owl_xml(beginning):
             return "owx"
         return "rdfxml"
+    if _FUNCTIONAL_START.match(beginning):
+        return "ofn"
+    if _MANCHESTER_START.match(beginning):
+        return "omn"
     if _JSON_START.search(beginning):
         return "jsonld"
 
@@ -315,10 +342,37 @@ def write_safely(target: Path, content: bytes) -> None:
         unfinished.unlink(missing_ok=True)
 
 
+def _outermost_xml_element(content: bytes) -> str | None:
+    """Return the name of the outermost element of an XML file, or None.
+
+    None means that ``content`` is not XML, or that its beginning cannot be
+    read as XML. The name is returned with its namespace written out, for
+    example ``{http://www.w3.org/2002/07/owl#}Ontology``. An XML parser finds
+    it: the parser knows the encoding of the file, and passes over the
+    declaration, the comments and the DOCTYPE that may stand before the
+    element.
+    """
+
+    try:
+        # The parser reports "start" each time it has read an opening tag. The
+        # first one is that of the outermost element. We return at once, so
+        # the rest of the file is not read.
+        for _event, element in ElementTree.iterparse(io.BytesIO(content), events=("start",)):
+            name: str = element.tag
+            return name
+    except (ElementTree.ParseError, ValueError, LookupError):
+        # Not XML, or not well-formed. (ValueError and LookupError are how the
+        # parser reports an encoding it cannot read.)
+        return None
+    return None  # the parser reported no element
+
+
 def _looks_like_owl_xml(beginning: str) -> bool:
     """Return True if an XML file that starts with ``beginning`` is OWL/XML.
 
-    The two XML formats can be told apart by their outermost element:
+    This goes by the words of the file, and is only asked when
+    ``_outermost_xml_element`` could not name the outermost element. The two
+    XML formats can be told apart by that element:
 
     * RDF/XML starts with ``<rdf:RDF ...>``
     * OWL/XML starts with ``<Ontology ...>``

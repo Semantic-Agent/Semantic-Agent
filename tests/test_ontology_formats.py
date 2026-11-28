@@ -120,6 +120,179 @@ def test_every_format_gives_the_same_records(
     ]
 
 
+# ----- a file ending that does not say the format: the contents decide ---------------
+#
+# For an XML file the outermost element decides, whatever stands before it and
+# whatever prefix the file uses for it. For the other formats, what the file
+# begins with decides, after its opening comments.
+
+# Comments as a person may write them at the top of a file. A line of each
+# looks like the start of another format: Manchester and functional syntax.
+MANCHESTER_LIKE_COMMENT = """\
+<!--
+Ontology: Pizza
+-->
+"""
+FUNCTIONAL_LIKE_COMMENT = """\
+<!--
+Prefix(:=<http://example.org/x#>) was the prefix in the first version.
+-->
+"""
+
+# A comment longer than the few thousand characters one might think enough.
+LONG_COMMENT = "<!-- " + "a long licence text " * 400 + "-->\n"
+
+# RDF/XML and OWL/XML again, with other prefixes than the usual ones.
+RDF_XML_WITH_ANOTHER_PREFIX = """\
+<r:RDF xmlns:r="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+       xmlns:s="http://www.w3.org/2000/01/rdf-schema#"
+       xmlns:o="http://www.w3.org/2002/07/owl#">
+  <o:Ontology r:about="http://example.org/x"/>
+  <o:Class r:about="http://example.org/x#Paper"/>
+  <o:ObjectProperty r:about="http://example.org/x#reviews"/>
+  <o:Class r:about="http://example.org/x#Review">
+    <s:subClassOf>
+      <o:Restriction>
+        <o:onProperty r:resource="http://example.org/x#reviews"/>
+        <o:someValuesFrom r:resource="http://example.org/x#Paper"/>
+      </o:Restriction>
+    </s:subClassOf>
+  </o:Class>
+</r:RDF>
+"""
+
+# RDF/XML as Protege writes it: the namespaces are given through entities.
+RDF_XML_WITH_ENTITIES = """\
+<?xml version="1.0"?>
+<!DOCTYPE rdf:RDF [
+    <!ENTITY owl "http://www.w3.org/2002/07/owl#" >
+    <!ENTITY rdfs "http://www.w3.org/2000/01/rdf-schema#" >
+    <!ENTITY rdf "http://www.w3.org/1999/02/22-rdf-syntax-ns#" >
+]>
+<rdf:RDF xmlns:rdf="&rdf;" xmlns:rdfs="&rdfs;" xmlns:owl="&owl;">
+  <owl:Ontology rdf:about="http://example.org/x"/>
+  <owl:Class rdf:about="http://example.org/x#Paper"/>
+  <owl:ObjectProperty rdf:about="http://example.org/x#reviews"/>
+  <owl:Class rdf:about="http://example.org/x#Review">
+    <rdfs:subClassOf>
+      <owl:Restriction>
+        <owl:onProperty rdf:resource="http://example.org/x#reviews"/>
+        <owl:someValuesFrom rdf:resource="http://example.org/x#Paper"/>
+      </owl:Restriction>
+    </rdfs:subClassOf>
+  </owl:Class>
+</rdf:RDF>
+"""
+
+XML_DECLARATION = '<?xml version="1.0"?>\n'
+
+# Turtle whose text has a line that begins like Manchester syntax.
+TURTLE_WITH_A_MISLEADING_LINE = """\
+@prefix : <http://example.org/x#> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+
+<http://example.org/x> a owl:Ontology ; rdfs:comment \"\"\"A note of several lines.
+Ontology: this one.
+\"\"\" .
+:Paper a owl:Class .
+:reviews a owl:ObjectProperty .
+:Review a owl:Class ;
+    rdfs:subClassOf [ a owl:Restriction ; owl:onProperty :reviews ; owl:someValuesFrom :Paper ] .
+"""
+
+# Each entry: the file's text and the format we expect. Every file is saved
+# under the ending ".owl", and holds the same ontology as the files above.
+UNCLEAR_ENDING_CASES = [
+    pytest.param(
+        XML_DECLARATION + MANCHESTER_LIKE_COMMENT + RDF_XML.removeprefix(XML_DECLARATION),
+        "rdfxml",
+        id="rdf-xml-after-a-comment-like-manchester",
+    ),
+    pytest.param(
+        XML_DECLARATION + FUNCTIONAL_LIKE_COMMENT + RDF_XML.removeprefix(XML_DECLARATION),
+        "rdfxml",
+        id="rdf-xml-after-a-comment-like-functional",
+    ),
+    pytest.param(
+        XML_DECLARATION
+        + "<!-- Converted from RDF by hand. -->\n"
+        + OWL_XML.removeprefix(XML_DECLARATION),
+        "owx",
+        id="owl-xml-after-a-comment-that-says-rdf",
+    ),
+    pytest.param(
+        XML_DECLARATION + LONG_COMMENT + OWL_XML.removeprefix(XML_DECLARATION),
+        "owx",
+        id="owl-xml-after-a-long-comment",
+    ),
+    pytest.param(
+        XML_DECLARATION + LONG_COMMENT + RDF_XML.removeprefix(XML_DECLARATION),
+        "rdfxml",
+        id="rdf-xml-after-a-long-comment",
+    ),
+    pytest.param(RDF_XML_WITH_ANOTHER_PREFIX, "rdfxml", id="rdf-xml-with-another-prefix"),
+    pytest.param(RDF_XML_WITH_ENTITIES, "rdfxml", id="rdf-xml-with-entities"),
+    pytest.param(TURTLE_WITH_A_MISLEADING_LINE, "turtle", id="turtle-with-a-misleading-line"),
+    pytest.param(
+        "# Ontology: a comment of the file itself\n\n" + FUNCTIONAL,
+        "ofn",
+        id="functional-after-a-comment",
+    ),
+    pytest.param(
+        "# Prefix(:=<http://example.org/other#>)\n" + MANCHESTER,
+        "omn",
+        id="manchester-after-a-comment",
+    ),
+]
+
+
+@pytest.mark.parametrize(("text", "expected_format"), UNCLEAR_ENDING_CASES)
+def test_the_contents_decide_the_format_of_an_owl_file(
+    tmp_path: Path, text: str, expected_format: str
+) -> None:
+    source = write(tmp_path / "x.owl", text)
+
+    assert detect_format(source, text.encode()) == expected_format
+
+    # And the file is read as what it is: the same ontology as in every format.
+    ontology = load_ontology(source)
+    assert list(ontology.classes) == [PAPER, REVIEW]
+    assert ontology.iri == "http://example.org/x"
+    review = ontology.classes[REVIEW]
+    assert [expression.text() for expression in review.superclass_expressions] == [
+        "reviews some Paper"
+    ]
+
+
+def test_owl_xml_is_known_by_its_outermost_element_whatever_its_prefix() -> None:
+    owl_xml = (
+        '<o:Ontology xmlns:o="http://www.w3.org/2002/07/owl#" ontologyIRI="http://example.org/x">\n'
+        '  <o:Declaration><o:Class IRI="http://example.org/x#Paper"/></o:Declaration>\n'
+        "</o:Ontology>\n"
+    )
+
+    assert detect_format(Path("x.owl"), owl_xml.encode()) == "owx"
+
+
+def test_xml_in_another_encoding_is_known_by_its_outermost_element() -> None:
+    declaration = '<?xml version="1.0" encoding="UTF-16"?>\n'
+    owl_xml = declaration + OWL_XML.removeprefix(XML_DECLARATION)
+    rdf_xml = declaration + RDF_XML.removeprefix(XML_DECLARATION)
+
+    assert detect_format(Path("x.owl"), owl_xml.encode("utf-16")) == "owx"
+    assert detect_format(Path("x.xml"), rdf_xml.encode("utf-16")) == "rdfxml"
+
+
+def test_owl_xml_with_an_empty_line_before_its_declaration_is_still_read(tmp_path: Path) -> None:
+    # Not well-formed XML, so no XML parser names its outermost element; but
+    # the reader of OWL/XML accepts it. The words at the start then decide.
+    source = write(tmp_path / "x.owl", "\n" + OWL_XML)
+
+    assert detect_format(source, source.read_bytes()) == "owx"
+    assert list(load_ontology(source).classes) == [PAPER, REVIEW]
+
+
 def test_rdf_file_is_used_as_it_is(tmp_path: Path) -> None:
     source = write(tmp_path / "x.owl", RDF_XML)
 
