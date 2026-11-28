@@ -35,14 +35,13 @@ from semantic_agent.proposals.store import (
     append_to_change_log,
     read_change_log,
 )
-from semantic_agent.state import record_state
+from semantic_agent.state import read_state, record_state
+from semantic_agent.workspace import Workspace
 
 # Imports under TYPE_CHECKING are only used by the type checker (mypy), not
 # when the program runs.
 if TYPE_CHECKING:
     from rdflib import Graph
-
-    from semantic_agent.workspace import Workspace
 
 # What this file writes down in debug mode (see debug.py).
 log = logging.getLogger(__name__)
@@ -68,16 +67,30 @@ def accept_proposal(
 
     Raises:
         ProposalError: if there is no such proposal, it was already decided,
-            or it no longer fits the ontology.
+            or it no longer fits the ontology; or if the change log cannot
+            be read.
         OntologyError: if the change could not be written. The ontology's
             files are then as they were before.
+        ManifestError: if the manifest cannot be read, or no longer declares
+            the proposal's ontology.
+        StateError: if ``state.json`` cannot be read.
         LockError: if another program is changing the project right now.
     """
 
     # One program changes a project at a time (see lock.py).
     with project_lock(workspace.space):
+        # Read the manifest again: another program may have changed it since
+        # `workspace` was loaded. A chat keeps its workspace for as long as
+        # it is open.
+        workspace = Workspace.load(workspace.root)
         store = ProposalStore(workspace.proposals_dir)
         proposal = store.get(proposal_id)
+
+        # Read state.json and the change log before anything is written.
+        # Both are written after the ontology (steps 3 and 4); a fault in
+        # either must stop the change now, not once the ontology has changed.
+        read_state(workspace)
+        read_change_log(workspace.change_log)
 
         # Step 1: does it still fit?
         graph, fingerprint_before = _checked_graph(workspace, proposal)

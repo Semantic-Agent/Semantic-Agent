@@ -29,6 +29,7 @@ from semantic_agent.proposals import (
     read_change_log,
     reject_proposal,
 )
+from semantic_agent.state import StateError
 from semantic_agent.workspace import ManifestError, Workspace, write_manifest
 
 NS = "http://example.org/lib#"  # every name in the test ontology starts with this
@@ -88,6 +89,19 @@ def about(workspace: Workspace, name: str) -> Block:
     """Take the block that holds everything about one thing."""
 
     return take(workspace, Selector(kind="entity", iri=NS + name))
+
+
+def files_of(workspace: Workspace) -> dict[Path, bytes]:
+    """Return every file the workspace keeps, with its contents.
+
+    The cache is left out: it holds the lock file, which is not a record.
+    """
+
+    return {
+        path: path.read_bytes()
+        for path in workspace.space.rglob("*")
+        if path.is_file() and "cache" not in path.parts
+    }
 
 
 # ----- propose add ----------------------------------------------------------------
@@ -442,6 +456,52 @@ def test_a_proposal_is_decided_only_once(workspace: Workspace) -> None:
         reject_proposal(workspace, proposal.id)
     with pytest.raises(ProposalError, match="no proposal 'p-0000000000'"):
         accept_proposal(workspace, "p-0000000000")
+
+
+def test_accept_is_refused_before_anything_is_written_if_state_json_is_damaged(
+    workspace: Workspace,
+) -> None:
+    proposal = propose_add(workspace, "library", ":Essay a owl:Class .")
+    (workspace.space / "state.json").write_text("not json", encoding="utf-8")
+    before = files_of(workspace)
+
+    with pytest.raises(StateError, match="is not valid"):
+        accept_proposal(workspace, proposal.id)
+
+    assert files_of(workspace) == before  # no overlay, and the proposal is still open
+
+
+def test_accept_is_refused_before_anything_is_written_if_the_change_log_is_damaged(
+    workspace: Workspace,
+) -> None:
+    first = propose_add(workspace, "library", ":Essay a owl:Class .")
+    accept_proposal(workspace, first.id)
+    second = propose_add(workspace, "library", ":Letter a owl:Class .")
+    # The last line of the change log was cut off while it was written.
+    with workspace.change_log.open("a", encoding="utf-8") as stream:
+        stream.write('{"time": "2026-11-2')
+    before = files_of(workspace)
+
+    with pytest.raises(ProposalError, match="holds a line that is not a decision"):
+        accept_proposal(workspace, second.id)
+
+    assert files_of(workspace) == before  # nothing was glued onto the damaged line
+
+
+def test_accept_works_from_the_manifest_as_it_is_now(workspace: Workspace) -> None:
+    proposal = propose_add(workspace, "library", ":Essay a owl:Class .")
+    # Another program changes the manifest: the ontology is now read from a
+    # file that has the class Essay already. `workspace` was loaded before.
+    (workspace.root / "other.ttl").write_text(
+        LIBRARY_TTL + ":Essay a owl:Class .\n", encoding="utf-8"
+    )
+    write_manifest(workspace.root, '[ontologies.library]\nsource = "other.ttl"\n')
+    before = files_of(workspace)
+
+    with pytest.raises(ProposalError, match="already says 1 of the 1 statements"):
+        accept_proposal(workspace, proposal.id)
+
+    assert files_of(workspace) == before
 
 
 def test_every_decision_is_written_to_the_change_log(workspace: Workspace) -> None:
