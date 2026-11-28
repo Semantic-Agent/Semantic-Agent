@@ -16,12 +16,12 @@ from typing import Any
 import pytest
 from typer.testing import CliRunner
 
-from semantic_agent.agents import ProviderError, ToolAnswer, ToolSpec
+from semantic_agent.agents import ProviderError, RunStore, ToolAnswer, ToolSpec
 from semantic_agent.agents.anthropic_provider import AnthropicProvider
 from semantic_agent.agents.openai_provider import OpenAIProvider
 from semantic_agent.cli import app
 from semantic_agent.settings import ModelConfig
-from semantic_agent.workspace import write_manifest
+from semantic_agent.workspace import Workspace, write_manifest
 from standin import StandIn, claude_stream, openai_answer
 
 runner = CliRunner()
@@ -210,6 +210,55 @@ def test_claude_that_cannot_be_reached_is_explained(monkeypatch: pytest.MonkeyPa
         provider.start("", TOOLS).send("Hi")
 
 
+# The events of a reply in which Claude says three words and then calls a tool.
+# The tests below send only the first of them, to stand for a reply that
+# never arrives whole.
+LOOKING = claude_stream(
+    {"type": "text", "text": "Let me look."},
+    {"type": "tool_use", "id": "toolu_1", "name": "search_entities", "input": {"text": "x"}},
+    stop="tool_use",
+)
+
+
+def test_a_claude_stream_that_breaks_off_is_explained_and_can_be_sent_again(
+    server: StandIn, claude: AnthropicProvider
+) -> None:
+    # The connection is lost in the middle of Claude's words.
+    server.answer_stream(LOOKING[:4], breaks_off=True)
+    server.answer_stream(claude_stream({"type": "text", "text": "Found it."}))
+    conversation = claude.start("Be useful.", TOOLS)
+
+    with pytest.raises(ProviderError, match="connection to Anthropic was lost"):
+        conversation.send("Find x.")
+    reply = conversation.send("Find x.")
+
+    assert reply.text == "Found it."
+    # The send that failed left nothing behind: the message is there once.
+    assert server.requests[1]["body"]["messages"] == [
+        {"role": "user", "content": [{"type": "text", "text": "Find x."}]}
+    ]
+
+
+def test_a_claude_stream_without_its_end_is_not_taken_for_a_reply(
+    server: StandIn, claude: AnthropicProvider
+) -> None:
+    # The stream ends in good order, but early: the tool call has begun and
+    # its arguments have not come. Claude never said why it stopped.
+    server.answer_stream(LOOKING[:7])
+    server.answer_stream(claude_stream({"type": "text", "text": "Found it."}))
+    conversation = claude.start("Be useful.", TOOLS)
+
+    # No reply comes back, so no call without its arguments can be carried out.
+    with pytest.raises(ProviderError, match="reply ended before it was complete"):
+        conversation.send("Find x.")
+    reply = conversation.send("Find x.")
+
+    assert reply.text == "Found it."
+    assert server.requests[1]["body"]["messages"] == [
+        {"role": "user", "content": [{"type": "text", "text": "Find x."}]}
+    ]
+
+
 # ---------------------------------------------------------------------------
 # The OpenAI protocol, with the real library
 # ---------------------------------------------------------------------------
@@ -351,6 +400,70 @@ def test_a_chat_from_the_terminal_to_the_server_and_back(server: StandIn, tmp_pa
     assert last_message["role"] == "user"
     assert "The person accepted proposal p-" in last_message["content"]
     assert last_message["content"].endswith("Thanks.")
+
+
+def _project_with_claude(folder: Path, server: StandIn) -> None:
+    """Make a project in ``folder`` whose only model is Claude, at the stand-in server."""
+
+    (folder / "library.ttl").write_text(
+        "@prefix : <http://example.org/lib#> .\n"
+        "@prefix owl: <http://www.w3.org/2002/07/owl#> .\n"
+        ":Book a owl:Class .\n",
+        encoding="utf-8",
+    )
+    write_manifest(
+        folder,
+        '[ontologies.library]\nsource = "library.ttl"\n\n'
+        '[models.claude]\nprovider = "anthropic"\nmodel = "claude-opus-5-5"\n'
+        f'base_url = "{server.url}"\napi_key_env = "TEST_CLAUDE_KEY"\n',
+    )
+
+
+def test_a_chat_goes_on_after_claudes_stream_broke_off(
+    server: StandIn, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("TEST_CLAUDE_KEY", "not-a-real-key")
+    _project_with_claude(tmp_path, server)
+    server.answer_stream(LOOKING[:4], breaks_off=True)  # the connection is lost
+    server.answer_stream(LOOKING[:7])  # the stream ends without its end
+    server.answer_stream(claude_stream({"type": "text", "text": "There is one class, Book."}))
+
+    typed = "What is there?\nWhat is there?\nWhat is there?\n/quit\n"
+    result = runner.invoke(app, ["chat", "--plain", "--project", str(tmp_path)], input=typed)
+
+    # Both failures were reported, and neither ended the chat.
+    assert result.exit_code == 0, result.output
+    assert "Error: the connection to Anthropic was lost" in result.output
+    assert "Error: Anthropic's reply ended before it was complete" in result.output
+    assert "There is one class, Book." in result.output
+    assert "Chat kept as r-" in result.output
+    # The half tool call of the second answer was not carried out.
+    assert "search_entities" not in result.output
+    # The third request holds the message once, with the briefing that the
+    # first two never delivered.
+    (message,) = server.requests[2]["body"]["messages"]
+    (words,) = message["content"]
+    assert "Ontology library" in words["text"]
+    assert words["text"].endswith("What is there?")
+
+
+def test_a_run_ends_as_an_error_when_claudes_stream_breaks_off(
+    server: StandIn, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("TEST_CLAUDE_KEY", "not-a-real-key")
+    _project_with_claude(tmp_path, server)
+    server.answer_stream(LOOKING[:4], breaks_off=True)
+
+    result = runner.invoke(
+        app, ["agent", "run", "explorer", "What is there?", "--project", str(tmp_path)]
+    )
+
+    assert result.exit_code == 1, result.output
+    assert "the connection to Anthropic was lost" in result.output
+    # The record says how the run ended; it is not left as still running.
+    (record,) = RunStore(Workspace.load(tmp_path).runs_dir).all()
+    assert record.outcome == "error"
+    assert record.ended_at is not None
 
 
 # ---------------------------------------------------------------------------

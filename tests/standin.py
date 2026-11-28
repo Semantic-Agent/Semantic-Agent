@@ -21,7 +21,10 @@ class StandIn:
     """A small HTTP server that hands out prepared answers and keeps the requests."""
 
     def __init__(self) -> None:
-        self.answers: list[tuple[int, str, bytes]] = []  # status, content type, body
+        # Each answer: status, content type, body, and how many bytes of the
+        # body the headers announce (more than the body has, for an answer
+        # that breaks off).
+        self.answers: list[tuple[int, str, bytes, int]] = []
         self.requests: list[dict[str, Any]] = []  # each: path, headers, body (parsed JSON)
         stand_in = self
 
@@ -32,10 +35,10 @@ class StandIn:
                 # Header names are kept in lower case, whatever way they were sent.
                 headers = {name.lower(): value for name, value in self.headers.items()}
                 stand_in.requests.append({"path": self.path, "headers": headers, "body": body})
-                status, content_type, answer = stand_in.answers.pop(0)
+                status, content_type, answer, announced = stand_in.answers.pop(0)
                 self.send_response(status)
                 self.send_header("Content-Type", content_type)
-                self.send_header("Content-Length", str(len(answer)))
+                self.send_header("Content-Length", str(announced))
                 self.end_headers()
                 self.wfile.write(answer)
 
@@ -48,13 +51,20 @@ class StandIn:
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
 
     def answer_json(self, data: dict[str, Any], status: int = 200) -> None:
-        self.answers.append((status, "application/json", json.dumps(data).encode()))
+        body = json.dumps(data).encode()
+        self.answers.append((status, "application/json", body, len(body)))
 
-    def answer_stream(self, events: list[dict[str, Any]]) -> None:
-        """Prepare a streamed answer: one event after the other, as Anthropic sends them."""
+    def answer_stream(self, events: list[dict[str, Any]], breaks_off: bool = False) -> None:
+        """Prepare a streamed answer: one event after the other, as Anthropic sends them.
+
+        With ``breaks_off``, the connection is lost after these events: the
+        headers announce a longer answer than is sent, and the server hangs up.
+        """
 
         text = "".join(f"event: {event['type']}\ndata: {json.dumps(event)}\n\n" for event in events)
-        self.answers.append((200, "text/event-stream", text.encode()))
+        body = text.encode()
+        announced = len(body) + 100 if breaks_off else len(body)
+        self.answers.append((200, "text/event-stream", body, announced))
 
     def stop(self) -> None:
         self.server.shutdown()

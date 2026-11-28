@@ -179,7 +179,8 @@ class AnthropicConversation:
         Claude's words as it arrives (see ``Conversation.send``).
 
         Raises:
-            ProviderError: if Claude cannot be reached or the request is refused.
+            ProviderError: if Claude cannot be reached, the request is
+                refused, or the reply does not arrive whole.
         """
 
         content = _our_content(text, answers)
@@ -271,6 +272,12 @@ class AnthropicConversation:
                 monotonic() - started,
                 as_json(response),
             )
+        if response.stop_reason is None:
+            # The stream ended before Claude said why it stopped, so the reply
+            # is not whole: it may end in the middle of a sentence, or hold a
+            # tool call without its arguments. Such a reply is not handed on.
+            msg = "Anthropic's reply ended before it was complete; try again"
+            raise ProviderError(msg)
         return response
 
 
@@ -347,10 +354,12 @@ def _explained(ask: Any, config: ModelConfig) -> Any:
     """Call ``ask()``, turning the library's errors into readable ones.
 
     The library already retries what is worth retrying (a busy server, a
-    lost connection) a few times before it gives up.
+    lost connection) a few times before it gives up. It does not ask again
+    once a reply has begun to arrive.
     """
 
     import anthropic
+    import httpx2  # the library Anthropic's own is built on; installed with it
 
     try:
         return ask()
@@ -371,6 +380,11 @@ def _explained(ask: Any, config: ModelConfig) -> Any:
         msg = f"Anthropic answered with an error ({error.status_code}): {error.message}"
     except anthropic.APIConnectionError:
         msg = "cannot reach Anthropic; check the network connection"
+    except httpx2.HTTPError:
+        # The library turns a lost connection into an error of its own only
+        # until the reply begins. One that is lost while the reply is being
+        # read comes out as the error of the HTTP library below it.
+        msg = "the connection to Anthropic was lost before the reply was complete; try again"
     except anthropic.APIError as error:
         # Any other error of the library, such as one that arrives in the
         # middle of a streamed reply.
