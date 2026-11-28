@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from dataclasses import dataclass
 from time import monotonic
 from typing import TYPE_CHECKING, Any, Literal
@@ -227,10 +228,27 @@ def _without_full_paths(text: str, context: ToolContext) -> str:
     computer. Where the workspace sits on this machine (a path that usually
     holds the user's name) is none of the model's business, and it does not
     need it: every tool takes names, not paths.
+
+    Two things are left as they are:
+
+    * A project folder that was named by a relative path, such as ``.`` for
+      ``--project .``. It says nothing about this machine, and it cannot be
+      looked for in a text: every full stop would be taken for it.
+    * The path inside the IRI of a file, as in
+      ``<file:///data/coins/crm.ttl#Coin>``. Such an IRI is a name in an
+      ontology. The model must get it whole, or it cannot give it back to a
+      tool.
     """
 
-    for folder in (context.workspace.root, context.workspace.root.resolve()):
-        text = text.replace(str(folder), "<workspace>")
+    root = context.workspace.root
+    full_paths = [root.resolve()]
+    if root.is_absolute():
+        full_paths.insert(0, root)  # as it was given; it may lead through a link
+
+    for folder in full_paths:
+        # "(?<!file://)" means: not when "file://" stands right before it.
+        # `re.escape` makes every character of the path stand for itself.
+        text = re.sub("(?<!file://)" + re.escape(str(folder)), "<workspace>", text)
     return text
 
 

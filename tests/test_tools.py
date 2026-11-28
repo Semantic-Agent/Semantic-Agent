@@ -121,6 +121,38 @@ def test_an_error_meant_for_the_user_comes_back_as_text(context: ToolContext) ->
     assert result == ToolResult(ok=False, text="there is nobody to greet")
 
 
+def test_a_result_does_not_say_where_the_project_is(context: ToolContext) -> None:
+    folder = context.workspace.root
+
+    result = ToolRegistry([GREET]).run(
+        context, "greet", {"name": f"reader of {folder}/library.ttl"}
+    )
+
+    assert result.text == "Hello reader of <workspace>/library.ttl, from command line."
+
+
+def test_an_iri_that_holds_the_path_of_the_project_is_left_whole(context: ToolContext) -> None:
+    # An ontology can name its things after the place of its file. Such an IRI
+    # is part of the ontology: shortened, it could not be given back to a tool.
+    iri = f"file://{context.workspace.root}/library.ttl#Novel"
+
+    result = ToolRegistry([GREET]).run(context, "greet", {"name": f"<{iri}>"})
+
+    assert result.text == f"Hello <{iri}>, from command line."
+
+
+def test_a_project_named_as_a_dot_leaves_the_full_stops_of_a_result(
+    context: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # With "--project ." the project folder is ".", which is no path to hide.
+    monkeypatch.chdir(context.workspace.root)
+    here = ToolContext(workspace=Workspace.load(Path(".")))
+
+    result = ToolRegistry([GREET]).run(here, "greet", {"name": "Dr. A. Reader"})
+
+    assert result.text == "Hello Dr. A. Reader, from command line."
+
+
 def test_a_bug_in_a_tool_is_not_hidden(context: ToolContext) -> None:
     with pytest.raises(ZeroDivisionError):
         ToolRegistry([GREET]).run(context, "greet", {"name": "bug"})

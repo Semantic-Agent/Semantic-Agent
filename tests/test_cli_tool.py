@@ -105,3 +105,43 @@ def test_run_exits_with_1_when_the_tool_could_not_do_it(workspace: Path) -> None
     code, output = run("[1, 2]")
     assert code == 1
     assert "--args must be a JSON object" in output
+
+
+def test_run_gives_the_same_result_however_the_project_is_named(
+    workspace: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The result holds an IRI with full stops in it. The project is found by
+    # itself (the command is run inside it), named as ".", and named in full.
+    monkeypatch.chdir(workspace)
+    command = [
+        "tool",
+        "run",
+        "search_entities",
+        "--args",
+        '{"ontology": "library", "text": "novel"}',
+    ]
+
+    found_by_itself = runner.invoke(app, command)
+    named_as_a_dot = runner.invoke(app, [*command, "--project", "."])
+    named_in_full = runner.invoke(app, [*command, "--project", str(workspace)])
+
+    assert found_by_itself.output.strip() == "class  Novel  <http://example.org/lib#Novel>"
+    assert named_as_a_dot.output == found_by_itself.output
+    assert named_in_full.output == found_by_itself.output
+
+
+def test_an_error_names_a_folder_of_the_project_however_the_project_is_named(
+    workspace: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(workspace)
+    command = ["tool", "run", "show_block", "--args", '{"block": "b-0000000000"}']
+
+    for project in ([], ["--project", "."], ["--project", str(workspace)]):
+        result = runner.invoke(app, [*command, *project])
+
+        assert result.exit_code == 1
+        # The folder the block was looked for in is named, whole...
+        assert "no block 'b-0000000000' in" in result.output
+        assert ".semantic-space/blocks" in result.output
+        # ...but not where the project is on this machine.
+        assert str(workspace) not in result.output
