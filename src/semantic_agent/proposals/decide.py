@@ -15,6 +15,8 @@ steps are:
 3. Record the decision in the proposal and in the change log.
 4. Write where the ontology now stands into ``state.json`` (``state.py``).
 
+If one of the steps 2 to 4 fails, what the earlier ones wrote is put back.
+
 Rejecting only does step 3.
 """
 
@@ -27,6 +29,7 @@ from typing import TYPE_CHECKING, Literal
 from semantic_agent.debug import DETAIL
 from semantic_agent.lock import project_lock
 from semantic_agent.ontology import OntologyError, read_turtle, try_change, write_change
+from semantic_agent.ontology.changes import contents_of, put_back
 from semantic_agent.ontology.formulas import has_unit, units_of
 from semantic_agent.proposals.make import fresh_block, require_nothing_left_of
 from semantic_agent.proposals.model import Decision, Proposal, ProposalError
@@ -35,7 +38,7 @@ from semantic_agent.proposals.store import (
     append_to_change_log,
     read_change_log,
 )
-from semantic_agent.state import read_state, record_state
+from semantic_agent.state import STATE_FILE, read_state, record_state
 from semantic_agent.workspace import Workspace
 
 # Imports under TYPE_CHECKING are only used by the type checker (mypy), not
@@ -62,15 +65,21 @@ def accept_proposal(
 ) -> Proposal:
     """Accept a proposal: carry its change out on the ontology.
 
+    The change is made whole or not at all. If it cannot be written or
+    recorded, whatever the error, the files written so far are put back:
+    the ontology's files, the proposal, the change log and ``state.json``
+    are then as they were before, and the proposal can be accepted again.
+    (This holds for a step that fails. If the program is killed half-way,
+    the files stay as they are at that moment; ``check`` then reports it.)
+
     Returns:
         The proposal, now with the status "accepted".
 
     Raises:
         ProposalError: if there is no such proposal, it was already decided,
             or it no longer fits the ontology; or if the change log cannot
-            be read.
-        OntologyError: if the change could not be written. The ontology's
-            files are then as they were before.
+            be read, or the decision cannot be recorded.
+        OntologyError: if the change could not be written.
         ManifestError: if the manifest cannot be read, or no longer declares
             the proposal's ontology.
         StateError: if ``state.json`` cannot be read.
@@ -95,43 +104,70 @@ def accept_proposal(
         # Step 1: does it still fit?
         graph, fingerprint_before = _checked_graph(workspace, proposal)
 
-        # Step 2: carry the change out. Every entry of the removed list is
-        # stamped with the id of this proposal, so that the list says why each
-        # entry is there.
-        removals = [
-            removal.model_copy(update={"proposal": proposal.id}) for removal in proposal.removals
-        ]
-        fingerprint_after = write_change(
-            workspace.ontology_source(proposal.ontology),
+        # Steps 2 to 4 write five files, one after the other. Remember what
+        # each of them holds now, so that all can be put back if one of the
+        # steps fails.
+        written = [
             workspace.ontology_overlay(proposal.ontology),
             workspace.ontology_removed(proposal.ontology),
-            removals,
-            read_turtle(proposal.additions, graph),
-        )
+            store.path_of(proposal.id),
+            workspace.change_log,
+            workspace.space / STATE_FILE,
+        ]
+        old_contents = {path: contents_of(path) for path in written}
 
-        log.debug(
-            "accepting %s: the ontology '%s' goes from fingerprint %s to %s",
-            proposal.id,
-            proposal.ontology,
-            fingerprint_before[:12],
-            fingerprint_after[:12],
-        )
+        try:
+            # Step 2: carry the change out. Every entry of the removed list is
+            # stamped with the id of this proposal, so that the list says why
+            # each entry is there.
+            removals = [
+                removal.model_copy(update={"proposal": proposal.id})
+                for removal in proposal.removals
+            ]
+            fingerprint_after = write_change(
+                workspace.ontology_source(proposal.ontology),
+                workspace.ontology_overlay(proposal.ontology),
+                workspace.ontology_removed(proposal.ontology),
+                removals,
+                read_turtle(proposal.additions, graph),
+            )
 
-        # Step 3: record the decision.
-        accepted = _record(
-            workspace,
-            store,
-            proposal,
-            "accepted",
-            decided_by,
-            fingerprint_before=fingerprint_before,
-            fingerprint_after=fingerprint_after,
-        )
+            log.debug(
+                "accepting %s: the ontology '%s' goes from fingerprint %s to %s",
+                proposal.id,
+                proposal.ontology,
+                fingerprint_before[:12],
+                fingerprint_after[:12],
+            )
 
-        # Step 4: write the summary of where the ontology now stands.
-        record_state(
-            workspace, proposal.ontology, changes=accepted_changes(workspace, proposal.ontology)
-        )
+            # Step 3: record the decision.
+            accepted = _record(
+                workspace,
+                store,
+                proposal,
+                "accepted",
+                decided_by,
+                fingerprint_before=fingerprint_before,
+                fingerprint_after=fingerprint_after,
+            )
+
+            # Step 4: write the summary of where the ontology now stands.
+            record_state(
+                workspace, proposal.ontology, changes=accepted_changes(workspace, proposal.ontology)
+            )
+        except BaseException:
+            # A step failed, or the person pressed Ctrl-C (`BaseException`
+            # covers both). Put back every file that is no longer what it
+            # was; a file that the failed step never reached is left alone.
+            for path, contents in old_contents.items():
+                if contents_of(path) != contents:
+                    put_back(path, contents)
+            log.debug(
+                "accepting %s failed: the ontology's files, the proposal, the change log and "
+                "state.json are put back as they were",
+                proposal.id,
+            )
+            raise  # pass the same error on to the caller
         return accepted
 
 

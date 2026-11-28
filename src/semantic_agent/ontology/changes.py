@@ -187,7 +187,7 @@ def write_change(
     # Step 4: write the two files, then load the ontology again and compare
     # it with what we expected. Remember the old contents first, so that we
     # can put them back if anything goes wrong.
-    old_contents = {overlay: _contents_of(overlay), removed: _contents_of(removed)}
+    old_contents = {overlay: contents_of(overlay), removed: contents_of(removed)}
     try:
         # A file is only created when there is something to put into it.
         if len(added) > 0 or overlay.exists():
@@ -205,7 +205,7 @@ def write_change(
             raise OntologyError(msg)
     except Exception:
         for path, contents in old_contents.items():
-            _put_back(path, contents)
+            put_back(path, contents)
         log.debug("the change failed: %s and %s are put back as they were", overlay, removed)
         raise  # pass the same error on to the caller
 
@@ -283,7 +283,7 @@ def _read_overlay(overlay: Path, ontology: Graph) -> Graph:
     return added
 
 
-def _contents_of(path: Path) -> bytes | None:
+def contents_of(path: Path) -> bytes | None:
     """Return the contents of a file, or ``None`` if it does not exist."""
 
     if not path.exists():
@@ -291,7 +291,7 @@ def _contents_of(path: Path) -> bytes | None:
     return path.read_bytes()
 
 
-def _put_back(path: Path, contents: bytes | None) -> None:
+def put_back(path: Path, contents: bytes | None) -> None:
     """Make a file what it was: ``contents``, or not there at all for ``None``."""
 
     if contents is None:

@@ -12,12 +12,14 @@ from pathlib import Path
 import pytest
 
 from semantic_agent.blocks import Block, BlockStore, Selector, fetch_block
+from semantic_agent.check import check_ontology
 from semantic_agent.ontology import (
     Ontology,
     Removal,
     load_ontology,
     read_removals,
 )
+from semantic_agent.ontology import changes as changes_module
 from semantic_agent.proposals import (
     ProposalError,
     ProposalStore,
@@ -29,6 +31,7 @@ from semantic_agent.proposals import (
     read_change_log,
     reject_proposal,
 )
+from semantic_agent.proposals import decide as decide_module
 from semantic_agent.state import StateError
 from semantic_agent.workspace import ManifestError, Workspace, write_manifest
 
@@ -502,6 +505,52 @@ def test_accept_works_from_the_manifest_as_it_is_now(workspace: Workspace) -> No
         accept_proposal(workspace, proposal.id)
 
     assert files_of(workspace) == before
+
+
+@pytest.mark.parametrize(
+    ("where", "name"),
+    [
+        pytest.param(changes_module, "write_removals", id="the-removed-list"),
+        pytest.param(ProposalStore, "save", id="the-proposal-file"),
+        pytest.param(decide_module, "append_to_change_log", id="the-change-log"),
+        pytest.param(decide_module, "record_state", id="state.json"),
+    ],
+)
+def test_a_failed_accept_leaves_nothing_behind(
+    workspace: Workspace, monkeypatch: pytest.MonkeyPatch, where: object, name: str
+) -> None:
+    # One accepted change first, so that some of the files are there already.
+    accept_proposal(workspace, propose_add(workspace, "library", ":Essay a owl:Class .").id)
+    # The proposal takes a statement out and puts one in: Novel becomes a kind of Poem.
+    block = about(workspace, "Novel")
+    proposal = propose_replace(
+        workspace,
+        block.id,
+        block.latest.content.replace("rdfs:subClassOf :Book", "rdfs:subClassOf :Poem"),
+    )
+    before = files_of(workspace)
+
+    def fail(*_arguments: object, **_named: object) -> None:
+        raise OSError("the disk is full")
+
+    # Accepting writes four things in a row. One of them fails.
+    with monkeypatch.context() as patch:
+        patch.setattr(where, name, fail)
+        with pytest.raises(OSError, match="the disk is full"):
+            accept_proposal(workspace, proposal.id)
+
+    # Opened again, the project is as it was: the proposal is still open,
+    # and the ontology has not changed.
+    reopened = Workspace.load(workspace.root)
+    assert files_of(reopened) == before
+    assert ProposalStore(reopened.proposals_dir).get(proposal.id).status == "proposed"
+    assert records(reopened).classes[NS + "Novel"].parents == (NS + "Book",)
+
+    # So it can be accepted again, and then everything is as recorded.
+    accept_proposal(reopened, proposal.id)
+
+    assert records(reopened).classes[NS + "Novel"].parents == (NS + "Poem",)
+    assert [finding.text for finding in check_ontology(reopened, "library") if not finding.ok] == []
 
 
 def test_every_decision_is_written_to_the_change_log(workspace: Workspace) -> None:
