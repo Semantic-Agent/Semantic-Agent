@@ -357,3 +357,67 @@ def test_turtle_file_with_a_misleading_ending_is_still_read(tmp_path: Path) -> N
     copy = rdf_version_of(source, tmp_path / "converted")
     assert copy.suffix == ".ttl"
     assert copy.read_text(encoding="utf-8") == turtle
+
+
+# ----- JSON-LD: one graph, or several named ones --------------------------------------
+
+# The class Paper, in the default graph of the file...
+JSON_LD = """\
+{
+  "@context": {"owl": "http://www.w3.org/2002/07/owl#"},
+  "@graph": [
+    {"@id": "http://example.org/x#Paper", "@type": "owl:Class"}
+  ]
+}
+"""
+
+# ...and in a graph with a name of its own: the "@id" beside "@graph".
+JSON_LD_WITH_A_NAMED_GRAPH = """\
+{
+  "@context": {"owl": "http://www.w3.org/2002/07/owl#"},
+  "@id": "http://example.org/graph1",
+  "@graph": [
+    {"@id": "http://example.org/x#Paper", "@type": "owl:Class"}
+  ]
+}
+"""
+
+
+def test_json_ld_is_read(tmp_path: Path) -> None:
+    ontology = load_ontology(write(tmp_path / "x.jsonld", JSON_LD))
+
+    assert list(ontology.classes) == [PAPER]
+
+
+def test_json_ld_with_statements_in_a_named_graph_is_refused(tmp_path: Path) -> None:
+    # An ontology is one graph here. Read as one, this file would be an
+    # ontology of no classes, and nothing would say that Paper was left out.
+    source = write(tmp_path / "x.jsonld", JSON_LD_WITH_A_NAMED_GRAPH)
+
+    with pytest.raises(OntologyError) as refusal:
+        load_ontology(source)
+
+    assert "holds statements in a named graph (<http://example.org/graph1>)" in str(refusal.value)
+    assert "Write the file without named graphs" in str(refusal.value)
+
+
+def test_json_ld_with_a_named_graph_beside_other_statements_is_refused(tmp_path: Path) -> None:
+    # Paper is in the default graph, Review in a named one.
+    source = write(
+        tmp_path / "x.jsonld",
+        """\
+{
+  "@context": {"owl": "http://www.w3.org/2002/07/owl#"},
+  "@graph": [
+    {"@id": "http://example.org/x#Paper", "@type": "owl:Class"},
+    {
+      "@id": "http://example.org/graph1",
+      "@graph": [{"@id": "http://example.org/x#Review", "@type": "owl:Class"}]
+    }
+  ]
+}
+""",
+    )
+
+    with pytest.raises(OntologyError, match="holds statements in a named graph"):
+        load_ontology(source)

@@ -304,6 +304,32 @@ def test_a_name_that_cannot_be_used_is_refused_and_nothing_is_written(project: W
     assert not (project.root / ".semantic-space" / "ontologies").exists()
 
 
+def test_a_json_ld_file_with_a_named_graph_is_refused(project: Workspace) -> None:
+    # The same class twice: once in a graph with a name, once in the file's
+    # default graph. Only the second can be an ontology here.
+    in_a_named_graph = project.root / "named.jsonld"
+    in_a_named_graph.write_text(
+        '{"@context": {"owl": "http://www.w3.org/2002/07/owl#"},'
+        ' "@id": "http://example.org/graph1",'
+        ' "@graph": [{"@id": "http://example.org/x#Paper", "@type": "owl:Class"}]}\n',
+        encoding="utf-8",
+    )
+    in_the_default_graph = project.root / "plain.jsonld"
+    in_the_default_graph.write_text(
+        '{"@context": {"owl": "http://www.w3.org/2002/07/owl#"},'
+        ' "@graph": [{"@id": "http://example.org/x#Paper", "@type": "owl:Class"}]}\n',
+        encoding="utf-8",
+    )
+
+    with pytest.raises(OntologyError, match="holds statements in a named graph"):
+        add_ontology(project, in_a_named_graph)
+    assert Workspace.load(project.root).config.ontologies == {}
+    assert not (project.root / ".semantic-space" / "ontologies").exists()
+
+    workspace, name = add_ontology(project, in_the_default_graph)
+    assert list(workspace.load_snapshot(name).ontology.classes) == ["http://example.org/x#Paper"]
+
+
 def test_a_file_that_is_not_an_ontology_is_refused(project: Workspace) -> None:
     notes = project.root / "notes.ttl"
     notes.write_text("this is not turtle\n", encoding="utf-8")

@@ -95,6 +95,7 @@ def load_graph(
             # so we catch them all and report one clear message.
             msg = f"cannot parse {source}: {error}"
             raise OntologyError(msg) from error
+    _refuse_named_graphs(source, graph)
     in_the_file = len(graph)  # how many statements the original file holds
 
     # Step 3: take out what the removed list names. Removals apply to the
@@ -170,6 +171,36 @@ def save_graph(graph: Graph, target: Path) -> None:
 
     write_safely(target, content)
     log.log(DETAIL, "wrote %s: %d statements, as %s", target, len(graph), rdf_format)
+
+
+def _refuse_named_graphs(source: Path, graph: Graph) -> None:
+    """Refuse an ontology file that holds statements in a named graph.
+
+    ``graph`` is what rdflib read from ``source``. Of the formats we read,
+    only JSON-LD can sort its statements into several graphs, each with a
+    name. An ontology is one graph here. rdflib does read the statements of a
+    named graph, but keeps them apart from ``graph``, so everything after
+    would work without them and nothing would say so: a file with all its
+    statements in a named graph would be an ontology of nothing.
+
+    Raises:
+        OntologyError: if there is such a graph. The message names it.
+    """
+
+    # `graph.store` is where rdflib keeps the statements it read. Each
+    # statement is filed there under the graph it belongs to. Anything filed
+    # under another graph than ours comes from a named graph of the file.
+    for filed_under in graph.store.contexts():
+        if filed_under.identifier != graph.identifier:
+            # `n3()` writes the name as in Turtle: <http://example.org/graph1>.
+            msg = (
+                f"cannot read {source}: it holds statements in a named graph "
+                f"({filed_under.identifier.n3()}), and an ontology is read as one graph, "
+                "so they would be left out. Write the file without named graphs: in "
+                'JSON-LD, the object that holds "@graph" must have no "@id" and no '
+                'other key but "@context"'
+            )
+            raise OntologyError(msg)
 
 
 def _read_files(
