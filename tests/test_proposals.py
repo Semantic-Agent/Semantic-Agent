@@ -244,6 +244,37 @@ def test_a_proposal_goes_stale_when_its_block_changes(workspace: Workspace) -> N
     assert records(workspace).classes[NS + "Author"].labels == ()  # the label was never added
 
 
+def test_a_proposal_goes_stale_when_the_statements_of_its_lines_block_change(
+    workspace: Workspace,
+) -> None:
+    # Lines 10 and 11 of the file are the classes Novel and Poem. The file
+    # itself never changes, so what these lines say never changes either.
+    block = take(workspace, Selector(kind="lines", file="library.ttl", first_line=10, last_line=11))
+    first = propose_replace(
+        workspace,
+        block.id,
+        block.latest.content.replace("rdfs:subClassOf :Book", "rdfs:subClassOf :Person"),
+    )
+    second = propose_replace(
+        workspace, block.id, block.latest.content + '\n:Poem rdfs:label "Poem"@en .\n'
+    )
+
+    accept_proposal(workspace, first.id)
+
+    # The second proposal was worked out from statements the ontology no
+    # longer makes: Novel is a kind of Person now.
+    with pytest.raises(ProposalError, match="is out of date"):
+        check_proposal(workspace, second)
+    with pytest.raises(ProposalError, match="is out of date"):
+        accept_proposal(workspace, second.id)
+    # A new rewrite of the block is refused as well: it cannot be rewritten any more.
+    with pytest.raises(ProposalError, match="read-only"):
+        propose_replace(
+            workspace, block.id, block.latest.content + '\n:Poem rdfs:label "Poem"@en .\n'
+        )
+    assert records(workspace).classes[NS + "Poem"].labels == ()  # the label was never added
+
+
 def test_a_read_only_block_cannot_be_replaced(workspace: Workspace) -> None:
     table = take(workspace, Selector(kind="query", query="SELECT ?c WHERE { ?c a owl:Class }"))
 

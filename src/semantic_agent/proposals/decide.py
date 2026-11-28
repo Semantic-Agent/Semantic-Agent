@@ -5,9 +5,10 @@ steps are:
 
 1. Check that the proposal still fits. The ontology may have changed since
    the proposal was made; if a block it was based on no longer says the
-   same, the proposal is refused and has to be made again. So is the
-   removal of a thing that a statement refers to by now, and an addition
-   of statements that the ontology makes by now.
+   same, or holds statements the ontology no longer makes, the proposal
+   is refused and has to be made again. So is the removal of a thing that
+   a statement refers to by now, and an addition of statements that the
+   ontology makes by now.
 2. Carry the change out (``ontology/changes.py``): removed statements go to
    the removed list, added statements to the overlay. The original file is
    never modified.
@@ -187,6 +188,20 @@ def _checked_graph(workspace: Workspace, proposal: Proposal) -> tuple[Graph, str
     blocks = [
         fresh_block(workspace, graph, fingerprint, block_ref) for block_ref in proposal.based_on
     ]
+
+    # And the ontology must still make all of its statements. A proposal can
+    # only be made from a block that can be rewritten (see `_open_block` in
+    # make.py). Lines of the file, or the result of a query, go on saying
+    # the same after their statements were taken out of the ontology; what
+    # shows it is that such a block can no longer be rewritten.
+    for block in blocks:
+        if not block.latest.editable:
+            msg = (
+                f"block {block.id} is out of date: the ontology no longer makes all of its "
+                "statements, so it has changed since the proposal was made. Take a block "
+                "of what the ontology says now, and make the proposal from that"
+            )
+            raise ProposalError(msg)
 
     # The change must still work on the ontology as it is now.
     try:

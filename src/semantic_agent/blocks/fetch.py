@@ -9,9 +9,13 @@ still up to date are all the same steps:
 3. Compare with the stored block, if there is one:
 
    * no stored block: this is a **new** block;
-   * same fingerprint as its latest version: the block is **unchanged**;
+   * same fingerprint as its latest version, and as before it can be
+     rewritten or cannot: the block is **unchanged**;
    * a different fingerprint: the ontology has changed, and a
-     **new version** is added to the block.
+     **new version** is added to the block. So it is when the fingerprint
+     is the same but the block can no longer be rewritten: lines of the
+     file, or the result of a query, can go on saying the same after
+     their statements were taken out of the ontology.
 
 4. Save the block (``store.py``).
 """
@@ -75,7 +79,15 @@ def fetch_block(
         f"statement(s), version {version.version}"
     )
 
-    if stored is not None and stored.latest.version == version.version:
+    # The block is unchanged if it says the same as its latest version, and
+    # its statements are in the ontology, or are not, as they were then
+    # (`editable`). Comparing the content alone is not enough: a "lines"
+    # recipe reads the original file, which never changes.
+    if (
+        stored is not None
+        and stored.latest.version == version.version
+        and stored.latest.editable == version.editable
+    ):
         log.debug("%s; the block %s holds that version already", taken, identifier)
         return stored, "unchanged"
 
@@ -84,10 +96,12 @@ def fetch_block(
         # the records themselves cannot be changed.
         block = stored.model_copy(update={"versions": (*stored.versions, version)})
         log.debug(
-            "%s; the block %s was at version %s, so this is a new version of it",
+            "%s, %s; the block %s was at version %s, %s, so this is a new version of it",
             taken,
+            "can be rewritten" if version.editable else "read-only",
             identifier,
             stored.latest.version,
+            "can be rewritten" if stored.latest.editable else "read-only",
         )
         store.save(block)
         return block, "new version"

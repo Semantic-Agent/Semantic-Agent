@@ -11,7 +11,7 @@ text below must not be re-flowed.
 from pathlib import Path
 
 import pytest
-from rdflib import Graph
+from rdflib import Graph, URIRef
 
 from semantic_agent.blocks import (
     BlockError,
@@ -20,6 +20,7 @@ from semantic_agent.blocks import (
     block_id,
     fetch_block,
     file_fingerprint,
+    form_in_words,
 )
 from semantic_agent.blocks.select import select
 from semantic_agent.ontology import load_graph
@@ -422,6 +423,37 @@ def test_changed_ontology_adds_a_version_and_keeps_the_old_one(library: Library)
     assert second.version(first.latest.version) == first.latest
     assert second.versions[0].ontology_fingerprint == library.fingerprint
     assert second.versions[1].ontology_fingerprint == changed_fingerprint
+
+
+def test_a_block_whose_statements_left_the_ontology_can_no_longer_be_rewritten(
+    library: Library,
+) -> None:
+    # The query builds "Novel is a kind of Book" whether the ontology says so or not.
+    built = query("CONSTRUCT { :Novel rdfs:subClassOf :Book } WHERE { :Novel a owl:Class }")
+    first, _ = fetch_block(
+        library.store, "library", library.graph, library.fingerprint, built, library.root
+    )
+    assert form_in_words(first.latest) == "1 statements, can be rewritten"  # the ontology says so
+
+    # The statement is taken out of the ontology. The query still builds it.
+    changed_graph, _fingerprint = load_graph(library.source)
+    changed_graph.remove((URIRef(NS + "Novel"), URIRef(SUBCLASS_OF), URIRef(NS + "Book")))
+    second, outcome = fetch_block(
+        library.store, "library", changed_graph, "changed", built, library.root
+    )
+
+    # The content is the same, but the block is not "unchanged": it is read-only now.
+    assert outcome == "new version"
+    assert second.latest.version == first.latest.version
+    assert form_in_words(second.latest) == "1 statements, read-only"
+    assert library.store.get(first.id).latest.editable is False  # and that is what is kept
+
+    # Fetching it once more finds nothing new.
+    third, outcome = fetch_block(
+        library.store, "library", changed_graph, "changed", built, library.root
+    )
+    assert outcome == "unchanged"
+    assert len(third.versions) == 2
 
 
 def test_asking_for_a_version_the_block_never_had_is_an_error(library: Library) -> None:
