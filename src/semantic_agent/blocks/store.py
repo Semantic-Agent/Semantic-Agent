@@ -71,7 +71,8 @@ class BlockStore:
         every block and says so once. Both read a file with this method.
 
         Raises:
-            BlockError: if the file exists but cannot be read as a block.
+            BlockError: if the file exists but cannot be read as a block, or
+                holds another block than the one it is named after.
         """
 
         try:
@@ -84,10 +85,22 @@ class BlockStore:
 
         try:
             # pydantic reads the JSON and checks every field.
-            return Block.model_validate_json(text)
+            block = Block.model_validate_json(text)
         except ValidationError as error:
             msg = f"{path} is not a valid block file: {error}"
             raise BlockError(msg) from error
+
+        # A block's file is named after the block's id. A file that holds
+        # another block is a copy that somebody made or renamed; reading it
+        # would give that block a second time.
+        # (`stem` is the file name without ".json".)
+        if block.id != path.stem:
+            msg = (
+                f"{path} holds the block '{block.id}', not the block it is named after; "
+                "if it is a copy of another file, take it out of the folder"
+            )
+            raise BlockError(msg)
+        return block
 
     def get(self, block_id: str) -> Block:
         """Return the block with this id.
@@ -131,6 +144,12 @@ class BlockStore:
         blocks = []
         # `glob` lists the files that match the pattern; sorted for a fixed order.
         for path in sorted(self.folder.glob("b-*.json")):
+            # Only a file whose name is an id is a block's file. Anything
+            # else is not read: for example the copy that a program which
+            # keeps two machines the same leaves behind when a file was
+            # changed on both, "b-0d0162bffa.sync-conflict-....json".
+            if not _BLOCK_ID.fullmatch(path.stem):
+                continue
             block = self._read(path)
             if block is None:
                 # The file was there a moment ago: another program took it away.

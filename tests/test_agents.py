@@ -354,6 +354,33 @@ def test_the_run_store_looks_up_only_what_has_the_form_of_a_run_id(workspace: Wo
             store.get(not_an_id)
 
 
+def test_a_copy_of_a_run_file_is_not_a_second_run(workspace: Workspace) -> None:
+    run = explore(workspace, ScriptedProvider([calls((FINISH, GOOD_ANSWER))]))
+    store = RunStore(workspace.runs_dir)
+
+    # A program that keeps two machines the same leaves such a copy behind
+    # when a file was changed on both of them.
+    original = store.path_of(run.id)
+    copy = original.with_name(f"{run.id}.sync-conflict-20261119-101500-ABCDEFG.json")
+    copy.write_bytes(original.read_bytes())
+
+    assert [each.id for each in store.all()] == [run.id]
+
+
+def test_a_run_file_must_hold_the_run_it_is_named_after(workspace: Workspace) -> None:
+    run = explore(workspace, ScriptedProvider([calls((FINISH, GOOD_ANSWER))]))
+    store = RunStore(workspace.runs_dir)
+
+    # A copy of the file, under a name that looks like the id of another run.
+    misnamed = store.path_of("r-0000000000")
+    misnamed.write_bytes(store.path_of(run.id).read_bytes())
+
+    with pytest.raises(RunError, match=f"holds the run '{run.id}'"):
+        store.get("r-0000000000")
+    with pytest.raises(RunError, match=f"holds the run '{run.id}'"):
+        store.all()
+
+
 def test_records_made_by_a_run_name_the_run(workspace: Workspace) -> None:
     model = ScriptedProvider(
         [

@@ -570,6 +570,35 @@ def test_store_looks_up_only_what_has_the_form_of_a_proposal_id(workspace: Works
             store.get(not_an_id)
 
 
+def test_a_copy_of_a_proposal_file_is_not_a_second_proposal(workspace: Workspace) -> None:
+    proposal = propose_add(workspace, "library", ":Essay a owl:Class .")
+    store = ProposalStore(workspace.proposals_dir)
+
+    # A program that keeps two machines the same leaves such a copy behind
+    # when a file was changed on both of them: here, the proposal as it was
+    # before it was accepted.
+    original = store.path_of(proposal.id)
+    copy = original.with_name(f"{proposal.id}.sync-conflict-20261119-101500-ABCDEFG.json")
+    copy.write_bytes(original.read_bytes())
+    accept_proposal(workspace, proposal.id)
+
+    assert [(each.id, each.status) for each in store.all()] == [(proposal.id, "accepted")]
+
+
+def test_a_proposal_file_must_hold_the_proposal_it_is_named_after(workspace: Workspace) -> None:
+    proposal = propose_add(workspace, "library", ":Essay a owl:Class .")
+    store = ProposalStore(workspace.proposals_dir)
+
+    # A copy of the file, under a name that looks like the id of another proposal.
+    misnamed = store.path_of("p-0000000000")
+    misnamed.write_bytes(store.path_of(proposal.id).read_bytes())
+
+    with pytest.raises(ProposalError, match=f"holds the proposal '{proposal.id}'"):
+        store.get("p-0000000000")
+    with pytest.raises(ProposalError, match=f"holds the proposal '{proposal.id}'"):
+        store.all()
+
+
 def test_every_decision_is_written_to_the_change_log(workspace: Workspace) -> None:
     first = propose_add(workspace, "library", ":Essay a owl:Class .")
     second = propose_add(workspace, "library", ":Letter a owl:Class .")

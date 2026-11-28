@@ -191,7 +191,8 @@ class RunStore:
         """Return the run with this id.
 
         Raises:
-            RunError: if there is no such run, or its file cannot be read as one.
+            RunError: if there is no such run, or its file cannot be read as
+                one, or holds another run than the one it is named after.
         """
 
         # Checked before any file is touched: see `_RUN_ID`.
@@ -210,10 +211,21 @@ class RunStore:
             raise RunError(msg) from error
 
         try:
-            return Run.model_validate_json(text)
+            run = Run.model_validate_json(text)
         except ValidationError as error:
             msg = f"{path} is not a valid run file: {error}"
             raise RunError(msg) from error
+
+        # A run's file is named after the run's id. A file that holds
+        # another run is a copy that somebody made or renamed; reading it
+        # would give that run a second time.
+        if run.id != run_id:
+            msg = (
+                f"{path} holds the run '{run.id}', not the run it is named after; "
+                "if it is a copy of another file, take it out of the folder"
+            )
+            raise RunError(msg)
+        return run
 
     def all(self) -> list[Run]:
         """Return every stored run, oldest first."""
@@ -221,6 +233,15 @@ class RunStore:
         if not self.folder.is_dir():
             return []  # no agent has run yet
 
-        runs = [self.get(path.stem) for path in self.folder.glob("r-*.json")]
+        runs = []
+        for path in self.folder.glob("r-*.json"):
+            # Only a file whose name is an id is a run's file. Anything else
+            # is not read: for example the copy that a program which keeps
+            # two machines the same leaves behind when a file was changed
+            # on both, "r-3f9a1c0b72.sync-conflict-....json".
+            # (`stem` is the file name without ".json".)
+            if not _RUN_ID.fullmatch(path.stem):
+                continue
+            runs.append(self.get(path.stem))
         runs.sort(key=lambda run: run.started_at)
         return runs

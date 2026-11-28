@@ -75,7 +75,8 @@ class ProposalStore:
 
         Raises:
             ProposalError: if there is no such proposal, or its file cannot
-                be read as one.
+                be read as one, or holds another proposal than the one it
+                is named after.
         """
 
         path = self.path_of(proposal_id)
@@ -90,10 +91,21 @@ class ProposalStore:
 
         try:
             # pydantic reads the JSON and checks every field.
-            return Proposal.model_validate_json(text)
+            proposal = Proposal.model_validate_json(text)
         except ValidationError as error:
             msg = f"{path} is not a valid proposal file: {error}"
             raise ProposalError(msg) from error
+
+        # A proposal's file is named after the proposal's id. A file that
+        # holds another proposal is a copy that somebody made or renamed;
+        # reading it would give that proposal a second time.
+        if proposal.id != proposal_id:
+            msg = (
+                f"{path} holds the proposal '{proposal.id}', not the proposal it is named "
+                "after; if it is a copy of another file, take it out of the folder"
+            )
+            raise ProposalError(msg)
+        return proposal
 
     def save(self, proposal: Proposal) -> None:
         """Write a proposal to its file, replacing the file if it exists."""
@@ -123,6 +135,12 @@ class ProposalStore:
         proposals = []
         # `glob` lists the files that match the pattern.
         for path in self.folder.glob("p-*.json"):
+            # Only a file whose name is an id is a proposal's file. Anything
+            # else is not read: for example the copy that a program which
+            # keeps two machines the same leaves behind when a file was
+            # changed on both, "p-3f9a1c0b72.sync-conflict-....json".
+            if not _PROPOSAL_ID.fullmatch(path.stem):
+                continue
             # `stem` is the file name without ".json", which is the proposal id.
             proposal = self._read(path.stem)
             log.log(DETAIL, "read %s: %s", path, proposal.status)

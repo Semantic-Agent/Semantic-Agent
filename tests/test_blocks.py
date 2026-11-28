@@ -633,6 +633,35 @@ def test_store_looks_up_only_what_has_the_form_of_a_block_id(library: Library) -
             library.store.get(not_an_id)
 
 
+def test_a_copy_of_a_block_file_is_not_a_second_block(library: Library) -> None:
+    author, _ = fetch_block(
+        library.store, "library", library.graph, library.fingerprint, entity("Author"), library.root
+    )
+
+    # A program that keeps two machines the same leaves such a copy behind
+    # when a file was changed on both of them.
+    original = library.store.path_of(author.id)
+    copy = original.with_name(f"{author.id}.sync-conflict-20261119-101500-ABCDEFG.json")
+    copy.write_bytes(original.read_bytes())
+
+    assert [block.id for block in library.store.all()] == [author.id]
+
+
+def test_a_block_file_must_hold_the_block_it_is_named_after(library: Library) -> None:
+    author, _ = fetch_block(
+        library.store, "library", library.graph, library.fingerprint, entity("Author"), library.root
+    )
+
+    # A copy of the file, under a name that looks like the id of another block.
+    misnamed = library.store.path_of("b-0000000000")
+    misnamed.write_bytes(library.store.path_of(author.id).read_bytes())
+
+    with pytest.raises(BlockError, match=f"holds the block '{author.id}'"):
+        library.store.get("b-0000000000")
+    with pytest.raises(BlockError, match=f"holds the block '{author.id}'"):
+        library.store.all()
+
+
 # ----- "lines" in other situations -----------------------------------------------------
 
 
