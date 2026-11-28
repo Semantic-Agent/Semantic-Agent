@@ -29,6 +29,8 @@ The parts, in the order of the file:
   how the reply is labelled or framed.
 * ``_completed_response``: waiting for the event that completes the reply.
 * ``_read_reply``: turning the completed reply into our ``Reply``.
+* ``_arguments_of``, ``_items_to_keep``: reading the arguments of a tool
+  call, and what of a completed reply joins the history.
 """
 
 from __future__ import annotations
@@ -42,8 +44,14 @@ from time import monotonic
 from typing import TYPE_CHECKING, Any
 
 from semantic_agent import chatgpt_auth, chatgpt_oauth
-from semantic_agent.agents.openai_provider import UNREADABLE_CALL
-from semantic_agent.agents.provider import ProviderError, Reply, Stop, ToolCall, Usage
+from semantic_agent.agents.provider import (
+    UNREADABLE_CALL,
+    ProviderError,
+    Reply,
+    Stop,
+    ToolCall,
+    Usage,
+)
 from semantic_agent.debug import DETAIL, as_json
 
 # Imports under TYPE_CHECKING are only used by the type checker (mypy), not
@@ -247,7 +255,7 @@ class ChatGPTConversation:
         if reply.stop != "refused":
             # Preserve completed output items, including encrypted reasoning between
             # tool calls. The run record keeps only the public text and tool calls.
-            self.history = self.history + pending + data["output"]
+            self.history = self.history + pending + _items_to_keep(data["output"])
         return reply
 
 
@@ -479,13 +487,10 @@ def _read_reply(data: dict[str, Any], model: str) -> Reply:
                 "completed",
             ):
                 raise ProviderError("OpenAI returned an unexpected ChatGPT tool call.")
-            try:
-                args = json.loads(item["arguments"])
-            except (ValueError, TypeError):
-                args = None
-            if not isinstance(args, dict):
-                # As with Chat Completions, the loop returns an error to the model:
-                # it finds no tool of this name and says so.
+            args = _arguments_of(item)
+            if args is None:
+                # As with Chat Completions: a call under a name no tool has. The
+                # loop does not run it, and tells the model what was wrong.
                 name = UNREADABLE_CALL
                 args = {}
             calls.append(ToolCall(call_id, name, args))
@@ -516,3 +521,35 @@ def _read_reply(data: dict[str, Any], model: str) -> Reply:
             details.get("cached_tokens", 0),
         ),
     )
+
+
+def _arguments_of(item: dict[str, Any]) -> dict[str, Any] | None:
+    """Read the arguments of a tool call, which arrive as JSON text.
+
+    Returns:
+        The arguments, or ``None`` if the text is not a JSON object.
+    """
+
+    try:
+        arguments = json.loads(item["arguments"])
+    except (ValueError, TypeError):
+        return None
+    return arguments if isinstance(arguments, dict) else None
+
+
+def _items_to_keep(output: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Return the items of a completed reply as they join the history.
+
+    They are kept as they came, with one exception. The arguments of a tool
+    call that could not be read as JSON are not sent back with every later
+    request: such a call is kept with empty arguments, and the answer to it
+    says what was wrong.
+    """
+
+    kept = []
+    for item in output:
+        if item["type"] == "function_call" and _arguments_of(item) is None:
+            # A copy with other arguments; the reply itself is not changed.
+            item = {**item, "arguments": "{}"}
+        kept.append(item)
+    return kept

@@ -51,8 +51,9 @@ from chatgpt_standin import PlanServer
 from semantic_agent import chatgpt_auth as auth
 from semantic_agent import chatgpt_oauth as oauth
 from semantic_agent import cli_login, debug, lock
-from semantic_agent.agents import ProviderError
+from semantic_agent.agents import ProviderError, ToolAnswer
 from semantic_agent.agents.chatgpt_provider import ChatGPTConversation, ChatGPTProvider
+from semantic_agent.agents.provider import UNREADABLE_CALL
 from semantic_agent.cli import app
 from semantic_agent.settings import ModelConfig
 from semantic_agent.system import load_system_config, system_config_path
@@ -1092,6 +1093,26 @@ def test_partial_tool_call_leaves_the_turn_retryable(
     plan.reply(message("Done."))
     assert conversation.send("Try once").text == "Done."
     assert json.loads(plan.requests[-1].content) == failed_request
+
+
+def test_a_tool_call_with_unreadable_arguments_is_not_sent_back_as_it_came(
+    plan: PlanServer,
+) -> None:
+    login()
+    conversation = new_chat()
+    # The arguments of the call break off: they are not valid JSON.
+    plan.reply({**tool_call("search_entities", {}), "arguments": '{"text": "nov'})
+    plan.reply(message("Done."))
+
+    reply = conversation.send("Find the novels.")
+    conversation.send(answers=[ToolAnswer("call-1", False, "Not run.")])
+
+    # The loop is handed a call it will not run, and tells the model why.
+    assert [(call.name, call.arguments) for call in reply.calls] == [(UNREADABLE_CALL, {})]
+    # The call went back under its own name, without the text that cannot be read.
+    sent = json.loads(plan.requests[-1].content)["input"]
+    (call,) = [item for item in sent if item.get("type") == "function_call"]
+    assert (call["name"], call["arguments"]) == ("search_entities", "{}")
 
 
 def test_a_reply_with_one_call_id_twice_is_not_taken(plan: PlanServer) -> None:

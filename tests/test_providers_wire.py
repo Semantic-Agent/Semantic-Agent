@@ -363,6 +363,40 @@ def test_agent_run_from_the_command_line_to_the_server_and_back(
     assert "class  Book" in tool_message["content"]
 
 
+def test_a_call_with_unreadable_arguments_is_explained_and_not_sent_back_as_it_came(
+    server: StandIn, tmp_path: Path
+) -> None:
+    (tmp_path / "library.ttl").write_text(
+        "@prefix : <http://example.org/lib#> .\n"
+        "@prefix owl: <http://www.w3.org/2002/07/owl#> .\n"
+        ":Book a owl:Class .\n",
+        encoding="utf-8",
+    )
+    write_manifest(
+        tmp_path,
+        '[ontologies.library]\nsource = "library.ttl"\n\n'
+        f'[models.local]\nprovider = "openai"\nmodel = "qwen"\nbase_url = "{server.url}/v1"\n',
+    )
+    broken = '{"ontology": "library", "text": "boo'  # the JSON breaks off
+    finish = json.dumps({"answer": "There is one class, Book.", "terms": [NS + "Book"]})
+    server.answer_json(openai_answer(None, [("c1", "search_entities", broken)]))
+    server.answer_json(openai_answer(None, [("c2", "finish", finish)]))
+
+    result = runner.invoke(
+        app, ["agent", "run", "explorer", "What is there?", "--project", str(tmp_path)]
+    )
+
+    assert result.exit_code == 0, result.output
+    messages = server.requests[1]["body"]["messages"]
+    # The model was told what was wrong with its call, not that a tool is missing.
+    assert messages[-1]["role"] == "tool"
+    assert "the arguments of this call were not valid JSON" in messages[-1]["content"]
+    assert "there is no tool" not in messages[-1]["content"]
+    # Its call went back under its own name, without the text that cannot be read.
+    (call,) = messages[-2]["tool_calls"]
+    assert call["function"] == {"name": "search_entities", "arguments": "{}"}
+
+
 def test_a_chat_from_the_terminal_to_the_server_and_back(server: StandIn, tmp_path: Path) -> None:
     (tmp_path / "library.ttl").write_text(
         "@prefix : <http://example.org/lib#> .\n"

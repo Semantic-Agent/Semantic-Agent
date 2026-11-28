@@ -21,7 +21,8 @@ What to expect from a local server
   the model; without them, the model cannot use any tool.
 * Smaller models sometimes write the arguments of a call as text that is not
   valid JSON. Such a call is answered with an error the model can read, and
-  it can try again.
+  it can try again. The text that could not be read is not sent back to the
+  server: the call is kept in the conversation with empty arguments.
 * No limit on the length of a reply is sent unless the manifest sets
   ``max_tokens``: a model with a small context refuses a request that asks
   for more than fits.
@@ -35,7 +36,14 @@ import os
 from time import monotonic
 from typing import TYPE_CHECKING, Any
 
-from semantic_agent.agents.provider import ProviderError, Reply, Stop, ToolCall, Usage
+from semantic_agent.agents.provider import (
+    UNREADABLE_CALL,
+    ProviderError,
+    Reply,
+    Stop,
+    ToolCall,
+    Usage,
+)
 from semantic_agent.debug import DETAIL, as_json
 
 # Imports under TYPE_CHECKING are only used by the type checker (mypy), not
@@ -48,10 +56,6 @@ if TYPE_CHECKING:
 
 # What this file writes down in debug mode (see debug.py).
 log = logging.getLogger(__name__)
-
-# The name of a tool call whose arguments could not be read as JSON. The loop
-# finds no such tool and answers with an error, which the model reads.
-UNREADABLE_CALL = "unreadable_tool_call"
 
 # Why the model stopped, in our words. Anything not listed is read as "end".
 _STOP = {
@@ -279,6 +283,11 @@ def _as_history(message: Any) -> dict[str, Any]:
     Only the parts the protocol defines are kept. Some servers add fields of
     their own to a reply (a model's reasoning, for example) and then refuse
     to receive them back.
+
+    Arguments of a tool call that could not be read are not kept as they
+    came either: a server may read the arguments of earlier calls as JSON,
+    and would then refuse every later request. Such a call is kept with
+    empty arguments; the answer to it says what was wrong.
     """
 
     entry: dict[str, Any] = {"role": "assistant", "content": message.content or ""}
@@ -287,11 +296,30 @@ def _as_history(message: Any) -> dict[str, Any]:
             {
                 "id": call.id,
                 "type": "function",
-                "function": {"name": call.function.name, "arguments": call.function.arguments},
+                "function": {
+                    "name": call.function.name,
+                    "arguments": (
+                        call.function.arguments if _arguments_of(call) is not None else "{}"
+                    ),
+                },
             }
             for call in message.tool_calls
         ]
     return entry
+
+
+def _arguments_of(call: Any) -> dict[str, Any] | None:
+    """Read the arguments of a tool call, which arrive as JSON text.
+
+    Returns:
+        The arguments, or ``None`` if the text is not a JSON object.
+    """
+
+    try:
+        arguments = json.loads(call.function.arguments or "{}")
+    except json.JSONDecodeError:
+        return None
+    return arguments if isinstance(arguments, dict) else None
 
 
 def _reply_from(response: Any, choice: Any, message: Any) -> Reply:
@@ -303,14 +331,10 @@ def _reply_from(response: Any, choice: Any, message: Any) -> Reply:
 
     calls = []
     for call in message.tool_calls or []:
-        try:
-            # The arguments arrive as JSON text.
-            arguments = json.loads(call.function.arguments or "{}")
-        except json.JSONDecodeError:
-            arguments = None
-        if not isinstance(arguments, dict):
-            # Not readable: a call under a name no tool has, so that the model
-            # is told and can write the call again.
+        arguments = _arguments_of(call)
+        if arguments is None:
+            # Not readable: a call under a name no tool has. The loop does not
+            # run it, and tells the model, which can write the call again.
             calls.append(ToolCall(id=call.id, name=UNREADABLE_CALL, arguments={}))
             continue
         calls.append(ToolCall(id=call.id, name=call.function.name, arguments=arguments))

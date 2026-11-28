@@ -39,6 +39,13 @@ if TYPE_CHECKING:
 Stop = Literal["tools", "end", "cut_off", "refused"]
 
 
+# The name a provider gives to a tool call whose arguments it could not read:
+# a model sometimes writes them as text that is not valid JSON. No tool has
+# this name. The loop does not run such a call; it tells the model what was
+# wrong, so that the model can write the call again.
+UNREADABLE_CALL = "unreadable_tool_call"
+
+
 class ProviderError(SemanticAgentError):
     """A model could not be reached or refused the request.
 

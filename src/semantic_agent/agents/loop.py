@@ -38,7 +38,14 @@ from typing import TYPE_CHECKING, Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from semantic_agent.agents.context import briefing, instructions_for
-from semantic_agent.agents.provider import ProviderError, Reply, ToolAnswer, ToolCall, ToolSpec
+from semantic_agent.agents.provider import (
+    UNREADABLE_CALL,
+    ProviderError,
+    Reply,
+    ToolAnswer,
+    ToolCall,
+    ToolSpec,
+)
 from semantic_agent.agents.record import CallRecord, Run, RunStore, StepRecord, new_run
 from semantic_agent.debug import DETAIL
 from semantic_agent.errors import SemanticAgentError
@@ -275,6 +282,14 @@ def take_turn(
                 # has not seen the results of those yet, so it is too early.
                 ok = False
                 answer = f"Call {call.name} on its own, after you have read the other results."
+            elif call.name == UNREADABLE_CALL:
+                # The provider could not read the arguments the model wrote,
+                # so there is nothing to run. The model is told what was wrong.
+                ok = False
+                answer = (
+                    "Not run: the arguments of this call were not valid JSON. "
+                    "Make the call again, with its arguments as one JSON object."
+                )
             else:
                 try:
                     result = registry.run(context, call.name, call.arguments)

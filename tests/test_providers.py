@@ -29,7 +29,8 @@ from semantic_agent.agents import (
     run_agent,
 )
 from semantic_agent.agents.anthropic_provider import AnthropicProvider
-from semantic_agent.agents.openai_provider import UNREADABLE_CALL, OpenAIProvider
+from semantic_agent.agents.openai_provider import OpenAIProvider
+from semantic_agent.agents.provider import UNREADABLE_CALL
 from semantic_agent.blocks import BlockStore
 from semantic_agent.settings import ModelConfig
 from semantic_agent.tools import default_registry
@@ -466,15 +467,19 @@ def test_the_models_reply_is_read() -> None:
 
 
 def test_arguments_that_are_not_json_become_an_unreadable_call() -> None:
-    client = FakeOpenAI(
-        [openai_reply(None, [("c1", "search_entities", "{text: pizza")], "tool_calls")]
-    )
+    first = openai_reply(None, [("c1", "search_entities", "{text: pizza")], "tool_calls")
+    client = FakeOpenAI([first, openai_reply("Done.")])
+    conversation = OpenAIProvider(LOCAL, client).start("", TOOLS)
 
-    reply = OpenAIProvider(LOCAL, client).start("", TOOLS).send("Find pizzas.")
+    reply = conversation.send("Find pizzas.")
+    conversation.send(answers=[ToolAnswer("c1", False, "Not run.")])
 
-    # No tool has this name, so the loop answers with an error the model can read.
+    # No tool has this name: the loop does not run the call, and tells the model why.
     assert reply.calls[0].name == UNREADABLE_CALL
     assert default_registry().find(UNREADABLE_CALL) is None
+    # The call is kept under its own name, without the text that could not be read.
+    (kept,) = client.requests[1]["messages"][2]["tool_calls"]
+    assert kept["function"] == {"name": "search_entities", "arguments": "{}"}
 
 
 def test_answers_are_sent_as_tool_messages() -> None:
