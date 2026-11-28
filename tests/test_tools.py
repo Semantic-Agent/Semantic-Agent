@@ -109,6 +109,18 @@ def test_bad_arguments_come_back_as_an_explanation(context: ToolContext) -> None
     assert "times:" in wrong_type.text
 
 
+def test_an_argument_must_have_the_type_its_schema_names(context: ToolContext) -> None:
+    registry = ToolRegistry([GREET])
+
+    # The schema shown to a model says that `times` is an integer. None of
+    # these is one, though each could be bent into the number 1 or 2.
+    for not_an_integer in (True, "2", 2.0):
+        result = registry.run(context, "greet", {"name": "Ada", "times": not_an_integer})
+
+        assert not result.ok
+        assert "times: Input should be a valid integer" in result.text
+
+
 def test_an_unknown_tool_comes_back_as_an_explanation(context: ToolContext) -> None:
     result = ToolRegistry([GREET]).run(context, "wave", {})
 

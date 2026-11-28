@@ -362,6 +362,20 @@ def test_propose_remove_needs_cascade_for_a_thing_that_is_used(context: ToolCont
     assert ":Novel rdfs:subClassOf :Book" in made.text  # a statement elsewhere goes too
 
 
+def test_a_word_or_a_number_is_not_taken_for_true_or_for_a_count(context: ToolContext) -> None:
+    block = block_ref(run(context, "get_block_about", ontology="library", entity="Book"))
+
+    # The schemas shown to a model say: `cascade` is true or false, `limit` a whole number.
+    a_word_for_cascade = run(context, "propose_remove", block=block, cascade="yes")
+    true_for_a_limit = run(context, "search_entities", ontology="library", text="book", limit=True)
+
+    assert not a_word_for_cascade.ok
+    assert "cascade: Input should be a valid boolean" in a_word_for_cascade.text
+    assert ProposalStore(context.workspace.proposals_dir).all() == []  # nothing was proposed
+    assert not true_for_a_limit.ok
+    assert "limit: Input should be a valid integer" in true_for_a_limit.text
+
+
 def test_proposal_problems_come_back_as_explanations(context: ToolContext) -> None:
     block = block_ref(run(context, "get_block_about", ontology="library", entity="Author"))
 

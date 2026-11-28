@@ -202,9 +202,12 @@ class ToolRegistry:
             known = ", ".join(sorted(self._tools))
             return ToolResult(ok=False, text=f"there is no tool called '{name}'. Tools: {known}")
 
-        # Check the arguments against the tool's pydantic model.
+        # Check the arguments against the tool's pydantic model. `strict=True`
+        # means that a value must have the type the schema names. Without it
+        # pydantic bends what it is given into that type: it would take
+        # `true` for the number 1, and the word "yes" for true.
         try:
-            checked = tool.parameters.model_validate(arguments)
+            checked = tool.parameters.model_validate(arguments, strict=True)
         except ValidationError as error:
             problems = _describe_problems(error)
             return ToolResult(
