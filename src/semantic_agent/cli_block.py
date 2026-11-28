@@ -383,13 +383,15 @@ def block_unverify(
 
     ws = load_workspace(workspace)
     try:
+        # One program changes a project at a time (see lock.py). The endpoint
+        # is brought up to date inside the same lock: no other program gets
+        # in between while the endpoint still says "verified".
         with project_lock(ws.space):
             unverified, version = unverify_block(BlockStore(ws.blocks_dir), block)
+            typer.echo(f"No longer verified: {unverified.id}@{version.version}: {unverified.title}")
+            _sync_and_report(ws)
     except (BlockError, LockError) as error:
         fail(str(error))
-
-    typer.echo(f"No longer verified: {unverified.id}@{version.version}: {unverified.title}")
-    _sync_and_report(ws)
 
 
 # ---------------------------------------------------------------------------

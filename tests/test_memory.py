@@ -7,6 +7,9 @@ server on a free port, and are skipped if Oxigraph is not installed.
 """
 
 import json
+import subprocess
+import sys
+import time
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -14,6 +17,7 @@ import pytest
 from rdflib import RDF, RDFS, Graph, Literal, URIRef
 from typer.testing import CliRunner
 
+from semantic_agent import cli_block, lock
 from semantic_agent.blocks import (
     Block,
     BlockError,
@@ -30,6 +34,7 @@ from semantic_agent.memory import (
     RECORDS_GRAPH,
     SA,
     MemoryQueryError,
+    SyncReport,
     as_n_quads,
     ask_memory,
     block_iri,
@@ -498,6 +503,187 @@ def test_the_sync_report_can_be_read_back_as_json(
     in_endpoint = int(json.loads(answer)["results"]["bindings"][0]["n"]["value"])
     on_disk = (workspace.cache_dir / "graphs" / "memory-records.nt").read_text(encoding="utf-8")
     assert in_endpoint == len(on_disk.strip().splitlines())
+
+
+# ----- two programs at once -------------------------------------------------------------
+
+# What another program runs: bring the memory of the project in the folder
+# named on its command line up to date each time it is sent a line, and say
+# when it has.
+SYNC_WHEN_TOLD = """
+import sys
+from pathlib import Path
+from semantic_agent.endpoints import driver_for
+from semantic_agent.memory import sync_memory
+from semantic_agent.workspace import Workspace
+
+workspace = Workspace.load(Path(sys.argv[1]))
+driver = driver_for(workspace, "main")
+print("ready", flush=True)
+for _line in sys.stdin:
+    sync_memory(workspace, driver)
+    print("synced", flush=True)
+"""
+
+# What another program runs: one sync that stops once it has read the files,
+# before it asks the endpoint which memory graphs it holds, and goes on when
+# it is sent a line.
+SYNC_THAT_STOPS_AFTER_READING_THE_FILES = """
+import sys
+from pathlib import Path
+from semantic_agent.endpoints import driver_for
+from semantic_agent.memory import sync_memory
+from semantic_agent.workspace import Workspace
+
+workspace = Workspace.load(Path(sys.argv[1]))
+real_driver = driver_for(workspace, "main")
+
+
+class StoppingDriver:
+    # The real driver, except that the sync's own question to the endpoint waits.
+
+    def __getattr__(self, name):
+        return getattr(real_driver, name)
+
+    def query(self, query, accept):
+        print("has read the files", flush=True)
+        sys.stdin.readline()
+        return real_driver.query(query, accept)
+
+
+sync_memory(workspace, StoppingDriver())
+print("synced", flush=True)
+"""
+
+# What another program runs: try to take the lock of the project whose
+# workspace folder is named on its command line, without waiting long, and
+# say how that went.
+TRY_THE_LOCK = """
+import sys
+from pathlib import Path
+from semantic_agent import lock
+
+lock.LOCK_WAIT_SECONDS = 0.2
+try:
+    with lock.project_lock(Path(sys.argv[1])):
+        print("got the lock")
+except lock.LockError:
+    print("had to give up")
+"""
+
+
+def another_program(script: str, folder: Path) -> subprocess.Popen[str]:
+    """Start a second Python that runs ``script``, with ``folder`` on its command line."""
+
+    return subprocess.Popen(
+        [sys.executable, "-c", script, str(folder)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+
+
+def said(program: subprocess.Popen[str]) -> str:
+    """Return the next line the other program prints, or "" if it has stopped."""
+
+    assert program.stdout is not None
+    line: str = program.stdout.readline()
+    return line.strip()
+
+
+def tell(program: subprocess.Popen[str]) -> None:
+    """Send the other program a line: the sign it waits for."""
+
+    assert program.stdin is not None
+    program.stdin.write("go on\n")
+    program.stdin.flush()
+
+
+def test_two_syncs_at_once_add_a_graph_only_once(
+    workspace: Workspace, running: EndpointDriver
+) -> None:
+    # Author has a formula on a nameless node. If both programs found its
+    # graph missing and both sent it, those statements would be there twice.
+    author = verify(workspace, take(workspace, "Author"))
+    graph_name = version_graph(author.id, author.latest.version)
+    count_them = f"SELECT (COUNT(*) AS ?n) WHERE {{ GRAPH <{graph_name}> {{ ?s ?p ?o }} }}"
+    programs = [another_program(SYNC_WHEN_TOLD, workspace.root) for _ in range(2)]
+
+    try:
+        assert [said(program) for program in programs] == ["ready", "ready"]
+        for _round in range(12):
+            for program in programs:
+                tell(program)  # both are released together
+
+            assert [said(program) for program in programs] == ["synced", "synced"]
+            assert rows(running, count_them) == [[str(author.latest.statement_count)]]
+            # Take the graph out again, so that the next round finds it missing.
+            running.drop_graph(graph_name)
+    finally:
+        for program in programs:
+            program.communicate()  # closes its input, which ends it
+
+
+def test_an_older_sync_does_not_bring_a_withdrawn_verification_back(
+    workspace: Workspace, running: EndpointDriver, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    author = verify(workspace, take(workspace, "Author"))
+    sync_memory(workspace, running)
+    # An older sync, in another program. It has read the files, which say
+    # "verified", and has not yet written to the endpoint.
+    older_sync = another_program(SYNC_THAT_STOPS_AFTER_READING_THE_FILES, workspace.root)
+    told: list[bool] = []
+
+    def let_the_older_sync_go_on() -> None:
+        if not told:
+            told.append(True)
+            tell(older_sync)
+
+    def wait_for_the_lock(seconds: float) -> None:
+        """Stands in for the pause of a program that waits for the lock."""
+
+        let_the_older_sync_go_on()  # this program can only wait if the other goes on
+        time.sleep(seconds)
+
+    monkeypatch.setattr(lock, "sleep", wait_for_the_lock)
+
+    try:
+        assert said(older_sync) == "has read the files"
+        # A newer command withdraws the verification and updates the endpoint.
+        code, _output = run(workspace, "block", "unverify", author.id)
+        let_the_older_sync_go_on()  # if the command did not have to wait for it
+        assert said(older_sync) == "synced"
+    finally:
+        older_sync.communicate()
+
+    # The files say "not verified", and the endpoint agrees with them.
+    assert code == 0
+    assert not BlockStore(workspace.blocks_dir).get(author.id).latest.verified
+    assert ask_memory(running, f"ASK {{ GRAPH <{RECORDS_GRAPH}> {{ ?b a sa:Block }} }}") == "no"
+    graph_name = version_graph(author.id, author.latest.version)
+    assert ask_memory(running, f"ASK {{ GRAPH <{graph_name}> {{ ?s ?p ?o }} }}") == "no"
+
+
+def test_unverify_updates_the_endpoint_inside_the_lock_it_writes_under(
+    workspace: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    block = verify(workspace, take(workspace, "Author"))
+    met: list[str] = []
+
+    def another_program_tries_the_lock(workspace: Workspace) -> dict[str, SyncReport]:
+        """Stands in for the update of the endpoint: what does another program meet now?"""
+
+        program = another_program(TRY_THE_LOCK, workspace.space)
+        met.append(program.communicate()[0].strip())
+        return {}
+
+    monkeypatch.setattr(cli_block, "refresh_running_endpoints", another_program_tries_the_lock)
+
+    code, _output = run(workspace, "block", "unverify", block.id)
+
+    # No other program could get in between the write and the update.
+    assert code == 0
+    assert met == ["had to give up"]
 
 
 # ----- the tool for agents --------------------------------------------------------------

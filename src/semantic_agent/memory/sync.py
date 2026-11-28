@@ -26,6 +26,12 @@ Why step 2 is needed: a memory graph, once written, never changes, so it
 could simply be sent again each time. But a statement on a nameless node is
 added anew every time it is sent, and the formulas of a block would pile
 up. So only the graphs that are missing are sent.
+
+``sync_memory`` holds the project's lock (``lock.py``) from its look at the
+files to its last upload. Two programs may sync at the same moment, for
+example a chat that asks the memory while a block is verified in another
+terminal. Without the lock both could find a graph missing and both send
+it, and an older sync could put back what a newer one had just taken out.
 """
 
 from __future__ import annotations
@@ -39,6 +45,7 @@ from typing import TYPE_CHECKING
 from semantic_agent.blocks import BlockStore
 from semantic_agent.debug import DETAIL, level_for
 from semantic_agent.endpoints import driver_for
+from semantic_agent.lock import project_lock
 from semantic_agent.memory.records import (
     as_n_quads,
     describe_block,
@@ -123,7 +130,18 @@ def sync_memory(workspace: Workspace, driver: EndpointDriver) -> SyncReport:
     Raises:
         EndpointError: if the endpoint is not running or refuses something.
         BlockError, ProposalError: if a record file cannot be read.
+        LockError: if another program is changing the project, or syncing,
+            and does not finish in time.
     """
+
+    # One program at a time (see lock.py), for the whole of the sync: what
+    # is read from the files must still be true when it is uploaded.
+    with project_lock(workspace.space):
+        return _sync_memory_with_the_lock_held(workspace, driver)
+
+
+def _sync_memory_with_the_lock_held(workspace: Workspace, driver: EndpointDriver) -> SyncReport:
+    """Carry out the five steps of ``sync_memory``. The caller holds the project's lock."""
 
     started = monotonic()  # for the debug log: how long the whole of it takes
 

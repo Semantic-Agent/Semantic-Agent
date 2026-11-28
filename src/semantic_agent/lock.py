@@ -16,6 +16,10 @@ A second program that wants the lock waits for the first to finish. If that
 takes longer than a few seconds, it gives up with a message, and nothing has
 been changed.
 
+Bringing the endpoint up to date (``memory/sync.py``) holds the lock as
+well, though it changes no file of the project: what it reads from the files
+must still be true when it is uploaded.
+
 The waiting itself is ``wait_for_lock``. The file that holds a ChatGPT
 sign-in (``chatgpt_auth.py``) is locked with it too, so that both locks wait
 equally long and give up in the same way.
