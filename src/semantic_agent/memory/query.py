@@ -24,6 +24,7 @@ from rdflib.plugins.sparql.parser import parseQuery
 
 from semantic_agent.blocks import uses_service
 from semantic_agent.debug import in_one_line
+from semantic_agent.endpoints import EndpointError
 from semantic_agent.errors import SemanticAgentError
 from semantic_agent.memory.vocabulary import SA
 
@@ -51,6 +52,10 @@ _KIND_OF = {
     "ConstructQuery": "CONSTRUCT",
     "DescribeQuery": "DESCRIBE",
 }
+
+# How Oxigraph names the place of a mistake in a query: "error at 7:26", which
+# is line 7, column 26. The two pairs of round brackets catch the two numbers.
+_PLACE_IN_SERVER_ERROR = re.compile(r"\berror at (\d+):(\d+)")
 
 
 class MemoryQueryError(SemanticAgentError):
@@ -81,13 +86,17 @@ def ask_memory(driver: EndpointDriver, query: str, *, limit: int = 200) -> str:
     query = _with_known_prefixes(query)
     kind = _kind_of(query)
     log.debug("asking the memory, a %s query: %s", kind, in_one_line(as_written))
+    # How many lines the prefix declarations in front are: each is one line.
+    lines_in_front = query.count("\n") - as_written.count("\n")
 
     if kind in ("CONSTRUCT", "DESCRIBE"):
-        turtle = driver.query(query, "text/turtle").decode("utf-8").strip()
+        turtle = _answer_of(driver, query, "text/turtle", lines_in_front).decode("utf-8").strip()
         log.debug("the answer: %d line(s) of Turtle", len(turtle.splitlines()))
         return turtle
 
-    answer = json.loads(driver.query(query, "application/sparql-results+json"))
+    answer = json.loads(
+        _answer_of(driver, query, "application/sparql-results+json", lines_in_front)
+    )
     if kind == "ASK":
         # The JSON answer of an ASK query is {"boolean": true} or {"boolean": false}.
         log.debug("the answer: %s", "yes" if answer["boolean"] else "no")
@@ -185,3 +194,41 @@ def _first_line(text: str) -> str:
 
     first = text.strip().splitlines()[0] if text.strip() else text
     return re.sub(r"\s*\(at char \d+\), \(line:\d+, col:\d+\)", "", first)
+
+
+def _answer_of(driver: EndpointDriver, query: str, accept: str, lines_in_front: int) -> bytes:
+    """Send the query to the endpoint and return the answer as it came.
+
+    ``lines_in_front`` says how many lines of prefix declarations we put in
+    front of what the person wrote. An error message of the server that
+    names a place in the query is put right by that many lines.
+
+    Raises:
+        EndpointError: if the endpoint is not running or cannot answer.
+    """
+
+    try:
+        return driver.query(query, accept)
+    except EndpointError as error:
+        msg = _with_the_place_as_written(str(error), lines_in_front)
+        raise EndpointError(msg) from error
+
+
+def _with_the_place_as_written(message: str, lines_in_front: int) -> str:
+    """Return an error message of the server, with the place counted in the query as written.
+
+    The server counts the lines of what it was sent, the prefix declarations
+    included. So it says "error at 7:26" for a mistake in line 1 of a query
+    that got six of them. The line is counted back; the column is right as
+    it is, because each declaration is a line of its own.
+
+    A message that names no place is returned as it is.
+    """
+
+    def counted_back(place: re.Match[str]) -> str:
+        line = int(place.group(1)) - lines_in_front
+        if line < 1:
+            return place.group(0)  # not a place in what the person wrote: leave it
+        return f"error at {line}:{place.group(2)}"
+
+    return _PLACE_IN_SERVER_ERROR.sub(counted_back, message)

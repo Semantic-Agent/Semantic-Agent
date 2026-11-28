@@ -404,6 +404,24 @@ def test_an_unreadable_query_is_explained_without_a_misleading_position(
     assert "could not be read as one" in str(caught.value)
 
 
+def test_the_server_names_the_place_of_a_mistake_in_the_query_as_written(
+    workspace: Workspace, running: EndpointDriver
+) -> None:
+    # rdflib reads these two queries; the server refuses them, because ?s is
+    # given a value twice. It names the place by line and column, and counts
+    # the lines of what it was sent: the prefix lines we put in front as well.
+    on_one_line = "SELECT ?s WHERE { ?s ?p ?o . BIND(1 AS ?s) }"
+    on_six_lines = (
+        f"PREFIX sa: <{SA}>\nSELECT ?s\nWHERE {{\n  ?s ?p sa:Block .\n  BIND(1 AS ?s)\n}}"
+    )
+
+    # The mistake is in line 1 of the first query, and it ends in line 6 of the second.
+    with pytest.raises(EndpointError, match=r"could not answer the query: error at 1:\d+"):
+        ask_memory(running, on_one_line)
+    with pytest.raises(EndpointError, match=r"could not answer the query: error at 6:\d+"):
+        ask_memory(running, on_six_lines)
+
+
 def test_a_long_answer_is_cut_and_says_so(workspace: Workspace, running: EndpointDriver) -> None:
     verify(workspace, take(workspace, "Author"))
     sync_memory(workspace, running)
