@@ -137,6 +137,50 @@ def test_add_refuses_an_unknown_ontology(workspace: Workspace) -> None:
         propose_add(workspace, "films", ":Essay a owl:Class .")
 
 
+def test_the_same_addition_is_accepted_only_once(workspace: Workspace) -> None:
+    # The same five statements are proposed twice, each time while the
+    # ontology does not make them. Four of them are a formula.
+    essay = (
+        ":Essay a owl:Class ; rdfs:subClassOf "
+        "[ a owl:Restriction ; owl:onProperty :writes ; owl:someValuesFrom :Book ] ."
+    )
+    first = propose_add(workspace, "library", essay)
+    second = propose_add(workspace, "library", essay)
+    accept_proposal(workspace, first.id)
+    statements_before = len(workspace.load_graph("library")[0])
+
+    with pytest.raises(ProposalError, match="already says 5 of the 5 statements"):
+        accept_proposal(workspace, second.id)
+    with pytest.raises(ProposalError, match="already says 5 of the 5 statements"):
+        check_proposal(workspace, second)
+
+    # The formula is in the ontology once, not twice.
+    assert len(workspace.load_graph("library")[0]) == statements_before
+    assert len(records(workspace).classes[NS + "Essay"].superclass_expressions) == 1
+    assert ProposalStore(workspace.proposals_dir).get(second.id).status == "proposed"
+
+
+def test_an_addition_is_refused_if_the_ontology_says_part_of_it_by_then(
+    workspace: Workspace,
+) -> None:
+    formula = (
+        ":Poem rdfs:subClassOf "
+        "[ a owl:Restriction ; owl:onProperty :writes ; owl:someValuesFrom :Book ] ."
+    )
+    small = propose_add(workspace, "library", formula)
+    large = propose_add(workspace, "library", formula + '\n:Poem rdfs:label "Poem"@en .')
+    accept_proposal(workspace, small.id)
+
+    with pytest.raises(ProposalError, match="already says 4 of the 5 statements") as caught:
+        accept_proposal(workspace, large.id)
+
+    # The message says what to do, and nothing of the proposal was put in.
+    assert "Make the proposal again" in str(caught.value)
+    poem = records(workspace).classes[NS + "Poem"]
+    assert len(poem.superclass_expressions) == 1
+    assert poem.labels == ()
+
+
 # ----- propose replace ------------------------------------------------------------
 
 

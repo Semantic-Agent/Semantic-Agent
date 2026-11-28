@@ -6,7 +6,8 @@ steps are:
 1. Check that the proposal still fits. The ontology may have changed since
    the proposal was made; if a block it was based on no longer says the
    same, the proposal is refused and has to be made again. So is the
-   removal of a thing that a statement refers to by now.
+   removal of a thing that a statement refers to by now, and an addition
+   of statements that the ontology makes by now.
 2. Carry the change out (``ontology/changes.py``): removed statements go to
    the removed list, added statements to the overlay. The original file is
    never modified.
@@ -25,6 +26,7 @@ from typing import TYPE_CHECKING, Literal
 from semantic_agent.debug import DETAIL
 from semantic_agent.lock import project_lock
 from semantic_agent.ontology import OntologyError, read_turtle, try_change, write_change
+from semantic_agent.ontology.formulas import has_unit, units_of
 from semantic_agent.proposals.make import fresh_block, require_nothing_left_of
 from semantic_agent.proposals.model import Decision, Proposal, ProposalError
 from semantic_agent.proposals.store import (
@@ -188,10 +190,29 @@ def _checked_graph(workspace: Workspace, proposal: Proposal) -> tuple[Graph, str
 
     # The change must still work on the ontology as it is now.
     try:
-        changed = try_change(graph, list(proposal.removals), read_turtle(proposal.additions, graph))
+        additions = read_turtle(proposal.additions, graph)
+        changed = try_change(graph, list(proposal.removals), additions)
     except OntologyError as error:
         msg = f"proposal {proposal.id} no longer fits the ontology: {error}"
         raise ProposalError(msg) from error
+
+    # An addition holds only what the ontology did not say when it was
+    # proposed (see `propose_add`). The ontology may say some of it by now:
+    # the same addition may have been proposed twice, and one of the two
+    # accepted. Putting a formula in a second time would leave two of it.
+    if proposal.kind == "add":
+        already_said = 0  # how many of the proposal's statements the ontology makes
+        for unit in units_of(additions):
+            if has_unit(graph, unit):
+                already_said += len(unit)
+        if already_said > 0:
+            msg = (
+                f"proposal {proposal.id} no longer fits the ontology: '{proposal.ontology}' "
+                f"already says {already_said} of the {len(additions)} statements it would "
+                "put in. Make the proposal again if something is still to be added; what "
+                "the ontology already says is then left out"
+            )
+            raise ProposalError(msg)
 
     # A removal that deletes a thing must leave nothing behind that refers
     # to it. That was so when it was proposed, but a statement that refers
