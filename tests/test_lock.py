@@ -6,6 +6,7 @@ it until it is told to stop.
 
 import subprocess
 import sys
+import threading
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -80,6 +81,39 @@ def test_a_step_inside_a_step_does_not_wait_for_itself(workspace: Workspace) -> 
 
     with project_lock(workspace.space):
         pass  # and the lock was given back in full
+
+
+def test_a_second_thread_waits_like_a_second_program(
+    workspace: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(lock, "LOCK_WAIT_SECONDS", 0.2)  # do not make the test wait long
+    has_the_lock = threading.Event()
+    may_finish = threading.Event()
+
+    def hold_the_lock() -> None:
+        """What the first thread runs: a step that holds the lock until it is told to finish."""
+
+        with project_lock(workspace.space):
+            has_the_lock.set()
+            may_finish.wait(timeout=10)
+
+    first_thread = threading.Thread(target=hold_the_lock)
+    first_thread.start()
+    try:
+        assert has_the_lock.wait(timeout=10)
+
+        # A step in this thread is not a step inside the other thread's: it
+        # waits for the lock, and gives up when the time is over.
+        refused = pytest.raises(LockError, match="has not finished; nothing was changed here")
+        with refused, project_lock(workspace.space):
+            pass
+    finally:
+        may_finish.set()
+        first_thread.join()
+
+    # Once the first thread has finished, the lock is free.
+    with project_lock(workspace.space):
+        pass
 
 
 def test_a_second_program_waits_and_then_gives_up(

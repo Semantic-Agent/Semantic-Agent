@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import fcntl
 import logging
+import threading
 from contextlib import contextmanager
 from time import monotonic, sleep
 from typing import TYPE_CHECKING
@@ -59,11 +60,16 @@ LOCK_FILE = "cache/lock"
 # How long a step waits for another program to finish, in seconds.
 LOCK_WAIT_SECONDS = 10.0
 
-# The locks this program holds right now: the lock file, and how many steps
-# inside each other hold it. A step may call another step (the chat's /save
-# reads the workspace again while it saves); the inner one must not wait for
-# the outer one, which is the same program.
-_held: dict[Path, int] = {}
+# The locks this program holds right now: the lock file and the thread that
+# holds it, and how many steps inside each other hold it. A step may call
+# another step (the chat's /save reads the workspace again while it saves);
+# the inner one must not wait for the outer one, which is the same program.
+#
+# The count is kept for each thread on its own. A program can do two things
+# at once, each in its own "thread". A step in a second thread is not inside
+# the step of the first: it waits for the lock, as a second program does.
+# (A thread is known by a number, which `threading.get_ident()` gives.)
+_held: dict[tuple[Path, int], int] = {}
 
 
 class LockError(SemanticAgentError):
@@ -126,15 +132,16 @@ def project_lock(space: Path) -> Iterator[None]:
     """
 
     lock_file = (space / LOCK_FILE).resolve()
+    held_here = (lock_file, threading.get_ident())  # this lock, in the thread that runs now
 
-    # This program holds the lock already: go on, and keep count.
-    if _held.get(lock_file, 0) > 0:
+    # This thread of the program holds the lock already: go on, and keep count.
+    if _held.get(held_here, 0) > 0:
         log.log(DETAIL, "the lock %s is held by this program already: going on", lock_file)
-        _held[lock_file] += 1
+        _held[held_here] += 1
         try:
             yield
         finally:
-            _held[lock_file] -= 1
+            _held[held_here] -= 1
         return
 
     # parents=True also creates missing parent folders;
@@ -147,10 +154,10 @@ def project_lock(space: Path) -> Iterator[None]:
             "finished; nothing was changed here. Try again in a moment",
         )
 
-        _held[lock_file] = 1
+        _held[held_here] = 1
         try:
             yield
         finally:
-            del _held[lock_file]
+            del _held[held_here]
             fcntl.flock(stream, fcntl.LOCK_UN)  # give the lock back
             log.log(DETAIL, "gave the lock %s back", lock_file)
