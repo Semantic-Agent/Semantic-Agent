@@ -320,6 +320,70 @@ def test_query_that_cannot_give_a_block_is_an_error(
         select(library.graph, query(text), library.root)
 
 
+def test_service_is_found_by_reading_the_query_not_by_the_word(library: Library) -> None:
+    # In small letters, and deep inside the query.
+    deep_inside = (
+        "SELECT ?s WHERE { ?s ?p ?o FILTER NOT EXISTS "
+        "{ service silent <http://127.0.0.1:1/sparql> { ?s ?p ?o } } }"
+    )
+    # With one letter written as its number, which SPARQL allows: \u0045 is
+    # an E. The word itself is nowhere in this text.
+    one_letter_as_a_number = (
+        "SELECT ?s WHERE { S\\u0045RVICE <http://127.0.0.1:1/sparql> { ?s ?p ?o } }"
+    )
+
+    for text in (deep_inside, one_letter_as_a_number):
+        with pytest.raises(BlockError, match="may not use SERVICE"):
+            select(library.graph, Selector(kind="query", query=text), library.root)
+
+
+def test_service_is_refused_in_a_query_that_rdflib_cannot_parse(library: Library) -> None:
+    # rdflib cannot parse a query that has a "#" before SERVICE on the same
+    # line, although it is good SPARQL. Its writer is still told that
+    # SERVICE is refused, not that the query could not be read.
+    on_one_line = (
+        "PREFIX : <http://example.org/lib#> "
+        "SELECT ?s WHERE { SERVICE <http://127.0.0.1:1/sparql> { ?s ?p ?o } }"
+    )
+
+    with pytest.raises(BlockError, match="may not use SERVICE"):
+        select(library.graph, Selector(kind="query", query=on_one_line), library.root)
+
+
+# A small ontology in which the word "service" is a class, a property and a text.
+SERVICES_TTL = """\
+@prefix ex: <http://example.org/> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+
+ex:helpdesk a ex:Service ; ex:service ex:repair ; rdfs:label "customer service" .
+"""
+
+
+@pytest.mark.parametrize(
+    "pattern",
+    [
+        pytest.param("?s a <http://example.org/Service>", id="in-a-full-iri"),
+        pytest.param("?s a ex:Service", id="in-a-short-name"),
+        pytest.param("?s ex:service ?o", id="in-the-name-of-a-property"),
+        pytest.param('?s rdfs:label "customer service"', id="in-a-text"),
+        pytest.param('?s rdfs:label ?l FILTER(CONTAINS(?l, "customer service"))', id="in-a-filter"),
+    ],
+)
+def test_query_may_hold_the_word_service(tmp_path: Path, pattern: str) -> None:
+    source = tmp_path / "services.ttl"
+    source.write_text(SERVICES_TTL, encoding="utf-8")
+    graph, _fingerprint = load_graph(source)
+    prefixes = (
+        "PREFIX ex: <http://example.org/> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> "
+    )
+
+    # Only a SERVICE pattern asks another server. Here the word is data.
+    asked = Selector(kind="query", query=prefixes + f"SELECT ?s WHERE {{ {pattern} }}")
+    selection = select(graph, asked, tmp_path)
+
+    assert selection.text == "s\nex:helpdesk"
+
+
 # ----- "union": several recipes joined ---------------------------------------------------
 
 

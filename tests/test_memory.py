@@ -195,6 +195,38 @@ def test_a_query_that_changes_things_is_refused(workspace: Workspace) -> None:
         ask_memory(driver, "INSERT DATA { <urn:a> <urn:b> <urn:c> }")
     with pytest.raises(MemoryQueryError, match="may not use SERVICE"):
         ask_memory(driver, "SELECT * WHERE { SERVICE <http://example.org/sparql> { ?s ?p ?o } }")
+    # In small letters, and deep inside the query.
+    with pytest.raises(MemoryQueryError, match="may not use SERVICE"):
+        ask_memory(
+            driver,
+            "SELECT * WHERE { ?s ?p ?o FILTER NOT EXISTS "
+            "{ service silent <http://example.org/sparql> { ?s ?p ?o } } }",
+        )
+    # With one letter written as its number, which SPARQL allows: \u0045 is
+    # an E. The word itself is nowhere in this text.
+    with pytest.raises(MemoryQueryError, match="may not use SERVICE"):
+        ask_memory(
+            driver, "SELECT * WHERE { S\\u0045RVICE <http://example.org/sparql> { ?s ?p ?o } }"
+        )
+
+
+@pytest.mark.parametrize(
+    "pattern",
+    [
+        pytest.param("?s a <http://example.org/Service>", id="in-a-full-iri"),
+        pytest.param("?s a ex:Service", id="in-a-short-name"),
+        pytest.param("?s ex:service ?o", id="in-the-name-of-a-property"),
+        pytest.param('?s rdfs:label "customer service"', id="in-a-text"),
+        pytest.param('?s rdfs:label ?l FILTER(CONTAINS(?l, "customer service"))', id="in-a-filter"),
+    ],
+)
+def test_a_query_may_hold_the_word_service(workspace: Workspace, pattern: str) -> None:
+    driver = driver_for(workspace, "main")  # not started
+
+    # Only a SERVICE pattern asks another server. Here the word is data, so
+    # the query is let through: it gets as far as the endpoint, which is not running.
+    with pytest.raises(EndpointError, match="is not running"):
+        ask_memory(driver, f"PREFIX ex: <http://example.org/> SELECT ?s WHERE {{ {pattern} }}")
 
 
 def test_asking_needs_a_running_endpoint(workspace: Workspace) -> None:

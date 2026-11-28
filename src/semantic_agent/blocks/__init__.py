@@ -27,7 +27,7 @@ Other parts of the program import from here, for example::
 
 from semantic_agent.blocks.fetch import Outcome, fetch_block
 from semantic_agent.blocks.model import Block, BlockError, BlockVersion, Selector, block_id
-from semantic_agent.blocks.select import file_fingerprint, mentions_of
+from semantic_agent.blocks.select import file_fingerprint, mentions_of, uses_service
 from semantic_agent.blocks.show import block_as_text, form_in_words, lines_selector
 from semantic_agent.blocks.store import BlockStore
 from semantic_agent.blocks.verify import unverify_block, verify_block
@@ -50,6 +50,7 @@ __all__ = [
     "mentions_of",
     "revise_block",
     "unverify_block",
+    "uses_service",
     "verify_block",
     "write_block",
     "written_about",

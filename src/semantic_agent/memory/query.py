@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING
 from rdflib.plugins.sparql.algebra import translateQuery
 from rdflib.plugins.sparql.parser import parseQuery
 
+from semantic_agent.blocks import uses_service
 from semantic_agent.debug import in_one_line
 from semantic_agent.errors import SemanticAgentError
 from semantic_agent.memory.vocabulary import SA
@@ -42,9 +43,6 @@ _KNOWN_PREFIXES = {
     "xsd": "http://www.w3.org/2001/XMLSchema#",
     "skos": "http://www.w3.org/2004/02/skos/core#",
 }
-
-# The word SERVICE in a query sends part of it to another server.
-_SERVICE_KEYWORD = re.compile(r"\bSERVICE\b", re.IGNORECASE)
 
 # What rdflib calls the four kinds of reading query, and our word for each.
 _KIND_OF = {
@@ -115,7 +113,8 @@ def _with_known_prefixes(query: str) -> str:
 def _kind_of(query: str) -> str:
     """Return "SELECT", "ASK", "CONSTRUCT" or "DESCRIBE"; refuse everything else."""
 
-    if _SERVICE_KEYWORD.search(query):
+    # A SERVICE pattern in a query sends part of it to another server.
+    if uses_service(query):
         log.debug("refused a query on the memory: it uses SERVICE")
         msg = "a query on the memory may not use SERVICE: the data stays on this endpoint"
         raise MemoryQueryError(msg)

@@ -20,10 +20,13 @@ a formula whole.
 
 import hashlib
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
 from rdflib import BNode, Graph, URIRef
+from rdflib.plugins.sparql.parser import parseQuery
+from rdflib.plugins.sparql.parserutils import CompValue
 from rdflib.term import Node
 
 from semantic_agent.blocks.model import BlockError, Selector
@@ -40,9 +43,9 @@ from semantic_agent.ontology.formulas import (
 # be read if we put these in front of it. `re.IGNORECASE` accepts "PREFIX" too.
 _TURTLE_PREFIX_LINE = re.compile(r"^\s*@?(prefix|base)\b", re.IGNORECASE)
 
-# The word SERVICE in a query makes rdflib send part of the query to another
-# server on the internet. Blocks are about one local ontology, so we refuse it.
-_SERVICE_KEYWORD = re.compile(r"\bSERVICE\b", re.IGNORECASE)
+# The word SERVICE on its own, in capitals or not. Only asked for when a
+# query cannot be parsed: see `uses_service`.
+_SERVICE_WORD = re.compile(r"\bSERVICE\b", re.IGNORECASE)
 
 
 # `frozen=True` makes the object read-only after it is created.
@@ -275,7 +278,10 @@ def _select_query(graph: Graph, query: str) -> Selection:
     table, which can be read but not rewritten.
     """
 
-    if _SERVICE_KEYWORD.search(query):
+    # A SERVICE pattern in a query makes rdflib send part of the query to
+    # another server on the internet. Blocks are about one local ontology,
+    # so we refuse it.
+    if uses_service(query):
         msg = "a block query may not use SERVICE: blocks are taken from the local ontology only"
         raise BlockError(msg)
 
@@ -375,6 +381,59 @@ def _is_part_of(picked: Graph, ontology: Graph) -> bool:
         return False
 
     return all(has_unit(ontology, unit) for unit in units)
+
+
+def uses_service(query: str) -> bool:
+    """Say whether a SPARQL query holds a SERVICE pattern.
+
+    A SERVICE pattern sends part of a query, and so part of the data, to
+    another server. Blocks and the memory (``memory/query.py``) both refuse
+    it, and both ask here.
+
+    The query is parsed first, so that only a real SERVICE pattern counts,
+    however deep inside the query it is. The word itself is free to use: a
+    class ``ex:Service``, a property ``ex:service`` and the text "customer
+    service" are data.
+
+    A text that rdflib cannot parse cannot be looked at in this way. Such a
+    query is never run, so what is left to settle is only what its writer
+    is told, and there the word decides, as it did for every query before:
+    with the word in it, the answer is True. The reason is that rdflib
+    fails on some queries that are good SPARQL and do use SERVICE, namely
+    those with a "#" before it on the same line, as in
+    ``PREFIX owl: <http://www.w3.org/2002/07/owl#> SELECT ... SERVICE ...``.
+    Their writer should hear that SERVICE is refused, not that the query
+    could not be read.
+    """
+
+    try:
+        parsed = parseQuery(query)
+    except Exception:
+        # rdflib raises many different error types for a bad query.
+        return _SERVICE_WORD.search(query) is not None
+    return _holds_service(parsed)
+
+
+def _holds_service(piece: object) -> bool:
+    """Look for a SERVICE pattern in one piece of a parsed query, and in all it holds."""
+
+    # rdflib's parser names every construct it recognises, and keeps the
+    # parts of the construct under it. A SERVICE pattern is called
+    # "ServiceGraphPattern".
+    if isinstance(piece, CompValue):
+        if piece.name == "ServiceGraphPattern":
+            return True
+        return any(_holds_service(part) for part in piece.values())
+
+    # A name, a variable, a value or a keyword: text, with nothing inside.
+    if isinstance(piece, str):
+        return False
+
+    # Several pieces in a row.
+    if isinstance(piece, Iterable):
+        return any(_holds_service(part) for part in piece)
+
+    return False  # anything else, such as a number, holds nothing
 
 
 def file_fingerprint(content: bytes) -> str:
