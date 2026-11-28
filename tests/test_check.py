@@ -148,6 +148,20 @@ def test_a_changed_copy_is_found(project: Workspace) -> None:
     assert "the file it is read from is not the one recorded in state.json" in problems_of(project)
 
 
+def test_a_changed_copy_is_still_found_after_another_change_is_accepted(
+    project: Workspace,
+) -> None:
+    base = project.ontology_base("library")
+    base.write_text(LIBRARY_TTL + ":Leaflet a owl:Class .\n", encoding="utf-8")
+
+    # A change that has nothing to do with the class Leaflet is accepted.
+    accept_proposal(project, propose_add(project, "library", ":Poem a owl:Class .").id)
+
+    assert problems_of(project) == [
+        "the file it is read from is not the one recorded in state.json"
+    ]
+
+
 def test_an_ontology_that_was_only_declared_has_nothing_recorded(tmp_path: Path) -> None:
     (tmp_path / "library.ttl").write_text(LIBRARY_TTL, encoding="utf-8")
     create_manifest(tmp_path)

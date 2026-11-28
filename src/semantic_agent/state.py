@@ -26,6 +26,8 @@ workspace says where each ontology stands::
     }
 
 Every step that changes an ontology writes its entry (``record_state``).
+The ``base`` of the tool's own copy is written once, when the ontology is
+added; accepting a change keeps it as recorded.
 Every command works the fingerprints out again when it starts and compares
 (``state_problems``). A difference means the files are not as the tool left
 them: someone edited one by hand, or a change was interrupted half-way. The
@@ -297,11 +299,24 @@ def state_of(workspace: Workspace, name: str, changes: int) -> OntologyState:
     )
 
 
-def record_state(workspace: Workspace, name: str, changes: int) -> None:
+def record_state(workspace: Workspace, name: str, changes: int, *, keep_base: bool = False) -> None:
     """Write into ``state.json`` where the ontology called ``name`` stands now.
 
     Only this ontology's entry is written. The others stay as they were
     recorded, so that a difference in one of them is not covered up.
+
+    ``keep_base`` is for a step that does not touch the base, as accepting
+    a change. The fingerprint of the tool's own copy then stays as it was
+    recorded when the ontology was added, whatever the copy holds now: if
+    the copy was changed since, that difference must stay there to be
+    reported, and not be covered up by the next accepted change. Without
+    ``keep_base`` the base is recorded as the file is now.
+
+    Only the tool's own copy has a base that is kept. A file of yours that
+    is read directly (an ontology declared in the manifest, never added) is
+    recorded as it is at each accepted change: it is yours to edit, and
+    ``state_problems`` reports that it "has changed since the last change
+    was accepted on it".
 
     Raises:
         StateError: if ``state.json`` cannot be read.
@@ -310,7 +325,16 @@ def record_state(workspace: Workspace, name: str, changes: int) -> None:
 
     state = read_state(workspace) or ProjectState()
     ontologies = dict(state.ontologies)
-    ontologies[name] = state_of(workspace, name, changes)
+    now = state_of(workspace, name, changes)
+
+    recorded = state.ontologies.get(name)
+    has_own_copy = workspace.ontology_source(name) == workspace.ontology_base(name)
+    if keep_base and recorded is not None and has_own_copy:
+        # `model_copy(update=...)` makes a copy with some fields replaced;
+        # the record itself cannot be changed.
+        now = now.model_copy(update={"base": recorded.base})
+
+    ontologies[name] = now
     log.debug("'%s' now stands at: %s", name, state_in_short(ontologies[name]))
     write_state(workspace, ProjectState(ontologies=ontologies))
 

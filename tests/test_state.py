@@ -275,6 +275,28 @@ def test_a_changed_copy_is_noticed(project: Workspace) -> None:
     ]
 
 
+def test_accepting_a_change_does_not_cover_up_a_changed_copy(project: Workspace) -> None:
+    workspace, _name = add_ontology(project, project.root / "library.ttl")
+    added = read_state(workspace)
+    assert added is not None
+    # Someone adds a class to the tool's own copy with an editor.
+    workspace.ontology_base("library").write_text(
+        LIBRARY_TTL + ":Poem a owl:Class .\n", encoding="utf-8"
+    )
+
+    accept_a_change(workspace)  # a change that has nothing to do with it
+
+    # What is recorded as the base is still the file that was added, so the
+    # difference is still reported.
+    after = read_state(workspace)
+    assert after is not None
+    assert after.ontologies["library"].base == added.ontologies["library"].base
+    assert state_problems(workspace) == [
+        "the tool's own copy of 'library' (.semantic-space/ontologies/library/base.ttl) "
+        "is not the file that was added"
+    ]
+
+
 def test_your_changed_file_is_noticed_if_the_tool_reads_it_directly(tmp_path: Path) -> None:
     # An ontology that is only declared in the manifest has no copy: your file is read.
     yours = tmp_path / "library.ttl"
@@ -290,6 +312,24 @@ def test_your_changed_file_is_noticed_if_the_tool_reads_it_directly(tmp_path: Pa
         "'library' is read from your file library.ttl, "
         "which has changed since the last change was accepted on it"
     ]
+
+
+def test_your_file_read_directly_is_recorded_as_it_is_at_each_accepted_change(
+    tmp_path: Path,
+) -> None:
+    # No copy is kept of an ontology that is only declared: the file is yours to edit.
+    yours = tmp_path / "library.ttl"
+    yours.write_text(LIBRARY_TTL, encoding="utf-8")
+    write_manifest(tmp_path, '[ontologies.library]\nsource = "library.ttl"\n')
+    workspace = Workspace.load(tmp_path)
+    accept_a_change(workspace)
+    yours.write_text(LIBRARY_TTL + ":Poem a owl:Class .\n", encoding="utf-8")
+
+    letter = propose_add(workspace, "library", ":Letter a owl:Class .")
+    accept_proposal(workspace, letter.id)
+
+    # "Changed since the last change was accepted on it" is no longer the case.
+    assert state_problems(workspace) == []
 
 
 def test_a_command_warns_and_still_runs(

@@ -151,9 +151,13 @@ def accept_proposal(
                 fingerprint_after=fingerprint_after,
             )
 
-            # Step 4: write the summary of where the ontology now stands.
+            # Step 4: write the summary of where the ontology now stands. The
+            # base is not what has changed, so its fingerprint is kept.
             record_state(
-                workspace, proposal.ontology, changes=accepted_changes(workspace, proposal.ontology)
+                workspace,
+                proposal.ontology,
+                changes=accepted_changes(workspace, proposal.ontology),
+                keep_base=True,
             )
         except BaseException:
             # A step failed, or the person pressed Ctrl-C (`BaseException`
