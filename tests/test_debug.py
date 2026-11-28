@@ -12,6 +12,7 @@ what it prints on the error stream, and ``result.output`` both together.
 import json
 import logging
 import os
+import shutil
 import stat
 import subprocess
 import sys
@@ -341,6 +342,31 @@ def test_a_log_that_cannot_be_written_does_not_stop_the_command(tmp_path: Path) 
     assert result.exit_code == 0
     assert "The debug log could not be written into" in result.stderr
     assert "Project:" in result.stdout  # the command did its work all the same
+
+
+def test_a_log_whose_folder_is_taken_away_half_way_does_not_stop_the_command(
+    tmp_path: Path, system_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project = _new_project(tmp_path)
+    logs_dir = project / ".semantic-space" / "cache" / "logs"
+    make_the_log = debug.log_into
+
+    def make_the_log_then_take_its_folder_away(cache_dir: Path, *, announce: bool = True) -> None:
+        make_the_log(cache_dir, announce=announce)
+        # As when the cache folder is deleted while the command runs.
+        shutil.rmtree(logs_dir)
+
+    monkeypatch.setattr(debug, "log_into", make_the_log_then_take_its_folder_away)
+
+    result = runner.invoke(app, ["--debug", "status", "--project", str(project)])
+
+    assert result.exit_code == 0, result.output
+    assert "Project:" in result.stdout  # the command did its work all the same
+    # The person is told once, and the log is not made anew anywhere.
+    assert result.stderr.count(f"The debug log {logs_dir}") == 1
+    assert not logs_dir.exists()
+    assert not (system_home / "logs").exists()
+    assert not debug.is_on()
 
 
 def test_a_secret_in_the_shell_never_appears_in_a_log(

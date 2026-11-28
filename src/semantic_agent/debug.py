@@ -256,7 +256,9 @@ class _LogFile(logging.Handler):
         self.started_at = started_at
         self.path: Path | None = None  # the log file, once it exists
         self.waiting: list[str] = []  # the lines written before it exists
-        self.given_up = False  # True if the file could not be made
+        # True if the file could not be made, or a line could not be written
+        # into it: from then on the lines are dropped.
+        self.given_up = False
 
     def emit(self, record: logging.LogRecord) -> None:
         """Called by ``logging`` for every step that is written down."""
@@ -266,11 +268,25 @@ class _LogFile(logging.Handler):
             if not self.given_up:
                 self.waiting.append(line)
             return
+        if self.given_up:
+            return
         # The file is opened and closed for each line. A command writes few
         # lines, and so the file is complete at every moment: it can be
         # followed from a second terminal with `tail -f`.
-        with open(self.path, "a", encoding="utf-8", opener=_owner_only) as file:
-            file.write(line + "\n")
+        try:
+            with open(self.path, "a", encoding="utf-8", opener=_owner_only) as file:
+                file.write(line + "\n")
+        except OSError:
+            # The folder may have been deleted meanwhile (a cache folder can
+            # be, at any time). The command itself must not fail because of
+            # its log: the log is switched off, and the person told once.
+            self.given_up = True
+            typer.secho(
+                f"The debug log {self.path} could not be written to: check that its folder "
+                "still exists and that you may write there. The command goes on without it.",
+                err=True,
+                dim=True,
+            )
 
     def open_in(self, folder: Path) -> Path | None:
         """Make the log file in ``folder`` and write the lines kept so far into it.
