@@ -28,6 +28,7 @@ The methods of ``OxigraphDriver`` are the four actions required by
 
 from __future__ import annotations
 
+import http.client
 import json
 import logging
 import re
@@ -469,7 +470,8 @@ class OxigraphDriver:
         for example ``"could not load people.ttl"``.
 
         Raises:
-            EndpointError: if the server refuses the request or cannot be reached.
+            EndpointError: if the server refuses the request, cannot be
+                reached, does not answer in time, or the connection is lost.
         """
 
         # For the debug log: what was asked of the server, and how long it took.
@@ -514,6 +516,26 @@ class OxigraphDriver:
             # We could not reach the server at all.
             log.debug("%s: the server could not be reached: %s", asked, error.reason)
             msg = f"endpoint '{self.name}' {problem}: {error.reason}"
+            raise EndpointError(msg) from error
+        except TimeoutError as error:
+            # The server took the request, and its answer did not come in time.
+            # (urllib turns only the errors of *sending* into a URLError. What
+            # goes wrong while waiting for the answer, or while reading it,
+            # arrives here and below as it is.)
+            log.debug("%s: no answer within %g s", asked, _REQUEST_TIMEOUT_S)
+            msg = (
+                f"endpoint '{self.name}' {problem}: the server did not answer within "
+                f"{_REQUEST_TIMEOUT_S:g} seconds"
+            )
+            raise EndpointError(msg) from error
+        except (OSError, http.client.HTTPException) as error:
+            # The connection broke before the whole answer was here: the
+            # server was stopped meanwhile, or it closed the connection.
+            log.debug("%s: the connection was lost: %r", asked, error)
+            msg = (
+                f"endpoint '{self.name}' {problem}: the connection to the server was lost "
+                f"({error}); 'semantic-agent endpoint status' says whether it still runs"
+            )
             raise EndpointError(msg) from error
 
     def _wait_until_ready(self, process: ManagedProcess, timeout_s: float) -> bool:

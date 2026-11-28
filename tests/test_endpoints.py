@@ -2,7 +2,8 @@
 
 The fixtures ``driver`` and ``endpoint_workspace`` come from ``conftest.py``.
 Tests marked ``@needs_oxigraph`` start a real Oxigraph server on a free port;
-the others never start anything.
+the others never start one. The last tests are about a connection that
+fails; they send a query and an empty file to a stand-in server.
 """
 
 import json
@@ -238,3 +239,105 @@ def test_server_program_that_may_not_be_run_is_reported(
         driver.start()
 
     assert driver.status().running is False
+
+
+# ----- when the connection to the server fails ----------------------------------
+#
+# The stand-in below is a server that is ready when the driver asks, and then
+# lets every query and every upload down, in the way a test chooses.
+
+MISBEHAVING_SERVER = """
+import sys
+import time
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        # The driver's question "are you ready?" gets a proper answer.
+        self.send_response(200)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def do_POST(self):
+        # A query or an upload: take what was sent, then let the driver down.
+        self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        HOW
+
+    do_PUT = do_POST
+
+    def log_message(self, *arguments):
+        pass  # print nothing
+
+
+# The driver names the port at the end of the command line: "--bind 127.0.0.1:<port>".
+port = int(sys.argv[-1].rpartition(":")[2])
+HTTPServer(("127.0.0.1", port), Handler).serve_forever()
+"""
+
+# Three ways to let the driver down, as lines of Python for the place marked HOW.
+CLOSES_THE_CONNECTION = "return  # without a word"
+DOES_NOT_ANSWER_IN_TIME = "time.sleep(3)"
+SENDS_HALF_AN_ANSWER = (
+    'self.send_response(200); self.send_header("Content-Length", "100"); '
+    'self.end_headers(); self.wfile.write(b"half")'
+)
+
+
+# Each way, with what the driver says about it.
+WAYS_TO_FAIL = pytest.mark.parametrize(
+    ("how", "explanation"),
+    [
+        (CLOSES_THE_CONNECTION, "the connection to the server was lost"),
+        (DOES_NOT_ANSWER_IN_TIME, r"the server did not answer within 0\.3 seconds"),
+        (SENDS_HALF_AN_ANSWER, "the connection to the server was lost"),
+    ],
+    ids=["closes the connection", "does not answer in time", "sends half an answer"],
+)
+
+
+def start_misbehaving_server(
+    driver: EndpointDriver, monkeypatch: pytest.MonkeyPatch, folder: Path, how: str
+) -> None:
+    """Start the stand-in as the endpoint's server; the driver gives up on it after 0.3 s."""
+
+    use_stand_in_program(monkeypatch, folder, MISBEHAVING_SERVER.replace("HOW", how))
+    monkeypatch.setattr(oxigraph_module, "_REQUEST_TIMEOUT_S", 0.3)  # no long wait in a test
+    driver.start()
+
+
+@WAYS_TO_FAIL
+def test_a_query_on_a_failed_connection_is_a_problem_of_the_endpoint(
+    driver: EndpointDriver,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    how: str,
+    explanation: str,
+) -> None:
+    start_misbehaving_server(driver, monkeypatch, tmp_path, how)
+
+    refused = pytest.raises(
+        EndpointError, match=f"endpoint 'main' could not answer the query: {explanation}"
+    )
+    with refused:
+        driver.query("ASK {}", "application/sparql-results+json")
+
+
+@WAYS_TO_FAIL
+def test_an_upload_on_a_failed_connection_is_a_problem_of_the_endpoint(
+    driver: EndpointDriver,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    how: str,
+    explanation: str,
+) -> None:
+    start_misbehaving_server(driver, monkeypatch, tmp_path, how)
+    people = tmp_path / "people.ttl"
+    people.write_text("", encoding="utf-8")
+
+    # The message names the endpoint, not the file: the file could be read.
+    refused = pytest.raises(
+        EndpointError, match=rf"endpoint 'main' could not load .*people\.ttl: {explanation}"
+    )
+    with refused:
+        driver.load("urn:example:people", people)
