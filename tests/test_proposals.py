@@ -634,3 +634,24 @@ def test_every_decision_is_written_to_the_change_log(workspace: Workspace) -> No
     # The file holds one JSON object per line.
     lines = workspace.change_log.read_text(encoding="utf-8").splitlines()
     assert [json.loads(line)["proposal"] for line in lines] == [first.id, second.id]
+
+
+def test_a_reason_with_a_line_separator_leaves_the_change_log_readable(
+    workspace: Workspace,
+) -> None:
+    # U+2028 is the character "line separator". It comes with text pasted
+    # from a PDF, and it may stand inside a text in JSON: it does not end a
+    # line of the change log.
+    first = propose_add(workspace, "library", ":Essay a owl:Class .")
+    second = propose_add(workspace, "library", ":Letter a owl:Class .")
+    reason = "not a kind of book\u2028see the note"
+    reject_proposal(workspace, first.id, reason=reason)
+    accept_proposal(workspace, second.id)
+
+    log = read_change_log(workspace.change_log)
+
+    assert [(line.proposal, line.decision) for line in log] == [
+        (first.id, "rejected"),
+        (second.id, "accepted"),
+    ]
+    assert log[0].reason == reason

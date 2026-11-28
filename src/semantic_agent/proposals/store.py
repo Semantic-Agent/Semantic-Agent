@@ -195,7 +195,9 @@ def read_change_log(log_file: Path) -> list[Decision]:
         raise ProposalError(msg) from error
 
     decisions = []
-    for line in text.splitlines():
+    # Cut at the line end "\n" only. `splitlines()` would also cut at other
+    # characters, such as U+2028, which may stand inside a reason.
+    for line in text.split("\n"):
         if not line.strip():
             continue  # an empty line
         try:

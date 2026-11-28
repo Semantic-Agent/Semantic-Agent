@@ -11,7 +11,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
-from rdflib import RDF, Graph, Literal, URIRef
+from rdflib import RDF, RDFS, Graph, Literal, URIRef
 from typer.testing import CliRunner
 
 from semantic_agent.blocks import (
@@ -30,6 +30,7 @@ from semantic_agent.memory import (
     RECORDS_GRAPH,
     SA,
     MemoryQueryError,
+    as_n_quads,
     ask_memory,
     block_iri,
     describe_block,
@@ -181,6 +182,20 @@ def test_every_term_used_is_explained_in_the_vocabulary(workspace: Workspace) ->
     assert used  # the description does use our terms
     missing = sorted(str(term) for term in used - explained)
     assert not missing, f"not in vocabulary.ttl: {missing}"
+
+
+def test_a_text_with_a_line_separator_stays_one_statement() -> None:
+    # U+2028 is the character "line separator". It comes with text pasted
+    # from a PDF, and it may stand inside a text: it does not end a line of
+    # N-Quads.
+    comment = "A person who writes.\u2028Pasted from a PDF."
+    statements = Graph()
+    statements.add((URIRef(NS + "Author"), RDFS.comment, Literal(comment)))
+
+    text = as_n_quads(statements, "urn:example:graph")
+
+    # One statement is one line, with the name of the graph at its end.
+    assert text == f'<{NS}Author> <{RDFS.comment}> "{comment}" <urn:example:graph> .\n'
 
 
 # ----- reading queries only (no server needed for the refusals) -----------------------
@@ -349,6 +364,26 @@ def test_a_value_with_a_line_break_stays_on_one_row(
     )
 
     assert answer.splitlines() == ["t", "first line\\nsecond line"]
+
+
+def test_a_comment_with_a_line_separator_does_not_stop_the_sync(
+    workspace: Workspace, running: EndpointDriver
+) -> None:
+    store = BlockStore(workspace.blocks_dir)
+    comment = "A person who writes.\u2028Pasted from a PDF."
+    fact = write_block(
+        store, statements=f'<{NS}Author> <{RDFS.comment}> "{comment}" .', ontology="library"
+    )
+    verify_block(store, fact.id, by="ann")
+
+    report = sync_memory(workspace, running)
+
+    assert report.added == 1
+    graph_name = version_graph(fact.id, fact.latest.version)
+    answer = ask_memory(
+        running, f"SELECT ?c WHERE {{ GRAPH <{graph_name}> {{ ?s rdfs:comment ?c }} }}"
+    )
+    assert answer.split("\n") == ["c", comment]
 
 
 def test_an_unreadable_query_is_explained_without_a_misleading_position(

@@ -200,7 +200,9 @@ def as_n_quads(statements: Graph, graph_iri: str) -> str:
 
     lines = []
     # rdflib writes N-Triples: one statement per line, ending in " .".
-    for line in statements.serialize(format="nt").splitlines():
+    # Cut at the line end "\n" only. `splitlines()` would also cut at other
+    # characters, such as U+2028, which may stand inside a text.
+    for line in statements.serialize(format="nt").split("\n"):
         line = line.strip()
         if not line:
             continue
