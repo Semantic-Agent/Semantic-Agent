@@ -6,6 +6,7 @@ ontology again and checks what the records now say. The original file must
 never change.
 """
 
+import errno
 import json
 from pathlib import Path
 
@@ -693,6 +694,24 @@ def test_accept_is_refused_before_anything_is_written_if_state_json_is_damaged(
         accept_proposal(workspace, proposal.id)
 
     assert files_of(workspace) == before  # no overlay, and the proposal is still open
+
+
+def test_accept_reports_a_state_json_that_cannot_be_written_and_leaves_nothing_behind(
+    workspace: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    proposal = propose_add(workspace, "library", ":Essay a owl:Class .")
+    before = files_of(workspace)
+
+    # Writing state.json is the last step of accepting. The disk is full.
+    def no_room(target: Path, content: bytes) -> None:
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    with monkeypatch.context() as patch:
+        patch.setattr("semantic_agent.state.write_safely", no_room)
+        with pytest.raises(StateError, match=r"cannot write .*state\.json: No space left"):
+            accept_proposal(workspace, proposal.id)
+
+    assert files_of(workspace) == before  # the proposal is still open
 
 
 def test_accept_is_refused_before_anything_is_written_if_the_change_log_is_damaged(

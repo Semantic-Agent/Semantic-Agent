@@ -4,6 +4,7 @@
 works from that copy, so the project does not depend on your file any more.
 """
 
+import errno
 from pathlib import Path
 
 import pytest
@@ -13,6 +14,7 @@ from semantic_agent import state as state_module
 from semantic_agent.blocks import BlockStore, Selector, fetch_block
 from semantic_agent.cli import app
 from semantic_agent.ontology import OntologyError
+from semantic_agent.ontology.formats import write_safely
 from semantic_agent.proposals import accept_proposal, propose_add, propose_remove
 from semantic_agent.state import (
     StateError,
@@ -48,6 +50,17 @@ def project(tmp_path: Path) -> Workspace:
     create_manifest(tmp_path)  # what "semantic-agent init" does
     (tmp_path / "library.ttl").write_text(LIBRARY_TTL, encoding="utf-8")
     return Workspace.load(tmp_path)
+
+
+def state_json_cannot_be_written(patch: pytest.MonkeyPatch) -> None:
+    """Make every writing of state.json fail, as on a full disk. Other files are written."""
+
+    def write_unless_state_json(target: Path, content: bytes) -> None:
+        if target.name == "state.json":
+            raise OSError(errno.ENOSPC, "No space left on device")
+        write_safely(target, content)
+
+    patch.setattr("semantic_agent.state.write_safely", write_unless_state_json)
 
 
 # ----- adding -----------------------------------------------------------------------------
@@ -248,18 +261,31 @@ def test_a_name_is_not_given_again_while_its_folder_holds_accepted_removals(
     assert Workspace.load(project.root).config.ontologies == {}
 
 
+def test_a_state_json_that_cannot_be_written_is_reported(
+    project: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state_file = project.space / "state.json"
+
+    with monkeypatch.context() as patch:
+        state_json_cannot_be_written(patch)
+        with pytest.raises(StateError) as raised:
+            add_ontology(project, project.root / "library.ttl")
+
+    # The message names the file, says why, and says what to do.
+    message = str(raised.value)
+    assert message.startswith(f"cannot write {state_file}: No space left on device")
+    assert "run the command again" in message
+
+
 def test_an_add_that_stopped_before_its_last_step_can_be_run_again(
     project: Workspace, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     yours = project.root / "library.ttl"
 
     # The last step of adding writes state.json. The first time, it fails.
-    def no_room(workspace: Workspace, state: object) -> None:
-        raise OSError("No space left on device")
-
     with monkeypatch.context() as patch:
-        patch.setattr("semantic_agent.state.write_state", no_room)
-        with pytest.raises(OSError, match="No space left"):
+        state_json_cannot_be_written(patch)
+        with pytest.raises(StateError, match="No space left"):
             add_ontology(project, yours)
     # The copy and the entry in the manifest are there, the summary is not.
     stopped = Workspace.load(project.root)
@@ -282,12 +308,9 @@ def test_an_add_that_stopped_is_not_finished_with_another_file(
 ) -> None:
     yours = project.root / "library.ttl"
 
-    def no_room(workspace: Workspace, state: object) -> None:
-        raise OSError("No space left on device")
-
     with monkeypatch.context() as patch:
-        patch.setattr("semantic_agent.state.write_state", no_room)
-        with pytest.raises(OSError, match="No space left"):
+        state_json_cannot_be_written(patch)
+        with pytest.raises(StateError, match="No space left"):
             add_ontology(project, yours)
 
     # The file has changed since: it is no longer what the tool copied.
@@ -434,6 +457,20 @@ def test_the_add_command(project: Workspace, monkeypatch: pytest.MonkeyPatch) ->
     assert "books: 2 classes" in runner.invoke(app, ["inspect", "books"]).output
     status = runner.invoke(app, ["status"]).output
     assert "(the tool's copy of " in status
+
+
+def test_the_add_command_reports_a_state_json_that_cannot_be_written(
+    project: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(project.root)
+    state_json_cannot_be_written(monkeypatch)
+
+    added = runner.invoke(app, ["add", "library.ttl"])
+
+    # A message, and not an OSError.
+    assert added.exit_code == 1
+    assert added.output.startswith("Error: cannot write ")
+    assert "state.json: No space left on device" in added.output
 
 
 def test_the_add_command_names_the_copy_it_made_through_a_link(

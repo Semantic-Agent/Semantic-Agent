@@ -118,7 +118,8 @@ def add_ontology(
     Raises:
         StateError: if the name is taken or cannot be used, if the folder of
             that name still holds the accepted changes of an earlier
-            ontology, or if the manifest cannot be changed.
+            ontology, or if the manifest cannot be changed or ``state.json``
+            cannot be written.
         OntologyError: if the file cannot be read as an ontology.
     """
 
@@ -382,7 +383,7 @@ def record_state(workspace: Workspace, name: str, changes: int, *, keep_base: bo
     was accepted on it".
 
     Raises:
-        StateError: if ``state.json`` cannot be read.
+        StateError: if ``state.json`` cannot be read or written.
         OntologyError: if a file of the ontology cannot be read.
     """
 
@@ -403,12 +404,30 @@ def record_state(workspace: Workspace, name: str, changes: int, *, keep_base: bo
 
 
 def write_state(workspace: Workspace, state: ProjectState) -> None:
-    """Write ``state.json``."""
+    """Write ``state.json``.
 
+    Raises:
+        StateError: if the file cannot be written: the folder may not be
+            written to, or the disk is full.
+    """
+
+    state_file = workspace.space / STATE_FILE
     # indent=2 makes the file readable for people and for `git diff`.
     text = state.model_dump_json(indent=2) + "\n"
-    write_safely(workspace.space / STATE_FILE, text.encode("utf-8"))
-    log.log(DETAIL, "wrote %s", workspace.space / STATE_FILE)
+    try:
+        write_safely(state_file, text.encode("utf-8"))
+    except OSError as error:
+        # Both steps that write the file can be run again: an 'add' that
+        # stopped here is finished by the same command (see `add_ontology`),
+        # and a change that could not be recorded is put back whole (see
+        # `accept_proposal` in proposals/decide.py).
+        msg = (
+            f"cannot write {state_file}: {error.strerror or error}. "
+            "See that the folder can be written to and that the disk has room, "
+            "then run the command again"
+        )
+        raise StateError(msg) from error
+    log.log(DETAIL, "wrote %s", state_file)
 
 
 def state_problems(workspace: Workspace) -> list[str]:

@@ -82,7 +82,7 @@ def accept_proposal(
         OntologyError: if the change could not be written.
         ManifestError: if the manifest cannot be read, or no longer declares
             the proposal's ontology.
-        StateError: if ``state.json`` cannot be read.
+        StateError: if ``state.json`` cannot be read or written.
         LockError: if another program is changing the project right now.
     """
 
