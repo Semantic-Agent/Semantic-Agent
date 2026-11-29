@@ -493,6 +493,21 @@ def test_a_run_file_must_hold_the_run_it_is_named_after(workspace: Workspace) ->
         store.all()
 
 
+def test_a_run_file_saved_in_another_encoding_is_reported(workspace: Workspace) -> None:
+    run = explore(workspace, ScriptedProvider([calls((FINISH, GOOD_ANSWER))]))
+    store = RunStore(workspace.runs_dir)
+    # The file is edited by hand, and the editor saves it as Latin-1: the
+    # "é" is one byte that is not UTF-8.
+    path = store.path_of(run.id)
+    text = path.read_text(encoding="utf-8").replace(GOAL, "Quelles classes sont liées ?")
+    path.write_bytes(text.encode("latin-1"))
+
+    with pytest.raises(RunError, match=rf"{run.id}\.json: it is not text in UTF-8"):
+        store.get(run.id)
+    with pytest.raises(RunError, match=rf"{run.id}\.json: it is not text in UTF-8"):
+        store.all()
+
+
 def test_a_wrong_field_in_a_run_file_is_told_in_plain_words(workspace: Workspace) -> None:
     run = explore(workspace, ScriptedProvider([calls((FINISH, GOOD_ANSWER))]))
     store = RunStore(workspace.runs_dir)

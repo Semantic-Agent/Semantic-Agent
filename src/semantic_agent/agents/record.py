@@ -27,7 +27,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from semantic_agent import __version__
 from semantic_agent.debug import DETAIL
 from semantic_agent.errors import SemanticAgentError
-from semantic_agent.ontology.formats import write_safely
+from semantic_agent.ontology.formats import read_text_file, write_safely
 from semantic_agent.settings import describe_problems
 
 # Imports under TYPE_CHECKING are only used by the type checker (mypy), not
@@ -203,13 +203,11 @@ class RunStore:
 
         path = self.path_of(run_id)
         try:
-            text = path.read_text(encoding="utf-8")
+            # A file that cannot be read, or is not UTF-8, is a RunError.
+            text = read_text_file(path, RunError)
         except FileNotFoundError:
             msg = f"no run '{run_id}' in {self.folder}"
             raise RunError(msg) from None
-        except OSError as error:
-            msg = f"cannot read {path}: {error.strerror or error}"
-            raise RunError(msg) from error
 
         try:
             run = Run.model_validate_json(text)
