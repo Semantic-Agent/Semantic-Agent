@@ -161,6 +161,26 @@ def test_a_password_in_a_base_url_is_hidden(tmp_path: Path, system_home: Path) -
     assert "PASSWORD123" not in log_text
 
 
+def test_an_address_that_cannot_be_taken_apart_does_not_stop_the_command(
+    tmp_path: Path, system_home: Path
+) -> None:
+    # The bracket of the address is never closed: no host can be read from it.
+    (system_home / "config.toml").write_text(
+        '[models.gateway]\nprovider = "openai"\nmodel = "qwen"\n'
+        'base_url = "http://ann:PASSWORD123@[::1/v1"\n',
+        encoding="utf-8",
+    )
+    write_manifest(tmp_path, "")
+
+    shown = runner.invoke(app, ["config", "--project", str(tmp_path)])
+
+    # The command still lists the model. What it cannot take apart it does not
+    # show at all, because the password cannot be told from the rest.
+    assert shown.exit_code == 0, shown.output
+    assert "qwen, at (an address that cannot be read)" in shown.output
+    assert "PASSWORD123" not in shown.output
+
+
 def test_a_key_pasted_as_the_name_of_its_variable_is_refused_and_not_repeated(
     tmp_path: Path, system_home: Path
 ) -> None:

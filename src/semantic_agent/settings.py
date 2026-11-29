@@ -187,9 +187,17 @@ def _without_password(url: str) -> str:
 
     Example: ``https://ann:secret@gateway.example.org/v1`` becomes
     ``https://ann:***@gateway.example.org/v1``.
+
+    An address that cannot be taken apart is not shown at all.
     """
 
-    parts = urlsplit(url)
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        # Not an address that can be taken apart: a bracket that is never
+        # closed, for example. Its password, if it has one, cannot be told
+        # from the rest, so nothing of it is shown.
+        return "(an address that cannot be read)"
     if parts.password is None:
         return url
     # The part after the last "@" is the host and its port.
