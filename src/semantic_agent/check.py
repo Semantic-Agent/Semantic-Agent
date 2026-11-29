@@ -132,10 +132,18 @@ def check_as_text(workspace: Workspace) -> tuple[str, str | None]:
         The problem: ``None`` when nothing is wrong, otherwise one sentence
         that says how many problems were found. It is kept apart from the
         text because it is an error: the command prints it as one, and ends
-        with status 1.
+        with status 1. (In a project without ontologies the only possible
+        problem is a ``state.json`` that cannot be read; the problem is
+        then the message that says so.)
     """
 
     if not workspace.config.ontologies:
+        # There is no ontology to compare with state.json. But every command
+        # reads that file, so one that cannot be read is still a problem.
+        try:
+            read_state(workspace)
+        except SemanticAgentError as error:
+            return "The project has no ontologies yet.", str(error)
         return "The project has no ontologies yet.", None
 
     lines = []

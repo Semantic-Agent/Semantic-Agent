@@ -418,7 +418,9 @@ def check(workspace: ProjectDir = None) -> None:
     Exits with status 1 if something differs.
     """
 
-    ws = load_workspace(workspace)
+    # Every other command stops when state.json cannot be read. This one
+    # goes on, and reports the file as a problem beside what else it finds.
+    ws = load_workspace(workspace, state_must_be_readable=False)
 
     # The chat's /check prints the same text (see check.py).
     text, problem = check_as_text(ws)

@@ -260,6 +260,39 @@ def test_the_check_command_fails_when_something_differs(project: Workspace) -> N
     assert "2 problem(s) found; nothing was changed" in result.output
 
 
+def test_the_check_command_runs_and_reports_a_damaged_state_json(project: Workspace) -> None:
+    (project.root / ".semantic-space" / "state.json").write_text("not json", encoding="utf-8")
+
+    result = runner.invoke(app, ["check", "--project", str(project.root)])
+
+    # The check did its work: the ontology is listed with what was found,
+    # and the file that cannot be read is one of the findings.
+    assert result.exit_code == 1
+    assert "library\n  ok       read from the tool's own copy" in result.output
+    assert "  ok       2 accepted change(s); carried out again" in result.output
+    assert "state.json is not valid:" in result.output.split("  PROBLEM  ")[1]
+    assert "1 problem(s) found; nothing was changed" in result.output
+
+    # Every other command still stops at the file, before it does anything.
+    status = runner.invoke(app, ["status", "--project", str(project.root)])
+    assert status.exit_code == 1
+    assert "state.json is not valid:" in status.output
+    assert "Ontologies" not in status.output
+
+
+def test_the_check_command_reports_a_damaged_state_json_in_an_empty_project(
+    tmp_path: Path,
+) -> None:
+    create_manifest(tmp_path)
+    (tmp_path / ".semantic-space" / "state.json").write_text("not json", encoding="utf-8")
+
+    result = runner.invoke(app, ["check", "--project", str(tmp_path)])
+
+    assert result.exit_code == 1
+    assert "The project has no ontologies yet." in result.output
+    assert "state.json is not valid:" in result.output
+
+
 def test_the_check_command_in_an_empty_project(tmp_path: Path) -> None:
     create_manifest(tmp_path)
 

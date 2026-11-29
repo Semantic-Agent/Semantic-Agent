@@ -79,7 +79,7 @@ def fail(message: str) -> NoReturn:
     raise typer.Exit(code=1)
 
 
-def load_workspace(folder: Path | None) -> Workspace:
+def load_workspace(folder: Path | None, *, state_must_be_readable: bool = True) -> Workspace:
     """Load the workspace of a project, or stop with a readable error.
 
     ``folder`` is what ``--project`` named. Without it, the project is the
@@ -89,6 +89,11 @@ def load_workspace(folder: Path | None) -> Workspace:
     Two files are read: the workspace's manifest, and the system settings file.
     Then the ontologies are compared with the summary of where the tool left
     them; a difference is printed as a warning.
+
+    If that summary, ``state.json``, cannot be read, the command stops here.
+    Only ``check`` passes ``state_must_be_readable=False`` and goes on: it
+    is the command that looks at the project's files and says what is wrong
+    with them, this file included.
     """
 
     if folder is None:
@@ -121,8 +126,13 @@ def load_workspace(folder: Path | None) -> Workspace:
             )
         # Is every ontology as the tool left it? (See `state.py`.)
         problems = state_problems(workspace)
-    except (ManifestError, SystemConfigError, StateError) as error:
+    except (ManifestError, SystemConfigError) as error:
         fail(str(error))
+    except StateError as error:
+        # state.json cannot be read, so there is nothing to compare with.
+        if state_must_be_readable:
+            fail(str(error))
+        problems = []  # 'check' reports the file itself, as one of its findings
 
     # Say so before anything else is done. The command still runs: reading
     # is harmless, and 'check' is the command that looks closer.
