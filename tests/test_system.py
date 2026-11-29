@@ -17,6 +17,7 @@ from semantic_agent.system import (
     SystemConfig,
     SystemConfigError,
     load_system_config,
+    save_chatgpt_model,
     system_config_path,
     system_dir,
 )
@@ -93,6 +94,20 @@ def test_a_mistake_in_the_system_file_names_the_file(system_home: Path) -> None:
     write_system_config(system_home, "[agents\n")
     with pytest.raises(SystemConfigError, match=r"config\.toml is not valid TOML"):
         load_system_config()
+
+
+def test_a_system_file_saved_in_another_encoding_names_the_file(system_home: Path) -> None:
+    # An editor saved the file as Latin-1: the "ë" is one byte that is not UTF-8.
+    in_latin_1 = '[you]\nname = "Zoë"\n'.encode("latin-1")
+    (system_home / SYSTEM_CONFIG_NAME).write_bytes(in_latin_1)
+
+    with pytest.raises(SystemConfigError, match=r"config\.toml: it is not text in UTF-8"):
+        load_system_config()
+
+    # Writing settings into it is refused the same way, and leaves it as it was.
+    with pytest.raises(SystemConfigError, match=r"config\.toml: it is not text in UTF-8"):
+        save_chatgpt_model("gpt-5")
+    assert (system_home / SYSTEM_CONFIG_NAME).read_bytes() == in_latin_1
 
 
 def test_the_system_file_names_only_its_own_models(system_home: Path) -> None:
@@ -340,3 +355,15 @@ def test_a_command_reports_a_mistake_in_the_system_file(tmp_path: Path, system_h
     assert result.exit_code == 1
     assert "config.toml is not valid" in result.output
     assert "agents.max_steps" in result.output
+
+
+def test_a_command_reports_a_system_file_in_another_encoding(
+    tmp_path: Path, system_home: Path
+) -> None:
+    write_manifest(tmp_path, "")
+    (system_home / SYSTEM_CONFIG_NAME).write_bytes('[you]\nname = "Zoë"\n'.encode("latin-1"))
+
+    result = runner.invoke(app, ["config", "--project", str(tmp_path)])
+
+    assert result.exit_code == 1
+    assert "config.toml: it is not text in UTF-8" in result.output

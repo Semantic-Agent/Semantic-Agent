@@ -49,7 +49,7 @@ from pydantic import ValidationError, model_validator
 from semantic_agent.debug import DETAIL
 from semantic_agent.errors import SemanticAgentError
 from semantic_agent.lock import project_lock
-from semantic_agent.ontology.formats import write_safely
+from semantic_agent.ontology.formats import read_text_file, write_safely
 from semantic_agent.settings import (
     DEFAULT_MODEL_ID,
     PLAN_MODEL_NAME,
@@ -156,24 +156,21 @@ def load_system_config() -> SystemConfig:
     setting keeps its built-in value.
 
     Raises:
-        SystemConfigError: if the file is not valid TOML, or breaks one of
-            the rules described by the config classes.
+        SystemConfigError: if the file cannot be read, is not valid TOML, or
+            breaks one of the rules described by the config classes.
     """
 
     path = system_config_path()
 
-    # Step 1: read the TOML file into plain Python dictionaries.
+    # Step 1: read the TOML file into plain Python dictionaries. (A file
+    # that cannot be read, or is not UTF-8, is a SystemConfigError.)
     try:
-        with path.open("rb") as stream:
-            data = tomllib.load(stream)
+        data = tomllib.loads(read_text_file(path, SystemConfigError))
     except FileNotFoundError:
         log.log(DETAIL, "there is no system settings file at %s: it sets nothing", path)
         return SystemConfig()
     except tomllib.TOMLDecodeError as error:
         msg = f"{path} is not valid TOML: {error}"
-        raise SystemConfigError(msg) from error
-    except OSError as error:
-        msg = f"cannot read {path}: {error}"
         raise SystemConfigError(msg) from error
 
     # Step 2: let pydantic check the dictionaries against SystemConfig.
@@ -297,7 +294,8 @@ def _edit_settings(path: Path) -> Iterator[Any]:
         # One program writes the file at a time (see lock.py).
         with project_lock(path.parent):
             if path.exists():
-                text = path.read_text(encoding="utf-8")
+                # A file that cannot be read, or is not UTF-8, is a SystemConfigError.
+                text = read_text_file(path, SystemConfigError)
             else:
                 text = DEFAULT_SYSTEM_CONFIG
             document = tomlkit.parse(text)

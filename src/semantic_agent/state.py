@@ -53,7 +53,7 @@ from semantic_agent.debug import DETAIL
 from semantic_agent.errors import SemanticAgentError
 from semantic_agent.lock import project_lock
 from semantic_agent.ontology import OntologyError, fingerprint_of, load_graph
-from semantic_agent.ontology.formats import write_safely
+from semantic_agent.ontology.formats import read_text_file, write_safely
 from semantic_agent.settings import describe_problems
 from semantic_agent.workspace import Workspace, WorkspaceConfig
 
@@ -274,8 +274,9 @@ def _manifest_with(workspace: Workspace, name: str, source: str) -> str:
     # it behaves like nested dictionaries.
     document: Any
     try:
-        document = tomlkit.parse(workspace.manifest.read_text(encoding="utf-8"))
-    except (OSError, TOMLKitError) as error:
+        # A file that cannot be read, or is not UTF-8, is a StateError.
+        document = tomlkit.parse(read_text_file(workspace.manifest, StateError))
+    except (FileNotFoundError, TOMLKitError) as error:
         msg = f"cannot read {workspace.manifest}: {error}"
         raise StateError(msg) from error
 

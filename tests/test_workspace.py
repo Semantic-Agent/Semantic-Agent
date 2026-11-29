@@ -175,6 +175,26 @@ def test_malformed_toml_is_reported_as_a_manifest_error(tmp_path: Path) -> None:
         Workspace.load(tmp_path)
 
 
+def test_a_manifest_saved_in_another_encoding_is_reported(tmp_path: Path) -> None:
+    # An editor saved the manifest as Latin-1: the "ë" is one byte that is not UTF-8.
+    write_manifest(tmp_path, "")
+    manifest_path(tmp_path).write_bytes('[you]\nname = "Zoë"\n'.encode("latin-1"))
+
+    with pytest.raises(ManifestError, match=r"config\.toml: it is not text in UTF-8"):
+        Workspace.load(tmp_path)
+
+
+def test_a_manifest_that_may_not_be_read_is_reported(tmp_path: Path) -> None:
+    write_manifest(tmp_path, "")
+    manifest_path(tmp_path).chmod(0o000)  # nobody may read it
+
+    try:
+        with pytest.raises(ManifestError, match=r"cannot read .*config\.toml: Permission denied"):
+            Workspace.load(tmp_path)
+    finally:
+        manifest_path(tmp_path).chmod(0o644)
+
+
 # `parametrize` runs the test below once for every entry in the list. Each entry
 # gives a broken manifest (`text`), the location we expect the error message to
 # name (`expected`), and a short label (`id`) that pytest shows in its report.
@@ -387,3 +407,17 @@ def test_settings_that_would_break_the_manifest_are_not_written(tmp_path: Path) 
         save_settings(workspace, model_name="local", model=model, max_steps=100000)
 
     assert manifest_path(tmp_path).read_text(encoding="utf-8") == before
+
+
+def test_settings_are_not_saved_into_a_manifest_in_another_encoding(tmp_path: Path) -> None:
+    write_manifest(tmp_path, "")
+    workspace = Workspace.load(tmp_path)
+    name, model = workspace.model()
+    # While the workspace is in use, an editor saves the manifest as Latin-1.
+    in_latin_1 = '[you]\nname = "Zoë"\n'.encode("latin-1")
+    manifest_path(tmp_path).write_bytes(in_latin_1)
+
+    with pytest.raises(ManifestError, match=r"config\.toml: it is not text in UTF-8"):
+        save_settings(workspace, model_name=name, model=model, max_steps=40)
+
+    assert manifest_path(tmp_path).read_bytes() == in_latin_1

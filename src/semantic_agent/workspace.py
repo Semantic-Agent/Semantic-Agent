@@ -79,7 +79,7 @@ from semantic_agent.debug import DETAIL
 from semantic_agent.errors import SemanticAgentError
 from semantic_agent.lock import project_lock
 from semantic_agent.ontology import Snapshot, load_graph, load_snapshot
-from semantic_agent.ontology.formats import write_safely
+from semantic_agent.ontology.formats import read_text_file, write_safely
 from semantic_agent.settings import (
     DEFAULT_MODEL_ID,
     ModelConfig,
@@ -355,17 +355,18 @@ class Workspace:
         """Read and check the manifest of the project folder ``root``, and the system's settings.
 
         Raises:
-            ManifestError: if the manifest is missing, is not valid TOML, or
-                breaks one of the rules described by the config classes.
+            ManifestError: if the manifest is missing, cannot be read, is
+                not valid TOML, or breaks one of the rules described by the
+                config classes.
             SystemConfigError: if the system settings file has a mistake.
         """
 
         manifest = manifest_path(root)
 
-        # Step 1: read the TOML file into plain Python dictionaries.
+        # Step 1: read the TOML file into plain Python dictionaries. (A file
+        # that cannot be read, or is not UTF-8, is a ManifestError.)
         try:
-            with manifest.open("rb") as stream:
-                data = tomllib.load(stream)
+            data = tomllib.loads(read_text_file(manifest, ManifestError))
         except FileNotFoundError:
             # `from None` hides the original low-level error; our message
             # already says everything the user needs.
@@ -762,8 +763,9 @@ def save_settings(
         # it behaves like nested dictionaries.
         document: Any
         try:
-            document = tomlkit.parse(workspace.manifest.read_text(encoding="utf-8"))
-        except (OSError, TOMLKitError) as error:
+            # A file that cannot be read, or is not UTF-8, is a ManifestError.
+            document = tomlkit.parse(read_text_file(workspace.manifest, ManifestError))
+        except (FileNotFoundError, TOMLKitError) as error:
             msg = f"cannot read {workspace.manifest}: {error}"
             raise ManifestError(msg) from error
 

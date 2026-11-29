@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
+from semantic_agent import state as state_module
 from semantic_agent.blocks import BlockStore, Selector, fetch_block
 from semantic_agent.cli import app
 from semantic_agent.ontology import OntologyError
@@ -20,7 +21,13 @@ from semantic_agent.state import (
     read_state,
     state_problems,
 )
-from semantic_agent.workspace import Workspace, create_manifest, manifest_path, write_manifest
+from semantic_agent.workspace import (
+    ManifestError,
+    Workspace,
+    create_manifest,
+    manifest_path,
+    write_manifest,
+)
 
 runner = CliRunner()
 
@@ -301,6 +308,22 @@ def test_a_name_that_cannot_be_used_is_refused_and_nothing_is_written(project: W
         add_ontology(project, project.root / "library.ttl", name="My Books")
 
     assert manifest_path(project.root).read_text(encoding="utf-8") == before
+    assert not (project.root / ".semantic-space" / "ontologies").exists()
+
+
+def test_an_ontology_is_not_added_to_a_manifest_in_another_encoding(project: Workspace) -> None:
+    # An editor saved the manifest as Latin-1: the "ë" is one byte that is not UTF-8.
+    in_latin_1 = '[you]\nname = "Zoë"\n'.encode("latin-1")
+    manifest_path(project.root).write_bytes(in_latin_1)
+
+    # The manifest is read twice on the way: to load the project, and to
+    # write the new ontology into its text. Both say the same.
+    with pytest.raises(ManifestError, match=r"config\.toml: it is not text in UTF-8"):
+        add_ontology(project, project.root / "library.ttl")
+    with pytest.raises(StateError, match=r"config\.toml: it is not text in UTF-8"):
+        state_module._manifest_with(project, "library", "library.ttl")
+
+    assert manifest_path(project.root).read_bytes() == in_latin_1
     assert not (project.root / ".semantic-space" / "ontologies").exists()
 
 
