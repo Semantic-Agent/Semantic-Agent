@@ -129,6 +129,15 @@ _XML_STARTS = ("<?xml", "<!", "<rdf:RDF", "<Ontology")
 # How a JSON-LD file begins: "{", or "[" followed by "{".
 _JSON_START = re.compile(r"^(\{|\[\s*\{)")
 
+# A made-up address, given to rdflib as the address ("base") of every ontology
+# file it reads. A relative IRI such as <#Book> is completed with the base of
+# its file. A file that says what its base is never uses ours. In a file that
+# does not, every relative IRI comes out beginning with this address, so
+# ``load_graph`` can recognise it and refuse the file (see ``graph.py``).
+# Without it rdflib takes the place of the file on this machine as the base,
+# and the same file names its things differently in every folder.
+RELATIVE_BASE = "http://relative.invalid/"
+
 
 def detect_format(source: Path, content: bytes) -> FileFormat:
     """Work out the format of an ontology file.
@@ -288,7 +297,10 @@ def _convert_to_graph(source: Path, file_format: FileFormat) -> Graph:
     with tempfile.TemporaryDirectory() as temporary_folder:
         rdf_xml_file = Path(temporary_folder) / "converted.owl"
         ontology.save_to_file(str(rdf_xml_file), "owl")
-        graph.parse(rdf_xml_file, format="xml")
+        # `publicID` is the address that relative IRIs are completed with.
+        # py-horned-owl hands on a relative IRI of the original as it is;
+        # without our made-up address it would get the temporary folder's.
+        graph.parse(rdf_xml_file, format="xml", publicID=RELATIVE_BASE)
 
     _restore_disjoint_groups(ontology, graph)
     return graph

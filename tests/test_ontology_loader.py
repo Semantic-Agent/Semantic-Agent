@@ -161,6 +161,150 @@ def test_owl_file_in_rdf_xml_format_is_read(tmp_path: Path) -> None:
     )
 
 
+# ----- relative IRIs ------------------------------------------------------------------
+#
+# A relative IRI such as <#Book> is completed with the address of the file it
+# is in: its "base". A file that does not say what its base is would get the
+# place where it happens to lie, so the same file would name its things
+# differently in another folder or on another machine. Such a file is refused.
+
+# The class Book, named by a relative IRI, in every format that can do so.
+RELATIVE_TTL = """\
+@prefix : <#> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+
+:Book a owl:Class .
+"""
+RELATIVE_RDF_XML = """\
+<?xml version="1.0"?>
+<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+         xmlns:owl="http://www.w3.org/2002/07/owl#">
+  <owl:Class rdf:about="#Book"/>
+</rdf:RDF>
+"""
+RELATIVE_JSON_LD = """\
+{
+  "@context": {"owl": "http://www.w3.org/2002/07/owl#"},
+  "@graph": [{"@id": "#Book", "@type": "owl:Class"}]
+}
+"""
+RELATIVE_OWL_XML = """\
+<?xml version="1.0"?>
+<Ontology xmlns="http://www.w3.org/2002/07/owl#">
+  <Declaration><Class IRI="#Book"/></Declaration>
+</Ontology>
+"""
+
+RELATIVE_CASES = [
+    pytest.param("lib.ttl", RELATIVE_TTL, id="turtle"),
+    # Turtle under the ending ".owl" is read from a copy in a temporary folder.
+    pytest.param("lib.owl", RELATIVE_TTL, id="turtle-as-owl"),
+    pytest.param("lib.rdf", RELATIVE_RDF_XML, id="rdf-xml"),
+    pytest.param("lib.jsonld", RELATIVE_JSON_LD, id="json-ld"),
+    pytest.param("lib.owx", RELATIVE_OWL_XML, id="owl-xml"),
+]
+
+
+@pytest.mark.parametrize(("file_name", "text"), RELATIVE_CASES)
+def test_a_file_with_relative_iris_and_no_base_is_refused(
+    tmp_path: Path, file_name: str, text: str
+) -> None:
+    (tmp_path / "here").mkdir()
+    (tmp_path / "there").mkdir()
+    here = write(tmp_path / "here" / file_name, text)
+    there = write(tmp_path / "there" / file_name, text)
+
+    # The same file read twice, and the same text in another folder.
+    refusals = []
+    for source in (here, here, there):
+        with pytest.raises(OntologyError) as refusal:
+            load_ontology(source)
+        refusals.append(str(refusal.value).replace(str(source), "FILE"))
+
+    assert refusals[0].startswith(
+        "cannot read FILE: it uses relative IRIs, such as <#Book>, and does not say"
+    )
+    assert "Give the file a base" in refusals[0]
+    # The same refusal every time, wherever the file lies.
+    assert refusals[1] == refusals[0]
+    assert refusals[2] == refusals[0]
+
+
+def test_every_kind_of_relative_iri_is_noticed(tmp_path: Path) -> None:
+    # Not only "#Name": a bare name, the file itself ("<>"), a path that
+    # starts at the top ("/..."), and the type of a value.
+    cases = {
+        "<Book> a owl:Class .": "<Book>",
+        "<> a owl:Ontology .": "<>",
+        "</shelf/Book> a owl:Class .": "<shelf/Book>",
+        'ex:Book ex:pages "12"^^<#count> .': "<#count>",
+    }
+    for number, (statement, shown) in enumerate(cases.items()):
+        turtle = (
+            "@prefix owl: <http://www.w3.org/2002/07/owl#> .\n"
+            "@prefix ex: <http://example.org/lib#> .\n" + statement + "\n"
+        )
+        source = write(tmp_path / f"case{number}.ttl", turtle)
+
+        with pytest.raises(OntologyError, match="it uses relative IRIs") as refusal:
+            load_ontology(source)
+
+        assert f"such as {shown}," in str(refusal.value)
+
+
+BASED_CASES = [
+    pytest.param(
+        "lib.ttl", "@base <http://example.org/lib> .\n" + RELATIVE_TTL, id="turtle-with-base"
+    ),
+    pytest.param(
+        "lib.owl", "@base <http://example.org/lib> .\n" + RELATIVE_TTL, id="turtle-as-owl"
+    ),
+    pytest.param(
+        "lib.rdf",
+        RELATIVE_RDF_XML.replace("<rdf:RDF ", '<rdf:RDF xml:base="http://example.org/lib" '),
+        id="rdf-xml-with-xml-base",
+    ),
+    pytest.param(
+        "lib.jsonld",
+        RELATIVE_JSON_LD.replace(
+            '"@context": {', '"@context": {"@base": "http://example.org/lib", '
+        ),
+        id="json-ld-with-base",
+    ),
+    # For OWL/XML, the IRI of the ontology is the base.
+    pytest.param(
+        "lib.owx",
+        RELATIVE_OWL_XML.replace("<Ontology ", '<Ontology ontologyIRI="http://example.org/lib" '),
+        id="owl-xml-with-ontology-iri",
+    ),
+]
+
+
+@pytest.mark.parametrize(("file_name", "text"), BASED_CASES)
+def test_a_file_that_says_its_base_gives_the_same_iris_everywhere(
+    tmp_path: Path, file_name: str, text: str
+) -> None:
+    (tmp_path / "here").mkdir()
+    (tmp_path / "there").mkdir()
+    here = write(tmp_path / "here" / file_name, text)
+    there = write(tmp_path / "there" / file_name, text)
+
+    for source in (here, here, there):
+        assert list(load_ontology(source).classes) == ["http://example.org/lib#Book"]
+
+
+def test_a_full_iri_of_a_file_is_not_taken_for_a_relative_one(tmp_path: Path) -> None:
+    # Written out in full, the IRI is the same wherever the file is read.
+    turtle = (
+        "@prefix owl: <http://www.w3.org/2002/07/owl#> .\n"
+        "<file:///data/coins/lib.ttl#Book> a owl:Class .\n"
+    )
+
+    ontology = load_ontology(write(tmp_path / "lib.ttl", turtle))
+
+    assert list(ontology.classes) == ["file:///data/coins/lib.ttl#Book"]
+
+
 def make_workspace(root: Path) -> None:
     """Create a workspace in ``root`` that declares the people ontology."""
 

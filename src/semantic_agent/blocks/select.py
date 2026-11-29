@@ -252,7 +252,9 @@ def _select_lines(graph: Graph, selector: Selector, workspace_root: Path) -> Sel
     if complete_file is not None:
         try:
             # `publicID` is the address that relative IRIs are resolved
-            # against; using the file's own address matches the full load.
+            # against, here the file's own. (A file that says its base does
+            # not use it. An ontology file that does not is refused when
+            # it is loaded, see `load_graph`.)
             picked.parse(
                 data=complete_file, format=rdflib_format, publicID=path.absolute().as_uri()
             )

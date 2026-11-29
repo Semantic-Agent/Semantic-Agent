@@ -330,6 +330,61 @@ def test_a_json_ld_file_with_a_named_graph_is_refused(project: Workspace) -> Non
     assert list(workspace.load_snapshot(name).ontology.classes) == ["http://example.org/x#Paper"]
 
 
+# The class Book, named by a relative IRI: with no base, and with one.
+RELATIVE_TTL = """\
+@prefix : <#> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+
+:Book a owl:Class .
+"""
+BASED_TTL = "@base <http://example.org/lib> .\n" + RELATIVE_TTL
+
+
+def test_a_file_with_relative_iris_and_no_base_is_not_added(project: Workspace) -> None:
+    yours = project.root / "relative.ttl"
+    yours.write_text(RELATIVE_TTL, encoding="utf-8")
+
+    with pytest.raises(OntologyError, match="it uses relative IRIs, such as <#Book>"):
+        add_ontology(project, yours)
+
+    assert Workspace.load(project.root).config.ontologies == {}
+    assert not (project.root / ".semantic-space" / "ontologies").exists()
+
+
+def test_a_project_gives_the_same_iris_after_it_was_moved(project: Workspace) -> None:
+    yours = project.root / "based.ttl"
+    yours.write_text(BASED_TTL, encoding="utf-8")
+    workspace, name = add_ontology(project, yours)
+    before = list(workspace.load_snapshot(name).ontology.classes)
+    assert before == ["http://example.org/lib#Book"]
+
+    # The whole project folder is moved, as it lies elsewhere on another machine.
+    moved = project.root.with_name("moved")
+    project.root.rename(moved)
+
+    assert list(Workspace.load(moved).load_snapshot(name).ontology.classes) == before
+
+
+def test_a_project_refuses_relative_iris_the_same_after_it_was_moved(tmp_path: Path) -> None:
+    # An ontology that is only declared in the manifest was never checked by 'add'.
+    root = tmp_path / "project"
+    root.mkdir()
+    (root / "relative.ttl").write_text(RELATIVE_TTL, encoding="utf-8")
+    write_manifest(root, '[ontologies.relative]\nsource = "relative.ttl"\n')
+
+    def refusal_in(folder: Path) -> str:
+        with pytest.raises(OntologyError) as refusal:
+            Workspace.load(folder).load_snapshot("relative")
+        return str(refusal.value).replace(str(folder), "PROJECT")
+
+    before = refusal_in(root)
+    moved = tmp_path / "moved"
+    root.rename(moved)
+
+    assert before.startswith("cannot read PROJECT/relative.ttl: it uses relative IRIs")
+    assert refusal_in(moved) == before
+
+
 def test_a_file_that_is_not_an_ontology_is_refused(project: Workspace) -> None:
     notes = project.root / "notes.ttl"
     notes.write_text("this is not turtle\n", encoding="utf-8")

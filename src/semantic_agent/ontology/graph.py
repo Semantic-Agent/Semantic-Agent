@@ -35,10 +35,11 @@ import tempfile
 from pathlib import Path
 from time import monotonic
 
-from rdflib import Graph
+from rdflib import Graph, Literal, URIRef
 
 from semantic_agent.debug import DETAIL, level_for
 from semantic_agent.ontology.formats import (
+    RELATIVE_BASE,
     OntologyError,
     rdf_version_of,
     rdflib_format_of,
@@ -70,7 +71,9 @@ def load_graph(
 
     Raises:
         OntologyError: if a file is missing, cannot be converted, or is not
-            a valid ontology file.
+            a valid ontology file; if ``source`` uses relative IRIs without
+            saying what they are relative to; or if it holds statements in a
+            named graph.
     """
 
     started = monotonic()  # for the debug log: how long the reading takes
@@ -88,14 +91,17 @@ def load_graph(
     with tempfile.TemporaryDirectory() as temporary_folder:
         rdf_file = rdf_version_of(source, Path(temporary_folder))
         try:
-            # We tell rdflib which RDF format the file is in (Turtle, RDF/XML, ...).
-            graph.parse(rdf_file, format=rdflib_format_of(rdf_file))
+            # We tell rdflib which RDF format the file is in (Turtle, RDF/XML, ...),
+            # and give it a made-up address to complete relative IRIs with
+            # (`publicID`), in place of the folder the file happens to lie in.
+            graph.parse(rdf_file, format=rdflib_format_of(rdf_file), publicID=RELATIVE_BASE)
         except Exception as error:
             # rdflib raises many different error types depending on the format,
             # so we catch them all and report one clear message.
             msg = f"cannot parse {source}: {error}"
             raise OntologyError(msg) from error
     _refuse_named_graphs(source, graph)
+    _refuse_relative_iris(source, graph)
     in_the_file = len(graph)  # how many statements the original file holds
 
     # Step 3: take out what the removed list names. Removals apply to the
@@ -201,6 +207,45 @@ def _refuse_named_graphs(source: Path, graph: Graph) -> None:
                 'other key but "@context"'
             )
             raise OntologyError(msg)
+
+
+def _refuse_relative_iris(source: Path, graph: Graph) -> None:
+    """Refuse an ontology file whose relative IRIs have nothing to be relative to.
+
+    ``graph`` is what rdflib read from ``source``, with ``RELATIVE_BASE`` as
+    the address of the file. A relative IRI such as ``<#Book>`` is completed
+    with the base of its file. If the file says what its base is, the IRI is
+    the same wherever the file lies. If it does not, the IRI would be made
+    from the place of the file: another one in every folder and on every
+    machine, and for a file read from a temporary copy another one on every
+    load. A removed list or a block that names such an IRI then stops
+    matching, and nothing says so.
+
+    Raises:
+        OntologyError: if there is such an IRI. The message shows one, and
+            says how to give the file a base.
+    """
+
+    relative = set()
+    for triple in graph:
+        for term in triple:
+            # The type of a value, as in "12"^^<#count>, is an IRI too.
+            iri = term.datatype if isinstance(term, Literal) else term
+            if isinstance(iri, URIRef) and iri.startswith(RELATIVE_BASE):
+                relative.add(iri[len(RELATIVE_BASE) :])
+    if not relative:
+        return
+
+    # `min` picks the same one every time, so the message does not vary.
+    msg = (
+        f"cannot read {source}: it uses relative IRIs, such as <{min(relative)}>, and "
+        "does not say what they are relative to. They would be completed with the "
+        "place of the file, which is another one on every machine. Give the file a "
+        "base, for example http://example.org/my-ontology: '@base <...> .' in "
+        'Turtle, xml:base="..." in RDF/XML, "@base" in the "@context" of JSON-LD, '
+        'ontologyIRI="..." in OWL/XML'
+    )
+    raise OntologyError(msg)
 
 
 def _read_files(
