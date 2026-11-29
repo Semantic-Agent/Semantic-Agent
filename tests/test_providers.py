@@ -299,6 +299,39 @@ def test_a_paused_reply_is_continued() -> None:
     assert client.requests[1]["messages"][-1]["role"] == "assistant"  # the paused reply
 
 
+def test_the_tokens_of_a_paused_reply_are_added_up() -> None:
+    client = FakeAnthropic(
+        [claude_reply(text("Working"), stop="pause_turn"), claude_reply(text("Done."))]
+    )
+
+    reply = AnthropicProvider(CLAUDE, client).start("", TOOLS).send("Hi")
+
+    # Two requests were made and both are paid for. Each cost 1000 tokens in
+    # (900 of them kept from before) and 20 out.
+    assert (reply.usage.input_tokens, reply.usage.cached_tokens, reply.usage.output_tokens) == (
+        2000,
+        1800,
+        40,
+    )
+
+
+def test_a_reply_that_stays_paused_is_not_taken_for_a_finished_one() -> None:
+    paused = claude_reply(text("Working"), stop="pause_turn")
+    client = FakeAnthropic([paused, paused, paused, paused, claude_reply(text("Hello."))])
+    conversation = AnthropicProvider(CLAUDE, client).start("", TOOLS)
+
+    # Asked three times to go on, and still paused: that is not an answer.
+    with pytest.raises(ProviderError, match="paused its reply and had not finished it"):
+        conversation.send("Hi")
+    assert len(client.requests) == 4
+
+    # The send was taken back whole: the next one carries none of the paused pieces.
+    conversation.send("Hi")
+    assert client.requests[4]["messages"] == [
+        {"role": "user", "content": [{"type": "text", "text": "Hi"}]}
+    ]
+
+
 def test_the_model_that_answered_is_reported() -> None:
     # If Claude's safety filter declined, another Claude model may have answered.
     client = FakeAnthropic([claude_reply(text("Hello."), model="claude-opus-4-8")])

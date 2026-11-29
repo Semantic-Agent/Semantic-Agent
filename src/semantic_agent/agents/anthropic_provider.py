@@ -70,7 +70,8 @@ _DEFAULT_MAX_TOKENS = 32000
 
 # How many times in a row a paused reply is continued. (A reply pauses only
 # when the API runs tools of its own on its side; we use none, so this is a
-# safety net.)
+# safety net.) A reply that is still paused after that is not finished, and
+# is reported as an error.
 _MAX_CONTINUATIONS = 3
 
 # Why Claude stopped, in our words. Anything not listed is read as "end".
@@ -193,16 +194,27 @@ class AnthropicConversation:
         self._messages.append({"role": "user", "content": content})
         try:
             response = self._request(on_text)
+            # The responses that were paused, before the one that ends the reply.
+            paused: list[Any] = []
             for _ in range(_MAX_CONTINUATIONS):
                 if response.stop_reason != "pause_turn":
                     break
                 # A paused reply is continued by sending everything again,
                 # with the paused reply at the end.
                 self._messages.append({"role": "assistant", "content": response.content})
+                paused.append(response)
                 response = self._request(on_text)
+            if response.stop_reason == "pause_turn":
+                # Continued as often as we allow, and paused once more: the
+                # reply is not finished, and is not handed on as if it were.
+                msg = (
+                    "Claude paused its reply and had not finished it after being asked "
+                    f"{_MAX_CONTINUATIONS} times to go on; try again"
+                )
+                raise ProviderError(msg)
             # Read inside the "try": a reply that cannot be taken (see
             # ``_reply_from``) is a failed send, and is taken back like one.
-            reply = _reply_from(response)
+            reply = _reply_from(response, paused)
         except BaseException:
             # Anything at all went wrong, Ctrl-C included: take the send back
             # and pass the error on.
@@ -318,8 +330,12 @@ def _safe_id(call_id: str) -> str:
     return re.sub(r"[^a-zA-Z0-9_-]", "_", call_id) or "call"
 
 
-def _reply_from(response: Any) -> Reply:
+def _reply_from(response: Any, paused: Sequence[Any] = ()) -> Reply:
     """Turn the API's response into a ``Reply``.
+
+    ``paused`` holds the responses that came before it in the same send:
+    each was paused, and continued by a further request. What they cost is
+    counted with the reply.
 
     Raises:
         ProviderError: if two tool calls of the reply carry the same id.
@@ -345,21 +361,36 @@ def _reply_from(response: Any) -> Reply:
     if stop == "end" and calls:
         stop = "tools"
 
-    usage = response.usage
-    cache_read = usage.cache_read_input_tokens or 0
-    cache_written = usage.cache_creation_input_tokens or 0
     return Reply(
         text="\n".join(words),
         calls=tuple(calls),
         stop=stop,
         # The model that actually answered: another one, if a fallback took over.
         model=response.model,
-        usage=Usage(
-            # The API counts the cached part separately; we report the whole.
-            input_tokens=usage.input_tokens + cache_read + cache_written,
-            output_tokens=usage.output_tokens,
-            cached_tokens=cache_read,
-        ),
+        usage=_usage_of([*paused, response]),
+    )
+
+
+def _usage_of(responses: Sequence[Any]) -> Usage:
+    """Add up how many tokens these responses of the API cost.
+
+    A reply usually comes in one response. One that was paused comes in
+    several, each to a request of its own, and every request is paid for.
+    """
+
+    input_tokens = 0
+    output_tokens = 0
+    cached_tokens = 0
+    for response in responses:
+        usage = response.usage
+        cache_read = usage.cache_read_input_tokens or 0
+        cache_written = usage.cache_creation_input_tokens or 0
+        # The API counts the cached part separately; we report the whole.
+        input_tokens += usage.input_tokens + cache_read + cache_written
+        output_tokens += usage.output_tokens
+        cached_tokens += cache_read
+    return Usage(
+        input_tokens=input_tokens, output_tokens=output_tokens, cached_tokens=cached_tokens
     )
 
 
