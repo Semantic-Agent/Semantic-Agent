@@ -374,6 +374,40 @@ def write_safely(target: Path, content: bytes) -> None:
         unfinished.unlink(missing_ok=True)
 
 
+# What is said of a file that holds bytes which are not UTF-8. It follows
+# "cannot read FILE: " in a message.
+NOT_UTF_8 = "it is not text in UTF-8; if it was saved in another encoding, save it again as UTF-8"
+
+
+def read_text_file(path: Path, error_class: type[SemanticAgentError]) -> str:
+    """Return the text of the file ``path``. The tool's text files are all UTF-8.
+
+    A file that cannot be read is a mistake a person can put right, and not
+    a bug: its permissions are wrong, or an editor saved it in another
+    encoding. So both become an error of the kind ``error_class``, which is
+    the error class of the part of the program that reads the file (for
+    example ``BlockError`` for a block file). The message names the file.
+
+    A file that is not there is left to the caller. In most places that is
+    no mistake: it means "nothing yet".
+
+    Raises:
+        FileNotFoundError: if there is no such file.
+        error_class: if the file cannot be read, or is not text in UTF-8.
+    """
+
+    try:
+        return path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        raise  # for the caller: see above
+    except OSError as error:
+        msg = f"cannot read {path}: {error.strerror or error}"
+        raise error_class(msg) from error
+    except UnicodeDecodeError as error:
+        msg = f"cannot read {path}: {NOT_UTF_8}"
+        raise error_class(msg) from error
+
+
 def _outermost_xml_element(content: bytes) -> str | None:
     """Return the name of the outermost element of an XML file, or None.
 

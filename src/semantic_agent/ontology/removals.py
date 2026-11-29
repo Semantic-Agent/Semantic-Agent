@@ -60,7 +60,7 @@ from rdflib.collection import Collection
 from rdflib.term import Node
 
 from semantic_agent.debug import DETAIL
-from semantic_agent.ontology.formats import OntologyError, write_safely
+from semantic_agent.ontology.formats import OntologyError, read_text_file, write_safely
 from semantic_agent.ontology.formulas import (
     Triple,
     as_graph,
@@ -131,12 +131,10 @@ def read_removals(path: Path | None) -> list[Removal]:
     if path is None:
         return []
     try:
-        text = path.read_text(encoding="utf-8")
+        # A file that cannot be read, or is not UTF-8, is an OntologyError.
+        text = read_text_file(path, OntologyError)
     except FileNotFoundError:
         return []
-    except OSError as error:
-        msg = f"cannot read {path}: {error.strerror or error}"
-        raise OntologyError(msg) from error
     return removals_in(text, path)
 
 
@@ -156,8 +154,62 @@ def removals_in(text: str, path: Path) -> list[Removal]:
     except ValidationError as error:
         msg = f"{path} is not a valid removed list: {error}"
         raise OntologyError(msg) from error
+
+    # pydantic has checked the name and the type of every field. What an
+    # entry of each kind needs is checked here, entry by entry. The entries
+    # are counted from 1, as a person counts them in the file.
+    for number, removal in enumerate(removals, start=1):
+        problem = problem_with_removal(removal)
+        if problem is not None:
+            msg = f"{path} is not a valid removed list: entry {number}: {problem}"
+            raise OntologyError(msg)
     log.log(DETAIL, "read the removed list %s: %d entries", path, len(removals))
     return removals
+
+
+def problem_with_removal(removal: Removal) -> str | None:
+    """Check one entry that was read from a file. Return what is wrong with it, or None.
+
+    A removed list may be edited by hand, and a file can be damaged. An
+    entry of each kind needs its own fields (see the top of this file). An
+    entry that lacks one would be read without complaint and match nothing;
+    one whose text cannot be read would stop the program with an error of
+    the rdflib library when the list is applied. Both are found here, when
+    the entry is read, so that the message can name the file.
+
+    The proposals keep the same entries, and check them with this function
+    when a proposal file is read (see ``proposals/store.py``).
+    """
+
+    if removal.kind == "statement":
+        if not removal.subject or not removal.predicate or not removal.object:
+            return 'a "statement" entry needs a "subject", a "predicate" and an "object"'
+        try:
+            text_to_term(removal.object)
+        except ValueError:
+            # (An escape such as "\u12" that is cut short is reported as a
+            # UnicodeDecodeError, which is a kind of ValueError.)
+            return f'the "object" of this "statement" entry is not a value: {removal.object}'
+        return None
+
+    if removal.kind == "formula":
+        # A formula hangs from a named thing by a relation, or from nothing.
+        if bool(removal.subject) != bool(removal.predicate):
+            return 'a "formula" entry needs a "subject" and a "predicate", or neither'
+        stored = Graph()
+        try:
+            stored.parse(data=removal.content, format="nt")
+        except Exception as error:
+            # rdflib raises several different error types for text it cannot read.
+            return f'the "content" of this "formula" entry is not N-Triples: {error}'
+        if len(stored) == 0:
+            return 'a "formula" entry needs a "content": the formula, as N-Triples'
+        return None
+
+    # member
+    if not removal.member:
+        return 'a "member" entry needs a "member": the IRI of the thing to take out'
+    return None
 
 
 def write_removals(path: Path, removals: list[Removal]) -> None:

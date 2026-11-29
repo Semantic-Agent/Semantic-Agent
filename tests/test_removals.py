@@ -5,6 +5,7 @@ test writes a removed list next to it, loads the ontology again, and checks
 what the records now say. The original file must never change.
 """
 
+import json
 from pathlib import Path
 
 import pytest
@@ -391,6 +392,72 @@ def test_removed_list_with_a_mistake_is_reported(library: Library) -> None:
 
     with pytest.raises(OntologyError, match="not a valid removed list"):
         library.load()
+
+
+def test_removed_list_saved_in_another_encoding_is_reported(library: Library) -> None:
+    # A list edited by hand, and saved by the editor as Latin-1: the "é" is
+    # one byte that is not UTF-8.
+    text = '{"removals": [{"kind": "member", "member": "http://example.org/lib#Café"}]}'
+    library.removed.write_bytes(text.encode("latin-1"))
+
+    with pytest.raises(OntologyError, match=r"library\.removed\.json: it is not text in UTF-8"):
+        library.load()
+    with pytest.raises(OntologyError, match=r"library\.removed\.json: it is not text in UTF-8"):
+        read_removals(library.removed)
+
+
+def test_formula_entry_that_is_not_n_triples_is_reported(library: Library) -> None:
+    library.removed.write_text(
+        '{"removals": [{"kind": "formula", "content": "this is not N-Triples"}]}', encoding="utf-8"
+    )
+
+    with pytest.raises(OntologyError, match=r"not a valid removed list: entry 1: .*not N-Triples"):
+        library.load()
+    with pytest.raises(OntologyError, match=r"not a valid removed list: entry 1: .*not N-Triples"):
+        read_removals(library.removed)
+
+
+# An entry of each kind with a field missing, and the word the message must hold.
+ENTRIES_WITH_A_FIELD_MISSING = [
+    ('{"kind": "statement", "predicate": "p:p", "object": "o:o"}', '"subject"'),
+    ('{"kind": "statement", "subject": "s:s", "predicate": "p:p"}', '"object"'),
+    ('{"kind": "formula", "subject": "s:s", "predicate": "p:p"}', '"content"'),
+    ('{"kind": "formula", "subject": "s:s", "content": "_:a <p:p> <o:o> ."}', '"predicate"'),
+    ('{"kind": "member"}', '"member"'),
+]
+
+
+@pytest.mark.parametrize(("entry", "named"), ENTRIES_WITH_A_FIELD_MISSING)
+def test_entry_with_a_field_missing_is_reported(library: Library, entry: str, named: str) -> None:
+    # The first entry is a good one; the second lacks a field. Without the
+    # check it would be read without complaint, and match nothing.
+    good = f'{{"kind": "member", "member": "{NS}Book"}}'
+    library.removed.write_text(f'{{"removals": [{good}, {entry}]}}', encoding="utf-8")
+
+    with pytest.raises(OntologyError, match="not a valid removed list: entry 2: ") as raised:
+        library.load()
+    assert named in str(raised.value)
+
+
+def test_statement_entry_with_a_value_that_cannot_be_read_is_reported(library: Library) -> None:
+    # The value is written "\u12": that is cut short, four characters must
+    # follow "\u".
+    entry = {"kind": "statement", "subject": "s:s", "predicate": "p:p", "object": r'"\u12"'}
+    library.removed.write_text(json.dumps({"removals": [entry]}), encoding="utf-8")
+
+    with pytest.raises(OntologyError, match=r'not a valid removed list: entry 1: .*"object"'):
+        library.load()
+
+
+def test_every_entry_that_is_written_passes_the_check(library: Library) -> None:
+    # What `removals_for` writes for the whole test ontology (plain
+    # statements, formulas that hang from a class, a free-standing group)
+    # is read back without complaint.
+    removals = removals_for(library.graph())
+    write_removals(library.removed, removals)
+
+    assert read_removals(library.removed) == removals
+    assert {removal.kind for removal in removals} == {"statement", "formula"}
 
 
 # ----- the commands see the removals too ---------------------------------------------

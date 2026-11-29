@@ -41,6 +41,7 @@ from rdflib.parser import InputSource
 
 from semantic_agent.debug import DETAIL, level_for
 from semantic_agent.ontology.formats import (
+    NOT_UTF_8,
     RELATIVE_BASE,
     OntologyError,
     rdf_version_of,
@@ -126,7 +127,12 @@ def load_graph(
     # added. An entry that matches nothing is ignored: it means the original
     # file no longer contains that statement.
     if removed is not None and removed_content:
-        apply_removals(graph, removals_in(removed_content.decode("utf-8"), removed))
+        try:
+            removed_text = removed_content.decode("utf-8")
+        except UnicodeDecodeError as error:
+            msg = f"cannot read {removed}: {NOT_UTF_8}"
+            raise OntologyError(msg) from error
+        apply_removals(graph, removals_in(removed_text, removed))
     after_removals = len(graph)
 
     # Step 4: add the overlay. It is always Turtle, because we write it ourselves.
