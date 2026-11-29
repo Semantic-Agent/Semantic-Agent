@@ -16,6 +16,7 @@ from semantic_agent.blocks import Block, BlockStore, Selector, fetch_block
 from semantic_agent.check import check_ontology
 from semantic_agent.ontology import (
     Ontology,
+    OntologyError,
     Removal,
     load_ontology,
     read_removals,
@@ -204,6 +205,80 @@ def test_an_addition_is_refused_if_the_ontology_says_part_of_it_by_then(
     poem = records(workspace).classes[NS + "Poem"]
     assert len(poem.superclass_expressions) == 1
     assert poem.labels == ()
+
+
+# Two groups of statements that rdflib's Turtle writer does not keep. It
+# writes every RDF list in the short form "( ... )", in which the cells of
+# the list have no names and belong to that one list.
+RDF_PREFIX = "@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .\n"
+
+# Five statements: a list of two, whose second cell has a name of its own.
+LIST_WITH_A_NAMED_CELL = RDF_PREFIX + (
+    ":shelf :holds _:first .\n"
+    "_:first rdf:first :Novel ; rdf:rest :secondCell .\n"
+    ":secondCell rdf:first :Poem ; rdf:rest rdf:nil .\n"
+)
+
+# Six statements: a list of two, whose second cell a second statement uses.
+LIST_WITH_A_SHARED_CELL = RDF_PREFIX + (
+    ":shelf :holds _:first .\n"
+    "_:first rdf:first :Novel ; rdf:rest _:second .\n"
+    "_:second rdf:first :Poem ; rdf:rest rdf:nil .\n"
+    ":box :holds _:second .\n"
+)
+
+
+@pytest.mark.parametrize(
+    "turtle",
+    [
+        pytest.param(LIST_WITH_A_NAMED_CELL, id="a-list-with-a-named-cell"),
+        pytest.param(LIST_WITH_A_SHARED_CELL, id="a-list-with-a-shared-cell"),
+        # A whole decimal number without a point is written as 18.0, which
+        # is another value text for the same number.
+        pytest.param(':Book :pages "18"^^<http://www.w3.org/2001/XMLSchema#decimal> .', id="18"),
+    ],
+)
+def test_add_refuses_statements_that_would_not_be_stored_as_they_are(
+    workspace: Workspace, turtle: str
+) -> None:
+    before = files_of(workspace)
+
+    with pytest.raises(ProposalError, match="say something else") as refused:
+        propose_add(workspace, "library", turtle)
+
+    # The message names the cases known, and nothing was kept.
+    assert "a cell inside an RDF list" in str(refused.value)
+    assert "18.0" in str(refused.value)
+    assert ProposalStore(workspace.proposals_dir).all() == []
+    assert files_of(workspace) == before
+
+
+def test_accept_refuses_statements_that_only_together_cannot_be_stored(
+    workspace: Workspace,
+) -> None:
+    # Two additions that can each be stored as they are: a cell with a name
+    # of its own, and a list that goes on with that cell.
+    cell = propose_add(
+        workspace, "library", RDF_PREFIX + ":secondCell rdf:first :Poem ; rdf:rest rdf:nil ."
+    )
+    the_list = propose_add(
+        workspace,
+        "library",
+        RDF_PREFIX + ":shelf :holds [ rdf:first :Novel ; rdf:rest :secondCell ] .",
+    )
+    accept_proposal(workspace, cell.id)
+    before = files_of(workspace)
+
+    # In one overlay they are a list of two with a named second cell, which
+    # would be written as "( :Novel :Poem )": the name would be gone.
+    with pytest.raises(OntologyError, match="say something else"):
+        accept_proposal(workspace, the_list.id)
+
+    # Nothing was written, and the proposal is still open.
+    assert files_of(workspace) == before
+    assert ProposalStore(workspace.proposals_dir).get(the_list.id).status == "proposed"
+    graph, _fingerprint = workspace.load_graph("library")
+    assert (URIRef(NS + "secondCell"), RDF.first, URIRef(NS + "Poem")) in graph
 
 
 # ----- propose replace ------------------------------------------------------------

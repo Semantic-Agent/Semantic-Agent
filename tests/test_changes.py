@@ -136,6 +136,25 @@ def test_write_change_is_undone_if_it_does_not_read_back(
     assert not library.removed.exists()
 
 
+def test_write_change_refuses_statements_that_turtle_does_not_keep(library: Library) -> None:
+    # A list of two whose second cell has a name of its own. The overlay is
+    # Turtle, and rdflib writes every list as "( ... )": five statements
+    # still, but the cell would come back without its name.
+    additions = (
+        "@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .\n"
+        ":shelf :holds _:first .\n"
+        "_:first rdf:first :Novel ; rdf:rest :secondCell .\n"
+        ":secondCell rdf:first :Poem ; rdf:rest rdf:nil .\n"
+    )
+
+    with pytest.raises(OntologyError, match="say something else"):
+        library.change([NOVEL_IS_A_BOOK], additions)
+
+    # Neither file was written.
+    assert not library.overlay.exists()
+    assert not library.removed.exists()
+
+
 # ----- writing a change ----------------------------------------------------------
 
 

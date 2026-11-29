@@ -37,6 +37,7 @@ from rdflib import Graph, URIRef
 from semantic_agent.debug import DETAIL
 from semantic_agent.ontology.classes import build_class_core
 from semantic_agent.ontology.formats import OntologyError, write_safely
+from semantic_agent.ontology.formulas import NOT_KEPT_AS_TURTLE, kept_as_turtle
 from semantic_agent.ontology.graph import load_graph
 from semantic_agent.ontology.loader import read_records
 from semantic_agent.ontology.records import same_records
@@ -166,9 +167,10 @@ def write_change(
         The new fingerprint of the ontology.
 
     Raises:
-        OntologyError: if the change cannot be made, or if the ontology does
-            not read back as intended. In both cases the files are left, or
-            put back, as they were.
+        OntologyError: if the change cannot be made, if the overlay would
+            not keep its statements as they are, or if the ontology does not
+            read back as intended. In all cases the files are left, or put
+            back, as they were.
     """
 
     # Step 1: work out, in memory, what the ontology should be afterwards.
@@ -191,7 +193,19 @@ def write_change(
     try:
         # A file is only created when there is something to put into it.
         if len(added) > 0 or overlay.exists():
-            write_safely(overlay, added.serialize(format="turtle", encoding="utf-8"))
+            # The overlay is Turtle. Before it is written, its text is read
+            # back: it must say exactly what the overlay is meant to hold.
+            # (Additions that can each be kept may not be when they are in
+            # one file: a list, and the cell with a name that it goes on with.)
+            overlay_text = added.serialize(format="turtle")
+            if not kept_as_turtle(added, overlay_text):
+                msg = (
+                    f"the change to {source.name} was not made: the statements it adds "
+                    "cannot be stored as they are; written as Turtle and read again, "
+                    f"they say something else. {NOT_KEPT_AS_TURTLE}"
+                )
+                raise OntologyError(msg)
+            write_safely(overlay, overlay_text.encode("utf-8"))
             log.debug("wrote the overlay %s: %d statements", overlay, len(added))
         if removed_list or removed.exists():
             write_removals(removed, removed_list)

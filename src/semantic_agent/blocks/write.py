@@ -81,7 +81,8 @@ def write_block(
 
     Raises:
         BlockError: if both or neither of text and statements are given, the
-            Turtle cannot be read, or a block named in ``based_on`` does not exist.
+            Turtle cannot be read or would not be kept as it is, or a block
+            named in ``based_on`` does not exist.
     """
 
     version = _version_from(text, statements, graph)
@@ -140,7 +141,8 @@ def revise_block(
 
     Raises:
         BlockError: if there is no such block, it is not a written block,
-            or the new content says the same as the latest version.
+            the new content says the same as the latest version, or its
+            Turtle cannot be read or would not be kept as it is.
     """
 
     block = store.get(block_ref.partition("@")[0])

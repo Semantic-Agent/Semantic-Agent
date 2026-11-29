@@ -5,7 +5,8 @@ new block, looking at an old one again, and checking whether a block is
 still up to date are all the same steps:
 
 1. Carry out the recipe on the ontology as it is now (``select.py``).
-2. Turn what was picked into text, and work out its fingerprint.
+2. Turn what was picked into text, and work out its fingerprint. The text
+   is read back first: if it does not say what was picked, no block is made.
 3. Compare with the stored block, if there is one:
 
    * no stored block: this is a **new** block;
@@ -30,9 +31,10 @@ from typing import Literal
 from rdflib import BNode, Graph, URIRef
 from rdflib.compare import to_isomorphic
 
-from semantic_agent.blocks.model import Block, BlockVersion, Selector, block_id
+from semantic_agent.blocks.model import Block, BlockError, BlockVersion, Selector, block_id
 from semantic_agent.blocks.select import Selection, select
 from semantic_agent.blocks.store import BlockStore
+from semantic_agent.ontology.formulas import NOT_KEPT_AS_TURTLE, kept_as_turtle
 
 # What this file writes down in debug mode (see debug.py).
 log = logging.getLogger(__name__)
@@ -68,7 +70,8 @@ def fetch_block(
         whether the block is new, unchanged, or has a new version.
 
     Raises:
-        BlockError: if the recipe cannot be carried out or the block cannot be saved.
+        BlockError: if the recipe cannot be carried out, what it picks cannot
+            be kept as text, or the block cannot be saved.
     """
 
     # Step 1 and 2: carry out the recipe and describe what it picked.
@@ -136,6 +139,10 @@ def make_version(selection: Selection, graph: Graph, ontology_fingerprint: str) 
     ``graph`` is only used for its prefixes, so that statements are written
     as Turtle with the same short names as the ontology. Also used by
     ``write.py`` for blocks that are written, not picked.
+
+    Raises:
+        BlockError: if the statements, written as Turtle, would say
+            something else than they say.
     """
 
     if selection.statements is None:
@@ -159,6 +166,16 @@ def make_version(selection: Selection, graph: Graph, ontology_fingerprint: str) 
     for prefix, namespace in graph.namespaces():
         statements.bind(prefix, namespace)
     content = statements.serialize(format="turtle")
+
+    # The content is what a person or a model reads, verifies and rewrites,
+    # and the version below is worked out from the statements. The two must
+    # say the same, so the text is read back and compared.
+    if not kept_as_turtle(statements, content):
+        msg = (
+            "these statements cannot be kept as a block: written as Turtle and read "
+            f"again, they say something else. {NOT_KEPT_AS_TURTLE}"
+        )
+        raise BlockError(msg)
 
     # The fingerprint must not depend on how the text happens to be laid
     # out, or on the internal names of nameless nodes, which change every

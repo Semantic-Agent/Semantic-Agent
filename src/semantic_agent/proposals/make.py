@@ -35,7 +35,15 @@ from semantic_agent.ontology import (
     removals_for,
     try_change,
 )
-from semantic_agent.ontology.formulas import Triple, as_graph, difference, has_unit, units_of
+from semantic_agent.ontology.formulas import (
+    NOT_KEPT_AS_TURTLE,
+    Triple,
+    as_graph,
+    difference,
+    has_unit,
+    kept_as_turtle,
+    units_of,
+)
 from semantic_agent.proposals.model import Proposal, ProposalError, proposal_id
 from semantic_agent.proposals.store import ProposalStore
 
@@ -438,7 +446,12 @@ def _save(
     created_by: str,
     note: str,
 ) -> Proposal:
-    """Build the proposal record, give it an id, and keep it."""
+    """Build the proposal record, give it an id, and keep it.
+
+    Raises:
+        ProposalError: if the additions, written as Turtle, would say
+            something else than they say.
+    """
 
     # Write the additions as Turtle, with the short names of the ontology.
     additions_text = ""
@@ -446,6 +459,16 @@ def _save(
         for prefix, namespace in graph.namespaces():
             additions.bind(prefix, namespace)
         additions_text = additions.serialize(format="turtle")
+
+        # The text is what is reviewed and, once accepted, what goes into
+        # the ontology. It must say what was asked for.
+        if not kept_as_turtle(additions, additions_text):
+            msg = (
+                "the statements to add cannot be stored as they are: written as Turtle "
+                f"and read again, they say something else. {NOT_KEPT_AS_TURTLE}. Change "
+                "the text so that it holds none of these, and propose again"
+            )
+            raise ProposalError(msg)
 
     draft = Proposal(
         id="",  # filled in just below

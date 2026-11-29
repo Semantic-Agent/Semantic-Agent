@@ -122,6 +122,36 @@ def say_the_same(first: Graph, second: Graph) -> bool:
     return isomorphic(first, second)
 
 
+# What rdflib's Turtle writer is known not to keep. The messages that refuse
+# statements because of `kept_as_turtle` end with this sentence.
+NOT_KEPT_AS_TURTLE = (
+    "The cases known: a cell inside an RDF list that has a name of its own, or that a "
+    "second statement uses (a list is always written in the short form '( ... )'); and "
+    'a whole decimal number written without a point, such as "18"^^xsd:decimal (it is '
+    "written as 18.0)"
+)
+
+
+def kept_as_turtle(statements: Graph, turtle: str) -> bool:
+    """Return True if the Turtle text ``turtle`` says exactly what ``statements`` say.
+
+    ``turtle`` is what rdflib wrote for ``statements``. Proposals, the
+    overlay and blocks keep statements as such text, and rdflib's writer
+    does not keep everything (see ``NOT_KEPT_AS_TURTLE``): the text can hold
+    as many statements as it was written from and still say something else.
+    So text that is about to be kept is read back and compared first.
+    """
+
+    read_back = Graph()
+    try:
+        read_back.parse(data=turtle, format="turtle")
+    except Exception:
+        # rdflib raises several different error types for Turtle it cannot
+        # read. Text that cannot be read does not say the same.
+        return False
+    return say_the_same(statements, read_back)
+
+
 def term_to_text(node: Node) -> str:
     """Write one end of a statement as text, for storing it in a file.
 

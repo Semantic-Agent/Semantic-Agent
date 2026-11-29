@@ -860,6 +860,52 @@ def test_lines_of_an_rdf_xml_file_do_not_lose_the_language_they_inherit(tmp_path
     assert outer.editable is True
 
 
+# Lines 3 to 5: a list of two, whose second cell has a name of its own.
+NAMED_CELL_TTL = """\
+@prefix : <http://example.org/lib#> .
+@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+:shelf :holds _:first .
+_:first rdf:first :Novel ; rdf:rest :secondCell .
+:secondCell rdf:first :Poem ; rdf:rest rdf:nil .
+"""
+
+# Lines 3 to 6: a list of two, whose second cell a second statement uses.
+SHARED_CELL_TTL = """\
+@prefix : <http://example.org/lib#> .
+@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+:shelf :holds _:first .
+_:first rdf:first :Novel ; rdf:rest _:second .
+_:second rdf:first :Poem ; rdf:rest rdf:nil .
+:box :holds _:second .
+"""
+
+
+@pytest.mark.parametrize(
+    ("text", "last_line"),
+    [
+        pytest.param(NAMED_CELL_TTL, 5, id="a-list-with-a-named-cell"),
+        pytest.param(SHARED_CELL_TTL, 6, id="a-list-with-a-shared-cell"),
+    ],
+)
+def test_no_block_is_made_of_statements_that_its_text_would_not_keep(
+    tmp_path: Path, text: str, last_line: int
+) -> None:
+    source = tmp_path / "library.ttl"
+    source.write_text(text, encoding="utf-8")
+    graph, fingerprint = load_graph(source)
+    store = BlockStore(tmp_path / "blocks")
+    the_list = Selector(kind="lines", file="library.ttl", first_line=3, last_line=last_line)
+
+    # A block keeps its statements as Turtle, and rdflib writes every list
+    # as "( ... )": the text would say something else than the statements
+    # that the block's version is worked out from.
+    with pytest.raises(BlockError, match="say something else") as refused:
+        fetch_block(store, "library", graph, fingerprint, the_list, tmp_path)
+
+    assert "a cell inside an RDF list" in str(refused.value)
+    assert store.all() == []
+
+
 def test_lines_holding_a_formula_that_hangs_from_nothing_can_be_rewritten(
     library: Library,
 ) -> None:
