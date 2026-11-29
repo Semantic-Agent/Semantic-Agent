@@ -5,6 +5,7 @@ works from that copy, so the project does not depend on your file any more.
 """
 
 import errno
+import json
 from pathlib import Path
 
 import pytest
@@ -691,3 +692,26 @@ def test_a_workspace_of_a_newer_version_is_refused(
 
     assert result.exit_code == 1
     assert "written by a newer version of Semantic Agent" in result.output
+
+
+def test_a_newer_version_is_named_even_if_it_writes_things_this_one_does_not_know(
+    project: Workspace,
+) -> None:
+    workspace, _name = add_ontology(project, project.root / "library.ttl")
+    # A later layout: its number is higher, and it has a field of its own,
+    # in the file and in every ontology's entry.
+    state_file = workspace.space / "state.json"
+    stored = json.loads(state_file.read_text(encoding="utf-8"))
+    stored["format"] = 2
+    stored["written_by"] = "Semantic Agent 2.0"
+    stored["ontologies"]["library"]["verified"] = 3
+    state_file.write_text(json.dumps(stored), encoding="utf-8")
+
+    with pytest.raises(StateError) as raised:
+        read_state(workspace)
+
+    # The file is not damaged: it is newer. The message says so, and does
+    # not call it "not valid".
+    message = str(raised.value)
+    assert "written by a newer version of Semantic Agent (layout 2;" in message
+    assert "not valid" not in message

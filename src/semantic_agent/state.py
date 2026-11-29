@@ -98,6 +98,20 @@ class ProjectState(BaseModel):
     ontologies: dict[str, OntologyState] = Field(default_factory=dict)
 
 
+class _LayoutNumber(BaseModel):
+    """Only the layout number of a ``state.json``. Everything else in the file is passed over.
+
+    ``read_state`` reads the number with this class before it checks the
+    rest of the file: a newer version of the tool may write fields that
+    this one does not know.
+    """
+
+    # `extra="ignore"`: a field we do not know is passed over, not an error.
+    model_config = ConfigDict(extra="ignore", frozen=True)
+
+    format: int = STATE_FORMAT
+
+
 def add_ontology(
     workspace: Workspace, file: Path, name: str | None = None
 ) -> tuple[Workspace, str]:
@@ -320,6 +334,22 @@ def read_state(workspace: Workspace) -> ProjectState | None:
         msg = f"cannot read {state_file}: {error.strerror or error}"
         raise StateError(msg) from error
 
+    # The layout number first, before the fields are checked. A newer
+    # version of the tool may write fields that this one does not know. Such
+    # a file is not damaged: it is reported as what it is, a newer one.
+    try:
+        layout = _LayoutNumber.model_validate_json(text).format
+    except ValidationError:
+        # No number can be read. The check below says what is wrong.
+        layout = STATE_FORMAT
+    if layout > STATE_FORMAT:
+        msg = (
+            f"this project was last written by a newer version of Semantic Agent "
+            f"(layout {layout}; this version knows layout {STATE_FORMAT}). "
+            "Update Semantic Agent to work on it"
+        )
+        raise StateError(msg)
+
     try:
         state = ProjectState.model_validate_json(text)
     except ValidationError as error:
@@ -329,13 +359,6 @@ def read_state(workspace: Workspace) -> ProjectState | None:
         )
         raise StateError(msg) from error
 
-    if state.format > STATE_FORMAT:
-        msg = (
-            f"this project was last written by a newer version of Semantic Agent "
-            f"(layout {state.format}; this version knows layout {STATE_FORMAT}). "
-            "Update Semantic Agent to work on it"
-        )
-        raise StateError(msg)
     recorded = ", ".join(sorted(state.ontologies)) or "none"
     log.log(
         DETAIL, "read %s: layout %d; ontologies recorded: %s", state_file, state.format, recorded
