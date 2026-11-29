@@ -35,11 +35,16 @@ It says exactly which statements go, in one of three ways (``Removal.kind``):
     ``subject`` and ``predicate`` are empty for a formula that hangs from
     nothing, such as a group of disjoint classes.
 
+    Two things can share a formula, or a part of one: two classes that are
+    subclasses of one and the same nameless restriction. Then only the
+    statement that carries the formula is removed, and the shared part
+    stays for the other thing (see ``_remove_what_nothing_else_uses``).
+
 "member"
     Take one named thing out of every free-standing group it is a member
-    of, such as "A, B and C are all disjoint". The rest of the group stays.
-    If fewer than two members are left, the group says nothing any more
-    and is removed whole.
+    of, such as "A, B and C are all disjoint". The rest of the group stays,
+    and a member that is itself a formula stays whole. If fewer than two
+    members are left, the group says nothing any more and is removed whole.
 
 The removed list only ever applies to the original file. Statements that
 were added through the overlay are deleted from the overlay directly.
@@ -50,12 +55,14 @@ from pathlib import Path
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, ValidationError
-from rdflib import OWL, BNode, Graph, URIRef
+from rdflib import OWL, RDF, BNode, Graph, URIRef
 from rdflib.collection import Collection
+from rdflib.term import Node
 
 from semantic_agent.debug import DETAIL
 from semantic_agent.ontology.formats import OntologyError, write_safely
 from semantic_agent.ontology.formulas import (
+    Triple,
     as_graph,
     formula_triples,
     free_standing_nodes,
@@ -220,8 +227,7 @@ def _remove_formula(graph: Graph, removal: Removal) -> bool:
                 continue  # a named thing, not a formula
             found = [(subject, predicate, candidate), *formula_triples(graph, candidate)]
             if say_the_same(as_graph(found), wanted):
-                for triple in found:
-                    graph.remove(triple)
+                _remove_what_nothing_else_uses(graph, found)
                 return True
         return False
 
@@ -229,10 +235,40 @@ def _remove_formula(graph: Graph, removal: Removal) -> bool:
     for candidate in free_standing_nodes(graph):
         found = formula_triples(graph, candidate)
         if say_the_same(as_graph(found), wanted):
-            for triple in found:
-                graph.remove(triple)
+            _remove_what_nothing_else_uses(graph, found)
             return True
     return False
+
+
+def _remove_what_nothing_else_uses(graph: Graph, found: list[Triple]) -> None:
+    """Remove a formula from the graph, apart from the parts something else still uses.
+
+    ``found`` is the formula's statements, with the statement that carries
+    it if there is one. Usually all of them go.
+
+    But a nameless node can be pointed at from two places: two classes can
+    be subclasses of one and the same restriction, or two restrictions can
+    share their inner part. If a statement that stays still points at a
+    node of the formula, the statements about that node stay too, with
+    everything they lead to. Without this the other class would be left
+    pointing at a node that says nothing any more.
+    """
+
+    going = set(found)
+
+    # The nameless nodes the formula makes statements about.
+    nodes = {subject for subject, _predicate, _value in found if isinstance(subject, BNode)}
+
+    staying: set[Triple] = set()
+    for node in nodes:
+        for pointing_at_it in graph.triples((None, None, node)):
+            if pointing_at_it not in going:
+                # Something outside the formula uses this node.
+                staying.update(formula_triples(graph, node))
+
+    for triple in found:
+        if triple not in staying:
+            graph.remove(triple)
 
 
 def _remove_member(graph: Graph, member: URIRef) -> bool:
@@ -256,22 +292,39 @@ def _remove_member(graph: Graph, member: URIRef) -> bool:
             matched = True
             remaining = [each for each in members if each != member]
 
-            # Throw away the old chain of list nodes.
-            for triple in formula_triples(graph, old_list):
-                graph.remove(triple)
-            graph.remove((group, list_predicate, old_list))
-
             if len(remaining) < 2:
-                # "A is disjoint" on its own says nothing: drop the whole group.
-                for triple in formula_triples(graph, group):
-                    graph.remove(triple)
+                # "A is disjoint" on its own says nothing: drop the whole
+                # group, with its list, and with a member that is a formula.
+                _remove_what_nothing_else_uses(graph, formula_triples(graph, group))
                 continue
+
+            # Throw away the old chain of list nodes: the chain only. A
+            # member that is itself a formula keeps all its statements, and
+            # goes into the new chain like the others.
+            _remove_chain(graph, old_list)
+            graph.remove((group, list_predicate, old_list))
 
             # Build a new chain with the members that are left.
             new_list = BNode()
             Collection(graph, new_list, remaining)
             graph.add((group, list_predicate, new_list))
     return matched
+
+
+def _remove_chain(graph: Graph, first_node: Node) -> None:
+    """Remove the chain of nodes that an RDF list is written as, and not its members.
+
+    Each node of the chain says two things: which its member is (rdf:first)
+    and which node comes next (rdf:rest). Only these statements are removed.
+    What a member says about itself, if it is a formula, is left alone.
+    """
+
+    list_node: Node | None = first_node
+    while list_node is not None:
+        next_node = graph.value(list_node, RDF.rest)
+        graph.remove((list_node, RDF.first, None))
+        graph.remove((list_node, RDF.rest, None))
+        list_node = next_node
 
 
 # ---------------------------------------------------------------------------

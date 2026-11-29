@@ -24,7 +24,7 @@ from semantic_agent.ontology import (
     removals_for,
     write_removals,
 )
-from semantic_agent.ontology.formulas import formula_triples
+from semantic_agent.ontology.formulas import formula_triples, say_the_same
 from semantic_agent.workspace import Workspace, manifest_path, write_manifest
 
 runner = CliRunner()
@@ -95,6 +95,30 @@ def expressions_of(ontology: Ontology, class_name: str) -> list[str]:
 
     record = ontology.classes[NS + class_name]
     return [expression.text() for expression in record.superclass_expressions]
+
+
+def turtle(text: str) -> Graph:
+    """Read Turtle text that uses the prefixes of the test ontology."""
+
+    prefixes = LIBRARY_TTL.split("\n\n")[0]  # the lines before the first empty one
+    graph = Graph()
+    graph.parse(data=prefixes + "\n" + text, format="turtle")
+    return graph
+
+
+def everything_about(graph: Graph, class_name: str) -> Graph:
+    """Return all statements about a class, with their formulas.
+
+    This is what an "everything about ..." block of the class holds.
+    """
+
+    thing = URIRef(NS + class_name)
+    picked = Graph()
+    for triple in graph.triples((thing, None, None)):
+        picked.add(triple)
+        for inner in formula_triples(graph, triple[2]):
+            picked.add(inner)
+    return picked
 
 
 def restriction_of_author(graph: Graph, word: str) -> Graph:
@@ -196,6 +220,65 @@ def test_everything_about_a_class_can_be_removed(library: Library) -> None:
     assert NS + "Author" not in after.classes
 
 
+# ----- formulas that two things share ---------------------------------------------
+
+
+def test_removing_a_class_leaves_a_formula_that_another_class_shares() -> None:
+    # Author and Poet are subclasses of one and the same nameless restriction.
+    graph = turtle("""
+        :Author a owl:Class ; rdfs:subClassOf _:writer .
+        :Poet a owl:Class ; rdfs:subClassOf _:writer .
+        _:writer a owl:Restriction ; owl:onProperty :writes ; owl:someValuesFrom :Book .
+    """)
+    poet_before = everything_about(graph, "Poet")
+    assert len(poet_before) == 5  # its type, the link, and the restriction's three statements
+
+    unmatched = apply_removals(graph, removals_for(everything_about(graph, "Author")))
+
+    assert unmatched == []
+    assert (URIRef(NS + "Author"), None, None) not in graph
+    # Only Author's link to the restriction went. Poet says what it said.
+    assert say_the_same(everything_about(graph, "Poet"), poet_before)
+    assert len(graph) == 5
+
+
+def test_removing_a_class_leaves_the_inner_part_of_a_formula_that_another_shares() -> None:
+    # Two different restrictions, which share their inner part: "Book or Poem".
+    graph = turtle("""
+        :Author a owl:Class ; rdfs:subClassOf
+            [ a owl:Restriction ; owl:onProperty :writes ; owl:someValuesFrom _:text ] .
+        :Reader a owl:Class ; rdfs:subClassOf
+            [ a owl:Restriction ; owl:onProperty :reads ; owl:allValuesFrom _:text ] .
+        _:text a owl:Class ; owl:unionOf ( :Book :Poem ) .
+    """)
+    reader_before = everything_about(graph, "Reader")
+
+    unmatched = apply_removals(graph, removals_for(everything_about(graph, "Author")))
+
+    assert unmatched == []
+    assert (URIRef(NS + "Author"), None, None) not in graph
+    assert say_the_same(everything_about(graph, "Reader"), reader_before)
+    # Author's own restriction is gone; nothing of it is left behind.
+    assert say_the_same(graph, reader_before)
+
+
+def test_a_shared_formula_goes_with_the_last_thing_that_uses_it() -> None:
+    graph = turtle("""
+        :Author a owl:Class ; rdfs:subClassOf _:writer .
+        :Poet a owl:Class ; rdfs:subClassOf _:writer .
+        _:writer a owl:Restriction ; owl:onProperty :writes ; owl:someValuesFrom :Book .
+    """)
+    removals = [
+        *removals_for(everything_about(graph, "Author")),
+        *removals_for(everything_about(graph, "Poet")),
+    ]
+
+    unmatched = apply_removals(graph, removals)
+
+    assert unmatched == []
+    assert len(graph) == 0
+
+
 # ----- taking a member out of a group --------------------------------------------
 
 
@@ -223,6 +306,37 @@ def test_group_left_with_one_member_is_removed_whole(library: Library) -> None:
         isinstance(subject, BNode) and "Disjoint" in str(value)
         for subject, _predicate, value in graph
     )
+
+
+def test_a_member_that_is_a_formula_stays_whole_when_another_is_taken_out() -> None:
+    # The third member of the group is a formula, not a named class.
+    graph = turtle("""
+        [] a owl:AllDisjointClasses ; owl:members ( :Person :Book
+            [ a owl:Restriction ; owl:onProperty :writes ; owl:someValuesFrom :Book ] ) .
+    """)
+
+    unmatched = apply_removals(graph, [Removal(kind="member", member=NS + "Person")])
+
+    assert unmatched == []
+    # The group is the same but for Person: the formula still says all it said.
+    assert say_the_same(
+        graph,
+        turtle("""
+            [] a owl:AllDisjointClasses ; owl:members ( :Book
+                [ a owl:Restriction ; owl:onProperty :writes ; owl:someValuesFrom :Book ] ) .
+        """),
+    )
+
+
+def test_group_left_with_one_member_that_is_a_formula_is_removed_whole() -> None:
+    graph = turtle("""
+        [] a owl:AllDisjointClasses ; owl:members ( :Person
+            [ a owl:Restriction ; owl:onProperty :writes ; owl:someValuesFrom :Book ] ) .
+    """)
+
+    apply_removals(graph, [Removal(kind="member", member=NS + "Person")])
+
+    assert len(graph) == 0  # the formula went with its group; nothing points at it any more
 
 
 # ----- how the list behaves --------------------------------------------------------

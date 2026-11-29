@@ -24,7 +24,8 @@ These helpers are used wherever statements are picked, removed or compared
 (``blocks/select.py``, ``removals.py``, ``changes.py``).
 
 The last part of the file is about *units*: the pieces a group of statements
-is made of when every formula is kept whole.
+is made of when every formula is kept whole. Two units can share a nameless
+node; joined together they are a *piece* (see ``pieces_of``).
 """
 
 from rdflib import BNode, Graph, Literal, URIRef
@@ -215,25 +216,111 @@ def has_unit(graph: Graph, unit: list[Triple]) -> bool:
     return False
 
 
+def pieces_of(graph: Graph) -> list[list[Triple]]:
+    """Split a group of statements into pieces that share no nameless node.
+
+    A piece is nearly always one unit. But two units can lead to the same
+    nameless node: two roles that are played by one nameless person, say.
+    Looked at unit by unit, that is the same as two roles played by two
+    persons of whom the same is said, and yet it says something else. So
+    units that share a nameless node make one piece together, and a piece is
+    only ever compared whole.
+
+    Each piece is returned as a list of statements.
+    """
+
+    pieces = []
+    placed: set[Triple] = set()  # the statements that are in a piece already
+    for triple in graph:
+        if triple not in placed:
+            piece = _joined_to(graph, triple)
+            placed.update(piece)
+            pieces.append(piece)
+    return pieces
+
+
+def _joined_to(graph: Graph, start: Triple) -> list[Triple]:
+    """Return ``start`` with every statement it hangs together with.
+
+    Two statements hang together if the same nameless node is at an end of
+    both; and what hangs together with one of them hangs together with the
+    other. A statement between named things, or values, is on its own.
+    """
+
+    found: list[Triple] = []
+    seen: set[Triple] = set()
+    to_visit = [start]
+    while to_visit:
+        triple = to_visit.pop()
+        if triple in seen:
+            continue
+        seen.add(triple)
+        found.append(triple)
+        for end in (triple[0], triple[2]):
+            if isinstance(end, BNode):
+                to_visit.extend(graph.triples((end, None, None)))  # what it says
+                to_visit.extend(graph.triples((None, None, end)))  # what points at it
+    return found
+
+
+def has_piece(graph: Graph, piece: list[Triple]) -> bool:
+    """Return True if ``graph`` contains a piece that says the same as ``piece``."""
+
+    # A statement about a named thing tells where in the graph to look.
+    about_named_things = [triple for triple in piece if not isinstance(triple[0], BNode)]
+
+    if about_named_things:
+        subject, predicate, value = about_named_things[0]
+        if not isinstance(value, BNode):
+            # A plain statement, which is a piece on its own: it can be
+            # looked up as it is.
+            return (subject, predicate, value) in graph
+
+        # The piece hangs from a named thing. Look at every piece of the
+        # graph that hangs from the same thing by the same relation.
+        starts = [
+            candidate
+            for candidate in graph.triples((subject, predicate, None))
+            if isinstance(candidate[2], BNode)
+        ]
+    else:
+        # The piece hangs from nothing. Look at every piece of the graph
+        # that holds the top of a formula that hangs from nothing; one
+        # statement about that top is enough to find the piece.
+        starts = [
+            next(graph.triples((top_node, None, None))) for top_node in free_standing_nodes(graph)
+        ]
+
+    wanted = as_graph(piece)
+    for start in starts:
+        found = _joined_to(graph, start)
+        if len(found) == len(piece) and say_the_same(wanted, as_graph(found)):
+            return True
+    return False
+
+
 def difference(old: Graph, new: Graph) -> tuple[Graph, Graph]:
-    """Compare two groups of statements, unit by unit.
+    """Compare two groups of statements, piece by piece.
+
+    A piece is a unit, or several units that share a nameless node (see
+    ``pieces_of``).
 
     Returns:
-        Two graphs: the units that only ``old`` has (what was taken out), and
-        the units that only ``new`` has (what was put in). A unit that both
-        have, even if written differently, is in neither.
+        Two graphs: the pieces that only ``old`` has (what was taken out),
+        and the pieces that only ``new`` has (what was put in). A piece that
+        both have, even if written differently, is in neither.
     """
 
     only_old = Graph()
-    for unit in units_of(old):
-        if not has_unit(new, unit):
-            for triple in unit:
+    for piece in pieces_of(old):
+        if not has_piece(new, piece):
+            for triple in piece:
                 only_old.add(triple)
 
     only_new = Graph()
-    for unit in units_of(new):
-        if not has_unit(old, unit):
-            for triple in unit:
+    for piece in pieces_of(new):
+        if not has_piece(old, piece):
+            for triple in piece:
                 only_new.add(triple)
 
     return only_old, only_new

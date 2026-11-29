@@ -10,6 +10,7 @@ import json
 from pathlib import Path
 
 import pytest
+from rdflib import RDF, URIRef
 
 from semantic_agent.blocks import Block, BlockStore, Selector, fetch_block
 from semantic_agent.check import check_ontology
@@ -92,6 +93,13 @@ def about(workspace: Workspace, name: str) -> Block:
     """Take the block that holds everything about one thing."""
 
     return take(workspace, Selector(kind="entity", iri=NS + name))
+
+
+def library_with(workspace: Workspace, more_turtle: str) -> None:
+    """Write more statements into the library's file, before anything is taken from it."""
+
+    source = workspace.ontology_source("library")
+    source.write_text(LIBRARY_TTL + more_turtle, encoding="utf-8")
 
 
 def files_of(workspace: Workspace) -> dict[Path, bytes]:
@@ -239,6 +247,37 @@ def test_replace_refuses_a_rewrite_that_changes_nothing(workspace: Workspace) ->
         propose_replace(workspace, block.id, "")
 
 
+def test_replace_notices_a_change_in_who_shares_a_nameless_node(workspace: Workspace) -> None:
+    # Two roles, played by one nameless person.
+    library_with(
+        workspace,
+        ":lead :playedBy _:someone .\n:narrator :playedBy _:someone .\n_:someone a :Person .\n",
+    )
+    both_roles = Selector(
+        kind="union",
+        parts=(
+            Selector(kind="entity", iri=NS + "lead"),
+            Selector(kind="entity", iri=NS + "narrator"),
+        ),
+    )
+    block = take(workspace, both_roles)
+
+    # The rewrite gives each role a person of its own, of whom the same is said.
+    rewritten = ":lead :playedBy [ a :Person ] .\n:narrator :playedBy [ a :Person ] .\n"
+    proposal = propose_replace(workspace, block.id, rewritten)
+    accept_proposal(workspace, proposal.id)
+
+    graph, _fingerprint = workspace.load_graph("library")
+    played_by = URIRef(NS + "playedBy")
+    lead_player = graph.value(URIRef(NS + "lead"), played_by)
+    narrator_player = graph.value(URIRef(NS + "narrator"), played_by)
+    assert lead_player != narrator_player  # two persons now
+    assert (lead_player, RDF.type, URIRef(NS + "Person")) in graph
+    assert (narrator_player, RDF.type, URIRef(NS + "Person")) in graph
+    assert len(list(graph.subject_objects(played_by))) == 2
+    assert all(finding.ok for finding in check_ontology(workspace, "library"))
+
+
 def test_a_proposal_goes_stale_when_its_block_changes(workspace: Workspace) -> None:
     block = about(workspace, "Author")
     first = propose_replace(
@@ -337,6 +376,29 @@ def test_remove_a_thing_nothing_refers_to(workspace: Workspace) -> None:
     accept_proposal(workspace, proposal.id)
 
     assert NS + "Draft" not in records(workspace).classes
+
+
+def test_removing_a_thing_leaves_the_formula_it_shares_with_another(workspace: Workspace) -> None:
+    # Poet and Essayist are subclasses of one and the same nameless restriction.
+    library_with(
+        workspace,
+        ":Poet a owl:Class ; rdfs:subClassOf _:writer .\n"
+        ":Essayist a owl:Class ; rdfs:subClassOf _:writer .\n"
+        "_:writer a owl:Restriction ; owl:onProperty :writes ; owl:allValuesFrom :Poem .\n",
+    )
+    essayist_before = records(workspace).classes[NS + "Essayist"]
+    assert [formula.text() for formula in essayist_before.superclass_expressions] == [
+        "writes only Poem"
+    ]
+
+    proposal = propose_remove(workspace, about(workspace, "Poet").id)
+    accept_proposal(workspace, proposal.id)
+
+    after = records(workspace)
+    assert NS + "Poet" not in after.classes
+    # Only Poet's link to the restriction went: Essayist says what it said.
+    assert after.classes[NS + "Essayist"] == essayist_before
+    assert all(finding.ok for finding in check_ontology(workspace, "library"))
 
 
 def test_remove_is_refused_while_something_refers_to_the_thing(workspace: Workspace) -> None:
