@@ -13,6 +13,14 @@ from pathlib import Path
 import pytest
 
 from semantic_agent import lock
+from semantic_agent.blocks import (
+    Block,
+    BlockStore,
+    Selector,
+    fetch_block,
+    revise_block,
+    write_block,
+)
 from semantic_agent.lock import LockError, project_lock
 from semantic_agent.proposals import ProposalStore, accept_proposal, propose_add
 from semantic_agent.workspace import Workspace, write_manifest
@@ -160,3 +168,144 @@ def test_a_program_that_stops_gives_the_lock_back(
 
     with project_lock(workspace.space):
         pass  # the operating system took the lock back for it
+
+
+# ----- blocks ---------------------------------------------------------------------
+
+# What a second program runs to verify a block, as "block verify" does: say
+# that it has started, take the lock, mark the version, and say that it is
+# done. Its command line names the workspace and the version to verify.
+VERIFY_A_BLOCK = """
+import sys
+from pathlib import Path
+from semantic_agent.blocks import BlockStore, verify_block
+from semantic_agent.lock import project_lock
+
+space = Path(sys.argv[1])
+print("started", flush=True)
+with project_lock(space):
+    verify_block(BlockStore(space / "blocks"), sys.argv[2], by="a reviewer")
+print("verified", flush=True)
+"""
+
+
+class StoreWithAReviewer(BlockStore):
+    """A block store in which a block is verified while it is being changed.
+
+    The first time a block is about to be saved, a second program verifies
+    the version named in ``to_verify``. That is the moment when the block
+    has been read and its new version worked out, and nothing is written yet.
+    """
+
+    def __init__(self, workspace: Workspace, to_verify: str) -> None:
+        super().__init__(workspace.blocks_dir)
+        self.space = workspace.space
+        self.to_verify = to_verify
+        self.reviewer: subprocess.Popen[str] | None = None
+
+    def save(self, block: Block) -> None:
+        if self.reviewer is None:
+            self.reviewer = subprocess.Popen(
+                [sys.executable, "-c", VERIFY_A_BLOCK, str(self.space), self.to_verify],
+                stdout=subprocess.PIPE,
+                text=True,
+            )
+            assert self.reviewer.stdout is not None
+            assert self.reviewer.stdout.readline().strip() == "started"
+            # Give it the time to verify, if nothing makes it wait. If it is
+            # still running after that, it is waiting for the lock.
+            try:
+                self.reviewer.wait(timeout=1.0)
+            except subprocess.TimeoutExpired:
+                pass
+        super().save(block)
+
+    def reviewer_is_done(self) -> None:
+        """Wait until the second program has verified and stopped."""
+
+        assert self.reviewer is not None
+        output, _errors = self.reviewer.communicate(timeout=30)
+        assert output.strip() == "verified"
+
+
+def test_a_verification_made_while_a_block_is_revised_is_not_lost(workspace: Workspace) -> None:
+    lesson = write_block(BlockStore(workspace.blocks_dir), text="Books have authors.")
+    first = lesson.latest.version
+    store = StoreWithAReviewer(workspace, f"{lesson.id}@{first}")
+
+    # While the block is revised, a second program verifies its first version.
+    revise_block(store, lesson.id, text="Books have one author or several.")
+    store.reviewer_is_done()
+
+    # Both are there: the new version, and the mark on the first one.
+    stored = BlockStore(workspace.blocks_dir).get(lesson.id)
+    assert len(stored.versions) == 2
+    assert stored.version(first).verified_by == "a reviewer"
+
+
+def test_a_verification_made_while_a_block_is_fetched_again_is_not_lost(
+    workspace: Workspace,
+) -> None:
+    book = Selector(kind="entity", iri="http://example.org/lib#Book")
+    graph, fingerprint = workspace.load_graph("library")
+    taken, _outcome = fetch_block(
+        BlockStore(workspace.blocks_dir), "library", graph, fingerprint, book, workspace.root
+    )
+    first = taken.latest.version
+    store = StoreWithAReviewer(workspace, f"{taken.id}@{first}")
+
+    # The ontology says more about Book now, so fetching the block again
+    # gives it a second version. Meanwhile a second program verifies the first.
+    source = workspace.ontology_source("library")
+    source.write_text(
+        source.read_text(encoding="utf-8") + ':Book <urn:note> "a new statement" .\n',
+        encoding="utf-8",
+    )
+    graph, fingerprint = workspace.load_graph("library")
+    fetch_block(store, "library", graph, fingerprint, book, workspace.root)
+    store.reviewer_is_done()
+
+    stored = BlockStore(workspace.blocks_dir).get(taken.id)
+    assert len(stored.versions) == 2
+    assert stored.version(first).verified_by == "a reviewer"
+
+
+def test_writing_a_block_waits_for_the_lock_and_writes_nothing_without_it(
+    workspace: Workspace,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = BlockStore(workspace.blocks_dir)
+    lesson = write_block(store, text="Books have authors.")
+    graph, fingerprint = workspace.load_graph("library")
+    book = Selector(kind="entity", iri="http://example.org/lib#Book")
+    before = {path.name: path.read_bytes() for path in workspace.blocks_dir.iterdir()}
+
+    # Another program holds the lock of the project.
+    monkeypatch.setattr(lock, "LOCK_WAIT_SECONDS", 0.2)
+    other_program = subprocess.Popen(
+        [sys.executable, "-c", HOLD_THE_LOCK, str(workspace.space)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    assert other_program.stdout is not None
+    assert other_program.stdout.readline().strip() == "locked"
+    try:
+        with pytest.raises(LockError):
+            write_block(store, text="Poems have authors too.")
+        with pytest.raises(LockError):
+            revise_block(store, lesson.id, text="Books have one author or several.")
+        with pytest.raises(LockError):
+            fetch_block(store, "library", graph, fingerprint, book, workspace.root)
+
+        # No block was written or changed.
+        now = {path.name: path.read_bytes() for path in workspace.blocks_dir.iterdir()}
+        assert now == before
+    finally:
+        let_go(other_program)
+
+    # Once the other program has finished, all three go through.
+    write_block(store, text="Poems have authors too.")
+    revise_block(store, lesson.id, text="Books have one author or several.")
+    fetch_block(store, "library", graph, fingerprint, book, workspace.root)
+    assert len(store.all()) == 3

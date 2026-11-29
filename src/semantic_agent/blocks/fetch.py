@@ -20,6 +20,8 @@ still up to date are all the same steps:
 
 4. Save the block (``store.py``), unless the caller only wants to compare
    it with the ontology (``save=False``).
+
+Steps 3 and 4 are done while holding the project's lock (``lock.py``).
 """
 
 import hashlib
@@ -72,65 +74,70 @@ def fetch_block(
     Raises:
         BlockError: if the recipe cannot be carried out, what it picks cannot
             be kept as text, or the block cannot be saved.
+        LockError: if another program is changing the project right now.
     """
 
     # Step 1 and 2: carry out the recipe and describe what it picked.
     selection = select(graph, selector, workspace_root)
     version = make_version(selection, graph, ontology_fingerprint)
 
-    # Step 3: compare with what is stored.
+    # Step 3: compare with what is stored. From the reading of the stored
+    # block to its saving, this program holds the project's lock: another
+    # program that changes the same block (one that verifies a version, say)
+    # waits, and so cannot have its change written over by ours.
     identifier = block_id(ontology_name, selector)
-    stored = store.find(identifier)
+    with store.lock():
+        stored = store.find(identifier)
 
-    # For the debug log: what was taken, in words.
-    taken = (
-        f"took {selector.describe()} from '{ontology_name}': {version.statement_count} "
-        f"statement(s), version {version.version}"
-    )
+        # For the debug log: what was taken, in words.
+        taken = (
+            f"took {selector.describe()} from '{ontology_name}': {version.statement_count} "
+            f"statement(s), version {version.version}"
+        )
 
-    # The block is unchanged if it says the same as its latest version, and
-    # its statements are in the ontology, or are not, as they were then
-    # (`editable`). Comparing the content alone is not enough: a "lines"
-    # recipe reads the original file, which never changes.
-    if (
-        stored is not None
-        and stored.latest.version == version.version
-        and stored.latest.editable == version.editable
-    ):
-        log.debug("%s; the block %s holds that version already", taken, identifier)
-        return stored, "unchanged"
+        # The block is unchanged if it says the same as its latest version, and
+        # its statements are in the ontology, or are not, as they were then
+        # (`editable`). Comparing the content alone is not enough: a "lines"
+        # recipe reads the original file, which never changes.
+        if (
+            stored is not None
+            and stored.latest.version == version.version
+            and stored.latest.editable == version.editable
+        ):
+            log.debug("%s; the block %s holds that version already", taken, identifier)
+            return stored, "unchanged"
 
-    if stored is not None:
-        # `model_copy(update=...)` makes a copy with some fields replaced;
-        # the records themselves cannot be changed.
-        block = stored.model_copy(update={"versions": (*stored.versions, version)})
-        log.debug(
-            "%s, %s; the block %s was at version %s, %s, so this is a new version of it",
-            taken,
-            "can be rewritten" if version.editable else "read-only",
-            identifier,
-            stored.latest.version,
-            "can be rewritten" if stored.latest.editable else "read-only",
+        if stored is not None:
+            # `model_copy(update=...)` makes a copy with some fields replaced;
+            # the records themselves cannot be changed.
+            block = stored.model_copy(update={"versions": (*stored.versions, version)})
+            log.debug(
+                "%s, %s; the block %s was at version %s, %s, so this is a new version of it",
+                taken,
+                "can be rewritten" if version.editable else "read-only",
+                identifier,
+                stored.latest.version,
+                "can be rewritten" if stored.latest.editable else "read-only",
+            )
+            if save:
+                store.save(block)
+            return block, "new version"
+
+        log.debug("%s; this is a new block, %s", taken, identifier)
+
+        block = Block(
+            id=identifier,
+            ontology=ontology_name,
+            selector=selector,
+            about=_about(selector, selection),
+            title=selector.title(),
+            created_by=created_by,
+            note=note,
+            versions=(version,),
         )
         if save:
             store.save(block)
-        return block, "new version"
-
-    log.debug("%s; this is a new block, %s", taken, identifier)
-
-    block = Block(
-        id=identifier,
-        ontology=ontology_name,
-        selector=selector,
-        about=_about(selector, selection),
-        title=selector.title(),
-        created_by=created_by,
-        note=note,
-        versions=(version,),
-    )
-    if save:
-        store.save(block)
-    return block, "new"
+        return block, "new"
 
 
 def make_version(selection: Selection, graph: Graph, ontology_fingerprint: str) -> BlockVersion:

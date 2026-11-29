@@ -310,7 +310,7 @@ def block_write(
             based_on=based_on or [],
             note=note,
         )
-    except BlockError as error:
+    except (BlockError, LockError) as error:
         fail(str(error))
     typer.echo(block_as_text(block, block.latest, "written"))
 
@@ -334,7 +334,7 @@ def block_revise(
         block = revise_block(
             store, block_id, text=text or "", statements=_read_file(statements), graph=graph
         )
-    except BlockError as error:
+    except (BlockError, LockError) as error:
         fail(str(error))
     typer.echo(block_as_text(block, block.latest, "new version"))
 
@@ -485,7 +485,7 @@ def _fetch_and_print(
         block, outcome = fetch_block(
             store, name, graph, fingerprint, selector, workspace.root, note=note
         )
-    except BlockError as error:
+    except (BlockError, LockError) as error:
         fail(str(error))
 
     typer.echo(block_as_text(block, block.latest, outcome))

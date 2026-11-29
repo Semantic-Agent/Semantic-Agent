@@ -35,6 +35,7 @@ import hashlib
 import io
 import logging
 import re
+import secrets
 import tempfile
 from pathlib import Path
 from time import monotonic
@@ -354,10 +355,17 @@ def write_safely(target: Path, content: bytes) -> None:
 
     We write under a temporary name first and rename at the end. If the
     program is interrupted halfway, nothing is left under the final name.
+
+    The temporary name is another one for every call, for example
+    ``b-0d0162bffa.json.3f9a1c07.part``. Two programs, or two threads, that
+    write the same file at the same moment then each have a file of their
+    own. With one name for both, the first to finish would rename the
+    other's file away, and the other's rename would fail.
     """
 
     target.parent.mkdir(parents=True, exist_ok=True)
-    unfinished = target.with_name(target.name + ".part")
+    # `secrets.token_hex(4)` gives eight random characters.
+    unfinished = target.with_name(f"{target.name}.{secrets.token_hex(4)}.part")
     try:
         unfinished.write_bytes(content)
         unfinished.replace(target)  # rename

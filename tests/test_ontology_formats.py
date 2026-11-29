@@ -24,7 +24,7 @@ from semantic_agent.ontology import (
     rdf_version_of,
     write_removals,
 )
-from semantic_agent.ontology.formats import detect_format
+from semantic_agent.ontology.formats import detect_format, write_safely
 from semantic_agent.workspace import Workspace, manifest_path
 
 runner = CliRunner()
@@ -515,3 +515,33 @@ def test_a_removed_list_written_anew_while_it_is_read_gives_the_old_list_whole(
     # The statements are those of the old list, and so is the fingerprint.
     assert classes_in(graph) == [PAPER]
     assert fingerprint == old_fingerprint
+
+
+# ----- writing a file safely ---------------------------------------------------
+
+
+def test_two_writers_of_one_file_do_not_share_a_temporary_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = tmp_path / "block.json"
+    rename = Path.replace
+    writers = []
+
+    def rename_after_a_second_writer(unfinished: Path, final: Path) -> Path:
+        # The first writer has written its temporary file and is about to
+        # rename it. At this moment a second writer writes the same file,
+        # from start to finish.
+        writers.append(unfinished.name)
+        if len(writers) == 1:
+            write_safely(target, b"from the second writer")
+        return rename(unfinished, final)
+
+    monkeypatch.setattr(Path, "replace", rename_after_a_second_writer)
+
+    # With one temporary file for both, the second writer would rename the
+    # first one's file away, and the first one's own rename would fail.
+    write_safely(target, b"from the first writer")
+
+    assert writers[0] != writers[1]  # each had a temporary file of its own
+    assert target.read_bytes() == b"from the first writer"  # it renamed last
+    assert [path.name for path in tmp_path.iterdir()] == ["block.json"]  # nothing is left over

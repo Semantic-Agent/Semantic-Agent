@@ -9,16 +9,22 @@ actually saw. They live in the ``blocks/`` folder of the workspace::
 
 Nothing in a block file is ever removed. Saving a block that already exists
 writes the file again with one more version at the end.
+
+Whoever changes a block reads its file, works out the new one and writes it.
+All of that is done while holding the project's lock (``BlockStore.lock``),
+so that two programs cannot each write over what the other has just written.
 """
 
 import logging
 import re
+from contextlib import AbstractContextManager
 from pathlib import Path
 
 from pydantic import ValidationError
 
 from semantic_agent.blocks.model import Block, BlockError
 from semantic_agent.debug import DETAIL
+from semantic_agent.lock import project_lock
 from semantic_agent.ontology.formats import write_safely
 
 # What this file writes down in debug mode (see debug.py).
@@ -41,6 +47,28 @@ class BlockStore:
         """Return the file a block is, or would be, stored in."""
 
         return self.folder / f"{block_id}.json"
+
+    def lock(self) -> AbstractContextManager[None]:
+        """Hold the lock of the project these blocks belong to (see ``lock.py``).
+
+        To be used with ``with``, around the reading of a block, the working
+        out of what it becomes, and its saving::
+
+            with store.lock():
+                block = store.get(block_id)
+                ...
+                store.save(changed)
+
+        The blocks folder lies in the project's workspace
+        (``.semantic-space/blocks``), and the lock is that workspace's: the
+        same one that accepting a proposal and verifying a block hold.
+
+        Raises (on entering the ``with`` block):
+            LockError: if another program holds the lock and does not finish
+                in time.
+        """
+
+        return project_lock(self.folder.parent)
 
     def find(self, block_id: str) -> Block | None:
         """Return the block with this id, or ``None`` if there is no such block.

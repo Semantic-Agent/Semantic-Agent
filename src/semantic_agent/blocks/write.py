@@ -83,48 +83,53 @@ def write_block(
         BlockError: if both or neither of text and statements are given, the
             Turtle cannot be read or would not be kept as it is, or a block
             named in ``based_on`` does not exist.
+        LockError: if another program is changing the project right now.
     """
 
     version = _version_from(text, statements, graph)
 
-    # Every block that is named as evidence must exist. A reference without
-    # a version means the latest version of that block.
-    evidence = []
-    for reference in based_on:
-        other_id, _, other_version = reference.partition("@")
-        other = store.get(other_id)
-        if other_version:
-            other.version(other_version)  # raises BlockError if there is no such version
-        else:
-            other_version = other.latest.version
-        evidence.append(f"{other_id}@{other_version}")
+    # One program changes the blocks of a project at a time (see lock.py):
+    # the blocks named as evidence are read, and the new block is saved,
+    # while this one holds the lock.
+    with store.lock():
+        # Every block that is named as evidence must exist. A reference without
+        # a version means the latest version of that block.
+        evidence = []
+        for reference in based_on:
+            other_id, _, other_version = reference.partition("@")
+            other = store.get(other_id)
+            if other_version:
+                other.version(other_version)  # raises BlockError if there is no such version
+            else:
+                other_version = other.latest.version
+            evidence.append(f"{other_id}@{other_version}")
 
-    if not title:
-        title = _title_for(version, about)
+        if not title:
+            title = _title_for(version, about)
 
-    # `secrets.token_hex(5)` gives ten random characters. They make this
-    # block's recipe, and so its id, different from every other written block.
-    selector = Selector(kind="written", key=secrets.token_hex(5))
-    block = Block(
-        id=block_id(ontology, selector),
-        ontology=ontology,
-        selector=selector,
-        about=tuple(about),
-        title=title,
-        created_by=created_by,
-        note=note,
-        based_on=tuple(evidence),
-        versions=(version,),
-    )
-    log.debug(
-        "writing down a new block %s: %s, about %d thing(s), resting on %d block(s)",
-        block.id,
-        version.form,
-        len(block.about),
-        len(evidence),
-    )
-    store.save(block)
-    return block
+        # `secrets.token_hex(5)` gives ten random characters. They make this
+        # block's recipe, and so its id, different from every other written block.
+        selector = Selector(kind="written", key=secrets.token_hex(5))
+        block = Block(
+            id=block_id(ontology, selector),
+            ontology=ontology,
+            selector=selector,
+            about=tuple(about),
+            title=title,
+            created_by=created_by,
+            note=note,
+            based_on=tuple(evidence),
+            versions=(version,),
+        )
+        log.debug(
+            "writing down a new block %s: %s, about %d thing(s), resting on %d block(s)",
+            block.id,
+            version.form,
+            len(block.about),
+            len(evidence),
+        )
+        store.save(block)
+        return block
 
 
 def revise_block(
@@ -143,32 +148,39 @@ def revise_block(
         BlockError: if there is no such block, it is not a written block,
             the new content says the same as the latest version, or its
             Turtle cannot be read or would not be kept as it is.
+        LockError: if another program is changing the project right now.
     """
 
-    block = store.get(block_ref.partition("@")[0])
-    if block.selector.kind != "written":
-        msg = (
-            f"block {block.id} was taken from an ontology, so it cannot be revised; "
-            "it changes when the ontology changes"
+    # From the reading of the block to its saving, this program holds the
+    # project's lock (see lock.py). Another program that changes the same
+    # block, one that verifies a version of it, say, waits until the new
+    # version is saved; otherwise our older view of the block would be
+    # written over its change.
+    with store.lock():
+        block = store.get(block_ref.partition("@")[0])
+        if block.selector.kind != "written":
+            msg = (
+                f"block {block.id} was taken from an ontology, so it cannot be revised; "
+                "it changes when the ontology changes"
+            )
+            raise BlockError(msg)
+
+        version = _version_from(text, statements, graph)
+        if version.version == block.latest.version:
+            msg = f"the new content says the same as block {block.id} already does"
+            raise BlockError(msg)
+
+        # `model_copy(update=...)` makes a copy with some fields replaced; the
+        # records themselves cannot be changed.
+        revised = block.model_copy(update={"versions": (*block.versions, version)})
+        log.debug(
+            "giving the written block %s a new version: %s, after %s",
+            block.id,
+            version.version,
+            block.latest.version,
         )
-        raise BlockError(msg)
-
-    version = _version_from(text, statements, graph)
-    if version.version == block.latest.version:
-        msg = f"the new content says the same as block {block.id} already does"
-        raise BlockError(msg)
-
-    # `model_copy(update=...)` makes a copy with some fields replaced; the
-    # records themselves cannot be changed.
-    revised = block.model_copy(update={"versions": (*block.versions, version)})
-    log.debug(
-        "giving the written block %s a new version: %s, after %s",
-        block.id,
-        version.version,
-        block.latest.version,
-    )
-    store.save(revised)
-    return revised
+        store.save(revised)
+        return revised
 
 
 # ---------------------------------------------------------------------------
