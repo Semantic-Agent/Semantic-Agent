@@ -9,7 +9,7 @@ import json
 from pathlib import Path
 
 import pytest
-from rdflib import BNode, Graph, URIRef
+from rdflib import BNode, Graph, Literal, URIRef
 from typer.testing import CliRunner
 
 from semantic_agent.cli import app
@@ -219,6 +219,30 @@ def test_everything_about_a_class_can_be_removed(library: Library) -> None:
 
     after = library.remove(*removals)
     assert NS + "Author" not in after.classes
+
+
+def test_a_formula_with_a_line_separator_in_a_value_can_be_removed() -> None:
+    # U+2028 is the character "line separator". It comes with text pasted
+    # from a PDF, and it may stand inside a value: it does not end a line
+    # of the N-Triples text that an entry keeps of a formula.
+    motto = "Read first.\u2028Write afterwards."
+    graph = turtle(f"""
+        :Author a owl:Class ;
+            rdfs:subClassOf [ a owl:Restriction ; owl:onProperty :motto ; owl:hasValue "{motto}" ] .
+    """)
+
+    removals = removals_for(everything_about(graph, "Author"))
+
+    # What the entry keeps can be read back, and says what the formula says.
+    (formula,) = [removal for removal in removals if removal.kind == "formula"]
+    kept = Graph()
+    kept.parse(data=formula.content, format="nt")
+    assert len(kept) == 4  # the link, and the restriction's three statements
+    assert Literal(motto) in set(kept.objects())
+
+    # So the formula is found in the ontology, and taken out.
+    assert apply_removals(graph, removals) == []
+    assert len(graph) == 0
 
 
 # ----- formulas that two things share ---------------------------------------------

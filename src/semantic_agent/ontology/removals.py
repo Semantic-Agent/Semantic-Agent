@@ -444,7 +444,11 @@ def removals_for(statements: Graph, *, proposal: str = "") -> list[Removal]:
 def _as_n_triples(graph: Graph) -> str:
     """Write a small graph as N-Triples text, with its lines in a fixed order."""
 
-    lines = graph.serialize(format="nt").strip().splitlines()
+    # rdflib writes one statement per line. Cut at the line end "\n" only.
+    # `splitlines()` would also cut at other characters, such as U+2028,
+    # which may stand inside a value: the two halves of such a line are not
+    # N-Triples, and the entry could not be read back.
+    lines = graph.serialize(format="nt").strip().split("\n")
     return "\n".join(sorted(lines)) + "\n"
 
 
