@@ -377,7 +377,9 @@ def _explained(ask: Any, config: ModelConfig) -> Any:
 
     import openai
 
-    where = config.base_url or "OpenAI"
+    # Where the request went, in words. A password written into the address
+    # is not repeated: these messages end up on the screen and in a record.
+    where = config.location
     try:
         return ask()
     except openai.AuthenticationError:

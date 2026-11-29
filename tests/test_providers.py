@@ -724,6 +724,21 @@ def test_a_server_that_asks_for_a_key_is_told_how_to_name_one() -> None:
     assert "OPENAI_API_KEY" not in str(told.value)
 
 
+def test_an_error_of_a_server_does_not_show_the_password_in_its_address() -> None:
+    behind_a_password = ModelConfig(
+        provider="openai", model="qwen", base_url="https://ann:PASSWORD123@gateway.example/v1"
+    )
+    client = FakeOpenAI([status_error(openai.NotFoundError, 404, "no such model")])
+
+    with pytest.raises(ProviderError, match="does not know the model") as told:
+        OpenAIProvider(behind_a_password, client).start("", TOOLS).send("Hi")
+
+    # The address is named, so that the person knows which server answered...
+    assert "https://ann:***@gateway.example/v1" in str(told.value)
+    # ...without the password: an error ends up on the screen and in a run's record.
+    assert "PASSWORD123" not in str(told.value)
+
+
 # ---------------------------------------------------------------------------
 # A whole run, through a provider
 # ---------------------------------------------------------------------------
