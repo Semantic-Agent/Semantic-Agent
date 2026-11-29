@@ -17,7 +17,8 @@ still up to date are all the same steps:
      file, or the result of a query, can go on saying the same after
      their statements were taken out of the ontology.
 
-4. Save the block (``store.py``).
+4. Save the block (``store.py``), unless the caller only wants to compare
+   it with the ontology (``save=False``).
 """
 
 import hashlib
@@ -50,12 +51,17 @@ def fetch_block(
     *,
     created_by: str = "command line",
     note: str = "",
+    save: bool = True,
 ) -> tuple[Block, Outcome]:
     """Carry out a recipe on an ontology, and record the block it gives.
 
     ``graph`` is the ontology as a graph of statements and
     ``ontology_fingerprint`` its fingerprint; both come from ``load_graph``.
     ``created_by`` and ``note`` are only used when the block is new.
+
+    ``save`` is False for a caller that only wants to compare the block
+    with the ontology, such as a command that looks and must not write.
+    The result is the same, but nothing is written to the store.
 
     Returns:
         The block, with the content just fetched as its latest version, and
@@ -103,7 +109,8 @@ def fetch_block(
             stored.latest.version,
             "can be rewritten" if stored.latest.editable else "read-only",
         )
-        store.save(block)
+        if save:
+            store.save(block)
         return block, "new version"
 
     log.debug("%s; this is a new block, %s", taken, identifier)
@@ -118,7 +125,8 @@ def fetch_block(
         note=note,
         versions=(version,),
     )
-    store.save(block)
+    if save:
+        store.save(block)
     return block, "new"
 
 

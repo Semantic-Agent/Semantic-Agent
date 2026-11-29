@@ -51,13 +51,13 @@ log = logging.getLogger(__name__)
 
 
 def check_proposal(workspace: Workspace, proposal: Proposal) -> None:
-    """Check that a proposal could be accepted right now.
+    """Check that a proposal could be accepted right now. Nothing is written.
 
     Raises:
         ProposalError: if it could not; the message says why.
     """
 
-    _checked_graph(workspace, proposal)
+    _checked_graph(workspace, proposal, save_blocks=False)
 
 
 def accept_proposal(
@@ -102,7 +102,7 @@ def accept_proposal(
         read_change_log(workspace.change_log)
 
         # Step 1: does it still fit?
-        graph, fingerprint_before = _checked_graph(workspace, proposal)
+        graph, fingerprint_before = _checked_graph(workspace, proposal, save_blocks=True)
 
         # Steps 2 to 4 write five files, one after the other. Remember what
         # each of them holds now, so that all can be put back if one of the
@@ -224,8 +224,15 @@ def _require_undecided(proposal: Proposal) -> None:
         raise ProposalError(msg)
 
 
-def _checked_graph(workspace: Workspace, proposal: Proposal) -> tuple[Graph, str]:
+def _checked_graph(
+    workspace: Workspace, proposal: Proposal, *, save_blocks: bool
+) -> tuple[Graph, str]:
     """Check that a proposal can be accepted now; return the ontology it applies to.
+
+    The blocks the proposal was based on are taken again and compared.
+    ``save_blocks`` says whether a block that has changed gets what it says
+    now as a new version (see ``fresh_block``). Accepting does that;
+    looking at a proposal must not write, and passes False.
 
     Returns:
         The ontology as it is now (its statements and its fingerprint).
@@ -239,7 +246,8 @@ def _checked_graph(workspace: Workspace, proposal: Proposal) -> tuple[Graph, str
 
     # Every block the proposal was based on must still say the same.
     blocks = [
-        fresh_block(workspace, graph, fingerprint, block_ref) for block_ref in proposal.based_on
+        fresh_block(workspace, graph, fingerprint, block_ref, save=save_blocks)
+        for block_ref in proposal.based_on
     ]
 
     # And the ontology must still make all of its statements. A proposal can

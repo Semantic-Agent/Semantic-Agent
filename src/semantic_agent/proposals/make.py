@@ -239,7 +239,9 @@ def propose_replace(
 # ---------------------------------------------------------------------------
 
 
-def fresh_block(workspace: Workspace, graph: Graph, fingerprint: str, block_ref: str) -> Block:
+def fresh_block(
+    workspace: Workspace, graph: Graph, fingerprint: str, block_ref: str, *, save: bool = True
+) -> Block:
     """Fetch a block again and make sure it still has the version in ``block_ref``.
 
     ``block_ref`` is written "id@version". ``graph`` and ``fingerprint``
@@ -248,6 +250,10 @@ def fresh_block(workspace: Workspace, graph: Graph, fingerprint: str, block_ref:
     This is the rule a text editor follows when it refuses to save over a
     file that has changed on disk: a change that was worked out from one
     version of a block may not be applied to another.
+
+    If the block has changed, what it says now is kept as a new version of
+    it. ``save`` is False for a caller that only looks, such as ``proposal
+    show``: the comparison is the same, and the block's file is left alone.
 
     Raises:
         ProposalError: if the ontology no longer says what that version says.
@@ -260,9 +266,9 @@ def fresh_block(workspace: Workspace, graph: Graph, fingerprint: str, block_ref:
 
     try:
         # If the content has changed, this adds the new content to the block
-        # as a new version.
+        # as a new version (and keeps it, unless `save` is False).
         block, _outcome = fetch_block(
-            store, stored.ontology, graph, fingerprint, stored.selector, workspace.root
+            store, stored.ontology, graph, fingerprint, stored.selector, workspace.root, save=save
         )
     except BlockError as error:
         msg = f"block {block_id} can no longer be taken from the ontology: {error}"
@@ -277,7 +283,7 @@ def fresh_block(workspace: Workspace, graph: Graph, fingerprint: str, block_ref:
         )
         msg = (
             f"block {block_id} is not at version {version} any more: the ontology "
-            f"has changed since. Look at it again with 'block show {block_id}' "
+            f"has changed since. Take it again with 'block refresh {block_id}' "
             "and make the proposal from what it says now"
         )
         raise ProposalError(msg)

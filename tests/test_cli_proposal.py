@@ -71,6 +71,19 @@ def block_id_about(workspace: Path, name: str) -> str:
     return match.group(1)
 
 
+def files_of(workspace: Path) -> dict[Path, bytes]:
+    """Return every file the workspace keeps, with its contents.
+
+    The cache is left out: it holds the lock file, which is not a record.
+    """
+
+    return {
+        path: path.read_bytes()
+        for path in (workspace / ".semantic-space").rglob("*")
+        if path.is_file() and "cache" not in path.parts
+    }
+
+
 # ----- propose add, then accept ---------------------------------------------------
 
 
@@ -200,6 +213,34 @@ def test_replace_shows_the_difference_and_goes_stale(workspace: Path) -> None:
     refused = run(workspace, "proposal", "accept", proposal_id_of(second))
     assert refused.exit_code == 1
     assert "not at version" in refused.output
+
+
+def test_showing_a_stale_proposal_writes_nothing(workspace: Path) -> None:
+    # Two rewrites of Author are proposed from the same version of its block,
+    # and the first is accepted: the second is now out of date.
+    block_id = block_id_about(workspace, "Author")
+    content = run(workspace, "block", "show", block_id).output.split("\n\n", 1)[1]
+    rewrite = workspace / "author.ttl"
+    rewrite.write_text(content.replace("owl:someValuesFrom", "owl:allValuesFrom"), encoding="utf-8")
+    first = run(workspace, "propose", "replace", block_id, str(rewrite))
+    second = run(workspace, "propose", "replace", block_id, str(rewrite), "--note", "again")
+    assert run(workspace, "proposal", "accept", proposal_id_of(first)).exit_code == 0
+    block_file = workspace / ".semantic-space" / "blocks" / f"{block_id}.json"
+    block_before = block_file.read_bytes()
+    files_before = files_of(workspace)
+
+    stale = run(workspace, "proposal", "show", proposal_id_of(second))
+
+    assert stale.exit_code == 0
+    assert "Cannot be accepted as it is:" in stale.output
+    assert "not at version" in stale.output
+    # Looking wrote nothing. The block was compared with the ontology, but
+    # what the ontology says now was not added to it as a new version.
+    assert block_file.read_bytes() == block_before
+    assert files_of(workspace) == files_before
+    # The message names the command that takes the block again.
+    assert f"'block refresh {block_id}'" in " ".join(stale.output.split())
+    assert "(new version)" in run(workspace, "block", "refresh", block_id).output
 
 
 # ----- list, reject, history ------------------------------------------------------
