@@ -1095,6 +1095,22 @@ def test_partial_tool_call_leaves_the_turn_retryable(
     assert json.loads(plan.requests[-1].content) == failed_request
 
 
+def test_a_message_without_words_is_an_ordinary_reply(plan: PlanServer) -> None:
+    login()
+    conversation = new_chat()
+    plan.reply(message(""))
+    plan.reply(message("Hello."))
+
+    # As with the other providers: an empty reply is a reply, not an error.
+    # (The chat then says that the model answered nothing.)
+    empty = conversation.send("Hi")
+    assert (empty.text, empty.calls, empty.stop) == ("", (), "end")
+    # The conversation goes on, with the first message in it.
+    assert conversation.send("Hi again").text == "Hello."
+    sent = json.loads(plan.requests[-1].content)["input"]
+    assert [item["content"] for item in sent if item.get("role") == "user"] == ["Hi", "Hi again"]
+
+
 def test_a_tool_call_with_unreadable_arguments_is_not_sent_back_as_it_came(
     plan: PlanServer,
 ) -> None:

@@ -462,6 +462,10 @@ class ChatSession:
             )
         elif turn.ended == "cut_off":
             self.io.show("(The reply was too long and was cut off. Ask for less at once.)")
+        elif turn.ended == "answered" and turn.reply is not None and not turn.reply.text.strip():
+            # The model ended its turn without a word. Nothing was printed
+            # for it, so the person is told, and not left to wonder.
+            self.io.show("(The model answered nothing. Ask again, or put it another way.)")
         elif turn.ended in ("step_limit", "time_limit"):
             self.io.show(
                 f"(The assistant used all {self.limits.max_steps} steps of this turn. "

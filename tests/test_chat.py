@@ -644,6 +644,37 @@ def test_a_refusal_leaves_the_chat_usable(workspace: Workspace) -> None:
     assert person.shown[-1] == "Hello."
 
 
+@pytest.mark.parametrize("nothing", ["", " \n"])
+def test_an_empty_reply_is_said_to_be_empty(workspace: Workspace, nothing: str) -> None:
+    model = ScriptedProvider([says(nothing), says("Hello.")])
+    person = Person()
+    chat = start_chat(workspace, model, person)
+
+    chat.handle("Hi")
+    # The person is not left with a new prompt and no word of what happened.
+    assert person.shown[-1:] == ["(The model answered nothing. Ask again, or put it another way.)"]
+
+    chat.handle("Hi")
+    assert person.shown[-1] == "Hello."
+    # The first message did arrive: the briefing is not sent a second time.
+    assert model.sent[1].text == "Hi"
+
+
+def test_an_empty_reply_after_a_tool_is_said_to_be_empty(workspace: Workspace) -> None:
+    model = ScriptedProvider(
+        [calls(("search_entities", {"ontology": "library", "text": "novel"})), says("")]
+    )
+    person = Person()
+    chat = start_chat(workspace, model, person)
+
+    chat.handle("Is there a class for novels?")
+
+    assert person.shown[-2:] == [
+        "  · search_entities ontology='library' text='novel'  ok",
+        "(The model answered nothing. Ask again, or put it another way.)",
+    ]
+
+
 # ----- the command ----------------------------------------------------------------------
 
 

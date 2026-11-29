@@ -375,6 +375,19 @@ def test_a_refusal_is_not_kept_in_the_conversation() -> None:
     ]
 
 
+def test_an_empty_reply_of_claude_is_an_ordinary_reply() -> None:
+    client = FakeAnthropic([claude_reply(), claude_reply(text("Hello."))])
+    conversation = AnthropicProvider(CLAUDE, client).start("", TOOLS)
+
+    empty = conversation.send("Hi")
+    conversation.send("Hi again")
+
+    # A reply, not an error. (The chat then says that the model answered nothing.)
+    assert (empty.text, empty.calls, empty.stop) == ("", (), "end")
+    # The API accepts no empty reply in the history, so only our message is kept.
+    assert [message["role"] for message in client.requests[1]["messages"]] == ["user", "user"]
+
+
 def test_a_reply_of_claude_with_one_call_id_twice_is_not_taken() -> None:
     twice = claude_reply(
         tool_use("toolu_1", "search_entities", {"text": "x"}),
@@ -536,6 +549,18 @@ def test_a_failed_send_leaves_the_conversation_as_it_was() -> None:
         {"role": "system", "content": "Be useful."},
         {"role": "user", "content": "Hi"},
     ]
+
+
+def test_an_empty_reply_is_an_ordinary_reply() -> None:
+    client = FakeOpenAI([openai_reply(None), openai_reply("Hello.")])
+    conversation = OpenAIProvider(LOCAL, client).start("Be useful.", TOOLS)
+
+    empty = conversation.send("Hi")
+    conversation.send("Hi again")
+
+    # A reply, not an error. (The chat then says that the model answered nothing.)
+    assert (empty.text, empty.calls, empty.stop) == ("", (), "end")
+    assert client.requests[1]["messages"][2] == {"role": "assistant", "content": ""}
 
 
 def test_a_reply_with_one_call_id_twice_is_not_taken() -> None:
