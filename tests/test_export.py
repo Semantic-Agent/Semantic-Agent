@@ -11,7 +11,8 @@ import pytest
 from typer.testing import CliRunner
 
 from semantic_agent.cli import app
-from semantic_agent.ontology import OntologyError, export_ontology, load_ontology
+from semantic_agent.ontology import OntologyError, export_ontology, load_graph, load_ontology
+from semantic_agent.ontology.formulas import say_the_same
 from semantic_agent.workspace import Workspace, write_manifest
 
 runner = CliRunner()
@@ -153,6 +154,73 @@ def test_export_to_rdf_xml_explains_when_a_property_name_does_not_fit(tmp_path: 
     assert not (tmp_path / "exported.owl").exists()  # nothing half-written is left
 
     assert export_ontology(source, None, tmp_path / "exported.ttl") == 1
+
+
+# ----- an export that would not be the ontology ----------------------------------
+
+PREFIXES = """\
+@prefix : <http://example.org/lib#> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+"""
+
+# A text with a "form feed" character in it (written \u000C in Turtle). XML
+# has no way to write that character, so the RDF/XML file cannot be read back.
+FORM_FEED_TTL = PREFIXES + ':Book a owl:Class ; rdfs:comment "page\\u000Cbreak" .\n'
+
+# A class, and a nameless thing of that class that refers to itself. Written
+# as JSON-LD, only the first of the three statements comes back.
+SELF_REFERENCE_TTL = PREFIXES + ":Book a owl:Class .\n_:it a :Book ; :cites _:it .\n"
+
+# A list of two whose second cell has a name of its own. Written as Turtle,
+# the cell comes back without its name: five statements, as before.
+NAMED_CELL_TTL = PREFIXES + (
+    ":shelf :holds _:first .\n"
+    "_:first rdf:first :Novel ; rdf:rest :secondCell .\n"
+    ":secondCell rdf:first :Poem ; rdf:rest rdf:nil .\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("text", "ending"),
+    [
+        pytest.param(FORM_FEED_TTL, ".owl", id="cannot-be-read-back"),
+        pytest.param(SELF_REFERENCE_TTL, ".jsonld", id="statements-are-lost"),
+        pytest.param(NAMED_CELL_TTL, ".ttl", id="says-something-else"),
+    ],
+)
+def test_an_export_that_is_not_the_ontology_leaves_the_target_as_it_was(
+    tmp_path: Path, text: str, ending: str
+) -> None:
+    source = write(tmp_path / "library.ttl", text)
+    new_target = tmp_path / "out" / f"new{ending}"
+    old_target = write(tmp_path / f"old{ending}", "an earlier, good export\n")
+
+    with pytest.raises(OntologyError):
+        export_ontology(source, None, new_target)
+    with pytest.raises(OntologyError) as refused:
+        export_ontology(source, None, old_target, overwrite=True)
+
+    # No new file, the earlier export is what it was, and nothing else is
+    # left behind in its folder.
+    assert not new_target.exists()
+    assert old_target.read_text(encoding="utf-8") == "an earlier, good export\n"
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["library.ttl", f"old{ending}"]
+    # The message names the file that was asked for, and a way out.
+    assert f"the export to {old_target} was not kept" in str(refused.value)
+    assert ".nt" in str(refused.value)
+
+
+@pytest.mark.parametrize("text", [FORM_FEED_TTL, SELF_REFERENCE_TTL, NAMED_CELL_TTL])
+def test_n_triples_holds_what_the_other_formats_do_not(tmp_path: Path, text: str) -> None:
+    source = write(tmp_path / "library.ttl", text)
+    target = tmp_path / "exported.nt"
+
+    statements = export_ontology(source, None, target)
+
+    assert say_the_same(load_graph(target)[0], load_graph(source)[0])
+    assert statements == len(load_graph(source)[0])
 
 
 # ----- the export command -------------------------------------------------------

@@ -8,10 +8,12 @@ produces that file.
 The steps:
 
 1. Read the original with its accepted changes into one graph (``graph.py``).
-2. Write the graph to the target file with rdflib.
-3. Read the new file back and compare it with what we meant to write. If the
-   two differ, the file is deleted and an error is raised, so a damaged
-   export is never left behind.
+2. Write the graph with rdflib, in memory: not yet to the target.
+3. Read what was written back and compare its statements with the ones we
+   meant to write. Not every format can hold every ontology, and a file can
+   be written without complaint and still say less, or something else.
+4. Only if the two say the same, write the target. Otherwise an error is
+   raised and the target is as it was: not there, or still the earlier file.
 
 The exported file has the same content as the ontology, but not the layout
 of the original file: comments and the order of statements are not kept.
@@ -21,10 +23,11 @@ That is why the export always goes to a new file.
 import logging
 from pathlib import Path
 
-from semantic_agent.ontology.formats import OntologyError
-from semantic_agent.ontology.graph import load_graph, save_graph
-from semantic_agent.ontology.loader import load_ontology, read_records
-from semantic_agent.ontology.records import same_records
+from rdflib import Graph
+
+from semantic_agent.ontology.formats import OntologyError, rdflib_format_of, write_safely
+from semantic_agent.ontology.formulas import say_the_same
+from semantic_agent.ontology.graph import graph_as_bytes, load_graph
 
 # What this file writes down in debug mode (see debug.py).
 log = logging.getLogger(__name__)
@@ -42,7 +45,8 @@ def export_ontology(
 
     ``overlay`` holds the added statements and ``removed`` the removed list.
 
-    The RDF format is chosen by the ending of ``target``; see ``save_graph``.
+    The RDF format is chosen by the ending of ``target``; see ``save_graph``
+    in ``graph.py``.
 
     Returns:
         The number of statements (triples) written.
@@ -51,7 +55,7 @@ def export_ontology(
         OntologyError: if the ontology cannot be read, the target would
             replace one of the ontology's own files, the target exists and
             ``overwrite`` is false, or the written file does not read back
-            the same.
+            the same. The target is then as it was.
     """
 
     # Never write over the ontology's own files.
@@ -68,18 +72,40 @@ def export_ontology(
         msg = f"{target} already exists; pass --force to replace it"
         raise OntologyError(msg)
 
-    # Step 1 and 2: read everything into one graph and write it out.
-    graph, content_hash = load_graph(source, overlay, removed)
-    save_graph(graph, target)
+    # Step 1: read everything into one graph.
+    graph, _fingerprint = load_graph(source, overlay, removed)
 
-    # Step 3: read the file back and compare the records with the ones the
-    # graph gives directly. This catches a format that silently lost something.
-    expected = read_records(graph, content_hash)
-    written = load_ontology(target)
-    if not same_records(written, expected):
-        target.unlink(missing_ok=True)
-        msg = f"the export to {target} did not read back the same, so it was not kept"
+    # Step 2: write the graph out, in memory. The ending of the target
+    # chooses the format.
+    content = graph_as_bytes(graph, target)
+
+    # What to try when a format cannot hold the ontology: the end of both
+    # messages below.
+    way_out = "Try another ending for the file: .nt (N-Triples) holds every ontology as it is"
+
+    # Step 3: read what was written back, and compare all of its statements
+    # with the graph by what they say.
+    written = Graph()
+    try:
+        written.parse(data=content, format=rdflib_format_of(target))
+    except Exception as error:
+        # rdflib raises many different error types depending on the format.
+        msg = (
+            f"the export to {target} was not kept: what was written cannot be read "
+            f"back ({error}). {way_out}"
+        )
+        raise OntologyError(msg) from error
+
+    if len(written) != len(graph) or not say_the_same(written, graph):
+        msg = (
+            f"the export to {target} was not kept: the ontology has {len(graph)} "
+            f"statements, and what was written reads back as {len(written)} that do "
+            f"not say the same. {way_out}"
+        )
         raise OntologyError(msg)
 
-    log.debug("exported to %s; read back, the file gives the same records", target)
+    # Step 4: what was written is good. Only now does it become the target.
+    write_safely(target, content)
+
+    log.debug("exported to %s; read back, the file says the same as the ontology", target)
     return len(graph)

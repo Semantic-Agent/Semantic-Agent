@@ -18,7 +18,7 @@ This module is the single place where the files are combined:
 * ``fingerprint_of`` returns that fingerprint alone. It only reads the bytes
   of the files, which is fast, where ``load_graph`` has to understand them.
 * ``save_graph`` writes a graph to a file in the RDF format that the file's
-  ending names.
+  ending names; ``graph_as_bytes`` gives what it would write.
 
 The records (``loader.py``), the export (``export.py``) and the endpoint all
 start from ``load_graph``, so they always see exactly the same ontology.
@@ -178,6 +178,21 @@ def save_graph(graph: Graph, target: Path) -> None:
             be written in that format.
     """
 
+    content = graph_as_bytes(graph, target)
+    write_safely(target, content)
+    log.log(DETAIL, "wrote %s: %d statements, as %s", target, len(graph), rdflib_format_of(target))
+
+
+def graph_as_bytes(graph: Graph, target: Path) -> bytes:
+    """Return what ``save_graph`` would write to the file ``target``, without writing it.
+
+    The export uses this to read a file back before the file is there
+    (see ``export.py``).
+
+    Raises:
+        OntologyError: as ``save_graph``.
+    """
+
     rdf_format = rdflib_format_of(target)
 
     try:
@@ -191,9 +206,7 @@ def save_graph(graph: Graph, target: Path) -> None:
             # Turtle has no such limit.
             msg += "; RDF/XML cannot hold every ontology, try a .ttl file instead"
         raise OntologyError(msg) from error
-
-    write_safely(target, content)
-    log.log(DETAIL, "wrote %s: %d statements, as %s", target, len(graph), rdf_format)
+    return content
 
 
 def _refuse_named_graphs(source: Path, graph: Graph) -> None:
