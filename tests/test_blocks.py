@@ -22,7 +22,7 @@ from semantic_agent.blocks import (
     file_fingerprint,
     form_in_words,
 )
-from semantic_agent.blocks.select import select
+from semantic_agent.blocks.select import Selection, select
 from semantic_agent.ontology import load_graph
 
 NS = "http://example.org/lib#"  # every name in the test ontology starts with this
@@ -697,6 +697,167 @@ def test_lines_of_an_rdf_xml_file_are_read_as_statements(tmp_path: Path) -> None
     assert from_lines.latest.form == "statements"
     assert from_lines.latest.editable is True
     assert from_lines.latest.version == from_entity.latest.version  # they say the same
+
+
+def lines_of(root: Path, file_name: str, text: str, first_line: int, last_line: int) -> Selection:
+    """Write a file into the folder ``root`` and pick a span of its lines.
+
+    The file is loaded as the ontology, as when a block is taken from the
+    ontology's own file.
+    """
+
+    source = root / file_name
+    source.write_text(text, encoding="utf-8")
+    graph, _fingerprint = load_graph(source)
+    recipe = Selector(kind="lines", file=file_name, first_line=first_line, last_line=last_line)
+    return select(graph, recipe, root)
+
+
+def as_n_triples(selection: Selection) -> list[str]:
+    """Return the statements a recipe picked, one N-Triples line each, sorted."""
+
+    assert selection.statements is not None
+    return sorted(selection.statements.serialize(format="nt").strip().splitlines())
+
+
+# The same prefix is given a second meaning halfway down the file.
+REBOUND_TTL = """\
+@prefix ex: <urn:one:> .
+ex:S <urn:p> "same" .
+@prefix ex: <urn:two:> .
+ex:S <urn:p> "same" .
+"""
+
+
+def test_lines_are_read_with_the_prefixes_in_force_at_their_place(tmp_path: Path) -> None:
+    line_2 = lines_of(tmp_path, "library.ttl", REBOUND_TTL, 2, 2)
+    line_4 = lines_of(tmp_path, "library.ttl", REBOUND_TTL, 4, 4)
+
+    # On line 2, "ex:" still has its first meaning.
+    assert as_n_triples(line_2) == ['<urn:one:S> <urn:p> "same" .']
+    assert line_2.editable is True
+    assert as_n_triples(line_4) == ['<urn:two:S> <urn:p> "same" .']
+    assert line_4.editable is True
+
+
+def test_a_statement_on_the_line_of_a_prefix_is_not_read_into_later_lines(tmp_path: Path) -> None:
+    # Line 1 declares the prefix and, after it, makes a statement about Person.
+    text = "@prefix : <http://example.org/lib#> . :Person a :Class .\n:Book a :Class .\n"
+
+    line_2 = lines_of(tmp_path, "library.ttl", text, 2, 2)
+
+    type_iri = "<http://www.w3.org/1999/02/22-rdf-syntax-ns#type>"
+    assert as_n_triples(line_2) == [f"<{NS}Book> {type_iri} <{NS}Class> ."]
+    assert line_2.editable is True
+
+
+def test_a_line_inside_a_long_text_is_not_taken_for_a_prefix(tmp_path: Path) -> None:
+    # Line 3 looks like a prefix declaration, but it is part of the comment
+    # that starts on line 2 and ends on line 4.
+    text = (
+        "@prefix : <http://example.org/lib#> .\n"
+        ':Book <urn:comment> """How a prefix is written:\n'
+        "@prefix : <urn:elsewhere:> .\n"
+        '""" .\n'
+        ":Novel a :Class .\n"
+    )
+
+    line_5 = lines_of(tmp_path, "library.ttl", text, 5, 5)
+    inside_the_text = lines_of(tmp_path, "library.ttl", text, 3, 3)
+
+    type_iri = "<http://www.w3.org/1999/02/22-rdf-syntax-ns#type>"
+    assert as_n_triples(line_5) == [f"<{NS}Novel> {type_iri} <{NS}Class> ."]
+    assert line_5.editable is True
+    # Line 3 on its own is a piece of a statement: plain text.
+    assert inside_the_text.form == "text"
+    assert inside_the_text.editable is False
+
+
+def test_lines_that_start_in_the_middle_of_a_statement_are_kept_as_plain_text(
+    library: Library,
+) -> None:
+    # Lines 7 and 8 are the end of the Author class, which starts on line 6.
+    selection = select(library.graph, library.lines(7, 8), library.root)
+
+    assert selection.form == "text"
+    assert selection.editable is False
+
+
+# Book is described twice. Inside the description of Shelf, which gives its
+# language as English, and once more on its own, with no language.
+LANGUAGE_RDF_XML = """\
+<?xml version="1.0"?>
+<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+         xmlns:rdfs="http://www.w3.org/2000/01/rdf-schema#"
+         xmlns:lib="http://example.org/lib#">
+  <rdf:Description rdf:about="http://example.org/lib#Shelf" xml:lang="en">
+    <lib:holds>
+      <rdf:Description rdf:about="http://example.org/lib#Book">
+        <rdfs:label>Book</rdfs:label>
+      </rdf:Description>
+    </lib:holds>
+  </rdf:Description>
+  <rdf:Description rdf:about="http://example.org/lib#Book">
+    <rdfs:label>Book</rdfs:label>
+  </rdf:Description>
+</rdf:RDF>
+"""
+
+# Lines 5 to 13 are the class Book; lines 8 to 11 the restriction inside it.
+NESTED_RDF_XML = """\
+<?xml version="1.0"?>
+<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+         xmlns:rdfs="http://www.w3.org/2000/01/rdf-schema#"
+         xmlns:owl="http://www.w3.org/2002/07/owl#">
+  <owl:Class rdf:about="http://example.org/lib#Book">
+    <rdfs:label>Book</rdfs:label>
+    <rdfs:subClassOf>
+      <owl:Restriction>
+        <owl:onProperty rdf:resource="http://example.org/lib#writtenBy"/>
+        <owl:someValuesFrom rdf:resource="http://example.org/lib#Person"/>
+      </owl:Restriction>
+    </rdfs:subClassOf>
+  </owl:Class>
+</rdf:RDF>
+"""
+
+
+def test_lines_inside_an_element_of_an_rdf_xml_file_are_kept_as_plain_text(
+    tmp_path: Path,
+) -> None:
+    # One line of the class Book: it says something about Book only where it stands.
+    label_line = lines_of(tmp_path, "library.owl", NESTED_RDF_XML, 6, 6)
+    # The restriction: in the file it is what Book is a subclass of.
+    restriction = lines_of(tmp_path, "library.owl", NESTED_RDF_XML, 8, 11)
+    # The whole class, for comparison.
+    whole_class = lines_of(tmp_path, "library.owl", NESTED_RDF_XML, 5, 13)
+
+    assert (label_line.form, label_line.editable) == ("text", False)
+    assert label_line.text == "    <rdfs:label>Book</rdfs:label>"
+    assert (restriction.form, restriction.editable) == ("text", False)
+    assert (whole_class.form, whole_class.editable) == ("statements", True)
+    assert whole_class.statements is not None
+    assert len(whole_class.statements) == 6
+
+
+def test_lines_of_an_rdf_xml_file_do_not_lose_the_language_they_inherit(tmp_path: Path) -> None:
+    # Lines 7 to 9: Book, described inside Shelf. Its label is English there.
+    inner = lines_of(tmp_path, "library.owl", LANGUAGE_RDF_XML, 7, 9)
+    # Lines 5 to 11: the whole of Shelf, with Book inside it.
+    shelf = lines_of(tmp_path, "library.owl", LANGUAGE_RDF_XML, 5, 11)
+    # Lines 12 to 14: Book on its own, where its label has no language.
+    outer = lines_of(tmp_path, "library.owl", LANGUAGE_RDF_XML, 12, 14)
+
+    # Read on their own, lines 7 to 9 would give the label without its
+    # language, which is the statement of lines 12 to 14.
+    assert (inner.form, inner.editable) == ("text", False)
+    assert as_n_triples(shelf) == [
+        f'<{NS}Book> <{LABEL}> "Book"@en .',
+        f"<{NS}Shelf> <{NS}holds> <{NS}Book> .",
+    ]
+    assert shelf.editable is True
+    assert as_n_triples(outer) == [f'<{NS}Book> <{LABEL}> "Book" .']
+    assert outer.editable is True
 
 
 def test_lines_holding_a_formula_that_hangs_from_nothing_can_be_rewritten(

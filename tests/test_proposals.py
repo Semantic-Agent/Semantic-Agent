@@ -371,6 +371,90 @@ def test_remove_a_group_that_hangs_from_nothing(workspace: Workspace) -> None:
     assert records(workspace).classes[NS + "Person"].disjoint_with == ()
 
 
+def workspace_with_file(root: Path, file_name: str, text: str) -> Workspace:
+    """A workspace whose library ontology is the file ``file_name``, holding ``text``."""
+
+    (root / file_name).write_text(text, encoding="utf-8")
+    write_manifest(root, f'[ontologies.library]\nsource = "{file_name}"\n')
+    return Workspace.load(root)
+
+
+def statements_of(workspace: Workspace) -> list[str]:
+    """Return the statements of the library ontology, one N-Triples line each, sorted."""
+
+    graph, _fingerprint = workspace.load_graph("library")
+    return sorted(graph.serialize(format="nt").strip().splitlines())
+
+
+def test_removing_a_line_removes_the_statement_of_that_line(tmp_path: Path) -> None:
+    # The same prefix is given a second meaning halfway down the file, so
+    # lines 2 and 4 read alike and say different things.
+    workspace = workspace_with_file(
+        tmp_path,
+        "library.ttl",
+        '@prefix ex: <urn:one:> .\nex:S <urn:p> "same" .\n'
+        '@prefix ex: <urn:two:> .\nex:S <urn:p> "same" .\n',
+    )
+    line_2 = take(workspace, Selector(kind="lines", file="library.ttl", first_line=2, last_line=2))
+
+    proposal = propose_remove(workspace, line_2.id)
+    accept_proposal(workspace, proposal.id)
+
+    # The statement of line 2 went, and that of line 4 is still there.
+    assert statements_of(workspace) == ['<urn:two:S> <urn:p> "same" .']
+
+
+def test_removing_a_line_leaves_a_statement_on_the_line_of_its_prefix(tmp_path: Path) -> None:
+    # Line 1 declares the prefix and, after it, makes a statement about Person.
+    workspace = workspace_with_file(
+        tmp_path,
+        "library.ttl",
+        "@prefix : <http://example.org/lib#> . :Person a :Class .\n:Book a :Class .\n",
+    )
+    line_2 = take(workspace, Selector(kind="lines", file="library.ttl", first_line=2, last_line=2))
+
+    proposal = propose_remove(workspace, line_2.id)
+    accept_proposal(workspace, proposal.id)
+
+    type_iri = "<http://www.w3.org/1999/02/22-rdf-syntax-ns#type>"
+    assert statements_of(workspace) == [f"<{NS}Person> {type_iri} <{NS}Class> ."]
+
+
+def test_lines_from_inside_an_rdf_xml_element_cannot_be_removed(tmp_path: Path) -> None:
+    # Book is described twice: inside Shelf, where its label inherits the
+    # language of Shelf (lines 7 to 9), and on its own, with no language.
+    workspace = workspace_with_file(
+        tmp_path,
+        "library.owl",
+        '<?xml version="1.0"?>\n'
+        '<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"\n'
+        '         xmlns:rdfs="http://www.w3.org/2000/01/rdf-schema#"\n'
+        '         xmlns:lib="http://example.org/lib#">\n'
+        '  <rdf:Description rdf:about="http://example.org/lib#Shelf" xml:lang="en">\n'
+        "    <lib:holds>\n"
+        '      <rdf:Description rdf:about="http://example.org/lib#Book">\n'
+        "        <rdfs:label>Book</rdfs:label>\n"
+        "      </rdf:Description>\n"
+        "    </lib:holds>\n"
+        "  </rdf:Description>\n"
+        '  <rdf:Description rdf:about="http://example.org/lib#Book">\n'
+        "    <rdfs:label>Book</rdfs:label>\n"
+        "  </rdf:Description>\n"
+        "</rdf:RDF>\n",
+    )
+    before = statements_of(workspace)
+    inner = take(workspace, Selector(kind="lines", file="library.owl", first_line=7, last_line=9))
+
+    # Read on their own, the lines would give the label without a language:
+    # the statement of other lines. So they are text, and nothing is removed.
+    assert inner.latest.form == "text"
+    with pytest.raises(ProposalError, match="is read-only"):
+        propose_remove(workspace, inner.id)
+    assert statements_of(workspace) == before
+    assert f'<{NS}Book> <{RDFS}label> "Book" .' in before
+    assert f'<{NS}Book> <{RDFS}label> "Book"@en .' in before
+
+
 def test_remove_a_thing_nothing_refers_to(workspace: Workspace) -> None:
     proposal = propose_remove(workspace, about(workspace, "Draft").id)
     accept_proposal(workspace, proposal.id)

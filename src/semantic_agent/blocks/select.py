@@ -23,8 +23,10 @@ import re
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Self
+from xml.etree import ElementTree
 
-from rdflib import BNode, Graph, URIRef
+from rdflib import RDF, BNode, Graph, URIRef
 from rdflib.plugins.sparql.parser import parseQuery
 from rdflib.plugins.sparql.parserutils import CompValue
 from rdflib.term import Node
@@ -32,6 +34,7 @@ from rdflib.term import Node
 from semantic_agent.blocks.model import BlockError, Selector
 from semantic_agent.ontology.formats import detect_format
 from semantic_agent.ontology.formulas import (
+    Triple,
     formula_triples,
     has_unit,
     owner_of,
@@ -39,9 +42,14 @@ from semantic_agent.ontology.formulas import (
     units_of,
 )
 
-# The lines of a Turtle file that declare prefixes. A span of lines can only
-# be read if we put these in front of it. `re.IGNORECASE` accepts "PREFIX" too.
-_TURTLE_PREFIX_LINE = re.compile(r"^\s*@?(prefix|base)\b", re.IGNORECASE)
+# A statement of our own, with this name in all three places. It is put
+# between a span of lines of a Turtle file and the lines before the span, to
+# show where the span begins: see `_turtle_lines`.
+_SPAN_STARTS = URIRef("urn:semantic-agent:the-span-starts-here")
+
+# The outermost element of an RDF/XML file, with its namespace written out.
+# That is how an XML parser names it, whatever prefix the file uses.
+_RDF_XML_ROOT = "{" + str(RDF) + "}RDF"
 
 # The word SERVICE on its own, in capitals or not. Only asked for when a
 # query cannot be parsed: see `uses_service`.
@@ -203,6 +211,10 @@ def _select_lines(graph: Graph, selector: Selector, workspace_root: Path) -> Sel
     If the span can be read as statements, the result is statements.
     Otherwise (the span cuts a statement in half, or the file is in a format
     that cannot be read in parts) the result is the plain text of the lines.
+
+    The span is read as it stands in the file: with the prefixes, the base
+    and the language in force at that place (see ``_turtle_lines`` and
+    ``_rdf_xml_lines``).
     """
 
     path = workspace_root / selector.file
@@ -229,46 +241,169 @@ def _select_lines(graph: Graph, selector: Selector, workspace_root: Path) -> Sel
         raise BlockError(msg)
 
     # Lines are counted from 1, Python lists from 0, hence the "- 1".
-    span = "\n".join(lines[selector.first_line - 1 : selector.last_line])
+    before = lines[: selector.first_line - 1]
+    span_lines = lines[selector.first_line - 1 : selector.last_line]
+    after = lines[selector.last_line :]
+    span = "\n".join(span_lines)
 
-    # Try to read the span as statements. A span on its own is not a complete
-    # file, so we first wrap it in what a complete file of that format needs.
+    # Try to read the span as statements, as it stands in the file: what a
+    # line says depends on the lines before it. The address is the one that
+    # relative IRIs are resolved against, here the file's own. (A file that
+    # says its base does not use it. An ontology file that does not is
+    # refused when it is loaded, see `load_graph`.)
     file_format = detect_format(path, content)
-    complete_file = None
-    rdflib_format = ""
+    address = path.absolute().as_uri()
+    picked = None
     if file_format == "turtle":
-        # Turtle: the prefix declarations of the file, then the span.
-        prefix_lines = [line for line in lines if _TURTLE_PREFIX_LINE.match(line)]
-        complete_file = "\n".join(prefix_lines) + "\n" + span
-        rdflib_format = "turtle"
+        picked = _turtle_lines(before, span_lines, address)
     elif file_format == "rdfxml":
-        # RDF/XML: everything up to and including the opening <rdf:RDF ...>
-        # tag (it holds the namespace declarations), the span, the closing tag.
-        text = "\n".join(lines)
-        tag_start = text.find("<rdf:RDF")
-        tag_end = text.find(">", tag_start)
-        if tag_start != -1 and tag_end != -1:
-            complete_file = text[: tag_end + 1] + "\n" + span + "\n</rdf:RDF>"
-        rdflib_format = "xml"
+        picked = _rdf_xml_lines(before, span_lines, after, address)
 
-    picked = Graph()
-    if complete_file is not None:
-        try:
-            # `publicID` is the address that relative IRIs are resolved
-            # against, here the file's own. (A file that says its base does
-            # not use it. An ontology file that does not is refused when
-            # it is loaded, see `load_graph`.)
-            picked.parse(
-                data=complete_file, format=rdflib_format, publicID=path.absolute().as_uri()
-            )
-        except Exception:
-            # The span is not a whole number of statements. That is not an
-            # error: the block is then plain text.
-            picked = Graph()
-
-    if len(picked) == 0:
+    # The span is not a whole number of statements, or the file is in a
+    # format that cannot be read in parts. That is not an error: the block
+    # is then plain text.
+    if picked is None or len(picked) == 0:
         return Selection(form="text", text=span)
     return Selection(form="statements", statements=picked, editable=_is_part_of(picked, graph))
+
+
+class _InOrder(Graph):
+    """A graph that also remembers in which order its statements came in.
+
+    rdflib's Turtle parser hands the statements of a text over one by one,
+    in the order in which the text makes them, by calling ``add``. A graph
+    keeps no order of its own, so this one writes it down.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.in_order: list[Triple] = []
+
+    def add(self, triple: Triple) -> Self:
+        self.in_order.append(triple)
+        return super().add(triple)
+
+
+def _turtle_lines(before: list[str], span_lines: list[str], address: str) -> Graph | None:
+    """Read the statements that a span of lines of a Turtle file makes.
+
+    ``before`` is the lines of the file that stand before the span.
+
+    What a line of Turtle says depends on what stands before it: on the
+    prefixes and the base in force at that place. A file may give a prefix a
+    second meaning halfway down; a line that declares a prefix may make a
+    statement too; and a line that looks like a declaration may be part of a
+    long text. Only the parser can tell. So the parser reads the file from
+    its first line to the end of the span, and we keep the statements it
+    makes from the span on.
+
+    To see where the span begins, a statement of our own (``_SPAN_STARTS``)
+    is put between the two. The parser can read it as a statement only if the
+    lines before it end where a statement ends, and then it starts the span
+    with everything in force that those lines put in force.
+
+    Returns:
+        The statements of the span, or None if the span is not a whole
+        number of statements: it starts or ends in the middle of one.
+    """
+
+    mark = (_SPAN_STARTS, _SPAN_STARTS, _SPAN_STARTS)
+    our_line = f"<{_SPAN_STARTS}> <{_SPAN_STARTS}> <{_SPAN_STARTS}> ."
+    text = "\n".join([*before, our_line, *span_lines])
+
+    read = _InOrder()
+    try:
+        read.parse(data=text, format="turtle", publicID=address)
+    except Exception:
+        return None  # the span, or what is before it, stops inside a statement
+
+    # Our statement must have been read, once. (It is not if the lines before
+    # the span stop inside a long text: then it is read as part of that text.)
+    if read.in_order.count(mark) != 1:
+        return None
+
+    picked = Graph()
+    for triple in read.in_order[read.in_order.index(mark) + 1 :]:
+        picked.add(triple)
+    return picked
+
+
+def _rdf_xml_lines(
+    before: list[str], span_lines: list[str], after: list[str], address: str
+) -> Graph | None:
+    """Read the statements that a span of lines of an RDF/XML file makes.
+
+    ``before`` and ``after`` are the lines of the file around the span.
+
+    An RDF/XML file is one outermost element, ``rdf:RDF``, with one element
+    inside it for each thing it describes. Such an outer element, whole, is
+    a whole number of statements. What it needs from outside is all in the
+    opening ``<rdf:RDF ...>`` tag: the namespaces, the base, and the language
+    of its texts (``xml:lang``). So a span of whole outer elements is read
+    between that opening tag and a closing tag.
+
+    Lines from inside an outer element are not read as statements. They can
+    inherit a language from an element around them, and a line such as
+    ``<rdfs:label>Book</rdfs:label>`` says something about the element it
+    stands in: read on their own they would say something the file does not.
+
+    Returns:
+        The statements of the span, or None if the span is not whole outer
+        elements.
+    """
+
+    span = "\n".join(span_lines)
+    whole_file = "\n".join([*before, *span_lines, *after])
+    file_without_span = "\n".join([*before, *after])
+
+    # Everything up to and including the opening <rdf:RDF ...> tag (it holds
+    # the namespace declarations), the span, the closing tag.
+    tag_start = whole_file.find("<rdf:RDF")
+    if tag_start == -1:
+        return None
+    tag_end = whole_file.find(">", tag_start)
+    if tag_end == -1:
+        return None
+    span_as_a_file = whole_file[: tag_end + 1] + "\n" + span + "\n</rdf:RDF>"
+
+    # Is the span whole outer elements, and nothing else? We count the outer
+    # elements: the file must have as many as the span and the file without
+    # the span have together. Lines from inside an outer element do not pass:
+    # taken out, they leave the file with as many outer elements as before.
+    # Neither do lines that cut an element in half: one of the three texts
+    # is then no XML.
+    in_the_file = _outer_elements(whole_file)
+    in_the_span = _outer_elements(span_as_a_file)
+    in_the_rest = _outer_elements(file_without_span)
+    if in_the_file is None or in_the_span is None or in_the_rest is None:
+        return None
+    if in_the_span == 0 or in_the_file != in_the_span + in_the_rest:
+        return None
+
+    picked = Graph()
+    try:
+        picked.parse(data=span_as_a_file, format="xml", publicID=address)
+    except Exception:
+        return None  # XML, but not RDF/XML
+    return picked
+
+
+def _outer_elements(text: str) -> int | None:
+    """Count the elements that stand directly inside ``rdf:RDF`` in an RDF/XML text.
+
+    Returns None if the text is not XML, or its outermost element is not
+    ``rdf:RDF``.
+    """
+
+    try:
+        outermost = ElementTree.fromstring(text)
+    except (ElementTree.ParseError, ValueError, LookupError):
+        # Not well-formed. (ValueError and LookupError are how the parser
+        # reports an encoding it cannot read.)
+        return None
+    if outermost.tag != _RDF_XML_ROOT:
+        return None
+    return len(outermost)  # the number of elements directly inside it
 
 
 def _select_query(graph: Graph, query: str) -> Selection:
