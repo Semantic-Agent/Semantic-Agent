@@ -694,6 +694,18 @@ def test_a_workspace_of_a_newer_version_is_refused(
     assert "written by a newer version of Semantic Agent" in result.output
 
 
+def test_a_state_json_saved_in_another_encoding_is_reported(project: Workspace) -> None:
+    workspace, _name = add_ontology(project, project.root / "library.ttl")
+    # An editor saved the file as Latin-1: the "é" is one byte, which is not UTF-8.
+    state_file = workspace.space / "state.json"
+    state_file.write_bytes('{"format": 1, "note": "vérifié"}'.encode("latin-1"))
+
+    with pytest.raises(StateError, match="it is not text in UTF-8") as raised:
+        read_state(workspace)
+
+    assert str(state_file) in str(raised.value)  # the message names the file
+
+
 def test_a_newer_version_is_named_even_if_it_writes_things_this_one_does_not_know(
     project: Workspace,
 ) -> None:

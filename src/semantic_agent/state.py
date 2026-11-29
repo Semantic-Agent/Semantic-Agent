@@ -326,13 +326,11 @@ def read_state(workspace: Workspace) -> ProjectState | None:
 
     state_file = workspace.space / STATE_FILE
     try:
-        text = state_file.read_text(encoding="utf-8")
+        # A file that cannot be read, or is not UTF-8, is a StateError.
+        text = read_text_file(state_file, StateError)
     except FileNotFoundError:
         log.log(DETAIL, "there is no %s yet: nothing is recorded about the ontologies", state_file)
         return None
-    except OSError as error:
-        msg = f"cannot read {state_file}: {error.strerror or error}"
-        raise StateError(msg) from error
 
     # The layout number first, before the fields are checked. A newer
     # version of the tool may write fields that this one does not know. Such
