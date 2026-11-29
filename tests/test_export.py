@@ -264,3 +264,45 @@ def test_export_command_reports_problems_without_a_traceback(tmp_path: Path) -> 
     assert over_original.exit_code == 1
     assert "is your own file of 'library'" in over_original.output
     assert "Traceback" not in over_original.output
+
+
+PAPERS_TTL = """\
+@prefix : <http://example.org/papers#> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+
+:Paper a owl:Class .
+"""
+
+
+@pytest.mark.parametrize("which_file", ["your own file", "the copy", "the overlay"])
+def test_export_command_never_writes_over_a_file_of_another_ontology(
+    tmp_path: Path, which_file: str
+) -> None:
+    # A project with two ontologies. The second one, papers, has all its
+    # files: yours, the tool's own copy of it, and an overlay.
+    make_workspace(tmp_path)
+    write(tmp_path / "papers.ttl", PAPERS_TTL)
+    write_manifest(
+        tmp_path,
+        '[ontologies.library]\nsource = "library.ttl"\n'
+        '[ontologies.papers]\nsource = "papers.ttl"\n',
+    )
+    workspace = Workspace.load(tmp_path)
+    workspace.ontology_dir("papers").mkdir(parents=True)
+    files = {
+        "your own file": workspace.ontology_origin("papers"),
+        "the copy": write(workspace.ontology_base("papers"), PAPERS_TTL),
+        "the overlay": write(workspace.ontology_overlay("papers"), "# nothing added yet\n"),
+    }
+    target = files[which_file]
+    before = target.read_text(encoding="utf-8")
+
+    # Exporting the first ontology onto a file of the second, with --force.
+    result = runner.invoke(
+        app, ["export", "library", "--to", str(target), "--force", "--project", str(tmp_path)]
+    )
+
+    assert result.exit_code == 1
+    assert "of 'papers'" in result.output
+    assert "export to another file" in result.output
+    assert target.read_text(encoding="utf-8") == before
