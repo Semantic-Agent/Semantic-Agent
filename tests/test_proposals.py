@@ -838,6 +838,52 @@ def test_a_proposal_file_must_hold_the_proposal_it_is_named_after(workspace: Wor
         store.all()
 
 
+def test_proposal_file_saved_in_another_encoding_is_reported(workspace: Workspace) -> None:
+    proposal = propose_add(workspace, "library", ":Essay a owl:Class .", note="an essay")
+    store = ProposalStore(workspace.proposals_dir)
+    # The file is edited by hand, and the editor saves it as Latin-1: the
+    # "é" is one byte that is not UTF-8.
+    path = store.path_of(proposal.id)
+    text = path.read_text(encoding="utf-8").replace("an essay", "an essay, a résumé")
+    path.write_bytes(text.encode("latin-1"))
+
+    with pytest.raises(ProposalError, match=rf"{proposal.id}\.json: it is not text in UTF-8"):
+        store.get(proposal.id)
+    with pytest.raises(ProposalError, match=rf"{proposal.id}\.json: it is not text in UTF-8"):
+        store.all()
+
+
+def test_a_proposal_whose_removal_cannot_be_read_is_reported(workspace: Workspace) -> None:
+    # Removing Author takes out a formula; the proposal keeps it as N-Triples.
+    proposal = propose_remove(workspace, about(workspace, "Author").id, cascade=True)
+    store = ProposalStore(workspace.proposals_dir)
+    path = store.path_of(proposal.id)
+    stored = json.loads(path.read_text(encoding="utf-8"))
+    formulas = [entry for entry in stored["removals"] if entry["kind"] == "formula"]
+    formulas[0]["content"] = "damaged: this is not N-Triples"
+    path.write_text(json.dumps(stored), encoding="utf-8")
+    before = files_of(workspace)
+
+    with pytest.raises(ProposalError, match=r"not a valid proposal file: removal .*not N-Triples"):
+        store.get(proposal.id)
+    with pytest.raises(ProposalError, match=r"not a valid proposal file: removal .*not N-Triples"):
+        accept_proposal(workspace, proposal.id)
+
+    assert files_of(workspace) == before  # nothing was changed
+
+
+def test_change_log_saved_in_another_encoding_is_reported(workspace: Workspace) -> None:
+    proposal = propose_add(workspace, "library", ":Essay a owl:Class .")
+    reject_proposal(workspace, proposal.id, reason="not needed")
+    # The log is edited by hand, and the editor saves it as Latin-1: the
+    # "é" is one byte that is not UTF-8.
+    text = workspace.change_log.read_text(encoding="utf-8").replace("not needed", "déjà vu")
+    workspace.change_log.write_bytes(text.encode("latin-1"))
+
+    with pytest.raises(ProposalError, match=r"changes\.jsonl: it is not text in UTF-8"):
+        read_change_log(workspace.change_log)
+
+
 def test_every_decision_is_written_to_the_change_log(workspace: Workspace) -> None:
     first = propose_add(workspace, "library", ":Essay a owl:Class .")
     second = propose_add(workspace, "library", ":Letter a owl:Class .")

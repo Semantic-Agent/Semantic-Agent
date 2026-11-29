@@ -8,6 +8,7 @@ The line numbers in ``LIBRARY_TTL`` matter for the "lines" tests, so the
 text below must not be re-flowed.
 """
 
+import json
 from pathlib import Path
 
 import pytest
@@ -614,6 +615,38 @@ def test_damaged_block_file_is_reported(library: Library) -> None:
 
     with pytest.raises(BlockError, match="not a valid block file"):
         library.store.get("b-0000000000")
+
+
+def test_block_file_saved_in_another_encoding_is_reported(library: Library) -> None:
+    author, _ = fetch_block(
+        library.store, "library", library.graph, library.fingerprint, entity("Author"), library.root
+    )
+    # The file is edited by hand, and the editor saves it as Latin-1: the
+    # "é" is one byte that is not UTF-8.
+    path = library.store.path_of(author.id)
+    text = path.read_text(encoding="utf-8").replace("About Author", "About Authoré")
+    path.write_bytes(text.encode("latin-1"))
+
+    with pytest.raises(BlockError, match=rf"{author.id}\.json: it is not text in UTF-8"):
+        library.store.get(author.id)
+    with pytest.raises(BlockError, match=rf"{author.id}\.json: it is not text in UTF-8"):
+        library.store.all()
+
+
+def test_block_file_without_any_version_is_reported(library: Library) -> None:
+    author, _ = fetch_block(
+        library.store, "library", library.graph, library.fingerprint, entity("Author"), library.root
+    )
+    # A block always has a version. A file that lost them all is damaged.
+    path = library.store.path_of(author.id)
+    stored = json.loads(path.read_text(encoding="utf-8"))
+    stored["versions"] = []
+    path.write_text(json.dumps(stored), encoding="utf-8")
+
+    with pytest.raises(BlockError, match="not a valid block file: it holds no version"):
+        library.store.get(author.id)
+    with pytest.raises(BlockError, match="not a valid block file: it holds no version"):
+        library.store.all()
 
 
 def test_store_looks_up_only_what_has_the_form_of_a_block_id(library: Library) -> None:

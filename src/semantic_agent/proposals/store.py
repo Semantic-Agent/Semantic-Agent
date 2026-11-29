@@ -18,7 +18,8 @@ from pathlib import Path
 from pydantic import ValidationError
 
 from semantic_agent.debug import DETAIL
-from semantic_agent.ontology.formats import write_safely
+from semantic_agent.ontology import problem_with_removal
+from semantic_agent.ontology.formats import read_text_file, write_safely
 from semantic_agent.proposals.model import Decision, Proposal, ProposalError
 
 # What this file writes down in debug mode (see debug.py).
@@ -81,13 +82,11 @@ class ProposalStore:
 
         path = self.path_of(proposal_id)
         try:
-            text = path.read_text(encoding="utf-8")
+            # A file that cannot be read, or is not UTF-8, is a ProposalError.
+            text = read_text_file(path, ProposalError)
         except FileNotFoundError:
             msg = f"no proposal '{proposal_id}' in {self.folder}"
             raise ProposalError(msg) from None
-        except OSError as error:
-            msg = f"cannot read {path}: {error.strerror or error}"
-            raise ProposalError(msg) from error
 
         try:
             # pydantic reads the JSON and checks every field.
@@ -95,6 +94,17 @@ class ProposalStore:
         except ValidationError as error:
             msg = f"{path} is not a valid proposal file: {error}"
             raise ProposalError(msg) from error
+
+        # What the proposal takes out is kept as entries of a removed list.
+        # Each is checked as it is there (see `problem_with_removal`): an
+        # entry that cannot be read would otherwise stop the program with
+        # an error of the rdflib library when the change is shown, accepted
+        # or checked. They are counted from 1.
+        for number, removal in enumerate(proposal.removals, start=1):
+            problem = problem_with_removal(removal)
+            if problem is not None:
+                msg = f"{path} is not a valid proposal file: removal {number}: {problem}"
+                raise ProposalError(msg)
 
         # A proposal's file is named after the proposal's id. A file that
         # holds another proposal is a copy that somebody made or renamed;
@@ -186,13 +196,11 @@ def read_change_log(log_file: Path) -> list[Decision]:
     """
 
     try:
-        text = log_file.read_text(encoding="utf-8")
+        # A file that cannot be read, or is not UTF-8, is a ProposalError.
+        text = read_text_file(log_file, ProposalError)
     except FileNotFoundError:
         log.log(DETAIL, "there is no change log %s yet: nothing has been decided", log_file)
         return []
-    except OSError as error:
-        msg = f"cannot read {log_file}: {error.strerror or error}"
-        raise ProposalError(msg) from error
 
     decisions = []
     # Cut at the line end "\n" only. `splitlines()` would also cut at other

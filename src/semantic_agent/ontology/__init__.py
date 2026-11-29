@@ -42,6 +42,7 @@ from semantic_agent.ontology.records import (
 from semantic_agent.ontology.removals import (
     Removal,
     apply_removals,
+    problem_with_removal,
     read_removals,
     removals_for,
     statements_of,
@@ -70,6 +71,7 @@ __all__ = [
     "load_graph",
     "load_ontology",
     "load_snapshot",
+    "problem_with_removal",
     "rdf_version_of",
     "read_records",
     "read_removals",

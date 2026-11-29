@@ -183,6 +183,23 @@ def test_an_accepted_proposal_that_says_rejected_is_found(project: Workspace) ->
     ]
 
 
+def test_an_accepted_proposal_with_a_damaged_removal_is_found(project: Workspace) -> None:
+    # The second accepted proposal took Pamphlet out. Its record is damaged:
+    # what it removed is now a formula whose text cannot be read.
+    second = read_change_log(project.change_log)[1].proposal
+    proposal_file = project.proposals_dir / f"{second}.json"
+    stored = json.loads(proposal_file.read_text(encoding="utf-8"))
+    stored["removals"] = [{"kind": "formula", "content": "damaged: this is not N-Triples"}]
+    proposal_file.write_text(json.dumps(stored), encoding="utf-8")
+
+    problems = problems_of(project)
+
+    # The check goes on, and says which record it could not read and why.
+    assert problems[0].startswith(f"accepted proposal {second} cannot be read: ")
+    assert f"{second}.json is not a valid proposal file: removal 1: " in problems[0]
+    assert "not N-Triples" in problems[0]
+
+
 def test_a_missing_entry_in_state_json_is_found(project: Workspace) -> None:
     (project.root / ".semantic-space" / "state.json").unlink()
 

@@ -25,7 +25,7 @@ from pydantic import ValidationError
 from semantic_agent.blocks.model import Block, BlockError
 from semantic_agent.debug import DETAIL
 from semantic_agent.lock import project_lock
-from semantic_agent.ontology.formats import write_safely
+from semantic_agent.ontology.formats import read_text_file, write_safely
 
 # What this file writes down in debug mode (see debug.py).
 log = logging.getLogger(__name__)
@@ -104,12 +104,10 @@ class BlockStore:
         """
 
         try:
-            text = path.read_text(encoding="utf-8")
+            # A file that cannot be read, or is not UTF-8, is a BlockError.
+            text = read_text_file(path, BlockError)
         except FileNotFoundError:
             return None
-        except OSError as error:
-            msg = f"cannot read {path}: {error.strerror or error}"
-            raise BlockError(msg) from error
 
         try:
             # pydantic reads the JSON and checks every field.
@@ -117,6 +115,12 @@ class BlockStore:
         except ValidationError as error:
             msg = f"{path} is not a valid block file: {error}"
             raise BlockError(msg) from error
+
+        # A block has at least one version: the rest of the program asks
+        # for the latest one without looking first (`Block.latest`).
+        if not block.versions:
+            msg = f"{path} is not a valid block file: it holds no version of the block"
+            raise BlockError(msg)
 
         # A block's file is named after the block's id. A file that holds
         # another block is a copy that somebody made or renamed; reading it
