@@ -9,13 +9,15 @@ fails; they send a query and an empty file to a stand-in server.
 import json
 import os
 import socket
+import subprocess
 import sys
+import time
 import urllib.request
 from pathlib import Path
 
 import pytest
 
-from semantic_agent.endpoints import EndpointDriver, EndpointError, driver_for
+from semantic_agent.endpoints import EndpointDriver, EndpointError, EndpointStatus, driver_for
 from semantic_agent.endpoints import oxigraph as oxigraph_module
 from semantic_agent.workspace import MANAGED_HOST, Workspace, write_manifest
 
@@ -54,6 +56,20 @@ def another_free_port() -> int:
         probe.bind((MANAGED_HOST, 0))
         port: int = probe.getsockname()[1]
     return port
+
+
+def wait_until_it_answers(sparql_url: str) -> None:
+    """Wait until a server that was just started answers at ``sparql_url``."""
+
+    give_up_at = time.monotonic() + 15
+    while True:
+        try:
+            ask(sparql_url)
+        except OSError:
+            assert time.monotonic() < give_up_at, "the server did not start"
+            time.sleep(0.05)
+        else:
+            return
 
 
 def test_unknown_endpoint_name_lists_the_declared_ones(endpoint_workspace: Workspace) -> None:
@@ -180,6 +196,118 @@ def test_a_port_changed_in_the_manifest_is_noticed_while_the_server_runs(
     assert changed.stop().running is False
     assert ask(changed.start().sparql_url) is True
     assert changed.status().sparql_url == f"http://{MANAGED_HOST}:{new_port}/query"
+
+
+# ----- when the pid file is lost while the server runs ----------------------------
+#
+# The pid file is in the cache, and can get lost: the cache is tidied up, or a
+# program that syncs folders removes the file. The server then still runs and
+# holds its port. The tool finds it again among the running processes, and it
+# is strict about what it takes for its own server.
+
+
+def start_and_lose_the_pid_file(driver: EndpointDriver, workspace: Workspace) -> EndpointStatus:
+    """Start the "main" endpoint, then remove its pid file. Returns how it was started."""
+
+    started = driver.start()
+    (workspace.cache_dir / "endpoints" / "main" / "server.pid").unlink()
+    return started
+
+
+def command_of_the_server(workspace: Workspace, program: Path | str) -> list[str]:
+    """Return ``program`` with the arguments the driver gives the "main" endpoint's server."""
+
+    store = (workspace.cache_dir / "endpoints" / "main" / "store").resolve()
+    port = workspace.config.endpoints["main"].port
+    return [str(program), "serve", "--location", str(store), "--bind", f"{MANAGED_HOST}:{port}"]
+
+
+@needs_oxigraph
+def test_status_finds_the_server_again_without_its_pid_file(
+    driver: EndpointDriver, endpoint_workspace: Workspace
+) -> None:
+    started = start_and_lose_the_pid_file(driver, endpoint_workspace)
+
+    assert driver.status() == started  # running, under the same pid, at the same address
+
+
+@needs_oxigraph
+def test_start_finds_the_server_again_without_its_pid_file(
+    driver: EndpointDriver, endpoint_workspace: Workspace
+) -> None:
+    started = start_and_lose_the_pid_file(driver, endpoint_workspace)
+
+    # The port is taken, but by our own server: that is no reason to refuse.
+    assert driver.start() == started
+    assert ask(started.sparql_url) is True
+
+
+@needs_oxigraph
+def test_stop_finds_the_server_again_without_its_pid_file(
+    driver: EndpointDriver, endpoint_workspace: Workspace
+) -> None:
+    started = start_and_lose_the_pid_file(driver, endpoint_workspace)
+
+    assert driver.stop().running is False
+
+    with pytest.raises(OSError):  # nobody answers any more: it really was stopped
+        ask(started.sparql_url)
+
+
+def test_another_program_with_the_arguments_of_our_server_is_never_taken_for_it(
+    driver: EndpointDriver, endpoint_workspace: Workspace, tmp_path: Path
+) -> None:
+    # A program of ours runs with exactly the arguments of our server, in a
+    # session of its own, and something listens on our port. But the program
+    # is Python, running a script called "serve", and not oxigraph.
+    port = endpoint_workspace.config.endpoints["main"].port
+    (tmp_path / "serve").write_text("import time; time.sleep(60)\n", encoding="utf-8")
+    other_program = subprocess.Popen(
+        command_of_the_server(endpoint_workspace, sys.executable),
+        cwd=tmp_path,  # where Python finds the script "serve"
+        start_new_session=True,
+    )
+    try:
+        with socket.socket() as occupant:
+            occupant.bind((MANAGED_HOST, port))
+            occupant.listen()
+
+            assert driver.status().running is False
+            with pytest.raises(EndpointError, match="already in use by another program"):
+                driver.start()
+            assert driver.stop().running is False
+
+        assert other_program.poll() is None  # it still runs: it was never signalled
+    finally:
+        other_program.kill()
+        other_program.wait()
+
+
+@needs_oxigraph
+def test_a_server_started_by_hand_is_never_taken_for_our_server(
+    driver: EndpointDriver, endpoint_workspace: Workspace
+) -> None:
+    # Somebody runs the oxigraph program by hand, with the very arguments of
+    # our server. Started from a terminal, it does not lead a session of its
+    # own, as a server started by the tool does. So it is left alone.
+    program = oxigraph_module._find_program()
+    assert program is not None
+    command = command_of_the_server(endpoint_workspace, program)
+    Path(command[3]).mkdir(parents=True)  # the folder for its data
+    by_hand = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        sparql_url = f"{endpoint_workspace.config.endpoints['main'].url}/query"
+        wait_until_it_answers(sparql_url)
+
+        assert driver.status().running is False
+        with pytest.raises(EndpointError, match="already in use by another program"):
+            driver.start()
+        assert driver.stop().running is False
+
+        assert ask(sparql_url) is True  # it still answers: it was never signalled
+    finally:
+        by_hand.terminate()
+        by_hand.wait()
 
 
 # ----- when the server program misbehaves ---------------------------------------

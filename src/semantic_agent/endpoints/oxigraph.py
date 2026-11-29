@@ -135,6 +135,35 @@ class OxigraphDriver:
             marker=str(self.store_dir.resolve()),  # resolve() gives the full, absolute path
         )
 
+    def _command(self, program: Path) -> list[str | Path]:
+        """Return the command that runs our server: the program and its arguments."""
+
+        return [
+            program,
+            "serve",
+            "--location",
+            self.store_dir.resolve(),
+            "--bind",
+            f"{MANAGED_HOST}:{self.config.port}",
+        ]
+
+    def _server_pid(self) -> int | None:
+        """Return the pid of our server if it is running, otherwise ``None``.
+
+        The pid normally comes from the pid file. That file can get lost
+        while the server runs (see ``process.py``). So when there is none
+        and yet something listens on our port, we look whether that is our
+        own server, and take it back if it is beyond doubt.
+        """
+
+        process = self._process()
+        pid = process.running_pid()
+        if pid is None and _port_is_in_use(self.config.port):
+            program = _find_program()
+            if program is not None:
+                pid = process.find_again(self._command(program))
+        return pid
+
     # ----- the four actions -------------------------------------------------
 
     def start(self, *, timeout_s: float = 15.0) -> EndpointStatus:
@@ -151,7 +180,7 @@ class OxigraphDriver:
 
         # Step 1: if our server is already running, there is nothing to do,
         # unless the manifest now names another port than the one it runs at.
-        if process.running_pid() is not None:
+        if self._server_pid() is not None:
             self._require_the_port_of_the_manifest()
             log.debug("the server of the endpoint '%s' is running already", self.name)
             return self.status()
@@ -178,17 +207,9 @@ class OxigraphDriver:
 
         # Step 4: start the server in the background.
         started = time.monotonic()  # for the debug log: how long until it answers
-        command: list[str | Path] = [
-            program,
-            "serve",
-            "--location",
-            self.store_dir.resolve(),
-            "--bind",
-            f"{MANAGED_HOST}:{self.config.port}",
-        ]
         try:
             self.store_dir.mkdir(parents=True, exist_ok=True)
-            process.start(command)
+            process.start(self._command(program))
         except OSError as error:
             # The operating system refused: for example the program file may
             # not be run, or the workspace folder cannot be written to.
@@ -223,13 +244,18 @@ class OxigraphDriver:
     def stop(self) -> EndpointStatus:
         """Stop the server. The database files stay on disk for the next start."""
 
+        self._server_pid()  # finds the server again if its pid file was lost
         self._process().stop()
         return self.status()
 
     def status(self) -> EndpointStatus:
-        """Say whether the server is running. Changes nothing."""
+        """Say whether the server is running. The server and its data are not touched.
 
-        pid = self._process().running_pid()
+        Only the pid file may change: one that is out of date is removed,
+        and one that was lost while the server runs is written anew.
+        """
+
+        pid = self._server_pid()
         sparql_url = self.sparql_url
         if pid is None:
             log.log(DETAIL, "the endpoint '%s' is not running", self.name)
@@ -412,7 +438,7 @@ class OxigraphDriver:
     def _require_running(self) -> None:
         """Raise EndpointError unless the server is running, at the port the manifest names."""
 
-        if self._process().running_pid() is None:
+        if self._server_pid() is None:
             msg = (
                 f"endpoint '{self.name}' is not running; start it with 'semantic-agent endpoint up'"
             )

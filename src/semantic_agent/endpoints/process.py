@@ -45,6 +45,19 @@ The pid file is our only handle on a running server. So:
 * after a stop, the pid file is kept if the server is, against all
   expectation, still there.
 
+Finding a server whose pid file is lost
+---------------------------------------
+The pid file is in the cache, and can still get lost while the server runs:
+somebody tidies the cache up, or a program that syncs folders removes the
+file. The server is then still there, holding its port. ``find_again`` looks
+for it among the running processes and writes the pid file anew.
+
+Here there is no recorded pid to start from, so the marker alone would be
+far too little: an editor that has a file of the data folder open carries
+the marker too. ``find_again`` therefore takes a process for our server only
+if it was plainly started the way ``start`` starts one; its docstring lists
+what must hold. Anything less certain is left alone.
+
 Leaving the server running
 --------------------------
 The server is started with ``subprocess.Popen``, which gives back an object
@@ -160,6 +173,61 @@ class ManagedProcess:
         if pid is None:
             return ""
         return _command_line(pid)
+
+    def find_again(self, command: Sequence[str | Path]) -> int | None:
+        """Look for our server among the running processes, and write its pid file anew.
+
+        This is for a server whose pid file was lost (see the top of the
+        file). ``command`` is the command that ``start`` was given.
+
+        A process is taken for our server only if all of this holds:
+
+        * it belongs to the user who runs this program;
+        * its program has the same file name as the one in ``command``, and
+          its arguments are those of ``command``, each one exactly;
+        * it leads a session of its own. ``start`` starts every server so; a
+          program that somebody typed into a terminal does not;
+        * it is the only process of which all this holds.
+
+        Returns:
+            The pid of the server, now in the pid file again, or ``None`` if
+            no process is certain to be our server. On a system without
+            /proc (macOS) nothing is looked for, and the answer is ``None``.
+        """
+
+        wanted = [str(part) for part in command]
+
+        found = []
+        for pid in _pids_of_this_user():
+            arguments = _arguments(pid)
+            if arguments is None:
+                continue  # the process has ended, or shows no arguments
+            same_program = Path(arguments[0]).name == Path(wanted[0]).name
+            if same_program and arguments[1:] == wanted[1:] and _leads_its_own_session(pid):
+                found.append(pid)
+
+        if len(found) != 1:
+            log.debug(
+                "looked for a server of ours without a pid file: %d process(es) fit, so none "
+                "is taken",
+                len(found),
+            )
+            return None
+
+        pid = found[0]
+        try:
+            self.pid_file.parent.mkdir(parents=True, exist_ok=True)
+            self.pid_file.write_text(f"{pid}\n", encoding="ascii")
+        except OSError as error:
+            # Without a pid file we have no handle on it: it is not taken.
+            log.debug("found our server as pid %d, but cannot write its pid file: %s", pid, error)
+            return None
+        log.debug(
+            "found our server again as pid %d: its pid file %s was lost and is written anew",
+            pid,
+            self.pid_file,
+        )
+        return pid
 
     def start(self, command: Sequence[str | Path]) -> int:
         """Run ``command`` in the background, write the pid file, return the pid.
@@ -394,6 +462,62 @@ def _command_line_from_proc(pid: int) -> str | None:
 
     # In that file the arguments are separated by zero bytes, not spaces.
     return raw.replace(b"\0", b" ").decode(errors="replace").strip()
+
+
+def _arguments(pid: int) -> list[str] | None:
+    """Return the arguments process ``pid`` was started with, or None if they cannot be read.
+
+    The first one is the program itself. Unlike ``_command_line``, this
+    gives each argument on its own, exactly as it was: in /proc/<pid>/cmdline
+    they are separated by zero bytes. (In the text that ``ps`` prints they
+    are separated by spaces, and a path may hold a space itself.) So this
+    works on Linux only.
+    """
+
+    try:
+        raw = Path(f"/proc/{pid}/cmdline").read_bytes()
+    except OSError:
+        return None  # no /proc folder (macOS), or no process with this pid
+    if not raw:
+        return None  # a process that has finished, or one of the system's own
+    # `os.fsdecode` turns bytes into text the way Python does for file names.
+    return [os.fsdecode(part) for part in raw.rstrip(b"\0").split(b"\0")]
+
+
+def _pids_of_this_user() -> list[int]:
+    """Return the pids of the running processes of the user who runs this program.
+
+    On Linux every process has a folder /proc/<pid>, owned by its user. On a
+    system without /proc the list is empty.
+    """
+
+    pids = []
+    try:
+        folders = list(Path("/proc").iterdir())
+    except OSError:
+        return []  # no /proc folder (macOS)
+    for folder in folders:
+        if not folder.name.isdigit():
+            continue  # /proc holds other things as well
+        try:
+            if folder.stat().st_uid == os.getuid():
+                pids.append(int(folder.name))
+        except OSError:
+            continue  # the process ended while we were looking
+    return pids
+
+
+def _leads_its_own_session(pid: int) -> bool:
+    """Return True if process ``pid`` is the first process of its session.
+
+    A session carries the pid of its first process (see ``start``, which
+    puts every server into a session of its own).
+    """
+
+    try:
+        return os.getsid(pid) == pid
+    except OSError:
+        return False  # the process has ended, or belongs to another user
 
 
 def _command_line_from_ps(pid: int) -> str:
