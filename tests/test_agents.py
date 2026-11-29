@@ -26,6 +26,7 @@ from semantic_agent.agents import (
 )
 from semantic_agent.agents.scripted import ScriptedProvider, calls, says
 from semantic_agent.blocks import BlockStore
+from semantic_agent.errors import SemanticAgentError
 from semantic_agent.proposals import ProposalStore, propose_add
 from semantic_agent.tools import Arguments, Tool, ToolContext, ToolRegistry, default_registry
 from semantic_agent.workspace import Workspace, manifest_path, write_manifest
@@ -606,6 +607,25 @@ def test_a_project_without_the_system_workspace_gets_only_its_own_notes(
 
     assert text.startswith("Notes from the user, for this workspace:\nAnswer in Chinese.")
     assert "Call me Ann." not in text
+
+
+def test_notes_saved_in_another_encoding_are_reported(workspace: Workspace) -> None:
+    # An editor saved the notes as Latin-1: the "é" is one byte that is not UTF-8.
+    (workspace.root / "AGENTS.md").write_bytes("Réponds en français.\n".encode("latin-1"))
+
+    with pytest.raises(SemanticAgentError, match=r"AGENTS\.md: it is not text in UTF-8"):
+        briefing(workspace)
+
+
+def test_notes_that_cannot_be_read_end_the_run_with_an_error(workspace: Workspace) -> None:
+    (workspace.root / "AGENTS.md").write_bytes("Réponds en français.\n".encode("latin-1"))
+
+    run = explore(workspace, ScriptedProvider([]))
+
+    assert run.outcome == "error"
+    assert "AGENTS.md: it is not text in UTF-8" in run.problem
+    # The record on disk says so too: it is not left at "running".
+    assert RunStore(workspace.runs_dir).get(run.id).outcome == "error"
 
 
 def test_notes_md_is_no_longer_read(workspace: Workspace) -> None:

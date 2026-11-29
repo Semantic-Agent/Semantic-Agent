@@ -25,6 +25,8 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from semantic_agent.blocks import BlockStore
+from semantic_agent.errors import SemanticAgentError
+from semantic_agent.ontology.formats import read_text_file
 from semantic_agent.ontology.records import short_name
 from semantic_agent.ontology.tree import class_tree
 from semantic_agent.prompts import read_prompt
@@ -64,7 +66,11 @@ def instructions_for(agent_name: str, ending: str = "ending-run") -> str:
 
 
 def briefing(workspace: Workspace) -> str:
-    """Return the text about this workspace that goes in front of the goal."""
+    """Return the text about this workspace that goes in front of the goal.
+
+    Raises:
+        SemanticAgentError: if a notes file or an ontology cannot be read.
+    """
 
     parts = []
 
@@ -94,11 +100,18 @@ def briefing(workspace: Workspace) -> str:
 
 
 def _notes_in(path: Path) -> str:
-    """Return the text of a notes file, cut if it is long. Empty if there is no such file."""
+    """Return the text of a notes file, cut if it is long. Empty if there is no such file.
 
-    if not path.exists():
+    Raises:
+        SemanticAgentError: if the file is there but cannot be read, or is
+            not text in UTF-8. (The notes belong to no part of the program
+            that has an error class of its own, so it is the general one.)
+    """
+
+    try:
+        text = read_text_file(path, SemanticAgentError).strip()
+    except FileNotFoundError:
         return ""
-    text = path.read_text(encoding="utf-8").strip()
     if len(text) > _NOTES_LIMIT:
         text = text[:_NOTES_LIMIT] + f"\n(The notes go on; {NOTES_FILE} is cut here.)"
     return text

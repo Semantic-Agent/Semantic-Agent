@@ -706,6 +706,23 @@ def test_the_chat_takes_your_name_from_the_system_settings(
     assert "you:        Ann" in result.output
 
 
+def test_the_chat_does_not_start_with_notes_it_cannot_read(
+    workspace: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # An editor saved the notes as Latin-1: the "é" is one byte that is not UTF-8.
+    (workspace.root / "AGENTS.md").write_bytes("Réponds en français.\n".encode("latin-1"))
+    model = ScriptedProvider([])
+    monkeypatch.setattr("semantic_agent.agents.chat.provider_for", lambda _config, *, report: model)
+
+    result = runner.invoke(
+        app, ["chat", "--plain", "--project", str(workspace.root)], input="/quit\n"
+    )
+
+    # A message, and not a UnicodeDecodeError.
+    assert result.exit_code == 1
+    assert "AGENTS.md: it is not text in UTF-8" in result.output
+
+
 def test_the_assistant_is_only_for_chat(workspace: Workspace) -> None:
     result = runner.invoke(
         app, ["agent", "run", "assistant", "Hi.", "--project", str(workspace.root)]
