@@ -185,7 +185,7 @@ def detect_format(source: Path, content: bytes) -> FileFormat:
     return "turtle"
 
 
-def rdf_version_of(source: Path, folder: Path) -> Path:
+def rdf_version_of(source: Path, folder: Path, content: bytes | None = None) -> Path:
     """Return a file that holds the ontology in an RDF format.
 
     The returned file's ending always says truthfully which RDF format it is
@@ -201,15 +201,20 @@ def rdf_version_of(source: Path, folder: Path) -> Path:
     Files written into ``folder`` are named after the fingerprint of the
     original, so the same file is copied or converted only once.
 
+    ``content`` is the bytes of ``source``, for a caller that has read them
+    already. The file is then not read again: what is copied or converted is
+    those bytes, also if the file has been saved anew in the meantime.
+
     Raises:
         OntologyError: if the file cannot be read or converted.
     """
 
-    try:
-        content = source.read_bytes()
-    except OSError as error:
-        msg = f"cannot read {source}: {error.strerror or error}"
-        raise OntologyError(msg) from error
+    if content is None:
+        try:
+            content = source.read_bytes()
+        except OSError as error:
+            msg = f"cannot read {source}: {error.strerror or error}"
+            raise OntologyError(msg) from error
 
     file_format = detect_format(source, content)
     fingerprint = hashlib.sha256(content).hexdigest()[:12]
@@ -241,7 +246,14 @@ def rdf_version_of(source: Path, folder: Path) -> Path:
 
     started = monotonic()  # for the debug log: how long the conversion takes
     try:
-        graph = _convert_to_graph(source, file_format)
+        # py-horned-owl reads a file from disk. It is given a copy that holds
+        # ``content``, under the file's own name, so that it converts the
+        # bytes we have and not the file as it may be by now. The copy is in
+        # a temporary folder that is deleted when the "with" block ends.
+        with tempfile.TemporaryDirectory() as temporary_folder:
+            as_read = Path(temporary_folder) / source.name
+            as_read.write_bytes(content)
+            graph = _convert_to_graph(as_read, file_format)
         # N-Triples is the simplest RDF format: one triple per line.
         # Unlike RDF/XML, every graph can be written in it.
         write_safely(target, graph.serialize(format="nt", encoding="utf-8"))

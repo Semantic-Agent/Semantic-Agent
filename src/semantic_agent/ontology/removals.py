@@ -130,6 +130,18 @@ def read_removals(path: Path | None) -> list[Removal]:
     except OSError as error:
         msg = f"cannot read {path}: {error.strerror or error}"
         raise OntologyError(msg) from error
+    return removals_in(text, path)
+
+
+def removals_in(text: str, path: Path) -> list[Removal]:
+    """Return the entries of a removed list whose file has been read already.
+
+    ``text`` is what the file ``path`` holds. The file is not opened here:
+    ``path`` is only named in an error message.
+
+    Raises:
+        OntologyError: if ``text`` is not a valid removed list.
+    """
 
     try:
         # pydantic reads the JSON and checks every field.

@@ -3,16 +3,27 @@
 The same tiny ontology is written out below in four formats. Whatever the
 format, loading it must give the same result: two classes, Paper and Review,
 where every Review reviews some Paper.
+
+The last tests are about a file that is saved anew while it is being read.
 """
 
 from pathlib import Path
 
 import pytest
+from rdflib import OWL, RDF, Graph
 from typer.testing import CliRunner
 
 from semantic_agent.cli import app
 from semantic_agent.endpoints import EndpointDriver
-from semantic_agent.ontology import OntologyError, load_ontology, rdf_version_of
+from semantic_agent.ontology import (
+    OntologyError,
+    Removal,
+    fingerprint_of,
+    load_graph,
+    load_ontology,
+    rdf_version_of,
+    write_removals,
+)
 from semantic_agent.ontology.formats import detect_format
 from semantic_agent.workspace import Workspace, manifest_path
 
@@ -421,3 +432,86 @@ def test_json_ld_with_a_named_graph_beside_other_statements_is_refused(tmp_path:
 
     with pytest.raises(OntologyError, match="holds statements in a named graph"):
         load_ontology(source)
+
+
+# ----- a file that is saved anew while it is being read -------------------------
+#
+# You may save your file in an editor at the very moment the tool reads it,
+# and another program may accept a change at that moment. What the tool
+# returns must then be one state of the files: the statements and the
+# fingerprint of the same bytes.
+
+ONLY_PAPER_TTL = "<http://example.org/x#Paper> a <http://www.w3.org/2002/07/owl#Class> .\n"
+ONLY_REVIEW_TTL = "<http://example.org/x#Review> a <http://www.w3.org/2002/07/owl#Class> .\n"
+ONLY_PAPER_OFN = (
+    "Prefix(:=<http://example.org/x#>)\nOntology(<http://example.org/x>\n"
+    "Declaration(Class(:Paper))\n)\n"
+)
+ONLY_REVIEW_OFN = ONLY_PAPER_OFN.replace(":Paper", ":Review")
+
+
+def save_anew_after_the_first_read(
+    monkeypatch: pytest.MonkeyPatch, file: Path, new_text: str
+) -> None:
+    """Arrange that ``file`` holds ``new_text`` as soon as its bytes have been read once."""
+
+    read_bytes = Path.read_bytes
+    saved: list[bool] = []
+
+    def read_and_then_save(path: Path) -> bytes:
+        content = read_bytes(path)
+        if path == file and not saved:
+            saved.append(True)
+            file.write_text(new_text, encoding="utf-8")
+        return content
+
+    monkeypatch.setattr(Path, "read_bytes", read_and_then_save)
+
+
+def classes_in(graph: Graph) -> list[str]:
+    """Return the IRIs of the classes a graph declares, sorted."""
+
+    return sorted(str(subject) for subject in graph.subjects(RDF.type, OWL.Class))
+
+
+@pytest.mark.parametrize(
+    ("file_name", "old_text", "new_text"),
+    [
+        pytest.param("x.ttl", ONLY_PAPER_TTL, ONLY_REVIEW_TTL, id="turtle"),
+        pytest.param("x.owl", ONLY_PAPER_TTL, ONLY_REVIEW_TTL, id="turtle-as-owl"),
+        pytest.param("x.ofn", ONLY_PAPER_OFN, ONLY_REVIEW_OFN, id="functional"),
+    ],
+)
+def test_a_file_saved_anew_while_it_is_read_gives_the_old_file_whole(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, file_name: str, old_text: str, new_text: str
+) -> None:
+    source = write(tmp_path / file_name, old_text)
+    old_fingerprint = fingerprint_of(source)
+    save_anew_after_the_first_read(monkeypatch, source, new_text)
+
+    graph, fingerprint = load_graph(source)
+
+    assert source.read_text(encoding="utf-8") == new_text  # it was saved anew meanwhile
+    # Both the statements and the fingerprint are those of the bytes that were read.
+    assert classes_in(graph) == [PAPER]
+    assert fingerprint == old_fingerprint
+
+
+def test_a_removed_list_written_anew_while_it_is_read_gives_the_old_list_whole(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = write(tmp_path / "x.ttl", ONLY_PAPER_TTL + ONLY_REVIEW_TTL)
+    removed = tmp_path / "x.removed.json"
+    review_is_a_class = Removal(
+        kind="statement", subject=REVIEW, predicate=str(RDF.type), object=str(OWL.Class)
+    )
+    write_removals(removed, [review_is_a_class])
+    old_fingerprint = fingerprint_of(source, None, removed)
+    # While the list is read, another program writes a list that takes nothing out.
+    save_anew_after_the_first_read(monkeypatch, removed, '{"removals": []}\n')
+
+    graph, fingerprint = load_graph(source, None, removed)
+
+    # The statements are those of the old list, and so is the fingerprint.
+    assert classes_in(graph) == [PAPER]
+    assert fingerprint == old_fingerprint

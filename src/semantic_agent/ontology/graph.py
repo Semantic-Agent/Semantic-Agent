@@ -30,12 +30,14 @@ original file; comments and the order of statements are not kept.
 """
 
 import hashlib
+import io
 import logging
 import tempfile
 from pathlib import Path
 from time import monotonic
 
 from rdflib import Graph, Literal, URIRef
+from rdflib.parser import InputSource
 
 from semantic_agent.debug import DETAIL, level_for
 from semantic_agent.ontology.formats import (
@@ -45,7 +47,7 @@ from semantic_agent.ontology.formats import (
     rdflib_format_of,
     write_safely,
 )
-from semantic_agent.ontology.removals import apply_removals, read_removals
+from semantic_agent.ontology.removals import apply_removals, removals_in
 
 # What this file writes down in debug mode (see debug.py).
 log = logging.getLogger(__name__)
@@ -79,22 +81,37 @@ def load_graph(
     started = monotonic()  # for the debug log: how long the reading takes
 
     # Step 1: read the bytes and compute the fingerprint.
+    #
+    # Each file is read here, once. The steps below take the statements from
+    # these same bytes and do not open a file a second time. A file may be
+    # saved anew while we work (by you in an editor, or by another program
+    # that accepts a change): read twice, it could give the fingerprint of
+    # the old bytes together with the statements of the new ones.
     content, removed_content, overlay_content = _read_files(source, overlay, removed)
     content_hash = _fingerprint(content, removed_content, overlay_content)
 
-    # Step 2: read the original file.
+    # Step 2: read the statements of the original file.
     # `rdf_version_of` gives us a file in an RDF format. For a file in an
     # OWL-only format that is a converted copy; it goes into a temporary
     # folder that is deleted again when the "with" block ends. By then all
     # triples are in memory.
     graph = Graph()
     with tempfile.TemporaryDirectory() as temporary_folder:
-        rdf_file = rdf_version_of(source, Path(temporary_folder))
+        rdf_file = rdf_version_of(source, Path(temporary_folder), content)
         try:
             # We tell rdflib which RDF format the file is in (Turtle, RDF/XML, ...),
             # and give it a made-up address to complete relative IRIs with
             # (`publicID`), in place of the folder the file happens to lie in.
-            graph.parse(rdf_file, format=rdflib_format_of(rdf_file), publicID=RELATIVE_BASE)
+            if rdf_file == source:
+                # The original is RDF as it stands. rdflib gets the bytes of
+                # step 1 to read, under the address of the file they came
+                # from, so that an error names the file.
+                as_read = InputSource(source.absolute().as_uri())
+                as_read.setByteStream(io.BytesIO(content))
+                graph.parse(as_read, format=rdflib_format_of(source), publicID=RELATIVE_BASE)
+            else:
+                # A copy or a conversion, made from the bytes of step 1 just now.
+                graph.parse(rdf_file, format=rdflib_format_of(rdf_file), publicID=RELATIVE_BASE)
         except Exception as error:
             # rdflib raises many different error types depending on the format,
             # so we catch them all and report one clear message.
@@ -108,8 +125,8 @@ def load_graph(
     # original file only, which is why this happens before the overlay is
     # added. An entry that matches nothing is ignored: it means the original
     # file no longer contains that statement.
-    if removed_content:
-        apply_removals(graph, read_removals(removed))
+    if removed is not None and removed_content:
+        apply_removals(graph, removals_in(removed_content.decode("utf-8"), removed))
     after_removals = len(graph)
 
     # Step 4: add the overlay. It is always Turtle, because we write it ourselves.
