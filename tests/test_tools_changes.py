@@ -210,6 +210,30 @@ def test_combine_show_and_list_blocks(context: ToolContext) -> None:
     assert len(about_person.text.splitlines()) == 2  # Person, and the combination
 
 
+def test_list_blocks_marks_a_block_as_verified_only_for_the_version_it_shows(
+    context: ToolContext,
+) -> None:
+    written = block_ref(
+        run(
+            context, "write_block", ontology="library", text="Authors are people.", about=["Author"]
+        )
+    )
+    block_id = written.partition("@")[0]
+
+    # A person verifies what the agent wrote.
+    verify_block(BlockStore(context.workspace.blocks_dir), block_id, by="ann")
+    assert run(context, "list_blocks").text.endswith("  [verified]")
+
+    # The agent revises it. Nobody has verified the second version.
+    revised = block_ref(run(context, "revise_block", block=block_id, text="Authors are persons."))
+    assert revised != written
+
+    # The list shows the second version, so it shows no mark.
+    listed = run(context, "list_blocks").text
+    assert listed.startswith(revised)
+    assert "[verified]" not in listed
+
+
 def test_refresh_block_says_whether_the_ontology_still_says_the_same(
     context: ToolContext,
 ) -> None:

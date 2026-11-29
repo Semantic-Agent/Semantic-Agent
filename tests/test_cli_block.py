@@ -187,6 +187,33 @@ def test_list_shows_one_line_per_block_and_can_be_narrowed(workspace: Path) -> N
     assert run(workspace, "list", "--ontology", "papers").output.strip() == "No blocks."
 
 
+def test_list_marks_a_block_as_verified_only_for_the_version_it_shows(workspace: Path) -> None:
+    taken = run(workspace, "get", "library", "--about", "Author")
+    block = id_of(taken)
+    first_version = re.search(r"@([0-9a-f]{8})", taken.output)
+    assert first_version is not None
+
+    # A person verifies the block as it is.
+    assert run(workspace, "verify", block).exit_code == 0
+    assert run(workspace, "list").output.strip().endswith("About Author  [verified]")
+
+    # The ontology gains an accepted change, and the block a second version,
+    # which nobody has verified.
+    overlay = workspace / ".semantic-space" / "ontologies" / "library" / "accepted.ttl"
+    overlay.parent.mkdir(parents=True)
+    overlay.write_text(
+        f'<{NS}Author> <http://www.w3.org/2000/01/rdf-schema#label> "Author" .\n',
+        encoding="utf-8",
+    )
+    assert "(new version)" in run(workspace, "refresh", block).output
+
+    # The list shows the second version, so it shows no mark.
+    listed = run(workspace, "list").output.strip()
+    assert listed.startswith(f"{block}@")
+    assert not listed.startswith(f"{block}@{first_version.group(1)}")
+    assert "[verified]" not in listed
+
+
 def test_combine_joins_blocks_into_a_new_one(workspace: Path) -> None:
     author = id_of(run(workspace, "get", "library", "--about", "Author"))
     novel = id_of(run(workspace, "get", "library", "--about", "Novel"))

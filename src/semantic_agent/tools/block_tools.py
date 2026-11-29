@@ -276,8 +276,10 @@ def list_blocks(context: ToolContext, arguments: ListBlocksArguments) -> str:
         line = (
             f"{block.id}@{latest.version}  {block.ontology}  {form_in_words(latest)}  {block.title}"
         )
-        # Say so if any version of the block is in long-term memory.
-        if any(version.verified for version in block.versions):
+        # Say so if the version shown is verified, and so in long-term memory.
+        # A verified version with other content, such as an earlier one, is
+        # not what this line shows, and does not count.
+        if any(version.verified for version in block.versions if version.version == latest.version):
             line += "  [verified]"
         lines.append(line)
 
