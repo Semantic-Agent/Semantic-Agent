@@ -73,6 +73,7 @@ from semantic_agent.endpoints import (
     driver_for,
 )
 from semantic_agent.errors import SemanticAgentError
+from semantic_agent.lock import project_lock
 from semantic_agent.memory import load_ontology_graph, sync_memory
 from semantic_agent.ontology import (
     Expression,
@@ -650,7 +651,13 @@ def endpoint_up(name: EndpointName = None, workspace: ProjectDir = None) -> None
     # the long-term memory.
     for driver in drivers:
         try:
-            _print_status(driver.start())
+            # One program starts a server at a time (see lock.py). Two that
+            # started it at the same moment would both find the port free
+            # and both start one; only one of the two servers gets the port,
+            # and the pid file may then name the one that gave up.
+            with project_lock(ws.space):
+                started = driver.start()
+            _print_status(started)
             for ontology in source_of:
                 triples = load_ontology_graph(ws, driver, ontology)
                 typer.echo(
