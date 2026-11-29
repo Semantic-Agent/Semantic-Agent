@@ -113,8 +113,11 @@ class ModelConfig(StrictModel):
     base_url: str | None = None
 
     # The environment variable that holds the key. Leave out for the usual
-    # one: ANTHROPIC_API_KEY or OPENAI_API_KEY. A local server often needs none.
-    # It must look like the name of a variable (see the check below).
+    # one: ANTHROPIC_API_KEY or OPENAI_API_KEY. For a model of the OpenAI
+    # protocol at an address of its own (`base_url`), leaving it out means
+    # that no key is sent: OPENAI_API_KEY goes to OpenAI only, and a local
+    # server often needs none. It must look like the name of a variable (see
+    # the check below).
     api_key_env: str | None = None
 
     # Anthropic only: how much effort Claude spends thinking. Leave out for
