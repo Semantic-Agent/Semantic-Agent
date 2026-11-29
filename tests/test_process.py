@@ -153,6 +153,69 @@ def test_process_that_ignores_the_polite_request_is_stopped_by_force(
     assert background.running_pid() is None
 
 
+# ----- the pid file is the handle on the server: it is not lost while the server runs ----
+
+
+def test_server_whose_pid_cannot_be_recorded_is_not_left_running(
+    background: ManagedProcess, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def disk_is_full(_path: Path, *_arguments: object, **_named: object) -> int:
+        raise OSError("No space left on device")
+
+    monkeypatch.setattr(Path, "write_text", disk_is_full)  # the pid file cannot be written
+
+    with pytest.raises(OSError, match="No space left"):
+        background.start([sys.executable, "-c", SLEEPER, MARKER])
+
+    # No later command could find the server without its pid file, so it was
+    # stopped again: this program has started nothing that still runs.
+    still_running = [
+        server
+        for server in process_module._started_by_this_program.values()
+        if server.poll() is None
+    ]
+    assert still_running == []
+
+
+def test_outdated_pid_is_not_removed_once_a_newer_server_is_recorded(
+    background: ManagedProcess, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The pid file names a server that has stopped. While we look at that
+    # pid, another program starts the server anew and records the new pid.
+    # (The pid of this test run stands in for the new server's.)
+    no_such_pid = 2**31 - 1
+    background.pid_file.parent.mkdir(parents=True)
+    background.pid_file.write_text(f"{no_such_pid}\n", encoding="ascii")
+    look_at = process_module._command_line_once_shown
+
+    def a_newer_server_is_recorded_meanwhile(pid: int) -> str:
+        background.pid_file.write_text(f"{os.getpid()}\n", encoding="ascii")
+        return look_at(pid)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(
+            process_module, "_command_line_once_shown", a_newer_server_is_recorded_meanwhile
+        )
+        assert background.running_pid() is None  # the pid we looked at is not running
+
+    # The record of the newer server was not taken for the outdated one.
+    assert background.pid_file.read_text(encoding="ascii") == f"{os.getpid()}\n"
+
+
+def test_server_that_could_not_be_stopped_keeps_its_pid_file(
+    background: ManagedProcess, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pid = start_and_wait_until_ready(background, SLEEPER)
+
+    # Neither the polite request nor the forced stop reaches the server.
+    with monkeypatch.context() as patched:
+        patched.setattr(process_module, "_send_signal", lambda _pid, _signal: None)
+        background.stop(timeout_s=0.1)
+
+    # It still runs, so the pid file that leads to it is kept.
+    assert background.running_pid() == pid
+
+
 def test_last_log_lines_returns_only_the_end_of_the_log(background: ManagedProcess) -> None:
     background.log_file.parent.mkdir(parents=True)
     background.log_file.write_text("one\ntwo\nthree\nfour\n", encoding="utf-8")

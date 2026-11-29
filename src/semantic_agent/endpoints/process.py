@@ -34,6 +34,17 @@ straight after starting it, so it can meet that moment. An empty command
 line of a process that exists is therefore read again a little later
 (``_command_line_once_shown``), before we decide that it is not our server.
 
+Not losing the pid file while the server runs
+---------------------------------------------
+The pid file is our only handle on a running server. So:
+
+* a server whose pid cannot be written down is stopped again at once;
+* a pid file that is out of date is removed only if it still holds what we
+  read from it: another program may have started the server anew meanwhile
+  and written the new pid;
+* after a stop, the pid file is kept if the server is, against all
+  expectation, still there.
+
 Leaving the server running
 --------------------------
 The server is started with ``subprocess.Popen``, which gives back an object
@@ -122,8 +133,22 @@ class ManagedProcess:
             self.pid_file,
             pid,
         )
-        self.pid_file.unlink(missing_ok=True)  # missing_ok: no error if already gone
+        self._remove_pid_file_if_it_still_holds(text)
         return None
+
+    def _remove_pid_file_if_it_still_holds(self, text: str) -> None:
+        """Remove the pid file, unless it has been written anew since we read ``text`` from it.
+
+        While we looked at the pid, another program may have started the
+        server anew and written the new pid into the file. That record is
+        the only handle on the new server, and must stay.
+        """
+
+        try:
+            if self.pid_file.read_text(encoding="ascii") == text:
+                self.pid_file.unlink(missing_ok=True)  # missing_ok: no error if already gone
+        except FileNotFoundError:
+            pass  # removed already
 
     def command_line(self) -> str:
         """Return the command line our server was started with, or "" if it is not running.
@@ -181,7 +206,20 @@ class ManagedProcess:
         _started_by_this_program[process.pid] = process
 
         # Remember the pid for later commands.
-        self.pid_file.write_text(f"{process.pid}\n", encoding="ascii")
+        try:
+            self.pid_file.write_text(f"{process.pid}\n", encoding="ascii")
+        except OSError:
+            # The pid could not be written down (the disk is full, say).
+            # Without it no later command could find the server, so it is
+            # not left running: stop it, and pass the error on.
+            process.terminate()  # the polite request, as in `stop`
+            try:
+                process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                process.kill()  # it ignored the request: stop it at once
+                process.wait()
+            del _started_by_this_program[process.pid]
+            raise
         log.log(
             DETAIL,
             "started the server as pid %d: %s\nits pid is kept in %s\nwhat it prints goes to %s",
@@ -224,8 +262,10 @@ class ManagedProcess:
             _send_signal(pid, signal.SIGKILL)
             _wait_until_gone(pid, timeout_s)
 
-        # The server is gone, so the pid file no longer describes anything.
-        self.pid_file.unlink(missing_ok=True)
+        # Look once more. The server is gone, so this finds the pid file out
+        # of date and removes it. Should the server still be there, the pid
+        # file stays: it is what a later command finds and stops it by.
+        self.running_pid()
 
     def last_log_lines(self, count: int = 20) -> str:
         """Return the last lines the server printed, to show in error messages."""
