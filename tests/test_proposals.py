@@ -491,6 +491,24 @@ def test_accept_is_refused_before_anything_is_written_if_the_change_log_is_damag
     assert files_of(workspace) == before  # nothing was glued onto the damaged line
 
 
+def test_reject_is_refused_before_anything_is_written_if_the_change_log_is_damaged(
+    workspace: Workspace,
+) -> None:
+    first = propose_add(workspace, "library", ":Essay a owl:Class .")
+    accept_proposal(workspace, first.id)
+    second = propose_add(workspace, "library", ":Letter a owl:Class .")
+    # The last line of the change log was cut off while it was written.
+    with workspace.change_log.open("a", encoding="utf-8") as stream:
+        stream.write('{"time": "2026-11-2')
+    before = files_of(workspace)
+
+    with pytest.raises(ProposalError, match="holds a line that is not a decision"):
+        reject_proposal(workspace, second.id, reason="not needed")
+
+    # Nothing was glued onto the damaged line, and the proposal is still open.
+    assert files_of(workspace) == before
+
+
 def test_accept_works_from_the_manifest_as_it_is_now(workspace: Workspace) -> None:
     proposal = propose_add(workspace, "library", ":Essay a owl:Class .")
     # Another program changes the manifest: the ontology is now read from a

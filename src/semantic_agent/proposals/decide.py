@@ -188,7 +188,8 @@ def reject_proposal(
         The proposal, now with the status "rejected".
 
     Raises:
-        ProposalError: if there is no such proposal or it was already decided.
+        ProposalError: if there is no such proposal or it was already
+            decided; or if the change log cannot be read.
     """
 
     # One program changes a project at a time (see lock.py).
@@ -196,6 +197,10 @@ def reject_proposal(
         store = ProposalStore(workspace.proposals_dir)
         proposal = store.get(proposal_id)
         _require_undecided(proposal)
+        # Read the change log before anything is written, as accepting does.
+        # The decision is added to its end: after a line that was cut off, it
+        # would be glued onto that line, and the log could not be read again.
+        read_change_log(workspace.change_log)
         log.debug("rejecting %s: the ontology '%s' is not touched", proposal.id, proposal.ontology)
         return _record(workspace, store, proposal, "rejected", decided_by, reason=reason)
 
