@@ -34,6 +34,7 @@ import typer
 from semantic_agent.cli_common import ByName, ProjectDir, fail, load_workspace, person_name
 from semantic_agent.errors import SemanticAgentError
 from semantic_agent.memory import refresh_running_endpoints
+from semantic_agent.ontology.formats import NOT_UTF_8
 from semantic_agent.proposals import (
     Proposal,
     ProposalError,
@@ -334,6 +335,8 @@ def _read_text(file: str) -> str:
         return Path(file).read_text(encoding="utf-8")
     except OSError as error:
         fail(f"cannot read {file}: {error.strerror or error}")
+    except UnicodeDecodeError:
+        fail(f"cannot read {file}: {NOT_UTF_8}")
 
 
 def _print_new_proposal(workspace: Workspace, proposal: Proposal) -> None:

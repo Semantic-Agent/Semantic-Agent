@@ -144,6 +144,19 @@ def test_add_reports_a_missing_file(workspace: Path) -> None:
     assert "Error: cannot read" in made.output
 
 
+def test_add_reports_a_file_in_another_encoding(workspace: Path) -> None:
+    # An editor saved the file as Latin-1: the "é" is one byte that is not UTF-8.
+    more = workspace / "more.ttl"
+    more.write_bytes(':Essay a owl:Class ; rdfs:label "Essai littéraire"@fr .\n'.encode("latin-1"))
+
+    made = run(workspace, "propose", "add", "library", str(more))
+
+    # A message, and not a UnicodeDecodeError.
+    assert made.exit_code == 1
+    assert "more.ttl: it is not text in UTF-8" in made.output
+    assert run(workspace, "proposal", "list").output.strip() == "No proposals."
+
+
 # ----- propose remove -------------------------------------------------------------
 
 

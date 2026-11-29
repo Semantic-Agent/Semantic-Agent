@@ -55,6 +55,7 @@ from semantic_agent.errors import SemanticAgentError
 from semantic_agent.lock import LockError, project_lock
 from semantic_agent.memory import refresh_running_endpoints
 from semantic_agent.ontology import Ontology, read_records
+from semantic_agent.ontology.formats import NOT_UTF_8
 
 # Imports under TYPE_CHECKING are only used by the type checker (mypy), not
 # when the program runs.
@@ -408,6 +409,8 @@ def _read_file(path: Path | None) -> str:
         return path.read_text(encoding="utf-8")
     except OSError as error:
         fail(f"cannot read {path}: {error.strerror or error}")
+    except UnicodeDecodeError:
+        fail(f"cannot read {path}: {NOT_UTF_8}")
 
 
 def _sync_and_report(workspace: Workspace) -> None:

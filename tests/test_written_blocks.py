@@ -387,6 +387,23 @@ def test_block_write_reads_statements_from_a_file(workspace: Workspace, store: B
     assert "form:     1 statements, read-only" in output
 
 
+def test_block_write_reports_a_statements_file_in_another_encoding(
+    workspace: Workspace, store: BlockStore
+) -> None:
+    # An editor saved the file as Latin-1: the "é" is one byte that is not UTF-8.
+    facts = workspace.root / "facts.ttl"
+    facts.write_bytes(":Author rdfs:comment 'Écrit des livres.'@fr .\n".encode("latin-1"))
+
+    code, output = run(
+        workspace, "write", "--ontology", "library", "--about", "Author", "--statements", str(facts)
+    )
+
+    # A message, and not a UnicodeDecodeError.
+    assert code == 1
+    assert "facts.ttl: it is not text in UTF-8" in output
+    assert store.all() == []
+
+
 def test_block_write_reports_problems(workspace: Workspace) -> None:
     code, output = run(workspace, "write")
     assert code == 1
