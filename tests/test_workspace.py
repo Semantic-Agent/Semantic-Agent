@@ -237,6 +237,19 @@ def test_invalid_manifest_names_the_offending_location(
     assert expected in str(caught.value)
 
 
+def test_a_name_that_cannot_be_used_is_told_in_plain_words(tmp_path: Path) -> None:
+    write_manifest(tmp_path, '[ontologies."My Ontology"]\nsource = "a.ttl"\n')
+
+    with pytest.raises(ManifestError) as caught:
+        Workspace.load(tmp_path)
+
+    message = str(caught.value)
+    assert "  ontologies.My Ontology: a name starts with a lowercase letter or a digit" in message
+    # Not in the words of the library that checks the file.
+    assert "pattern" not in message
+    assert "[key]" not in message
+
+
 def test_two_endpoints_cannot_share_a_port(tmp_path: Path) -> None:
     write_manifest(
         tmp_path,

@@ -390,8 +390,15 @@ def test_removed_list_is_read_back_as_it_was_written(library: Library) -> None:
 def test_removed_list_with_a_mistake_is_reported(library: Library) -> None:
     library.removed.write_text('{"removals": [{"kind": "statment"}]}', encoding="utf-8")
 
-    with pytest.raises(OntologyError, match="not a valid removed list"):
+    with pytest.raises(OntologyError, match="not a valid removed list") as raised:
         library.load()
+
+    # One line for the field, and nothing else: no link to the pages of the
+    # library that checks the file, and nothing of what the file holds.
+    assert str(raised.value) == (
+        f"{library.removed} is not a valid removed list:\n"
+        "  removals.0.kind: Input should be 'statement', 'formula' or 'member'"
+    )
 
 
 def test_removed_list_saved_in_another_encoding_is_reported(library: Library) -> None:

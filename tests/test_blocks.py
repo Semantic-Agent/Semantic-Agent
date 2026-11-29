@@ -649,6 +649,26 @@ def test_block_file_without_any_version_is_reported(library: Library) -> None:
         library.store.all()
 
 
+def test_a_wrong_field_in_a_block_file_is_told_in_plain_words(library: Library) -> None:
+    author, _ = fetch_block(
+        library.store, "library", library.graph, library.fingerprint, entity("Author"), library.root
+    )
+    path = library.store.path_of(author.id)
+    stored = json.loads(path.read_text(encoding="utf-8"))
+    stored["versions"][0]["form"] = "poem"  # there is no such form
+    path.write_text(json.dumps(stored), encoding="utf-8")
+
+    with pytest.raises(BlockError) as raised:
+        library.store.get(author.id)
+
+    # One line for the field, and nothing else: no link to the pages of the
+    # library that checks the file, and nothing of what the file holds.
+    assert str(raised.value) == (
+        f"{path} is not a valid block file:\n"
+        "  versions.0.form: Input should be 'statements', 'text' or 'table'"
+    )
+
+
 def test_store_looks_up_only_what_has_the_form_of_a_block_id(library: Library) -> None:
     # A file that is no block, outside the folder of the blocks.
     library.store.folder.mkdir()

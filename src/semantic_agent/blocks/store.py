@@ -26,6 +26,7 @@ from semantic_agent.blocks.model import Block, BlockError
 from semantic_agent.debug import DETAIL
 from semantic_agent.lock import project_lock
 from semantic_agent.ontology.formats import read_text_file, write_safely
+from semantic_agent.settings import describe_problems
 
 # What this file writes down in debug mode (see debug.py).
 log = logging.getLogger(__name__)
@@ -113,7 +114,7 @@ class BlockStore:
             # pydantic reads the JSON and checks every field.
             block = Block.model_validate_json(text)
         except ValidationError as error:
-            msg = f"{path} is not a valid block file: {error}"
+            msg = f"{path} is not a valid block file:\n{describe_problems(error)}"
             raise BlockError(msg) from error
 
         # A block has at least one version: the rest of the program asks

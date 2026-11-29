@@ -71,6 +71,7 @@ from semantic_agent.ontology.formulas import (
     text_to_term,
     units_of,
 )
+from semantic_agent.settings import describe_problems
 
 # What this file writes down in debug mode (see debug.py).
 log = logging.getLogger(__name__)
@@ -152,7 +153,7 @@ def removals_in(text: str, path: Path) -> list[Removal]:
         # pydantic reads the JSON and checks every field.
         removals = list(_RemovedList.model_validate_json(text).removals)
     except ValidationError as error:
-        msg = f"{path} is not a valid removed list: {error}"
+        msg = f"{path} is not a valid removed list:\n{describe_problems(error)}"
         raise OntologyError(msg) from error
 
     # pydantic has checked the name and the type of every field. What an

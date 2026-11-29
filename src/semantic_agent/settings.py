@@ -73,7 +73,14 @@ PROJECT = "project"
 # contain lowercase letters, digits, "-" and "_". We are strict because names
 # end up inside graph IRIs and folder names, where spaces or slashes would
 # cause trouble.
-Name = Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9_-]*$", max_length=64)]
+NAME_PATTERN = r"^[a-z0-9][a-z0-9_-]*$"
+Name = Annotated[str, StringConstraints(pattern=NAME_PATTERN, max_length=64)]
+
+# The same rule in words, for a message (see `describe_problems`).
+NAME_RULE = (
+    "a name starts with a lowercase letter or a digit, and holds only lowercase letters, "
+    'digits, "-" and "_"'
+)
 
 
 class StrictModel(BaseModel):
@@ -453,12 +460,21 @@ def put_settings(
     document["agents"]["max_steps"] = max_steps
 
 
-def describe_problems(error: ValidationError) -> str:
+def describe_problems(error: ValidationError, whole: str = "(whole file)") -> str:
     """Turn pydantic's error report into short lines a person can read.
+
+    Every place that checks a settings file or a stored record with
+    pydantic writes its message with this function, so that they all read
+    the same. ``whole`` is what a problem is said to concern when it is not
+    about one field: the whole file, unless the caller checked something
+    else (one line of the change log).
 
     Example output line::
 
         endpoints.workspace.port: Input should be greater than or equal to 1024
+
+    Most of pydantic's sentences can be read as they are. Two cannot, and
+    are put in our own words: see the comments below.
     """
 
     lines = []
@@ -466,8 +482,25 @@ def describe_problems(error: ValidationError) -> str:
         # `loc` is the path to the bad value, e.g. ("endpoints", "workspace", "port").
         # We join the parts with dots. An empty path means the problem concerns
         # the file as a whole.
-        location = ".".join(str(part) for part in problem["loc"])
-        if not location:
-            location = "(whole file)"
-        lines.append(f"  {location}: {problem['msg']}")
+        # When the name of a table is wrong, and not something in the table,
+        # pydantic adds the part "[key]" after the name. The name says enough.
+        parts = [str(part) for part in problem["loc"] if part != "[key]"]
+        location = ".".join(parts) or whole
+
+        message = problem["msg"]
+        if problem["type"] == "value_error":
+            # A check of our own (a "validator" in one of the classes) raised
+            # a ValueError with a sentence written for the user. pydantic
+            # puts "Value error, " in front of it.
+            message = message.removeprefix("Value error, ")
+        elif (
+            problem["type"] == "string_pattern_mismatch"
+            and problem["ctx"]["pattern"] == NAME_PATTERN
+        ):
+            # A name does not have the form of a name. pydantic shows the
+            # pattern, which is written for a program. (Another pattern
+            # than that of a name keeps pydantic's sentence.)
+            message = NAME_RULE
+
+        lines.append(f"  {location}: {message}")
     return "\n".join(lines)

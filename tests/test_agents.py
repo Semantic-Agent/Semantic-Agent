@@ -493,6 +493,25 @@ def test_a_run_file_must_hold_the_run_it_is_named_after(workspace: Workspace) ->
         store.all()
 
 
+def test_a_wrong_field_in_a_run_file_is_told_in_plain_words(workspace: Workspace) -> None:
+    run = explore(workspace, ScriptedProvider([calls((FINISH, GOOD_ANSWER))]))
+    store = RunStore(workspace.runs_dir)
+    path = store.path_of(run.id)
+    path.write_text(
+        path.read_text(encoding="utf-8").replace('"kind": "run"', '"kind": "walk"'),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(RunError) as raised:
+        store.get(run.id)
+
+    # One line for the field, and nothing else: no link to the pages of the
+    # library that checks the file, and nothing of what the file holds.
+    assert str(raised.value) == (
+        f"{path} is not a valid run file:\n  kind: Input should be 'run' or 'chat'"
+    )
+
+
 def test_records_made_by_a_run_name_the_run(workspace: Workspace) -> None:
     model = ScriptedProvider(
         [

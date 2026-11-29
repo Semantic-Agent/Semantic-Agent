@@ -96,6 +96,28 @@ def test_a_mistake_in_the_system_file_names_the_file(system_home: Path) -> None:
         load_system_config()
 
 
+def test_a_mistake_in_the_system_file_is_told_in_plain_words(system_home: Path) -> None:
+    # A name with a capital letter in it.
+    write_system_config(system_home, '[models.Local]\nprovider = "openai"\nmodel = "qwen"\n')
+    with pytest.raises(SystemConfigError) as raised:
+        load_system_config()
+
+    message = str(raised.value)
+    assert "  models.Local: a name starts with a lowercase letter or a digit" in message
+    # Not in the words of the library that checks the file.
+    assert "pattern" not in message
+    assert "[key]" not in message
+
+    # A rule of our own: its sentence stands as it was written.
+    write_system_config(system_home, '[agents]\nmodel = "local"\n')
+    with pytest.raises(SystemConfigError) as raised:
+        load_system_config()
+
+    message = str(raised.value)
+    assert "  (whole file): agents.model is 'local', but no [models.local] is declared" in message
+    assert "Value error" not in message
+
+
 def test_a_system_file_saved_in_another_encoding_names_the_file(system_home: Path) -> None:
     # An editor saved the file as Latin-1: the "ë" is one byte that is not UTF-8.
     in_latin_1 = '[you]\nname = "Zoë"\n'.encode("latin-1")

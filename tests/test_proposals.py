@@ -872,6 +872,47 @@ def test_a_proposal_whose_removal_cannot_be_read_is_reported(workspace: Workspac
     assert files_of(workspace) == before  # nothing was changed
 
 
+def test_a_wrong_field_in_a_proposal_file_is_told_in_plain_words(workspace: Workspace) -> None:
+    proposal = propose_add(workspace, "library", ":Essay a owl:Class .")
+    store = ProposalStore(workspace.proposals_dir)
+    path = store.path_of(proposal.id)
+    stored = json.loads(path.read_text(encoding="utf-8"))
+    stored["kind"] = "delete"  # there is no such kind of change
+    path.write_text(json.dumps(stored), encoding="utf-8")
+
+    with pytest.raises(ProposalError) as raised:
+        store.get(proposal.id)
+
+    # One line for the field, and nothing else: no link to the pages of the
+    # library that checks the file, and nothing of what the file holds.
+    assert str(raised.value) == (
+        f"{path} is not a valid proposal file:\n"
+        "  kind: Input should be 'add', 'remove' or 'replace'"
+    )
+
+
+def test_a_wrong_line_in_the_change_log_is_told_in_plain_words(workspace: Workspace) -> None:
+    proposal = propose_add(workspace, "library", ":Essay a owl:Class .")
+    reject_proposal(workspace, proposal.id)
+    text = workspace.change_log.read_text(encoding="utf-8")
+    workspace.change_log.write_text(text.replace('"rejected"', '"postponed"'), encoding="utf-8")
+
+    with pytest.raises(ProposalError) as raised:
+        read_change_log(workspace.change_log)
+
+    assert str(raised.value) == (
+        f"{workspace.change_log} holds a line that is not a decision:\n"
+        "  decision: Input should be 'accepted' or 'rejected'"
+    )
+
+    # A line that was cut off is no JSON at all: the problem is the whole line.
+    workspace.change_log.write_text('{"time": "2026-11-2', encoding="utf-8")
+    with pytest.raises(ProposalError) as raised:
+        read_change_log(workspace.change_log)
+
+    assert "holds a line that is not a decision:\n  (whole line): Invalid JSON" in str(raised.value)
+
+
 def test_change_log_saved_in_another_encoding_is_reported(workspace: Workspace) -> None:
     proposal = propose_add(workspace, "library", ":Essay a owl:Class .")
     reject_proposal(workspace, proposal.id, reason="not needed")

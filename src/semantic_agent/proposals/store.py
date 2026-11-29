@@ -21,6 +21,7 @@ from semantic_agent.debug import DETAIL
 from semantic_agent.ontology import problem_with_removal
 from semantic_agent.ontology.formats import read_text_file, write_safely
 from semantic_agent.proposals.model import Decision, Proposal, ProposalError
+from semantic_agent.settings import describe_problems
 
 # What this file writes down in debug mode (see debug.py).
 log = logging.getLogger(__name__)
@@ -92,7 +93,7 @@ class ProposalStore:
             # pydantic reads the JSON and checks every field.
             proposal = Proposal.model_validate_json(text)
         except ValidationError as error:
-            msg = f"{path} is not a valid proposal file: {error}"
+            msg = f"{path} is not a valid proposal file:\n{describe_problems(error)}"
             raise ProposalError(msg) from error
 
         # What the proposal takes out is kept as entries of a removed list.
@@ -211,7 +212,9 @@ def read_change_log(log_file: Path) -> list[Decision]:
         try:
             decisions.append(Decision.model_validate_json(line))
         except ValidationError as error:
-            msg = f"{log_file} holds a line that is not a decision: {error}"
+            # What was checked is one line, not the file.
+            problems = describe_problems(error, whole="(whole line)")
+            msg = f"{log_file} holds a line that is not a decision:\n{problems}"
             raise ProposalError(msg) from error
     log.log(DETAIL, "read the change log %s: %d decision(s)", log_file, len(decisions))
     return decisions

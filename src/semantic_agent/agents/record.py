@@ -28,6 +28,7 @@ from semantic_agent import __version__
 from semantic_agent.debug import DETAIL
 from semantic_agent.errors import SemanticAgentError
 from semantic_agent.ontology.formats import write_safely
+from semantic_agent.settings import describe_problems
 
 # Imports under TYPE_CHECKING are only used by the type checker (mypy), not
 # when the program runs.
@@ -213,7 +214,7 @@ class RunStore:
         try:
             run = Run.model_validate_json(text)
         except ValidationError as error:
-            msg = f"{path} is not a valid run file: {error}"
+            msg = f"{path} is not a valid run file:\n{describe_problems(error)}"
             raise RunError(msg) from error
 
         # A run's file is named after the run's id. A file that holds
