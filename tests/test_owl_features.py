@@ -8,6 +8,9 @@ To keep the checks readable, formulas are compared in their text form, for
 example ``"writes some Paper"``.
 """
 
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -391,6 +394,139 @@ def test_group_of_disjoint_classes_survives_conversion(tmp_path: Path) -> None:
 
     assert classes[NS + "A"].disjoint_with == (NS + "B", NS + "C", NS + "D")
     assert classes[NS + "C"].disjoint_with == (NS + "A", NS + "B", NS + "D")
+
+
+# ----- formulas that read alike ------------------------------------------------
+
+# What is shown of a formula is short: "x" for the x of any vocabulary, and a
+# text without its language. So two different formulas can read alike.
+ALIKE_START = """\
+@prefix : <http://example.org/conf#> .
+@prefix other: <http://example.org/other#> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+"""
+
+OTHER = "http://example.org/other#"
+XSD = "http://www.w3.org/2001/XMLSchema#"
+
+
+def test_formulas_that_read_alike_but_differ_in_a_value_are_all_kept(tmp_path: Path) -> None:
+    # Seven formulas on one class. Shortened, they read as four.
+    path = tmp_path / "alike.ttl"
+    path.write_text(
+        ALIKE_START + ":C a owl:Class ; rdfs:subClassOf\n"
+        "    [ a owl:Restriction ; owl:onProperty :p ; owl:hasValue :x ] ,\n"
+        "    [ a owl:Restriction ; owl:onProperty :p ; owl:hasValue other:x ] ,\n"
+        '    [ a owl:Restriction ; owl:onProperty :q ; owl:hasValue "chat"@fr ] ,\n'
+        '    [ a owl:Restriction ; owl:onProperty :q ; owl:hasValue "chat"@en ] ,\n'
+        '    [ a owl:Restriction ; owl:onProperty :q ; owl:hasValue "1" ] ,\n'
+        "    [ a owl:Class ; owl:oneOf ( :x :y ) ] ,\n"
+        "    [ a owl:Class ; owl:oneOf ( other:x other:y ) ] .\n",
+        encoding="utf-8",
+    )
+
+    formulas = load_ontology(path).classes[NS + "C"].superclass_expressions
+
+    # All seven are there, and what is shown of them is as short as before ...
+    assert [formula.text() for formula in formulas] == [
+        "p value x",
+        "p value x",
+        'q value "1"',
+        'q value "chat"',
+        'q value "chat"',
+        "{x, y}",
+        "{x, y}",
+    ]
+    # ... while each keeps its values in full.
+    assert [formula.full_values for formula in formulas] == [
+        (NS + "x",),
+        (OTHER + "x",),
+        ('"1"',),
+        ('"chat"@en',),
+        ('"chat"@fr',),
+        (NS + "x", NS + "y"),
+        (OTHER + "x", OTHER + "y"),
+    ]
+
+
+def test_datatypes_whose_limits_read_alike_are_both_kept(tmp_path: Path) -> None:
+    # "From 18 upwards", once with the whole number 18 and once with the
+    # decimal number 18: both are shown as "18".
+    path = tmp_path / "limits.ttl"
+    path.write_text(
+        ALIKE_START + ":C a owl:Class ; rdfs:subClassOf\n"
+        "    [ a owl:Restriction ; owl:onProperty :age ; owl:someValuesFrom\n"
+        "        [ a rdfs:Datatype ; owl:onDatatype xsd:decimal ;\n"
+        "          owl:withRestrictions ( [ xsd:minInclusive 18 ] ) ] ] ,\n"
+        "    [ a owl:Restriction ; owl:onProperty :age ; owl:someValuesFrom\n"
+        "        [ a rdfs:Datatype ; owl:onDatatype xsd:decimal ;\n"
+        '          owl:withRestrictions ( [ xsd:minInclusive "18"^^xsd:decimal ] ) ] ] .\n',
+        encoding="utf-8",
+    )
+
+    formulas = load_ontology(path).classes[NS + "C"].superclass_expressions
+
+    assert [formula.text() for formula in formulas] == [
+        "age some decimal[minInclusive 18]",
+        "age some decimal[minInclusive 18]",
+    ]
+    limits = [formula.filler.full_values for formula in formulas if formula.filler is not None]
+    assert limits == [
+        (f'{XSD}minInclusive "18"^^<{XSD}decimal>',),
+        (f'{XSD}minInclusive "18"^^<{XSD}integer>',),
+    ]
+
+
+# A program that loads an ontology and prints the classes that its class
+# Person is equivalent to, one IRI on each line.
+PRINT_THE_EQUIVALENTS = """
+import sys
+from pathlib import Path
+from semantic_agent.ontology import load_ontology
+
+person = load_ontology(Path(sys.argv[1])).classes["http://example.org/conf#Person"]
+for formula in person.equivalent_to:
+    print(formula.iri)
+"""
+
+
+def test_classes_of_the_same_short_name_come_in_the_same_order_in_every_run(
+    tmp_path: Path,
+) -> None:
+    # Four classes called Person, of four vocabularies. All four read "Person".
+    path = tmp_path / "persons.ttl"
+    path.write_text(
+        ALIKE_START + ":Person a owl:Class ; owl:equivalentClass\n"
+        "    <http://xmlns.com/foaf/0.1/Person> , <https://schema.org/Person> ,\n"
+        "    <http://www.w3.org/ns/prov#Person> , <http://purl.org/dc/terms/Person> .\n",
+        encoding="utf-8",
+    )
+
+    # The same file in eight runs of the program. Python puts the entries of
+    # a set in an order that it draws anew for every run; PYTHONHASHSEED sets
+    # what it draws, so that the runs differ for certain.
+    orders = []
+    for seed in ("1", "2", "3", "4", "5", "6", "7", "8"):
+        finished = subprocess.run(
+            [sys.executable, "-c", PRINT_THE_EQUIVALENTS, str(path)],
+            env={**os.environ, "PYTHONHASHSEED": seed},
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        orders.append(finished.stdout.split())
+
+    # Where the short names are the same, the full IRIs decide.
+    for order in orders:
+        assert order == [
+            "http://purl.org/dc/terms/Person",
+            "http://www.w3.org/ns/prov#Person",
+            "http://xmlns.com/foaf/0.1/Person",
+            "https://schema.org/Person",
+        ]
 
 
 # ----- damaged or unusual files ------------------------------------------------

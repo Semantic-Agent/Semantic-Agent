@@ -65,6 +65,11 @@ class Expression:
     ``filler*``: optional. "min 2 Paper" has a filler, "min 2" has none.
 
     Use ``text()`` to get a readable form such as ``reviews some Paper``.
+
+    ``values`` holds what is shown, which is short: ``x`` for an individual
+    of any vocabulary, ``"chat"`` for a text in any language. Two different
+    formulas can therefore show the same values. ``full_values`` tells them
+    apart: it holds the same entries in full.
     """
 
     kind: str
@@ -75,6 +80,10 @@ class Expression:
     filler: "Expression | None" = None
     number: int | None = None
     values: tuple[str, ...] = ()
+    # One entry for each entry of `values`: an individual's whole IRI, or a
+    # value with its language or datatype (``"chat"@fr``). For a limit of a
+    # datatype, the whole IRI of the kind of limit comes first.
+    full_values: tuple[str, ...] = ()
 
     def text(self) -> str:
         """Return the expression in readable form, e.g. ``(Author or Reviewer)``.

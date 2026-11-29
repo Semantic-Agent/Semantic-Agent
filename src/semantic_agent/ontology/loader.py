@@ -458,10 +458,16 @@ def _named_and_unnamed(
 
 
 def _sorted_expressions(expressions: list[Expression]) -> tuple[Expression, ...]:
-    """Remove duplicates and sort by readable text, so the order is always the same."""
+    """Remove duplicates and sort by readable text, so the order is always the same.
+
+    Two different formulas can read the same: ``Person`` of two vocabularies,
+    or ``p value x`` for two different ``x``. Between those the whole record
+    decides, written out with every field in full (``repr``). Without it they
+    would stay in the order of the set, which changes from run to run.
+    """
 
     unique = set(expressions)
-    return tuple(sorted(unique, key=lambda expression: expression.text()))
+    return tuple(sorted(unique, key=lambda expression: (expression.text(), repr(expression))))
 
 
 def _labels(graph: Graph, subject: URIRef) -> tuple[Label, ...]:

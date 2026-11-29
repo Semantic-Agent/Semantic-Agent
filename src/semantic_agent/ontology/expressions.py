@@ -19,6 +19,7 @@ It covers the class expressions and data ranges of both OWL 1 and OWL 2.
 from rdflib import OWL, XSD, Graph, Literal, URIRef
 from rdflib.term import Node
 
+from semantic_agent.ontology.formulas import term_to_text
 from semantic_agent.ontology.records import Expression, short_name
 
 # A formula nested deeper than this is treated as unreadable. Real ontologies
@@ -77,8 +78,12 @@ def read_expression(graph: Graph, node: Node, depth: int = 0) -> Expression:
     # Case 6: a fixed list of individuals or values, "{red, green, blue}".
     members = graph.value(node, OWL.oneOf)
     if members is not None:
-        values = [value_text(member) for member in list_members(graph, members)]
-        return Expression(kind="one_of", values=tuple(values))
+        found = list_members(graph, members)
+        return Expression(
+            kind="one_of",
+            values=tuple(value_text(member) for member in found),
+            full_values=tuple(full_value(member) for member in found),
+        )
 
     # Case 7 (OWL 2): a datatype with limits, e.g. "integer[minInclusive 18]".
     datatype = graph.value(node, OWL.onDatatype)
@@ -127,7 +132,11 @@ def _read_restriction(graph: Graph, node: Node, property_node: Node, depth: int)
     value = graph.value(node, OWL.hasValue)
     if value is not None:
         return Expression(
-            kind="value", property=property_iri, inverse=inverse, values=(value_text(value),)
+            kind="value",
+            property=property_iri,
+            inverse=inverse,
+            values=(value_text(value),),
+            full_values=(full_value(value),),
         )
 
     # "p Self" (OWL 2): the thing is related to itself by p.
@@ -169,15 +178,25 @@ def _read_datatype_restriction(graph: Graph, node: Node, datatype: URIRef) -> Ex
     ``xsd:minInclusive 18``.
     """
 
+    # Each limit twice: as it is shown, and in full.
     limits = []
     limit_list = graph.value(node, OWL.withRestrictions)
     if limit_list is not None:
         for limit_node in list_members(graph, limit_list):
             for facet, value in graph.predicate_objects(limit_node):
                 # e.g. "minInclusive 18"
-                limits.append(f"{short_name(str(facet))} {value_text(value)}")
+                shown = f"{short_name(str(facet))} {value_text(value)}"
+                limits.append((shown, f"{facet} {full_value(value)}"))
 
-    return Expression(kind="datatype", iri=str(datatype), values=tuple(sorted(limits)))
+    # Sorted by what is shown, as before; the full form decides between two
+    # limits that are shown alike, so that the order is always the same.
+    limits.sort()
+    return Expression(
+        kind="datatype",
+        iri=str(datatype),
+        values=tuple(shown for shown, _in_full in limits),
+        full_values=tuple(in_full for _shown, in_full in limits),
+    )
 
 
 def list_members(graph: Graph, list_node: Node) -> list[Node]:
@@ -227,6 +246,23 @@ def value_text(node: Node) -> str:
             return f'"{node}"'
         return str(node)
 
+    return "(unnamed)"
+
+
+def full_value(node: Node) -> str:
+    """Return an individual or a value in full, as text.
+
+    ``value_text`` gives the same text for the ``x`` of two vocabularies, and
+    for ``"chat"@fr`` and ``"chat"@en``. Here nothing is left out: an IRI is
+    written whole, and a value with its language or datatype (see
+    ``term_to_text``). So two formulas that differ only in a value stay two.
+
+    A nameless node has no name that stays the same from one reading of the
+    file to the next, so it is written as ``value_text`` writes it.
+    """
+
+    if isinstance(node, (URIRef, Literal)):
+        return term_to_text(node)
     return "(unnamed)"
 
 
