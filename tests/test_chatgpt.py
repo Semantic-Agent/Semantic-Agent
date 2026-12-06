@@ -1305,6 +1305,8 @@ def test_save_keeps_the_changed_plan_model_for_later_chats(
     output = chat_in_a_project(tmp_path / "project", "/model chatgpt other-model\n/save\n/quit\n")
 
     assert "Saved to" in output and "model 'chatgpt'" in output
+    # The file declared the plan's first model under this name; the chat says so.
+    assert "the file declared before: chatgpt, plan-model, at OpenAI (ChatGPT plan)." in output
     saved = load_system_config()
     assert saved.models["chatgpt"].model == "other-model"
     assert saved.agents.model == "chatgpt"

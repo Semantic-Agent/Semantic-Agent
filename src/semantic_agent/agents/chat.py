@@ -72,7 +72,7 @@ from semantic_agent.proposals import (
     reject_proposal,
 )
 from semantic_agent.settings import PLAN_MODEL_NAME, ModelConfig, describe_model
-from semantic_agent.system import save_system_settings, system_config_path
+from semantic_agent.system import load_system_config, save_system_settings, system_config_path
 from semantic_agent.tools import ToolContext, ToolRegistry
 from semantic_agent.workspace import Workspace, save_settings, status_as_text
 
@@ -1123,7 +1123,14 @@ class ChatSession:
             where = "project"
 
         try:
+            # First read what the file declares under this model's name now.
+            # Saving writes the model in use over it, whole; if that was
+            # another model, the person is told below. The file is read
+            # afresh: it may have changed since the chat was opened.
+            declared_before: ModelConfig | None
             if where == "project":
+                manifest_now = Workspace.load(self.workspace.root).config
+                declared_before = manifest_now.models.get(self.model_name)
                 save_settings(
                     self.workspace,
                     model_name=self.model_name,
@@ -1132,6 +1139,7 @@ class ChatSession:
                 )
                 saved_to = self.workspace.manifest.resolve()
             else:
+                declared_before = load_system_config().models.get(self.model_name)
                 saved_to = save_system_settings(
                     model_name=self.model_name,
                     model=self.config,
@@ -1147,6 +1155,17 @@ class ChatSession:
             f"Saved to {saved_to}: model '{self.model_name}', "
             f"{self.limits.max_steps} steps per turn."
         )
+
+        # The table of this name in the file may have been another model:
+        # the same name can be declared in the system settings file and in a
+        # manifest, as two different models. Say what was written over.
+        # (`location` shows a password in an address as "***".)
+        if declared_before is not None and _is_another_model(declared_before, self.config):
+            self.io.show(
+                f"This replaced the model '{self.model_name}' that the file declared before: "
+                f"{declared_before.provider}, {declared_before.model}, "
+                f"at {declared_before.location}."
+            )
 
         # What a manifest says wins over the system settings file. If this
         # workspace's manifest says something else than what was just saved,
@@ -1254,6 +1273,21 @@ def _words_of_the_person(step: StepRecord) -> str:
     # Records made before `person` was kept: the person's words were the
     # last line of what was sent.
     return step.sent.splitlines()[-1] if step.sent else ""
+
+
+def _is_another_model(first: ModelConfig, second: ModelConfig) -> bool:
+    """Return True if two tables declare different models.
+
+    A model is another one if its provider, its address or its model ID
+    differs. The same model with another effort, or another length of reply,
+    is still the same model.
+    """
+
+    return (first.provider, first.base_url, first.model) != (
+        second.provider,
+        second.base_url,
+        second.model,
+    )
 
 
 def _short_arguments(arguments: dict[str, object]) -> str:

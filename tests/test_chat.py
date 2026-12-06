@@ -1077,6 +1077,83 @@ def test_save_writes_the_whole_model_over_another_of_the_same_name(
     assert saved.models["local"].base_url == "http://localhost:8000/v1"
 
 
+def test_save_says_which_model_of_the_same_name_it_replaced(
+    two_models: Workspace, system_home: Path
+) -> None:
+    # The system file has a model called "local" too, but another one: a Claude model.
+    (system_home / "config.toml").write_text(
+        '[models.local]\nprovider = "anthropic"\nmodel = "claude-a"\neffort = "high"\n',
+        encoding="utf-8",
+    )
+    models = Models(claude=ScriptedProvider([]), local=ScriptedProvider([]))
+    person = Person()
+    chat = chat_with(Workspace.load(two_models.root), models, person)
+
+    chat.handle("/model local")  # the manifest's "local", which wins here
+    chat.handle("/save")
+
+    # The line after "Saved to ..." names what the file declared before.
+    saved_line = f"Saved to {system_config_path()}: model 'local', 16 steps per turn."
+    assert person.shown[person.shown.index(saved_line) + 1] == (
+        "This replaced the model 'local' that the file declared before: "
+        "anthropic, claude-a, at Anthropic."
+    )
+
+
+def test_save_shows_no_password_of_the_model_it_replaced(
+    two_models: Workspace, system_home: Path
+) -> None:
+    (system_home / "config.toml").write_text(
+        '[models.local]\nprovider = "openai"\nmodel = "other"\n'
+        'base_url = "https://ann:secret@gateway.example.org/v1"\n',
+        encoding="utf-8",
+    )
+    models = Models(claude=ScriptedProvider([]), local=ScriptedProvider([]))
+    person = Person()
+    chat = chat_with(Workspace.load(two_models.root), models, person)
+
+    chat.handle("/model local")
+    chat.handle("/save")
+
+    assert (
+        "This replaced the model 'local' that the file declared before: "
+        "openai, other, at https://ann:***@gateway.example.org/v1."
+    ) in person.shown
+    assert "secret" not in "\n".join(person.shown)
+
+
+def test_save_says_nothing_more_when_the_model_is_the_same(workspace: Workspace) -> None:
+    person = Person()
+    chat = start_chat(workspace, ScriptedProvider([]), person)
+
+    chat.handle("/effort low")
+    chat.handle("/save")
+    chat.handle("/effort high")
+    chat.handle("/save")  # the same model again, with another effort
+
+    assert load_system_config().models["claude"].effort == "high"
+    assert not [line for line in person.shown if line.startswith("This replaced")]
+
+
+def test_save_project_says_which_model_of_the_same_name_it_replaced(
+    two_models: Workspace,
+) -> None:
+    models = Models(claude=ScriptedProvider([]), local=ScriptedProvider([]))
+    person = Person()
+    chat = chat_with(two_models, models, person)
+    chat.handle("/model local")
+    # While the chat is open, the manifest is changed: "local" is now another model.
+    write_manifest(two_models.root, TWO_MODELS.replace('model = "qwen"', 'model = "qwen-3"'))
+
+    chat.handle("/save project")
+
+    assert person.shown[-1] == (
+        "This replaced the model 'local' that the file declared before: "
+        "openai, qwen-3, at http://localhost:8000/v1."
+    )
+    assert Workspace.load(two_models.root).model()[1].model == "qwen"
+
+
 def test_save_project_reads_the_system_file_afresh(workspace: Workspace, system_home: Path) -> None:
     (system_home / "config.toml").write_text(
         '[models.local]\nprovider = "openai"\nmodel = "qwen"\n', encoding="utf-8"
