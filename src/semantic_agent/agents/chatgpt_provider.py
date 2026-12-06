@@ -125,7 +125,9 @@ class ChatGPTConversation:
         self.instructions = instructions
 
         # The tools, in the form the Responses protocol wants: each one a
-        # "function", all of them grouped in one namespace.
+        # "function", all of them grouped in one namespace. (So `self.tools`
+        # holds one entry, the group; the debug log wants the number of tools.)
+        self.number_of_tools = len(tools)
         self.tools = []
         if tools:
             functions = [
@@ -215,7 +217,7 @@ class ChatGPTConversation:
                 self.model,
                 endpoint,
                 len(self.history) + len(pending),
-                len(self.tools),
+                self.number_of_tools,
                 size,
             )
             if log.isEnabledFor(DETAIL):

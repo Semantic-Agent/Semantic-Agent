@@ -25,6 +25,7 @@ tests they are the texts "plan-access" and "plan-refresh"; after a renewal,
 """
 
 import json
+import re
 import socket
 import ssl
 import stat
@@ -51,7 +52,7 @@ from chatgpt_standin import PlanServer
 from semantic_agent import chatgpt_auth as auth
 from semantic_agent import chatgpt_oauth as oauth
 from semantic_agent import cli_login, debug, lock
-from semantic_agent.agents import ProviderError, ToolAnswer
+from semantic_agent.agents import AGENTS, ProviderError, ToolAnswer
 from semantic_agent.agents.chatgpt_provider import ChatGPTConversation, ChatGPTProvider
 from semantic_agent.agents.provider import UNREADABLE_CALL
 from semantic_agent.cli import app
@@ -1463,6 +1464,12 @@ def test_the_detailed_debug_log_follows_a_sign_in_and_holds_no_secret(
         "registrations are kept",
     ):
         assert step in logs, step
+
+    # The request line counts the tools the model was given. (For a ChatGPT
+    # plan they travel as one group; it is the tools that are counted.)
+    counted = re.search(r"on a ChatGPT plan, at \S+ \d+ item\(s\), (\d+) tool\(s\)", logs)
+    assert counted is not None
+    assert int(counted.group(1)) == len(AGENTS["assistant"].tools)
 
     # And it holds nothing that gives access to the plan, or says whose it is.
     secrets = {
