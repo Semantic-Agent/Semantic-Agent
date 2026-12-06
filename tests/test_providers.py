@@ -368,6 +368,19 @@ def test_claudes_errors_are_explained(error: Exception, message: str) -> None:
         AnthropicProvider(CLAUDE, client).start("", TOOLS).send("Hi")
 
 
+def test_a_gateway_that_asks_for_a_key_is_told_how_to_name_one() -> None:
+    # No key was sent to this address, so ANTHROPIC_API_KEY is not the thing to check.
+    gateway = ModelConfig(
+        provider="anthropic", model="claude-opus-5-5", base_url="https://gateway.example.org"
+    )
+    client = FakeAnthropic([status_error(anthropic.AuthenticationError, 401, "no key")])
+
+    with pytest.raises(ProviderError, match="asks for a key") as told:
+        AnthropicProvider(gateway, client).start("", TOOLS).send("Hi")
+    assert "set api_key_env to the name of the environment variable" in str(told.value)
+    assert "ANTHROPIC_API_KEY" not in str(told.value)
+
+
 def test_a_failed_send_to_claude_leaves_the_conversation_as_it_was() -> None:
     client = FakeAnthropic(
         [
@@ -464,6 +477,44 @@ def test_a_named_key_variable_must_be_set(monkeypatch: pytest.MonkeyPatch) -> No
 
     with pytest.raises(ProviderError, match="MY_CLAUDE_KEY is not set"):
         AnthropicProvider(config).start("", TOOLS)
+
+
+@pytest.mark.parametrize(
+    ("settings", "key", "address"),
+    [
+        # Anthropic's own API: the key in ANTHROPIC_API_KEY.
+        pytest.param({}, "the-key-for-anthropic", "https://api.anthropic.com", id="anthropic"),
+        # An address of one's own, and no variable named: no key is sent.
+        pytest.param(
+            {"base_url": "https://gateway.example.org"},
+            "not-needed",
+            "https://gateway.example.org",
+            id="a-gateway-without-a-key",
+        ),
+        # An address of one's own, with the variable that holds its key.
+        pytest.param(
+            {"base_url": "https://gateway.example.org", "api_key_env": "MY_SERVER_KEY"},
+            "the-key-for-my-server",
+            "https://gateway.example.org",
+            id="a-gateway-with-its-key",
+        ),
+    ],
+)
+def test_the_key_for_anthropic_goes_only_to_anthropic(
+    settings: dict[str, str], key: str, address: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "the-key-for-anthropic")
+    monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", "the-token-for-anthropic")
+    monkeypatch.setenv("MY_SERVER_KEY", "the-key-for-my-server")
+    config = ModelConfig(provider="anthropic", model="claude-opus-5-5", **settings)
+
+    conversation = AnthropicProvider(config).start("", TOOLS)  # makes a real client; sends nothing
+
+    assert conversation._client.api_key == key
+    assert str(conversation._client.base_url).rstrip("/") == address
+    if "base_url" in settings:
+        # The sign-in token for Anthropic stays at home as well.
+        assert conversation._client.auth_token is None
 
 
 # ---------------------------------------------------------------------------

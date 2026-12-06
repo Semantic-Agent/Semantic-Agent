@@ -117,9 +117,18 @@ class AnthropicProvider:
                 msg = "the anthropic library is not installed; run 'uv sync --extra anthropic'"
                 raise ProviderError(msg) from None
 
-            # With no key given, the library looks for ANTHROPIC_API_KEY or a
-            # sign-in made with Anthropic's `ant auth login`.
-            key = _key_from(self.config.api_key_env)
+            if self.config.api_key_env is None and self.config.base_url is not None:
+                # ANTHROPIC_API_KEY, and a sign-in made with Anthropic's
+                # `ant auth login`, are for Anthropic's own API and go
+                # nowhere else. A gateway or a proxy at another address is
+                # sent a key only when the settings name the variable that
+                # holds it. The library looks for those itself unless it is
+                # given a key, so it gets a placeholder.
+                key: str | None = "not-needed"
+            else:
+                # With no key given, the library looks for ANTHROPIC_API_KEY or
+                # a sign-in made with Anthropic's `ant auth login`.
+                key = _key_from(self.config.api_key_env)
             self._client = anthropic.Anthropic(api_key=key, base_url=self.config.base_url)
         return self._client
 
@@ -408,10 +417,17 @@ def _explained(ask: Any, config: ModelConfig) -> Any:
     try:
         return ask()
     except anthropic.AuthenticationError:
-        msg = (
-            f"Anthropic did not accept the key in {config.api_key_env or 'ANTHROPIC_API_KEY'}; "
-            "check that it is correct"
-        )
+        if config.api_key_env is None and config.base_url is not None:
+            # No key was sent (see ``_get_client``), so there is none to check.
+            msg = (
+                f"{config.location} asks for a key, and the settings of this model name none; "
+                "set api_key_env to the name of the environment variable that holds the key"
+            )
+        else:
+            msg = (
+                f"Anthropic did not accept the key in {config.api_key_env or 'ANTHROPIC_API_KEY'}; "
+                "check that it is correct"
+            )
     except anthropic.PermissionDeniedError as error:
         msg = f"this key may not use model '{config.model}': {error.message}"
     except anthropic.NotFoundError:
