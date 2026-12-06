@@ -12,11 +12,11 @@ part of the repository yet:
 | [docs/STATUS.md](docs/STATUS.md) | where the project stands: what is built, proven, and waiting |
 | [docs/FEATURES.md](docs/FEATURES.md) | every feature, with its commands |
 | [docs/ROADMAP.md](docs/ROADMAP.md) | what comes next, stage by stage |
-| [docs/semantic-agent-v0.4-design.md](docs/semantic-agent-v0.4-design.md) | the framework design |
-| [docs/semantic-agent-blocks-design.md](docs/semantic-agent-blocks-design.md) | blocks and proposals: how ontologies are changed |
-| [docs/semantic-agent-agents-design.md](docs/semantic-agent-agents-design.md) | agents, what a model is told, and the two memories |
-| [docs/semantic-agent-project-design.md](docs/semantic-agent-project-design.md) | the project folder, the hidden workspace that holds a project's state, and the system workspace; partly built |
-| [docs/semantic-agent-chatgpt-login.md](docs/semantic-agent-chatgpt-login.md) | signing in with ChatGPT and using your plan from the terminal |
+| [docs/design/semantic-agent-v0.4-design.md](docs/design/semantic-agent-v0.4-design.md) | the framework design |
+| [docs/design/semantic-agent-blocks-design.md](docs/design/semantic-agent-blocks-design.md) | blocks and proposals: how ontologies are changed |
+| [docs/design/semantic-agent-agents-design.md](docs/design/semantic-agent-agents-design.md) | agents, what a model is told, and the two memories |
+| [docs/design/semantic-agent-project-design.md](docs/design/semantic-agent-project-design.md) | the project folder, the hidden workspace that holds a project's state, and the system workspace; partly built |
+| [docs/design/semantic-agent-chatgpt-login.md](docs/design/semantic-agent-chatgpt-login.md) | signing in with ChatGPT and using your plan from the terminal |
 
 What works today:
 
@@ -107,7 +107,9 @@ uv run semantic-agent check
 `check` looks closer. For each ontology it carries every accepted proposal out again in memory,
 starting from the tool's copy, and compares the result with the two change files on disk and
 with `state.json`. It prints what it finds, exits with status 1 if something differs, and
-changes nothing.
+changes nothing. It also lists every copy that a sync program such as Syncthing left among the
+project's files (`p-….sync-conflict-….json`), with the file to compare it with: the tool does
+not read such a copy, but it may hold a change that the file beside it lacks.
 
 `init` refuses to replace an existing manifest unless `--force` is given. `status` validates the
 manifest, lists the declared ontologies and endpoints, and exits with status 1 if the manifest
@@ -211,7 +213,9 @@ uv run semantic-agent block combine b-0d0162bffa b-1843dad7b1
 ```
 
 `refresh` fetches a block again; if the ontology now says something different, the new content is
-added as a new version and the old one is kept. These commands only read the ontology. Keep
+added as a new version and the old one is kept. A new version is also kept when the content
+reads the same but the block can no longer be rewritten, because the ontology no longer makes
+all of its statements. These commands only read the ontology. Keep
 `.semantic-space/` under version control together with the project; its cache is left out.
 
 A block can also be *written* instead of taken. A written block holds what no ontology says: a
@@ -265,8 +269,13 @@ uv run semantic-agent proposal history
 `accept` writes the change to the overlay and the removed list, loads the ontology again, and
 checks that it reads back as intended; the original file is not modified. A proposal can only be
 accepted while the ontology still says what the proposal was made from. If something else changed
-the same block in the meantime, it is refused and has to be made again. Every decision is added
-to `.semantic-space/history/changes.jsonl`. Proposals are kept in `.semantic-space/proposals/`.
+the same block in the meantime, it is refused and has to be made again. An addition is refused
+too if the ontology has come to say part of it (the message names what is already there, so
+you see what is left to propose), or if it refers to a thing that another proposal has deleted
+since. `proposal show` says so before you try. Every decision is added to
+`.semantic-space/history/changes.jsonl`, and is recorded whole or not at all: if a file cannot
+be written, the others are put back and the proposal is still open. Proposals are kept in
+`.semantic-space/proposals/`.
 
 A running endpoint keeps the old statements until you run `endpoint up` again.
 
@@ -458,12 +467,12 @@ Lines that start with `/` are carried out by the program and never sent to the m
 | `/unverify ID` | take a verified block out of long-term memory again |
 | `/check` | check that every ontology's files say what the project's records say, as `semantic-agent check` does |
 | `/status` | the project, its ontologies and endpoints, as `semantic-agent status` shows them |
-| `/model`, `/model NAME` | list the models; go on with another one, which is given the conversation so far |
+| `/model`, `/model NAME` | list the models; go on with another one, which is given the conversation so far and a note that the model was changed |
 | `/model NAME MODEL-ID` | for a ChatGPT plan: go on with another model that the plan offers; `/model` lists them when you are signed in |
 | `/effort LEVEL` | how hard Claude thinks: `low`, `medium`, `high`, `xhigh` or `max` |
 | `/steps N` | how many steps the assistant may take per turn |
 | `/config` | show the settings in use |
-| `/save`, `/save project` | keep model, effort and steps as your defaults for all your work (`~/.semantic-agent/config.toml`); or for this project only (its manifest) |
+| `/save`, `/save project` | keep model, effort and steps as your defaults for all your work (`~/.semantic-agent/config.toml`); or for this project only (its manifest). If the file declared another model under the same name, a second line says which one was replaced |
 | `/file PATH` | attach a text file to your next message |
 | `/debug`, `/debug on`, `/debug all`, `/debug off` | whether the debug mode is on; switch it on (a short account, or every detail) or off for the rest of the chat. Its lines go to a log file only; see [Debug mode](#debug-mode) |
 | `/cost`, `/clear` | tokens used so far; start a fresh conversation |
@@ -487,6 +496,10 @@ Your name, written into what you accept and verify, is the one under `[you]` in
 login name. `run show ID` prints a chat step by step. A chat in which the model never replied
 leaves no record. If the model cannot be reached in the middle of a conversation, or you stop a
 turn, nothing is lost: what the model was still owed goes with your next message.
+
+A bug in a tool does not end the chat. If a tool fails through a fault of the program itself,
+the assistant is told that the tool failed, the traceback is printed, and the chat goes on. The
+traceback is kept with the call in the chat's record, where `run show ID` prints it again.
 
 ## Chat in Claude Code
 
@@ -535,10 +548,14 @@ The briefing shows each ontology's class hierarchy as an indented tree. A hierar
 that fits, and says how many classes are below each class it stops at. Change the limit with
 `outline_classes` in the manifest's `[agents]` table; `0` leaves the hierarchy out. Whatever
 the limit, an agent can ask for any part of the hierarchy in full with the `class_tree` tool.
+A class with no parent and nothing below it has no line in a tree: the briefing names the
+first few below the tree, and `class_tree`, asked for the whole hierarchy, lists them all.
 
 A run ends when the agent calls `finish` with a result that passes its check, or `give_up`
-with a reason, or at its step or time limit. Every run is kept in `.semantic-space/runs/`, saved
-after each step, with what the model was told, every tool call and answer, tokens and time:
+with a reason, or at its step or time limit. A tool that fails through a fault of the program
+does not end the run: the model is told, and the traceback is printed and kept. Every run is
+kept in `.semantic-space/runs/`, saved after each step, with what the model was told, every tool
+call and answer, tokens and time:
 
 ```bash
 uv run semantic-agent run list
@@ -588,7 +605,9 @@ the model). No limit on the length of a reply is sent to such a server unless yo
 `max_tokens` in the model's table, because a model with a small context refuses a request that
 asks for more than fits. For `provider = "openai"`, set `OPENAI_API_KEY` to use OpenAI's
 API billing. A local server can run without a key. If it requires one, name its environment
-variable with `api_key_env`. Select among configured models with `--model NAME`.
+variable with `api_key_env`. The same holds for a Claude model declared with a `base_url`, a
+gateway or a proxy: `ANTHROPIC_API_KEY` goes to Anthropic only. Select among configured models
+with `--model NAME`.
 
 For Claude, `effort` (`low` to `max`) sets how hard it thinks, and is `medium` by default.
 `max_tokens` is 32000 unless you set it; Claude's thinking counts towards it, and replies are
@@ -617,7 +636,8 @@ uv run semantic-agent tool run search_entities \
 `propose` (it writes a proposal for you to accept or reject); no tool changes an ontology.
 `tool show` prints what a language model is told about a tool: its description and the JSON
 Schema of its arguments. `tool run` takes the arguments as JSON and exits with status 1 if the
-tool could not do what was asked.
+tool could not do what was asked. What a tool returns goes to a model, so it never holds the
+full path of the project or of your home folder: they are written as `<workspace>` and `~`.
 
 ## Export
 
