@@ -315,6 +315,70 @@ def test_the_message_about_a_damaged_state_json_says_what_works(project: Workspa
     assert "library" in again.output
 
 
+# ----- copies of files that a sync program leaves behind --------------------------------
+
+# When the same file was changed on two machines, Syncthing keeps both: the
+# file, and a copy with this in its name.
+CONFLICT = ".sync-conflict-20261129-101500-ABCDEFG"
+
+
+def copy_left_by_a_sync(original: Path) -> Path:
+    """Put a copy of ``original`` beside it, named the way Syncthing names one."""
+
+    copy = original.with_name(original.stem + CONFLICT + original.suffix)
+    copy.write_bytes(original.read_bytes())
+    return copy
+
+
+def test_the_check_command_lists_the_copies_a_sync_program_left(project: Workspace) -> None:
+    proposal_file = sorted(project.proposals_dir.glob("p-*.json"))[0]
+    copy_left_by_a_sync(proposal_file)
+    copy_left_by_a_sync(project.space / "state.json")
+
+    result = runner.invoke(app, ["check", "--project", str(project.root)])
+
+    # Each copy has one line, which names the file to compare it with.
+    assert result.exit_code == 1
+    assert "copies left by a sync program\n" in result.output
+    assert (
+        f"  PROBLEM  .semantic-space/proposals/{proposal_file.stem}{CONFLICT}.json: compare it "
+        f"with {proposal_file.name}, then remove it"
+    ) in result.output
+    assert (
+        f"  PROBLEM  .semantic-space/state{CONFLICT}.json: compare it with state.json, "
+        "then remove it"
+    ) in result.output
+    assert "2 problem(s) found; nothing was changed" in result.output
+    # The ontology itself is as recorded: the copies are not read as records.
+    assert "  ok       as recorded in state.json" in result.output
+
+
+def test_a_copy_of_a_file_that_is_gone_is_listed_too(project: Workspace) -> None:
+    block_file = sorted(project.blocks_dir.glob("b-*.json"))[0]
+    copy_left_by_a_sync(block_file)
+    block_file.unlink()
+
+    result = runner.invoke(app, ["check", "--project", str(project.root)])
+
+    assert (
+        f"  PROBLEM  .semantic-space/blocks/{block_file.stem}{CONFLICT}.json: {block_file.name}, "
+        "which it is a copy of, is not there. Look at the copy, then rename it or remove it"
+    ) in result.output
+
+
+def test_a_copy_in_the_cache_is_not_listed(project: Workspace) -> None:
+    # The cache is one machine's own state, and is made anew when needed.
+    cache = project.space / "cache"
+    cache.mkdir(exist_ok=True)
+    (cache / f"endpoint{CONFLICT}.pid").write_text("123", encoding="utf-8")
+
+    result = runner.invoke(app, ["check", "--project", str(project.root)])
+
+    assert result.exit_code == 0
+    assert "copies left by a sync program" not in result.output
+    assert "Everything is as recorded." in result.output
+
+
 def test_the_check_command_reports_a_damaged_state_json_in_an_empty_project(
     tmp_path: Path,
 ) -> None:

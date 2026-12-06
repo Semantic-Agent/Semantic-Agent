@@ -16,6 +16,10 @@ A difference means a file was edited by hand, a change was interrupted, or a
 record is missing. ``check_ontology`` also compares the ontology with its
 entry in ``state.json`` (see ``state.py``).
 
+The check also looks for copies that a sync program left among the files of
+the project (``copies_left_by_a_sync``). Such a copy is not read as a record,
+but it may hold a change that the file beside it lacks.
+
 This module only looks. It returns its findings as sentences.
 ``check_as_text`` puts the findings of every ontology of a project into one
 text; the command ``semantic-agent check`` and the chat's ``/check`` both
@@ -25,6 +29,7 @@ print it.
 from __future__ import annotations
 
 import logging
+import re
 from collections import Counter
 from dataclasses import dataclass
 from time import monotonic
@@ -54,6 +59,12 @@ if TYPE_CHECKING:
 
 # What this file writes down in debug mode (see debug.py).
 log = logging.getLogger(__name__)
+
+
+# What Syncthing puts into the name of a copy, between the name and the
+# ending: "b-98a5653ef1.sync-conflict-20261129-101500-ABCDEFG.json". It keeps
+# such a copy when the same file was changed on two machines.
+_SYNC_COPY_MARK = re.compile(r"\.sync-conflict-[A-Za-z0-9-]+")
 
 
 # `frozen=True` makes the object read-only after it is created.
@@ -132,22 +143,22 @@ def check_as_text(workspace: Workspace) -> tuple[str, str | None]:
         The problem: ``None`` when nothing is wrong, otherwise one sentence
         that says how many problems were found. It is kept apart from the
         text because it is an error: the command prints it as one, and ends
-        with status 1. (In a project without ontologies the only possible
-        problem is a ``state.json`` that cannot be read; the problem is
-        then the message that says so.)
+        with status 1.
     """
 
+    lines = []
+    problems = 0
+
     if not workspace.config.ontologies:
+        lines.append("The project has no ontologies yet.")
         # There is no ontology to compare with state.json. But every command
         # reads that file, so one that cannot be read is still a problem.
         try:
             read_state(workspace)
         except SemanticAgentError as error:
-            return "The project has no ontologies yet.", str(error)
-        return "The project has no ontologies yet.", None
+            lines.append(f"  PROBLEM  {error}")
+            problems += 1
 
-    lines = []
-    problems = 0
     for name in sorted(workspace.config.ontologies):
         lines.append(name)
         for finding in check_ontology(workspace, name):
@@ -156,11 +167,59 @@ def check_as_text(workspace: Workspace) -> tuple[str, str | None]:
             if not finding.ok:
                 problems += 1
 
+    # Copies that a sync program left, under a heading of their own: they
+    # belong to the project, not to one ontology.
+    copies = copies_left_by_a_sync(workspace)
+    if copies:
+        lines.append("copies left by a sync program")
+        for finding in copies:
+            lines.append(f"  PROBLEM  {finding.text}")
+            problems += 1
+
     if problems > 0:
         return "\n".join(lines), f"{problems} problem(s) found; nothing was changed"
 
-    lines.append("Everything is as recorded.")
+    if workspace.config.ontologies:
+        lines.append("Everything is as recorded.")
     return "\n".join(lines), None
+
+
+def copies_left_by_a_sync(workspace: Workspace) -> list[Finding]:
+    """Find the copies that a sync program left among the files of a project.
+
+    When the same file was changed on two machines, Syncthing keeps both:
+    the file, and a copy with ".sync-conflict-..." in its name. The tool
+    does not read such a copy as a block, a proposal or anything else. But
+    the copy may hold what one machine wrote, a verification for example,
+    and the file beside it may lack that. So each copy is a problem for a
+    person to look at.
+
+    Every folder of the project's workspace is searched but the cache, which
+    is one machine's own state and is made anew when needed.
+
+    Returns:
+        One finding for each copy, in order of path. Each says which file to
+        compare the copy with.
+    """
+
+    findings = []
+    for copy in sorted(workspace.space.rglob("*.sync-conflict-*")):
+        if not copy.is_file() or workspace.cache_dir in copy.parents:
+            continue
+        # The name of the file it is a copy of: the same name without the mark.
+        original = copy.with_name(_SYNC_COPY_MARK.sub("", copy.name))
+        shown = shown_path(copy, workspace)
+        if original.is_file():
+            text = f"{shown}: compare it with {original.name}, then remove it"
+        else:
+            text = (
+                f"{shown}: {original.name}, which it is a copy of, is not there. "
+                "Look at the copy, then rename it or remove it"
+            )
+        findings.append(Finding(False, text))
+
+    log.log(DETAIL, "looked for copies left by a sync program: %d found", len(findings))
+    return findings
 
 
 def replay(workspace: Workspace, name: str) -> tuple[list[Removal], Graph, list[str]]:
