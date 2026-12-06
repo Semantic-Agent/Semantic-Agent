@@ -907,6 +907,36 @@ def test_a_failed_accept_leaves_nothing_behind(
     assert [finding.text for finding in check_ontology(reopened, "library") if not finding.ok] == []
 
 
+def test_a_failed_reject_leaves_nothing_behind(
+    workspace: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # One decision first, so that the change log is there already.
+    accept_proposal(workspace, propose_add(workspace, "library", ":Essay a owl:Class .").id)
+    proposal = propose_add(workspace, "library", ":Sketch a owl:Class .")
+    before = files_of(workspace)
+
+    def fail(*_arguments: object, **_named: object) -> None:
+        raise OSError("the disk is full")
+
+    # Rejecting writes two things in a row: the proposal, then a line of the
+    # change log. The second fails.
+    with monkeypatch.context() as patch:
+        patch.setattr(decide_module, "append_to_change_log", fail)
+        with pytest.raises(OSError, match="the disk is full"):
+            reject_proposal(workspace, proposal.id, reason="not needed")
+
+    # The proposal does not say "rejected" while the log has no line for it.
+    assert files_of(workspace) == before
+    assert ProposalStore(workspace.proposals_dir).get(proposal.id).status == "proposed"
+
+    # So it can be rejected again, and then both say the same.
+    reject_proposal(workspace, proposal.id, reason="not needed")
+
+    assert ProposalStore(workspace.proposals_dir).get(proposal.id).status == "rejected"
+    last = read_change_log(workspace.change_log)[-1]
+    assert (last.proposal, last.decision, last.reason) == (proposal.id, "rejected", "not needed")
+
+
 def test_store_looks_up_only_what_has_the_form_of_a_proposal_id(workspace: Workspace) -> None:
     # A file that is no proposal, outside the folder of the proposals.
     store = ProposalStore(workspace.proposals_dir)

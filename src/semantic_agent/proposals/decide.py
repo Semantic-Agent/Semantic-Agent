@@ -18,7 +18,8 @@ steps are:
 
 If one of the steps 2 to 4 fails, what the earlier ones wrote is put back.
 
-Rejecting only does step 3.
+Rejecting only does step 3. It writes two files, and puts the first back if
+the second cannot be written.
 """
 
 from __future__ import annotations
@@ -195,12 +196,18 @@ def reject_proposal(
 ) -> Proposal:
     """Reject a proposal. The ontology is not touched.
 
+    The rejection is recorded whole or not at all. If the change log cannot
+    be written, the proposal is put back as it was: it does not say
+    "rejected" while the log has no line for it, and it can be rejected
+    again.
+
     Returns:
         The proposal, now with the status "rejected".
 
     Raises:
         ProposalError: if there is no such proposal or it was already
-            decided; or if the change log cannot be read.
+            decided; or if the change log cannot be read, or the decision
+            cannot be recorded.
     """
 
     # One program changes a project at a time (see lock.py).
@@ -213,7 +220,24 @@ def reject_proposal(
         # would be glued onto that line, and the log could not be read again.
         read_change_log(workspace.change_log)
         log.debug("rejecting %s: the ontology '%s' is not touched", proposal.id, proposal.ontology)
-        return _record(workspace, store, proposal, "rejected", decided_by, reason=reason)
+
+        # Recording writes two files, one after the other. Remember what
+        # each holds now, so that both can be put back if one of them fails
+        # (as accepting does for its five files).
+        written = [store.path_of(proposal.id), workspace.change_log]
+        old_contents = {path: contents_of(path) for path in written}
+        try:
+            return _record(workspace, store, proposal, "rejected", decided_by, reason=reason)
+        except BaseException:
+            # A write failed, or the person pressed Ctrl-C.
+            for path, contents in old_contents.items():
+                if contents_of(path) != contents:
+                    put_back(path, contents)
+            log.debug(
+                "rejecting %s failed: the proposal and the change log are put back as they were",
+                proposal.id,
+            )
+            raise  # pass the same error on to the caller
 
 
 def accepted_changes(workspace: Workspace, ontology_name: str) -> int:
