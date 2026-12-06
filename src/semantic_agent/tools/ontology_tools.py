@@ -25,7 +25,7 @@ from semantic_agent.ontology import (
     PropertyRecord,
 )
 from semantic_agent.ontology.records import short_name
-from semantic_agent.ontology.tree import class_tree
+from semantic_agent.ontology.tree import class_tree, classes_standing_alone
 from semantic_agent.tools.registry import Arguments, Tool, ToolContext, ToolError
 
 # Imports under TYPE_CHECKING are only used by the type checker (mypy), not
@@ -331,7 +331,15 @@ class ClassTreeArguments(Arguments):
     levels: int | None = Field(
         default=None, ge=1, description="Show at most this many levels. Leave out for all."
     )
-    limit: int = Field(default=300, ge=1, le=3000, description="At most this many lines.")
+    limit: int = Field(
+        default=300,
+        ge=1,
+        le=3000,
+        description=(
+            "At most this many lines of tree, and at most this many names in the list "
+            "of classes that stand alone."
+        ),
+    )
 
 
 def class_tree_tool(context: ToolContext, arguments: ClassTreeArguments) -> str:
@@ -348,17 +356,43 @@ def class_tree_tool(context: ToolContext, arguments: ClassTreeArguments) -> str:
         roots = [iri]
 
     tree = class_tree(ontology, roots=roots, max_lines=arguments.limit, max_levels=arguments.levels)
-    if not tree.lines:
-        return f"The classes of '{arguments.ontology}' have no parents: there is no hierarchy."
 
-    text = "\n".join(tree.lines)
-    if not tree.complete:
-        text += (
-            f"\n\nShown: the first {tree.levels} of {tree.all_levels} levels, "
-            f"{tree.shown} of {tree.total} classes. To see more, name a class as 'root', "
-            "or raise 'levels' or 'limit'."
-        )
-    return text
+    # The result has up to three parts, with an empty line between them.
+    parts = []
+    if tree.lines:
+        parts.append("\n".join(tree.lines))
+        if not tree.complete:
+            parts.append(
+                f"Shown: the first {tree.levels} of {tree.all_levels} levels, "
+                f"{tree.shown} of {tree.total} classes. To see more, name a class as 'root', "
+                "or raise 'levels' or 'limit'."
+            )
+
+    # A class with no parent and nothing below it has no line in the tree.
+    # Asked for the whole hierarchy, the tool lists these classes below the
+    # tree, so that a model that wants "all classes" does not miss them.
+    # Under one class ('root') there are none.
+    if roots is None:
+        alone = classes_standing_alone(ontology)
+        if alone:
+            parts.append(_classes_alone_line(alone, arguments.limit))
+
+    if not parts:
+        return f"The classes of '{arguments.ontology}' have no parents: there is no hierarchy."
+    return "\n\n".join(parts)
+
+
+def _classes_alone_line(alone: list[str], limit: int) -> str:
+    """Name the classes that stand alone in one line, at most ``limit`` of them.
+
+    Example: "Classes with no parent and nothing below them (3): Apple, Bread, Cheese".
+    """
+
+    names = [short_name(iri) for iri in alone[:limit]]
+    line = f"Classes with no parent and nothing below them ({len(alone)}): " + ", ".join(names)
+    if len(alone) > limit:
+        line += f", and {len(alone) - limit} more; search_entities finds any of them"
+    return line
 
 
 # ---------------------------------------------------------------------------
@@ -440,7 +474,9 @@ TOOLS = [
             "class under its parent. Give 'root' to see only the part under one "
             "class, and 'levels' to limit the depth. Use this to see what kinds "
             "of things an ontology knows and how they are arranged, or to list "
-            "everything below a class."
+            "everything below a class. A class with no parent and nothing below "
+            "it has no place in a tree: asked for the whole hierarchy, the tool "
+            "names such classes in a list below the tree."
         ),
         parameters=ClassTreeArguments,
         handler=class_tree_tool,

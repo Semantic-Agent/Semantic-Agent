@@ -28,7 +28,7 @@ from semantic_agent.blocks import BlockStore
 from semantic_agent.errors import SemanticAgentError
 from semantic_agent.ontology.formats import read_text_file
 from semantic_agent.ontology.records import short_name
-from semantic_agent.ontology.tree import class_tree
+from semantic_agent.ontology.tree import class_tree, classes_standing_alone
 from semantic_agent.prompts import read_prompt
 from semantic_agent.proposals import ProposalStore
 from semantic_agent.system import system_dir
@@ -150,15 +150,10 @@ def outline(ontology: Ontology, name: str, max_tree_lines: int = 150) -> str:
                 )
             lines.extend("    " + line for line in tree.lines)
 
-    # Classes that stand alone: no parent and nothing below them. (A class
-    # that is only defined by a formula, such as "a pizza with a meat
-    # topping", often has no named parent.)
-    has_children = {parent for record in ontology.classes.values() for parent in record.parents}
-    alone = sorted(
-        short_name(record.iri)
-        for record in ontology.classes.values()
-        if not record.parents and record.iri not in has_children
-    )
+    # Classes that stand alone: no parent and nothing below them. The tree
+    # has no line for them, so the first few are named here. (The class_tree
+    # tool lists them all.)
+    alone = [short_name(iri) for iri in classes_standing_alone(ontology)]
     if alone:
         lines.append(
             "  classes with no parent and nothing below them: "

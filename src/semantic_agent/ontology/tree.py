@@ -20,6 +20,10 @@ below it are not shown.
 
 A class with several parents appears under each of them. What is below it
 is written out under the first one only; later it says "(shown above)".
+
+A class with no parent and nothing below it has no place in the tree: there
+is no line to draw from it or to it. ``classes_standing_alone`` finds these
+classes, so that whoever shows the tree can list them below it.
 """
 
 from __future__ import annotations
@@ -133,6 +137,24 @@ def class_tree(
         return ClassTree(tuple(lines), max_lines, total, 1, whole.deepest)
 
     return ClassTree(tuple(best.lines), len(best.named), total, best.deepest, whole.deepest)
+
+
+def classes_standing_alone(ontology: Ontology) -> list[str]:
+    """Return the IRIs of the classes with no parent and nothing below them.
+
+    These are the classes that ``class_tree`` leaves out. (A class that is
+    only defined by a formula, such as "a pizza with a meat topping", often
+    has no named parent.) The list is in order of name.
+    """
+
+    has_children = {parent for record in ontology.classes.values() for parent in record.parents}
+    alone = [
+        record.iri
+        for record in ontology.classes.values()
+        if not record.parents and record.iri not in has_children
+    ]
+    alone.sort(key=short_name)
+    return alone
 
 
 def count_below(iri: str, children_of: dict[str, list[str]]) -> int:

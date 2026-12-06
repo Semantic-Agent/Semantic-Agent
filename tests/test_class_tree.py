@@ -10,7 +10,7 @@ import pytest
 
 from semantic_agent.ontology import load_ontology
 from semantic_agent.ontology.records import Ontology
-from semantic_agent.ontology.tree import class_tree
+from semantic_agent.ontology.tree import class_tree, classes_standing_alone
 from semantic_agent.tools import ToolContext, default_registry
 from semantic_agent.workspace import Workspace, write_manifest
 
@@ -202,6 +202,12 @@ def test_a_tree_with_classes_that_no_root_leads_to_is_not_complete(tmp_path: Pat
     assert (tree.shown, tree.total) == (2, 4)
 
 
+def test_the_classes_that_stand_alone_are_found(ontology: Ontology) -> None:
+    # Lonely has no parent and nothing below it. Place has a parent, and
+    # Entity has children: neither stands alone.
+    assert classes_standing_alone(ontology) == [NS + "Lonely"]
+
+
 # ----- the tool ---------------------------------------------------------------------
 
 
@@ -215,7 +221,8 @@ def test_the_class_tree_tool(workspace: Workspace) -> None:
 
     assert whole.ok
     assert whole.text.splitlines()[0] == "Entity"
-    assert len(whole.text.splitlines()) == 9
+    # Nine lines of tree, an empty line, and the classes that stand alone.
+    assert len(whole.text.splitlines()) == 11
     assert part.text.splitlines() == [
         "Activity",
         "  Modification",
@@ -252,3 +259,68 @@ def test_the_class_tree_tool_shows_a_hierarchy_under_owl_thing(tmp_path: Path) -
 
     assert result.ok
     assert result.text.splitlines() == ["Parent", "  Child"]
+
+
+def test_the_class_tree_tool_lists_the_classes_that_stand_alone(workspace: Workspace) -> None:
+    registry = default_registry()
+    context = ToolContext(workspace=workspace)
+
+    whole = registry.run(context, "class_tree", {"ontology": "crm"})
+    cut = registry.run(context, "class_tree", {"ontology": "crm", "levels": 2})
+    part = registry.run(context, "class_tree", {"ontology": "crm", "root": "activity"})
+
+    # Lonely is not drawn as a top class of the tree. It comes in a list of
+    # its own, below the tree.
+    lines = whole.text.splitlines()
+    assert "Lonely" not in lines[:9]
+    assert lines[9:] == ["", "Classes with no parent and nothing below them (1): Lonely"]
+    # A tree that is cut says so first, and ends with the same list.
+    assert cut.text.splitlines()[-1] == lines[-1]
+    assert "Shown: the first 2 of 6 levels" in cut.text
+    # A part of the hierarchy is only that part.
+    assert "Lonely" not in part.text
+
+
+def flat_workspace(folder: Path, names: list[str], extra: str = "") -> Workspace:
+    """Make a workspace whose ontology 'flat' has one class for each name, none with a parent."""
+
+    lines = [
+        "@prefix : <http://example.org/flat#> .",
+        "@prefix owl: <http://www.w3.org/2002/07/owl#> .",
+        "@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .",
+    ]
+    lines.extend(f":{name} a owl:Class ." for name in names)
+    (folder / "flat.ttl").write_text("\n".join(lines) + "\n" + extra, encoding="utf-8")
+    write_manifest(folder, '[ontologies.flat]\nsource = "flat.ttl"\n')
+    return Workspace.load(folder)
+
+
+def test_the_class_tree_tool_with_only_classes_that_stand_alone(tmp_path: Path) -> None:
+    # A flat vocabulary: no class has a parent, so there is no tree to draw.
+    context = ToolContext(workspace=flat_workspace(tmp_path, ["Cheese", "Apple", "Bread"]))
+
+    result = default_registry().run(context, "class_tree", {"ontology": "flat"})
+
+    assert result.ok
+    assert result.text == "Classes with no parent and nothing below them (3): Apple, Bread, Cheese"
+
+
+def test_the_class_tree_tool_cuts_a_long_list_of_classes_that_stand_alone(tmp_path: Path) -> None:
+    # Five classes stand alone beside a hierarchy of two; the limit is two.
+    workspace = flat_workspace(
+        tmp_path,
+        ["Stone1", "Stone2", "Stone3", "Stone4", "Stone5", "Animal"],
+        extra=":Dog a owl:Class ; rdfs:subClassOf :Animal .\n",
+    )
+
+    result = default_registry().run(
+        ToolContext(workspace=workspace), "class_tree", {"ontology": "flat", "limit": 2}
+    )
+
+    assert result.text.splitlines() == [
+        "Animal",
+        "  Dog",
+        "",
+        "Classes with no parent and nothing below them (5): Stone1, Stone2, "
+        "and 3 more; search_entities finds any of them",
+    ]
