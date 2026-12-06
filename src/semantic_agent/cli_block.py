@@ -238,7 +238,10 @@ def block_refresh(
     """Fetch a block again, to see whether the ontology still says the same.
 
     If the content has changed, the new content is kept as a new version of
-    the block. The earlier versions stay.
+    the block. A new version is also kept when the content reads the same
+    but the block can no longer be rewritten: lines of the file, or the
+    result of a query, can go on saying the same after their statements
+    were taken out of the ontology. The earlier versions stay.
     """
 
     ws = load_workspace(workspace)

@@ -16,6 +16,18 @@ from semantic_agent.workspace import manifest_path, write_manifest
 
 runner = CliRunner()
 
+
+def test_the_help_of_block_refresh_says_when_a_new_version_is_kept() -> None:
+    result = runner.invoke(app, ["block", "refresh", "--help"])
+
+    # The help is wrapped to the width of the terminal: compare its words.
+    words = " ".join(result.output.split())
+    assert "If the content has changed, the new content is kept as a new version" in words
+    assert "also kept when the content reads the same but the block can no longer be rewritten" in (
+        words
+    )
+
+
 NS = "http://example.org/lib#"  # every name in the test ontology starts with this
 
 LIBRARY_TTL = """\
