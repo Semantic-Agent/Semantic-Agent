@@ -206,6 +206,46 @@ def test_an_addition_is_refused_if_the_ontology_says_part_of_it_by_then(
     poem = records(workspace).classes[NS + "Poem"]
     assert len(poem.superclass_expressions) == 1
     assert poem.labels == ()
+    # It names what is already there: the formula, written on one line.
+    assert (
+        "Already there: :Poem rdfs:subClassOf [ a owl:Restriction ; owl:onProperty :writes ; "
+        "owl:someValuesFrom :Book ]. Make the proposal again"
+    ) in str(caught.value)
+
+
+def test_a_refused_addition_names_the_statement_that_is_already_there(
+    workspace: Workspace,
+) -> None:
+    # Two proposals share one plain statement; the first is accepted.
+    first = propose_add(workspace, "library", ":Essay a owl:Class .")
+    second = propose_add(workspace, "library", ':Essay a owl:Class ; rdfs:label "Essay"@en .')
+    accept_proposal(workspace, first.id)
+
+    with pytest.raises(ProposalError, match="already says 1 of the 2 statements") as caught:
+        accept_proposal(workspace, second.id)
+
+    # The message names the statement, so it is clear what is left to propose.
+    assert "Already there: :Essay a owl:Class. Make the proposal again" in str(caught.value)
+    # Looking at the proposal says the same, before an accept is tried.
+    with pytest.raises(ProposalError) as looked_at:
+        check_proposal(workspace, second)
+    assert str(looked_at.value) == str(caught.value)
+
+
+def test_a_refused_addition_names_three_statements_and_counts_the_rest(
+    workspace: Workspace,
+) -> None:
+    five_classes = "".join(f":Kind{number} a owl:Class .\n" for number in range(1, 6))
+    first = propose_add(workspace, "library", five_classes)
+    second = propose_add(workspace, "library", five_classes + ":Kind6 a owl:Class .")
+    accept_proposal(workspace, first.id)
+
+    with pytest.raises(ProposalError, match="already says 5 of the 6 statements") as caught:
+        accept_proposal(workspace, second.id)
+
+    assert (
+        "Already there: :Kind1 a owl:Class; :Kind2 a owl:Class; :Kind3 a owl:Class; and 2 more."
+    ) in str(caught.value)
 
 
 # Two groups of statements that rdflib's Turtle writer does not keep. It

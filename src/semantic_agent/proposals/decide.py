@@ -30,7 +30,7 @@ from semantic_agent.debug import DETAIL
 from semantic_agent.lock import project_lock
 from semantic_agent.ontology import OntologyError, read_turtle, try_change, write_change
 from semantic_agent.ontology.changes import contents_of, put_back
-from semantic_agent.ontology.formulas import has_unit, units_of
+from semantic_agent.ontology.formulas import as_graph, has_unit, units_of
 from semantic_agent.proposals.make import fresh_block, require_nothing_left_of
 from semantic_agent.proposals.model import Decision, Proposal, ProposalError
 from semantic_agent.proposals.store import (
@@ -45,6 +45,8 @@ from semantic_agent.workspace import Workspace
 # when the program runs.
 if TYPE_CHECKING:
     from rdflib import Graph
+
+    from semantic_agent.ontology.formulas import Triple
 
 # What this file writes down in debug mode (see debug.py).
 log = logging.getLogger(__name__)
@@ -282,16 +284,19 @@ def _checked_graph(
     # the same addition may have been proposed twice, and one of the two
     # accepted. Putting a formula in a second time would leave two of it.
     if proposal.kind == "add":
-        already_said = 0  # how many of the proposal's statements the ontology makes
-        for unit in units_of(additions):
-            if has_unit(graph, unit):
-                already_said += len(unit)
-        if already_said > 0:
+        # The pieces of the proposal that the ontology makes by now. A piece
+        # is a plain statement, or a formula with all of its statements.
+        already_there = [unit for unit in units_of(additions) if has_unit(graph, unit)]
+        if already_there:
+            already_said = sum(len(unit) for unit in already_there)
+            # The message names them, so that it is clear at once what is
+            # left to propose.
             msg = (
                 f"proposal {proposal.id} no longer fits the ontology: '{proposal.ontology}' "
                 f"already says {already_said} of the {len(additions)} statements it would "
-                "put in. Make the proposal again if something is still to be added; what "
-                "the ontology already says is then left out"
+                f"put in. Already there: {_units_in_short(already_there, graph)}. Make the "
+                "proposal again if something is still to be added; what the ontology "
+                "already says is then left out"
             )
             raise ProposalError(msg)
 
@@ -315,6 +320,43 @@ def _checked_graph(
         proposal.ontology,
     )
     return graph, fingerprint
+
+
+def _units_in_short(units: list[list[Triple]], ontology: Graph) -> str:
+    """Name a few pieces of an ontology in one line: the first three, then how many more.
+
+    Example: ``:Essay a owl:Class; :Essay rdfs:label "Essay"@en; and 2 more``.
+    """
+
+    in_words = sorted(_unit_in_short(unit, ontology) for unit in units)
+    shown = "; ".join(in_words[:3])
+    if len(in_words) > 3:
+        shown += f"; and {len(in_words) - 3} more"
+    return shown
+
+
+def _unit_in_short(unit: list[Triple], ontology: Graph) -> str:
+    """Write one plain statement, or one formula, the way a block shows it, on one line.
+
+    Example: ``:Poem rdfs:subClassOf [ a owl:Restriction ; owl:onProperty :writes ]``.
+    """
+
+    # Write the statements as Turtle, with the short names of the ontology.
+    statements = as_graph(unit)
+    for prefix, namespace in ontology.namespaces():
+        statements.bind(prefix, namespace)
+    turtle = statements.serialize(format="turtle")
+
+    # Turtle begins with "@prefix" lines and spreads a formula over several
+    # lines. Leave the first out, put the rest on one line, and drop the full
+    # stop at the end. (A text of several lines comes out on one line too:
+    # this is for a message, not for reading back.)
+    lines = [
+        line.strip()
+        for line in turtle.splitlines()
+        if line.strip() and not line.startswith("@prefix")
+    ]
+    return " ".join(lines).removesuffix(".").rstrip()
 
 
 def _record(
