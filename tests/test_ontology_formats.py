@@ -286,6 +286,32 @@ def test_owl_xml_is_known_by_its_outermost_element_whatever_its_prefix() -> None
     assert detect_format(Path("x.owl"), owl_xml.encode()) == "owx"
 
 
+# RDF/XML may leave <rdf:RDF> out when the file describes one thing. An
+# ontology that is only a header is then written like this: the outermost
+# element has the same name as that of OWL/XML, and says "rdf:about".
+RDF_XML_WITHOUT_RDF_ELEMENT = """\
+<?xml version="1.0"?>
+<owl:Ontology xmlns:owl="http://www.w3.org/2002/07/owl#"
+              xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+              xmlns:rdfs="http://www.w3.org/2000/01/rdf-schema#"
+              rdf:about="http://example.org/x">
+  <rdfs:label>A small ontology</rdfs:label>
+</owl:Ontology>
+"""
+
+
+def test_rdf_xml_whose_outermost_element_is_the_ontology_is_read_as_rdf_xml(
+    tmp_path: Path,
+) -> None:
+    assert detect_format(Path("x.owl"), RDF_XML_WITHOUT_RDF_ELEMENT.encode()) == "rdfxml"
+
+    source = tmp_path / "x.owl"
+    source.write_text(RDF_XML_WITHOUT_RDF_ELEMENT, encoding="utf-8")
+    assert load_ontology(source).iri == "http://example.org/x"
+    # OWL/XML is still known: its <Ontology> carries nothing of RDF.
+    assert detect_format(Path("x.owl"), OWL_XML.encode()) == "owx"
+
+
 def test_xml_in_another_encoding_is_known_by_its_outermost_element() -> None:
     declaration = '<?xml version="1.0" encoding="UTF-16"?>\n'
     owl_xml = declaration + OWL_XML.removeprefix(XML_DECLARATION)

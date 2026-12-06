@@ -109,6 +109,9 @@ _RDFLIB_FORMAT_FOR_SUFFIX = {
 # file uses for it: "rdf:RDF" and "r:RDF" are the same element.
 _RDF_XML_ROOT = "{http://www.w3.org/1999/02/22-rdf-syntax-ns#}RDF"
 _OWL_XML_ROOT = "{http://www.w3.org/2002/07/owl#}Ontology"
+# How the name of an attribute of RDF begins, written the same way:
+# "rdf:about" is "{http://www.w3.org/1999/02/22-rdf-syntax-ns#}about".
+_RDF_ATTRIBUTE = "{http://www.w3.org/1999/02/22-rdf-syntax-ns#}"
 
 # Comment lines that may stand before the first words of a functional-syntax
 # or Manchester-syntax file. A comment starts with "#" and ends with its line.
@@ -157,10 +160,18 @@ def detect_format(source: Path, content: bytes) -> FileFormat:
     # is. What stands before that element (comments, a DOCTYPE) and inside it
     # says nothing: a comment may hold any words.
     outermost = _outermost_xml_element(content)
-    if outermost == _OWL_XML_ROOT:
-        return "owx"
-    if outermost == _RDF_XML_ROOT:
-        return "rdfxml"
+    if outermost is not None:
+        name, attributes = outermost
+        if name == _RDF_XML_ROOT:
+            return "rdfxml"
+        if name == _OWL_XML_ROOT:
+            # Both formats can begin with this element. RDF/XML may leave
+            # <rdf:RDF> out when the file describes one thing, and then
+            # begins <owl:Ontology rdf:about="...">. The <Ontology> of
+            # OWL/XML carries nothing of RDF: it says ontologyIRI="...".
+            if any(attribute.startswith(_RDF_ATTRIBUTE) for attribute in attributes):
+                return "rdfxml"
+            return "owx"
 
     # For the other formats, the first few thousand characters are enough to
     # tell. We drop leading white space and the invisible "byte order mark"
@@ -408,11 +419,11 @@ def read_text_file(path: Path, error_class: type[SemanticAgentError]) -> str:
         raise error_class(msg) from error
 
 
-def _outermost_xml_element(content: bytes) -> str | None:
-    """Return the name of the outermost element of an XML file, or None.
+def _outermost_xml_element(content: bytes) -> tuple[str, list[str]] | None:
+    """Return the outermost element of an XML file: its name, and the names of its attributes.
 
     None means that ``content`` is not XML, or that its beginning cannot be
-    read as XML. The name is returned with its namespace written out, for
+    read as XML. Each name is returned with its namespace written out, for
     example ``{http://www.w3.org/2002/07/owl#}Ontology``. An XML parser finds
     it: the parser knows the encoding of the file, and passes over the
     declaration, the comments and the DOCTYPE that may stand before the
@@ -425,7 +436,7 @@ def _outermost_xml_element(content: bytes) -> str | None:
         # the rest of the file is not read.
         for _event, element in ElementTree.iterparse(io.BytesIO(content), events=("start",)):
             name: str = element.tag
-            return name
+            return name, list(element.attrib)
     except (ElementTree.ParseError, ValueError, LookupError):
         # Not XML, or not well-formed. (ValueError and LookupError are how the
         # parser reports an encoding it cannot read.)
