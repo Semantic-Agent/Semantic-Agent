@@ -518,7 +518,7 @@ def set_detailed(detailed: bool) -> None:
 _QUOTED_VALUE = re.compile(r"input_value=.*, input_type=")
 
 
-def _traceback_of(error: BaseException) -> str:
+def traceback_of(error: BaseException) -> str:
     """Return the traceback of ``error``, with every value that pydantic quotes in it left out."""
 
     text = "".join(traceback.format_exception(error))
@@ -542,7 +542,7 @@ def where_an_error_came_from(message: str) -> None:
 
     error = sys.exc_info()[1]  # the error being handled right now, if any
     if error is not None:
-        origin = _traceback_of(error)
+        origin = traceback_of(error)
     else:
         # The last two calls are `fail` and this function: left out.
         calls = traceback.extract_stack()[:-2]
@@ -595,7 +595,7 @@ def end(because: str = "") -> None:
         # by itself, so here it is written into the file only.
         if session.screen is not None:
             _PACKAGE_LOGGER.removeHandler(session.screen)
-        origin = _traceback_of(error)
+        origin = traceback_of(error)
         log.debug("stopped by an error that is a bug in the tool\n%s", origin.rstrip())
         outcome = "ended"
     log.debug("%s after %.2f s", outcome, seconds)

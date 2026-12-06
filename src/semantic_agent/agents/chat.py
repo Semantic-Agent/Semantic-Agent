@@ -508,6 +508,18 @@ class ChatSession:
         self._end_words()
         mark = "ok" if call.ok else "failed"
         self._quiet(f"  · {call.name} {_short_arguments(call.arguments)}  {mark}")
+        if call.fault:
+            # A bug in the program. The chat goes on, but the person must
+            # see it to mend it: the traceback is shown whole, and it is kept
+            # with the call in this chat's record.
+            self.io.show(
+                "A tool failed through a fault of the program (a bug). The assistant has been "
+                "told, and the chat goes on. The traceback:"
+            )
+            self.io.show(call.fault)
+            self.io.show(
+                f"It is kept in this chat's record: semantic-agent run show {self.record.id} --full"
+            )
 
     def _show_step(self, step: StepRecord) -> None:
         """Show the words of a step that is complete, unless they were shown while written."""

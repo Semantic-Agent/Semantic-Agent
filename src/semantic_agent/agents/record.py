@@ -77,6 +77,10 @@ class CallRecord(BaseModel):
     arguments: dict[str, Any]
     ok: bool | None = None  # None: the call was not answered (for example `finish`)
     answer: str = ""
+    # The traceback, if the tool failed through a fault of the program itself
+    # (a bug). It is kept for the person who mends the bug; the model is not
+    # sent it. Empty for every other call.
+    fault: str = ""
     seconds: float = 0.0
 
 

@@ -376,6 +376,40 @@ def test_the_tools_of_one_reply_stop_when_the_time_runs_out(
     assert run.outcome == "time limit"
 
 
+def _has_a_bug(_context: ToolContext, _arguments: Arguments) -> str:
+    """Stands in for a tool with a fault nobody foresaw: not an error meant for the user."""
+
+    raise ZeroDivisionError("a bug nobody foresaw")
+
+
+def test_a_fault_of_the_program_in_a_tool_does_not_end_the_run(workspace: Workspace) -> None:
+    faulty = Tool(
+        name="search_entities",
+        group="test",
+        effect="read",
+        description="Stands in for a tool with a bug.",
+        parameters=Arguments,
+        handler=_has_a_bug,
+    )
+    model = ScriptedProvider([calls(("search_entities", {})), calls((FINISH, GOOD_ANSWER))])
+
+    run = run_agent(AGENTS["explorer"], GOAL, model, ToolRegistry([faulty]), workspace)
+
+    # The run went on, and the model was told that the tool failed, and that
+    # it was not its mistake. It is not given the error's own words.
+    assert run.outcome == "finished"
+    (call,) = run.steps[0].calls
+    assert call.ok is False
+    assert "a fault of the program itself (ZeroDivisionError)" in call.answer
+    assert "a bug nobody foresaw" not in call.answer
+    assert model.sent[1].answers[0].text == call.answer
+    # The bug keeps its traceback: it is recorded with the call, in the run's file.
+    assert call.fault.startswith("Traceback (most recent call last):")
+    assert "ZeroDivisionError: a bug nobody foresaw" in call.fault
+    kept = RunStore(workspace.runs_dir).get(run.id)
+    assert kept.steps[0].calls[0].fault == call.fault
+
+
 def test_a_result_handed_in_after_the_time_limit_is_not_taken(
     workspace: Workspace, clock: Clock
 ) -> None:

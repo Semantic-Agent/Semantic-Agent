@@ -563,6 +563,45 @@ def test_ctrl_c_stops_the_turn_and_the_chat_goes_on(workspace: Workspace) -> Non
     assert model.sent[-1].text == "Never mind."
 
 
+def _has_a_bug(_context: ToolContext, _arguments: SlowArguments) -> str:
+    """Stands in for a tool with a fault nobody foresaw: not an error meant for the user."""
+
+    raise ZeroDivisionError("a bug nobody foresaw")
+
+
+def test_a_fault_of_the_program_in_a_tool_is_shown_and_the_chat_goes_on(
+    workspace: Workspace,
+) -> None:
+    faulty = Tool(
+        name="search_entities",
+        group="test",
+        effect="read",
+        description="Stands in for a tool with a bug.",
+        parameters=SlowArguments,
+        handler=_has_a_bug,
+    )
+    model = ScriptedProvider(
+        [calls(("search_entities", {"text": "x"})), says("The search failed."), says("Sure.")]
+    )
+    person = Person()
+    chat = start_chat(workspace, model, person, registry=ToolRegistry([faulty]))
+
+    chat.handle("Look for x.")
+
+    # The person sees the traceback, and where it is kept.
+    assert "A tool failed through a fault of the program (a bug)." in person.screen
+    assert "Traceback (most recent call last):" in person.screen
+    assert "ZeroDivisionError: a bug nobody foresaw" in person.screen
+    assert f"semantic-agent run show {chat.record.id} --full" in person.screen
+    # The turn went on: the model was told, and answered.
+    assert person.shown[-1] == "The search failed."
+    assert chat.record.steps[0].calls[0].fault.startswith("Traceback")
+
+    # And so does the chat.
+    chat.handle("Never mind.")
+    assert person.shown[-1] == "Sure."
+
+
 def test_a_long_turn_stops_and_can_go_on(workspace: Workspace) -> None:
     search = calls(("search_entities", {"ontology": "library", "text": "book"}))
     model = ScriptedProvider([search, search, says("Done.")])

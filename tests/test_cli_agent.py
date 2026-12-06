@@ -13,7 +13,7 @@ from typer.testing import CliRunner
 from semantic_agent.agents import AGENTS, FINISH, GIVE_UP, run_agent
 from semantic_agent.agents.scripted import ScriptedProvider, calls
 from semantic_agent.cli import app
-from semantic_agent.tools import default_registry
+from semantic_agent.tools import Arguments, Tool, ToolContext, ToolRegistry, default_registry
 from semantic_agent.workspace import Workspace, write_manifest
 
 runner = CliRunner()
@@ -107,6 +107,36 @@ def test_run_list_and_show(workspace: Workspace) -> None:
     assert f"-> ok: class  Novel  <{NS}Novel>" in shown
     assert "Outcome: finished" in shown
     assert '"answer": "Novel."' in shown
+
+
+def test_run_show_prints_the_traceback_of_a_fault_of_the_program(workspace: Workspace) -> None:
+    def has_a_bug(_context: ToolContext, _arguments: Arguments) -> str:
+        raise ZeroDivisionError("a bug nobody foresaw")
+
+    faulty = Tool(
+        name="search_entities",
+        group="test",
+        effect="read",
+        description="Stands in for a tool with a bug.",
+        parameters=Arguments,
+        handler=has_a_bug,
+    )
+    model = ScriptedProvider(
+        [
+            calls(("search_entities", {})),
+            calls((FINISH, {"answer": "Novel.", "terms": [NS + "Novel"]})),
+        ]
+    )
+    made = run_agent(AGENTS["explorer"], "Which books?", model, ToolRegistry([faulty]), workspace)
+
+    code, shown = run(workspace, "run", "show", made.id)
+
+    # The traceback is printed whole, also without --full: it is what a bug is found by.
+    assert code == 0
+    assert "-> failed: Not carried out: this tool failed through a fault of the program" in shown
+    assert "       a fault of the program; its traceback:" in shown
+    assert "ZeroDivisionError: a bug nobody foresaw" in shown
+    assert "Outcome: finished" in shown
 
 
 def test_run_show_shortens_long_texts_unless_asked(workspace: Workspace) -> None:

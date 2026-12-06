@@ -47,7 +47,7 @@ from semantic_agent.agents.provider import (
     ToolSpec,
 )
 from semantic_agent.agents.record import CallRecord, Run, RunStore, StepRecord, new_run
-from semantic_agent.debug import DETAIL
+from semantic_agent.debug import DETAIL, traceback_of
 from semantic_agent.errors import SemanticAgentError
 from semantic_agent.tools import ToolContext, ToolRegistry
 
@@ -267,6 +267,7 @@ def take_turn(
         out_of_time = False
         for call in reply.calls:
             call_started = monotonic()
+            fault = ""  # the traceback, if this call meets a bug in the program
             if deadline is not None and call_started > deadline:
                 # The time allowed ran out while the model wrote this reply,
                 # or while an earlier call of it was carried out. No tool is
@@ -297,6 +298,29 @@ def take_turn(
                 except KeyboardInterrupt:
                     interrupted = True
                     ok, answer = False, "Interrupted by the person before it finished."
+                except Exception as error:
+                    # A fault of the program itself: a tool hands back the
+                    # errors it foresees as a failed result, so whatever
+                    # arrives here is a bug. It must not cost a long chat or
+                    # an unattended run, so the turn goes on. The bug still
+                    # keeps its traceback: it is recorded with the call,
+                    # written to the debug log, and shown to the person by
+                    # whoever shows the call. The model is told only that
+                    # the tool failed, and the sort of error: the error's own
+                    # words may hold a full path, and would not help it.
+                    fault = traceback_of(error).rstrip()
+                    ok = False
+                    answer = (
+                        "Not carried out: this tool failed through a fault of the program "
+                        f"itself ({type(error).__name__}). It is not your mistake, and the "
+                        "same call would fail again. Go on without it, and tell the person "
+                        "that the tool failed."
+                    )
+                    log.debug(
+                        "the tool %s failed through a fault of the program; the turn goes on:\n%s",
+                        call.name,
+                        fault,
+                    )
             new_answers.append(ToolAnswer(call_id=call.id, ok=ok, text=answer))
             step.calls.append(
                 CallRecord(
@@ -305,6 +329,7 @@ def take_turn(
                     arguments=call.arguments,
                     ok=ok,
                     answer=answer,
+                    fault=fault,
                     seconds=round(monotonic() - call_started, 2),
                 )
             )

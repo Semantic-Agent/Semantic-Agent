@@ -278,6 +278,10 @@ def _print_live_step(number: int, step: StepRecord) -> None:
         else:
             mark = "  ok" if call.ok else "  failed"
         typer.echo(f"{number:>3}  {call.name} {arguments}{mark}")
+        if call.fault:
+            # A bug in the program: the run goes on, and the traceback is shown.
+            typer.echo("     a fault of the program; its traceback:")
+            typer.echo("       " + call.fault.replace("\n", "\n       "))
     if not step.reply and not step.calls:
         typer.echo(f"{number:>3}  (no words and no tool calls; stop: {step.stop})")
 
@@ -342,6 +346,11 @@ def _print_step(number: int, step: StepRecord, full: bool) -> None:
         mark = "ok" if call.ok else "failed"
         answer = _shorten(call.answer, full).replace("\n", "\n      ")
         typer.echo(f"    -> {mark}: {answer}")
+        if call.fault:
+            # A bug in the program. Its traceback is never shortened: it is
+            # what the bug is found by.
+            typer.echo("       a fault of the program; its traceback:")
+            typer.echo("         " + call.fault.replace("\n", "\n         "))
 
 
 def _shorten(text: str, full: bool) -> str:
