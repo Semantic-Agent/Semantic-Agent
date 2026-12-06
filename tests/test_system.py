@@ -259,9 +259,7 @@ def test_the_manifests_name_wins_over_the_systems(tmp_path: Path, system_home: P
 SYSTEM_OFF = "[system]\nsystem_workspace = false\n"
 
 # A system settings file with something in every table.
-FULL_SYSTEM = (
-    '[you]\nname = "Ann"\n' + LOCAL_MODEL + '[agents]\nmodel = "local"\nmax_steps = 40\n'
-)
+FULL_SYSTEM = '[you]\nname = "Ann"\n' + LOCAL_MODEL + '[agents]\nmodel = "local"\nmax_steps = 40\n'
 
 
 def test_a_project_uses_the_system_workspace_unless_it_says_otherwise(tmp_path: Path) -> None:

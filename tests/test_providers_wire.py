@@ -416,9 +416,7 @@ def test_a_chat_from_the_terminal_to_the_server_and_back(server: StandIn, tmp_pa
 
     # What the person types: a request, "y" at the question, a second message, /quit.
     typed = "Add a class Essay.\ny\nThanks.\n/quit\n"
-    result = runner.invoke(
-        app, ["chat", "--by", "ann", "--project", str(tmp_path)], input=typed
-    )
+    result = runner.invoke(app, ["chat", "--by", "ann", "--project", str(tmp_path)], input=typed)
 
     assert result.exit_code == 0, result.output
     assert "I proposed adding the class Essay." in result.output
