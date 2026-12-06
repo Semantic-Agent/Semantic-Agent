@@ -165,6 +165,75 @@ def test_a_project_named_as_a_dot_leaves_the_full_stops_of_a_result(
     assert result.text == "Hello Dr. A. Reader, from command line."
 
 
+def test_a_result_writes_the_home_folder_as_a_tilde(
+    context: ToolContext,
+    tmp_path_factory: pytest.TempPathFactory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # An ontology may be read from a file outside the project, somewhere in
+    # the home folder. Its path must not reach a model in full either.
+    home = tmp_path_factory.mktemp("home") / "reader"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+
+    result = ToolRegistry([GREET]).run(
+        context, "greet", {"name": f"cannot read {home}/Ontologies/zoo.ttl"}
+    )
+
+    assert result.text == "Hello cannot read ~/Ontologies/zoo.ttl, from command line."
+
+
+def test_a_folder_that_only_begins_like_the_home_folder_is_left(
+    context: ToolContext,
+    tmp_path_factory: pytest.TempPathFactory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    home = tmp_path_factory.mktemp("home") / "reader"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    # "reader2" is another folder: its name goes on where the home folder's ends.
+    other = f"{home}2/notes.txt"
+
+    result = ToolRegistry([GREET]).run(context, "greet", {"name": other})
+
+    assert result.text == f"Hello {other}, from command line."
+
+
+def test_an_iri_that_holds_the_home_folder_is_left_whole(
+    context: ToolContext,
+    tmp_path_factory: pytest.TempPathFactory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    home = tmp_path_factory.mktemp("home") / "reader"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    iri = f"file://{home}/Ontologies/zoo.ttl#Animal"
+
+    result = ToolRegistry([GREET]).run(context, "greet", {"name": f"<{iri}>"})
+
+    assert result.text == f"Hello <{iri}>, from command line."
+
+
+def test_a_project_inside_the_home_folder_is_still_the_workspace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The usual case: the project lies somewhere below the home folder.
+    home = tmp_path / "home" / "reader"
+    project = home / "work" / "project"
+    project.mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    write_manifest(project, "")
+    inside = ToolContext(workspace=Workspace.load(project))
+
+    result = ToolRegistry([GREET]).run(
+        inside, "greet", {"name": f"{project}/library.ttl and {home}/Ontologies/zoo.ttl"}
+    )
+
+    assert result.text == (
+        "Hello <workspace>/library.ttl and ~/Ontologies/zoo.ttl, from command line."
+    )
+
+
 def test_a_bug_in_a_tool_is_not_hidden(context: ToolContext) -> None:
     with pytest.raises(ZeroDivisionError):
         ToolRegistry([GREET]).run(context, "greet", {"name": "bug"})

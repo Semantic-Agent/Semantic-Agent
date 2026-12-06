@@ -33,6 +33,7 @@ import json
 import logging
 import re
 from dataclasses import dataclass
+from pathlib import Path
 from time import monotonic
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -225,12 +226,19 @@ class ToolRegistry:
 
 
 def _without_full_paths(text: str, context: ToolContext) -> str:
-    """Replace the full path of the project folder in ``text`` by ``<workspace>``.
+    """Shorten the full paths in ``text``: the project folder, and the home folder.
 
     What a tool returns is sent to a language model, often on someone else's
     computer. Where the workspace sits on this machine (a path that usually
     holds the user's name) is none of the model's business, and it does not
-    need it: every tool takes names, not paths.
+    need it: every tool takes names, not paths. A long path also takes room
+    in what the model reads.
+
+    * The full path of the project folder becomes ``<workspace>``.
+    * The user's home folder becomes ``~``. This covers a path outside the
+      project: an ontology read directly from a file elsewhere, or the
+      system workspace. A folder whose name only begins like the home folder
+      ("/home/ann2" beside "/home/ann") is left alone.
 
     Two things are left as they are:
 
@@ -252,6 +260,19 @@ def _without_full_paths(text: str, context: ToolContext) -> str:
         # "(?<!file://)" means: not when "file://" stands right before it.
         # `re.escape` makes every character of the path stand for itself.
         text = re.sub("(?<!file://)" + re.escape(str(folder)), "<workspace>", text)
+
+    # Then the home folder, in what is left. The project comes first: it
+    # usually lies inside the home folder, and "<workspace>" says more than
+    # "~/work/project" would.
+    try:
+        home = Path.home()
+    except RuntimeError:
+        return text  # the system cannot say where the home folder is
+    for folder in (home, home.resolve()):
+        if len(folder.parts) < 2:
+            continue  # the home folder is "/" itself: every path begins with it
+        # "(?![\w.-])" means: not when the name goes on, as in "/home/ann2".
+        text = re.sub("(?<!file://)" + re.escape(str(folder)) + r"(?![\w.-])", "~", text)
     return text
 
 
