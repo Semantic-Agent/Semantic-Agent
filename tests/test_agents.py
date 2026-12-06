@@ -6,6 +6,7 @@ loop itself, with no real model: which tools a model may use, what it is
 told, how a result is checked, and how a run ends and is recorded.
 """
 
+import re
 from pathlib import Path
 
 import pytest
@@ -605,6 +606,38 @@ def test_every_agent_has_instructions() -> None:
         assert instructions_for(name)  # raises if prompts/<name>.md is missing
     for name in ("explorer", "editor"):  # the agents that can run have full instructions
         assert len(instructions_for(name)) > 1500
+
+
+def tools_named_in(text: str) -> set[str]:
+    """Return the names of the tools that ``text`` mentions, as whole words."""
+
+    every_tool = [tool.name for tool in default_registry().all()]
+    return {name for name in every_tool if re.search(rf"\b{name}\b", text)}
+
+
+def test_an_agent_is_only_told_about_tools_it_has() -> None:
+    # The agents that can run. The assistant works in a chat, which ends differently.
+    told = {
+        "assistant": instructions_for("assistant", ending="chat"),
+        "explorer": instructions_for("explorer"),
+        "editor": instructions_for("editor"),
+    }
+
+    for name, instructions in told.items():
+        not_its_own = tools_named_in(instructions) - set(AGENTS[name].tools)
+        assert not not_its_own, f"{name} is told about {sorted(not_its_own)}"
+
+    # The explorer only reads: it is not told that it can write or propose.
+    assert "You can make proposals" not in told["explorer"]
+    # The agents that have write_block are still told how to use it.
+    for name in ("assistant", "editor"):
+        assert "say which things it is about" in told[name]
+
+
+def test_no_agent_is_told_to_begin_by_listing_the_ontologies() -> None:
+    # The briefing names every ontology, so that step would be wasted.
+    for name in ("assistant", "explorer", "editor"):
+        assert "Start with list_ontologies" not in instructions_for(name)
 
 
 def test_the_briefing_includes_the_users_notes(workspace: Workspace) -> None:

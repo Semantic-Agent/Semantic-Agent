@@ -802,11 +802,28 @@ def test_another_model_is_given_the_conversation_so_far(two_models: Workspace) -
     (earlier,) = local.history
     assert earlier.text.endswith("Is there a class for novels?")
     assert earlier.reply == "Novel is a kind of Book."
-    assert local.sent[0].text == "Do you agree?"
+    # A note tells it that it is another model than the one that spoke before.
+    assert local.sent[0].text.startswith(
+        "[Note from the program: The person changed the model. What was said and done so far "
+        "is handed to you as it was recorded; go on from there.]"
+    )
+    assert local.sent[0].text.endswith("Do you agree?")
     assert person.shown[-1] == "Yes, I agree."
     # It is one conversation, in one record, which says who answered each step.
     assert len(chat.record.steps) == 2
     assert chat.record.model == "qwen"
+
+
+def test_a_model_chosen_before_anything_was_said_gets_no_note(two_models: Workspace) -> None:
+    local = ScriptedProvider([says("Hello.")])
+    chat = chat_with(two_models, Models(claude=ScriptedProvider([]), local=local), Person())
+
+    chat.handle("/model local")
+    chat.handle("Hi there")
+
+    # Nothing was said before, so there is no change to tell the model about.
+    assert "The person changed the model" not in local.sent[0].text
+    assert local.sent[0].text.endswith("Hi there")
 
 
 def test_the_models_are_listed_with_the_one_in_use_marked(two_models: Workspace) -> None:

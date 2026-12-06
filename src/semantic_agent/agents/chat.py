@@ -973,6 +973,14 @@ class ChatSession:
         first_choice = self.config is None  # looked at before the switch changes it
         if not self._switch(name, config):
             return
+        if self.record.steps:
+            # Something was said before, by another model or before any was
+            # chosen. The new model is handed that as a record; tell it so.
+            # (prompts/chat.md says that such a note may come.)
+            self._note(
+                "The person changed the model. What was said and done so far is handed "
+                "to you as it was recorded; go on from there."
+            )
         if first_choice:
             self.io.show(
                 f"Now using '{name}': {describe_model(config)}. "

@@ -593,4 +593,7 @@ def test_a_chat_moves_from_a_local_model_to_claude(
     assert call["id"] == "chatcmpl-tool_1"  # the local model's id, made safe for Anthropic
     assert messages[2]["content"][0]["tool_use_id"] == "chatcmpl-tool_1"
     assert messages[3]["content"] == [{"type": "text", "text": "There is one class, Book."}]
-    assert messages[4]["content"][-1]["text"] == "Is that all?"
+    # The person's next message, with the program's note about the change in front of it.
+    last = messages[4]["content"][-1]["text"]
+    assert last.startswith("[Note from the program: The person changed the model.")
+    assert last.endswith("Is that all?")
