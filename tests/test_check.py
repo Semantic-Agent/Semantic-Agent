@@ -297,6 +297,24 @@ def test_the_check_command_runs_and_reports_a_damaged_state_json(project: Worksp
     assert "Ontologies" not in status.output
 
 
+def test_the_message_about_a_damaged_state_json_says_what_works(project: Workspace) -> None:
+    state_file = project.root / ".semantic-space" / "state.json"
+    state_file.write_text("not json", encoding="utf-8")
+
+    status = runner.invoke(app, ["status", "--project", str(project.root)])
+
+    # The message names no command that does not exist. It says what works.
+    assert status.exit_code == 1
+    assert "Correct the file by hand, or delete it" in status.output
+    assert "--repair" not in status.output
+
+    # And it does work: with the file deleted, the command runs again.
+    state_file.unlink()
+    again = runner.invoke(app, ["status", "--project", str(project.root)])
+    assert again.exit_code == 0
+    assert "library" in again.output
+
+
 def test_the_check_command_reports_a_damaged_state_json_in_an_empty_project(
     tmp_path: Path,
 ) -> None:

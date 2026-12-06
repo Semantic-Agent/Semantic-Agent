@@ -351,9 +351,11 @@ def read_state(workspace: Workspace) -> ProjectState | None:
     try:
         state = ProjectState.model_validate_json(text)
     except ValidationError as error:
+        # What works: the tool goes on without the file, and writes it anew
+        # with the next change that is accepted.
         msg = (
             f"{state_file} is not valid:\n{describe_problems(error)}\n"
-            "'semantic-agent check --repair' writes it again"
+            "Correct the file by hand, or delete it"
         )
         raise StateError(msg) from error
 
