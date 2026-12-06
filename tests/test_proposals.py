@@ -634,6 +634,62 @@ def test_remove_is_refused_at_acceptance_if_something_refers_to_the_thing_by_the
     assert ProposalStore(workspace.proposals_dir).get(removal.id).status == "proposed"
 
 
+def test_an_addition_is_refused_if_a_thing_it_refers_to_was_deleted_meanwhile(
+    workspace: Workspace,
+) -> None:
+    # Sketch is proposed as a subclass of Draft. Before it is accepted,
+    # another proposal takes Draft out.
+    sketch = propose_add(workspace, "library", ":Sketch a owl:Class ; rdfs:subClassOf :Draft .")
+    removal = propose_remove(workspace, about(workspace, "Draft").id)
+    accept_proposal(workspace, removal.id)
+
+    with pytest.raises(ProposalError, match="no longer fits the ontology") as caught:
+        accept_proposal(workspace, sketch.id)
+
+    # The message names the thing, and the proposal that took it out.
+    assert (
+        f"it refers to <{NS}Draft>, which proposal {removal.id} took out of 'library' "
+        "after this one was made"
+    ) in str(caught.value)
+    # Sketch does not hang under a class that is no longer there.
+    assert NS + "Sketch" not in records(workspace).classes
+    assert ProposalStore(workspace.proposals_dir).get(sketch.id).status == "proposed"
+    # Looking at the proposal says the same, before an accept is tried.
+    with pytest.raises(ProposalError) as looked_at:
+        check_proposal(workspace, sketch)
+    assert str(looked_at.value) == str(caught.value)
+
+
+def test_an_addition_may_refer_to_a_thing_from_outside_the_ontology(
+    workspace: Workspace,
+) -> None:
+    # foaf:Agent was never a class of the library: it is not "deleted", and a
+    # subclass of a class from another ontology is an ordinary thing to add.
+    # A removal is accepted in between, to see that it is not blamed.
+    agent = propose_add(
+        workspace, "library", ":Person rdfs:subClassOf <http://xmlns.com/foaf/0.1/Agent> ."
+    )
+    removal = propose_remove(workspace, about(workspace, "Draft").id)
+    accept_proposal(workspace, removal.id)
+
+    accept_proposal(workspace, agent.id)
+
+    assert "http://xmlns.com/foaf/0.1/Agent" in records(workspace).classes[NS + "Person"].parents
+
+
+def test_an_addition_may_refer_to_a_thing_that_was_put_back(workspace: Workspace) -> None:
+    sketch = propose_add(workspace, "library", ":Sketch a owl:Class ; rdfs:subClassOf :Draft .")
+    removal = propose_remove(workspace, about(workspace, "Draft").id)
+    accept_proposal(workspace, removal.id)
+    # Draft is put back before the first proposal is decided.
+    back = propose_add(workspace, "library", ":Draft a owl:Class .")
+    accept_proposal(workspace, back.id)
+
+    accept_proposal(workspace, sketch.id)
+
+    assert records(workspace).classes[NS + "Sketch"].parents == (NS + "Draft",)
+
+
 def test_cascade_removes_everything_that_refers_to_the_thing(workspace: Workspace) -> None:
     block = about(workspace, "Book")
 

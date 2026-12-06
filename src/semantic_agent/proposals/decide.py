@@ -7,8 +7,9 @@ steps are:
    the proposal was made; if a block it was based on no longer says the
    same, or holds statements the ontology no longer makes, the proposal
    is refused and has to be made again. So is the removal of a thing that
-   a statement refers to by now, and an addition of statements that the
-   ontology makes by now.
+   a statement refers to by now, an addition of statements that the
+   ontology makes by now, and an addition that refers to a thing which
+   was deleted since.
 2. Carry the change out (``ontology/changes.py``): removed statements go to
    the removed list, added statements to the overlay. The original file is
    never modified.
@@ -26,9 +27,17 @@ import logging
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Literal
 
+from rdflib import RDF, URIRef
+
 from semantic_agent.debug import DETAIL
 from semantic_agent.lock import project_lock
-from semantic_agent.ontology import OntologyError, read_turtle, try_change, write_change
+from semantic_agent.ontology import (
+    OntologyError,
+    read_turtle,
+    statements_of,
+    try_change,
+    write_change,
+)
 from semantic_agent.ontology.changes import contents_of, put_back
 from semantic_agent.ontology.formulas import as_graph, has_unit, units_of
 from semantic_agent.proposals.make import fresh_block, require_nothing_left_of
@@ -300,6 +309,22 @@ def _checked_graph(
             )
             raise ProposalError(msg)
 
+        # The addition may also refer to a thing that was deleted after it
+        # was proposed: a new subclass of a class that another proposal has
+        # taken out since. Put in now, it would hang from nothing.
+        deleted = _deleted_since(workspace, proposal, additions, changed)
+        if deleted:
+            named = [f"<{thing}>, which proposal {remover} took out" for thing, remover in deleted]
+            shown = "; ".join(named[:3])
+            if len(named) > 3:
+                shown += f"; and {len(named) - 3} more"
+            msg = (
+                f"proposal {proposal.id} no longer fits the ontology: it refers to {shown} "
+                f"of '{proposal.ontology}' after this one was made. Make the proposal again "
+                "without what refers to it, or put it back first"
+            )
+            raise ProposalError(msg)
+
     # A removal that deletes a thing must leave nothing behind that refers
     # to it. That was so when it was proposed, but a statement that refers
     # to the thing may have been accepted since. (The first block a removal
@@ -320,6 +345,54 @@ def _checked_graph(
         proposal.ontology,
     )
     return graph, fingerprint
+
+
+def _deleted_since(
+    workspace: Workspace, proposal: Proposal, additions: Graph, changed: Graph
+) -> list[tuple[str, str]]:
+    """Find the things an addition refers to that were deleted after it was proposed.
+
+    ``additions`` are the statements the proposal puts in, and ``changed`` is
+    the ontology with them put in (what ``try_change`` returns).
+
+    An addition may name a thing that the ontology does not declare: a
+    parent class from another ontology is an ordinary case. So "is not
+    declared" is not enough. What is looked for is a thing that *was*
+    declared (it had a statement saying what sort of thing it is, such as
+    ``a owl:Class``) and whose declaration an accepted proposal took out
+    after this proposal was made. Every accepted proposal keeps what it took
+    out, and the change log says when it was accepted: no other record is
+    needed.
+
+    Returns:
+        A pair for each such thing, in order of IRI: the IRI, and the id of
+        the proposal that took its declaration out.
+
+    Raises:
+        ProposalError: if the change log, or an accepted proposal, cannot be read.
+    """
+
+    # The named things the addition mentions that are not declared, even
+    # with the addition put in.
+    mentioned = {term for statement in additions for term in statement if isinstance(term, URIRef)}
+    undeclared = {thing for thing in mentioned if (thing, RDF.type, None) not in changed}
+    if not undeclared:
+        return []
+
+    # Go through the changes accepted on this ontology since the proposal was
+    # made, and see whether one of them took the declaration of such a thing out.
+    store = ProposalStore(workspace.proposals_dir)
+    taken_out_by: dict[str, str] = {}
+    for decision in read_change_log(workspace.change_log):
+        if decision.ontology != proposal.ontology or decision.decision != "accepted":
+            continue
+        if decision.time <= proposal.created_at:
+            continue  # accepted before this proposal was made
+        taken_out = statements_of(list(store.get(decision.proposal).removals))
+        for thing in undeclared:
+            if (thing, RDF.type, None) in taken_out:
+                taken_out_by[str(thing)] = decision.proposal
+    return sorted(taken_out_by.items())
 
 
 def _units_in_short(units: list[list[Triple]], ontology: Graph) -> str:
