@@ -1,10 +1,15 @@
-"""Choose the provider for a model named in the manifest."""
+"""Choose the provider for a model named in the manifest.
+
+Two functions: ``provider_for`` returns the provider that reaches a model,
+and ``names_offered`` the other models that can be had the same way.
+"""
 
 from __future__ import annotations
 
 import logging
 from typing import TYPE_CHECKING
 
+from semantic_agent.agents import program_provider
 from semantic_agent.agents.anthropic_provider import AnthropicProvider
 from semantic_agent.agents.chatgpt_provider import ChatGPTProvider
 from semantic_agent.agents.claude_code_provider import ClaudeCode
@@ -46,3 +51,28 @@ def provider_for(config: ModelConfig, *, report: Callable[[str], None] | None = 
     if config.provider == "codex":
         return ProgramProvider(Codex(), config.model)
     return OpenAIProvider(config)
+
+
+def names_offered(config: ModelConfig) -> list[str]:
+    """Return the names of models that can be had the way ``config`` is reached.
+
+    Known for a model reached through a program that is installed: Codex
+    is asked for its catalogue, and Claude Code has four short names. For
+    every other model the list is empty. (A ChatGPT plan has a list of its
+    own, see ``plan_models`` in ``chatgpt_provider.py``.)
+
+    Nothing is sent to a model.
+    """
+
+    program: ClaudeCode | Codex
+    if config.provider == "claude-code":
+        program = ClaudeCode()
+    elif config.provider == "codex":
+        program = Codex()
+    else:
+        return []
+    # (Called through the module, so that the tests' replacement is the one used.)
+    path = program_provider.find_program(program.name)
+    if path is None:
+        return []
+    return [taken for taken, _shown in program.offered(path)]

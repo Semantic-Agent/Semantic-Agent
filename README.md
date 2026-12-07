@@ -448,6 +448,8 @@ uv run semantic-agent agent run explorer "Which classes are here?" --model codex
 
 In a chat, `/model codex` goes on with it, and `/save` keeps it as the model you start with.
 Such a model is used only when you name it; a chat that names no model works as before.
+`/model` also lists, under each of the two, the other models the program offers, and
+`/model codex MODEL-ID` goes on with one of them, without anything being written by hand.
 
 The program then answers with the model it would use by itself. To ask it for another one,
 declare the model, in `~/.semantic-agent/config.toml` or in a project's
@@ -523,7 +525,7 @@ Lines that start with `/` are carried out by the program and never sent to the m
 | `/check` | check that every ontology's files say what the project's records say, as `semantic-agent check` does |
 | `/status` | the project, its ontologies and endpoints, as `semantic-agent status` shows them |
 | `/model`, `/model NAME` | list the models; go on with another one, which is given the conversation so far and a note that the model was changed |
-| `/model NAME MODEL-ID` | for a ChatGPT plan: go on with another model that the plan offers; `/model` lists them when you are signed in |
+| `/model NAME MODEL-ID` | go on with another model that is reached the same way as `NAME`: another model of your ChatGPT plan, of the `codex` program, of the same server. `/model` lists the ones it knows of: a plan's when you are signed in, a program's when it is installed |
 | `/effort LEVEL` | how hard Claude thinks: `low`, `medium`, `high`, `xhigh` or `max` |
 | `/steps N` | how many steps the assistant may take per turn |
 | `/config` | show the settings in use |

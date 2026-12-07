@@ -926,6 +926,99 @@ def test_save_keeps_a_programs_model_as_the_usual_one(
     assert Workspace.load(plain_workspace.root).usual_model_name() == "codex"
 
 
+# ----- choosing another model in a chat ------------------------------------------------
+
+
+def test_model_lists_the_names_an_installed_program_offers(
+    codex_workspace: Workspace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    a_program(tmp_path, monkeypatch, "codex", [])  # codex is installed; claude is not
+    person = Person()
+    chat = start_chat(codex_workspace, person)
+
+    chat.handle("/model")
+
+    # The project's own model, and under it the other models Codex lists.
+    at = person.shown.index(
+        "  * plan       model-1, at the codex program on this machine  [project]"
+    )
+    assert person.shown[at + 1] == "      also: gpt-6.2-sol, gpt-6.1-terra"
+    # The built-in model of the same program, with all of them.
+    at = person.shown.index(
+        "    codex      its usual model, at the codex program on this machine  [built in]"
+    )
+    assert person.shown[at + 1] == "      also: model-1, gpt-6.2-sol, gpt-6.1-terra"
+    assert "Use one listed after 'also' with: /model codex MODEL-ID" in person.shown
+    # Claude Code is not installed here, so nothing is listed for it.
+    at = person.shown.index(
+        "    claude-code its usual model, at the claude program on this machine  [built in]"
+    )
+    assert not person.shown[at + 1].startswith("      also:")
+
+
+def test_model_lists_the_short_names_of_claude_code(
+    plain_workspace: Workspace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    a_program(tmp_path, monkeypatch, "claude", [])
+    person = Person()
+    chat = ChatSession(
+        plain_workspace,
+        AGENTS["assistant"],
+        default_registry(),
+        ChatIO(show=person.show, ask=person.ask),
+        person="ann",
+    )
+
+    chat.handle("/model")
+
+    assert "      also: sonnet, opus, haiku, fable" in person.shown
+
+
+def test_without_the_programs_model_lists_no_other_names(plain_workspace: Workspace) -> None:
+    person = Person()
+    chat = ChatSession(
+        plain_workspace,
+        AGENTS["assistant"],
+        default_registry(),
+        ChatIO(show=person.show, ask=person.ask),
+        person="ann",
+    )
+
+    chat.handle("/model")
+
+    assert not any(line.startswith("      also:") for line in person.shown)
+    assert not any("MODEL-ID" in line for line in person.shown)
+
+
+def test_the_chat_goes_on_with_another_model_of_the_program(
+    plain_workspace: Workspace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    codex = a_program(tmp_path, monkeypatch, "codex", [[ANSWER]])
+    person = Person()
+    chat = ChatSession(
+        plain_workspace,
+        AGENTS["assistant"],
+        default_registry(),
+        ChatIO(show=person.show, ask=person.ask),
+        person="ann",
+    )
+
+    # No table is written anywhere: the built-in model, with another ID.
+    chat.handle("/model codex gpt-6.2-sol")
+    assert person.shown[-1].startswith(
+        "Now using 'codex': gpt-6.2-sol, at the codex program on this machine."
+    )
+    chat.handle("Is there a class for novels?")
+
+    (start,) = codex.seen("start")
+    assert option(start["argv"], "--model") == "gpt-6.2-sol"
+
+    # /save keeps the choice: the table now names the model.
+    chat.handle("/save project")
+    manifest = tomllib.loads(manifest_path(plain_workspace.root).read_text(encoding="utf-8"))
+    assert manifest["models"]["codex"] == {"provider": "codex", "model": "gpt-6.2-sol"}
+
+
 def test_nothing_is_started_until_a_message_is_sent(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

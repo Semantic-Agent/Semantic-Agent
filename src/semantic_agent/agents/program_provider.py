@@ -28,6 +28,7 @@ and what each event means. The classes here:
 
 * ``Program``              what such a file must provide
 * ``Heard``                what one event of a program tells us
+* ``find_program``         where a program is, if it is installed
 * ``ProgramProvider``      the provider (see ``provider.py``)
 * ``ProgramConversation``  one conversation
 * ``_Run``                 one run of the program: its process and its events
@@ -157,6 +158,17 @@ class Program(Protocol):
         ...
 
 
+def find_program(name: str) -> str | None:
+    """Return where the program ``name`` is, or ``None`` if it is not installed.
+
+    It is looked for as a terminal would look for it, in the folders of
+    the ``PATH``. (A function of its own, so that the tests can keep the
+    real programs from being found: see ``tests/conftest.py``.)
+    """
+
+    return shutil.which(name)
+
+
 class ProgramProvider:
     """Reaches a model through a program on this machine."""
 
@@ -279,7 +291,7 @@ class ProgramConversation:
         message = "\n\n".join(parts)
 
         name = self._program.name
-        path = shutil.which(name)
+        path = find_program(name)
         if path is None:
             msg = (
                 f"the {name} program was not found; install it, sign in to it, and see "

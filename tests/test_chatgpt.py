@@ -1386,7 +1386,9 @@ def test_a_model_the_plan_does_not_offer_is_refused(plan: PlanServer, tmp_path: 
     assert json.loads(request.content)["model"] == "plan-model"
 
 
-def test_only_a_plan_model_can_be_given_a_model_id(plan: PlanServer, tmp_path: Path) -> None:
+def test_a_model_id_for_another_model_is_not_asked_of_the_plan(
+    plan: PlanServer, tmp_path: Path
+) -> None:
     login()
     project = tmp_path / "project"
     write_manifest(project, "")
@@ -1402,7 +1404,9 @@ def test_only_a_plan_model_can_be_given_a_model_id(plan: PlanServer, tmp_path: P
         input="/model local other-model\n/model unknown other-model\n/quit\n",
     )
 
-    assert "Error: 'local' is not a ChatGPT plan model" in result.output
+    # The model on the local server is taken with the ID as written: only a
+    # plan model's ID is checked against what the plan offers.
+    assert "Now using 'local': other-model, at http://localhost:8000/v1." in result.output
     assert "Error: no model named 'unknown'" in result.output
     assert not model_requests(plan)
 

@@ -12,6 +12,8 @@ pytest also provides fixtures of its own. The one used most here is
 """
 
 import ipaddress
+import os
+import shutil
 import socket
 from collections.abc import Iterator
 from pathlib import Path
@@ -20,6 +22,7 @@ from typing import Any
 import pytest
 
 from semantic_agent import debug
+from semantic_agent.agents import program_provider
 from semantic_agent.endpoints import EndpointDriver, driver_for
 from semantic_agent.endpoints import oxigraph as oxigraph_module
 from semantic_agent.system import HOME_VARIABLE
@@ -98,6 +101,34 @@ def no_model_keys(
     for name in MODEL_VARIABLES:
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("HOME", str(tmp_path_factory.mktemp("home")))
+
+
+@pytest.fixture(autouse=True)
+def no_real_programs(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No test finds the developer's own ``claude`` or ``codex`` program.
+
+    A model can be reached through one of these two programs
+    (``agents/program_provider.py``), and a chat's ``/model`` asks an
+    installed one which models it offers. A test that found the real
+    program would start it, with whatever the developer has signed in to,
+    and would print something else on a machine without it.
+
+    So a program is found only if a test has put a stand-in for it on the
+    ``PATH`` (``program_standin.py``): only the folders of stand-ins are
+    looked in.
+    """
+
+    def find_a_stand_in(name: str) -> str | None:
+        folders = [
+            folder
+            for folder in os.environ.get("PATH", "").split(os.pathsep)
+            if "standin-" in folder
+        ]
+        if not folders:
+            return None
+        return shutil.which(name, path=os.pathsep.join(folders))
+
+    monkeypatch.setattr(program_provider, "find_program", find_a_stand_in)
 
 
 def _is_this_machine(host: object) -> bool:

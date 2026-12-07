@@ -55,7 +55,7 @@ from semantic_agent.agents.context import briefing, instructions_for
 from semantic_agent.agents.history import history_of
 from semantic_agent.agents.loop import Limits, take_turn
 from semantic_agent.agents.provider import Exchange, ProviderError, ToolAnswer, ToolSpec
-from semantic_agent.agents.providers import provider_for
+from semantic_agent.agents.providers import names_offered, provider_for
 from semantic_agent.agents.record import RunStore, new_run
 from semantic_agent.blocks import BlockStore, block_as_text, unverify_block, verify_block
 from semantic_agent.check import check_as_text
@@ -106,7 +106,7 @@ Deciding
 Settings
   /model                 the models you can use; the one in use is marked
   /model NAME            go on with another model; it is given the conversation so far
-  /model NAME MODEL-ID   for a ChatGPT plan: go on with another model that the plan offers
+  /model NAME MODEL-ID   go on with another model of the same kind: /model lists which
   /effort LEVEL          how hard Claude thinks: low, medium, high, xhigh or max
   /steps N               how many steps the assistant may take per turn
   /config                the settings in use
@@ -894,15 +894,24 @@ class ChatSession:
             self.io.show("Models (the one in use is marked with *):")
         else:
             self.io.show("Models (none is chosen yet):")
+        listed_more = ""  # the name of a model for which other models were listed
         for name in sorted(models):
             mark = "*" if name == self.model_name else " "
             # Where the model is declared: "system", "project" or "built in".
             origin = settings.origins.get(f"models.{name}", "")
             self.io.show(f"  {mark} {name:<10} {describe_model(models[name])}  [{origin}]")
+            # The other models that can be had the same way, if that is
+            # known: the names a program takes, when the program is installed.
+            others = [other for other in names_offered(models[name]) if other != models[name].model]
+            if others:
+                self.io.show(f"      also: {', '.join(others)}")
+                listed_more = listed_more or name
         if self.config is None:
             self.io.show("Choose one: /model NAME.")
         else:
             self.io.show("Go on with another one: /model NAME.")
+        if listed_more:
+            self.io.show(f"Use one listed after 'also' with: /model {listed_more} MODEL-ID")
         if self.config is not None and len(settings.chosen_from()) == 1:
             # No settings file declares a second model: say where and how
             # one is added. (The models of the two programs are built in.)
@@ -969,15 +978,16 @@ class ChatSession:
         chooses one.
 
         ``rest`` is what followed "/model": the name of a model in the
-        settings, and, for a ChatGPT plan, optionally the ID of another
-        model that the plan offers.
+        settings, and optionally the ID of another model that is reached
+        the same way (another model of the ChatGPT plan, of the ``codex``
+        program, of the same server).
         """
 
         name, _, model_id = rest.partition(" ")
         model_id = model_id.strip()
         try:
             if model_id:
-                config = self._plan_model(name, model_id)
+                config = self._other_model(name, model_id)
             else:
                 name, config = self.workspace.model(name)
         except SemanticAgentError as error:
@@ -1005,28 +1015,46 @@ class ChatSession:
                 "It has been given the conversation so far."
             )
 
-    def _plan_model(self, name: str, model_id: str) -> ModelConfig:
-        """Return the settings for another model of the person's ChatGPT plan.
+    def _other_model(self, name: str, model_id: str) -> ModelConfig:
+        """Return the settings for the model ``name`` with another model ID.
 
-        ``name`` must be a ChatGPT plan model of the settings (or "chatgpt",
-        if the settings declare none), and ``model_id`` a model the plan
-        offers. The change is for this chat; /save keeps it.
+        ``name`` is a model of the settings; the result is reached the same
+        way and differs only in the model that is asked for. The change is
+        for this chat; /save keeps it.
+
+        For a ChatGPT plan the ID is checked against what the plan offers
+        (see ``_plan_model``). For every other model it is taken as it is
+        written: whoever is asked for the model says whether it exists,
+        when the first message is sent.
 
         Raises:
-            SemanticAgentError: if ``name`` is not a ChatGPT plan model,
-                nobody is signed in, or the plan does not offer the model.
+            SemanticAgentError: if there is no model ``name``, or the plan
+                does not offer the model.
         """
 
         declared = self.workspace.settings.models.get(name)
-        if declared is None and name != PLAN_MODEL_NAME:
-            # Not a model we know: let the workspace say so, with its list.
-            self.workspace.model(name)
-        if declared is not None and declared.provider != "chatgpt":
-            msg = (
-                f"'{name}' is not a ChatGPT plan model, so it cannot be given a model ID. "
-                "/model lists the models."
-            )
-            raise ProviderError(msg)
+        if name == PLAN_MODEL_NAME and declared is None:
+            return self._plan_model(name, model_id)
+        if declared is not None and declared.provider == "chatgpt":
+            return self._plan_model(name, model_id)
+        # Any other model; if there is none of that name, the workspace
+        # says so, with its list.
+        name, declared = self.workspace.model(name)
+        # `model_copy(update=...)` makes a copy with one setting replaced.
+        return declared.model_copy(update={"model": model_id})
+
+    def _plan_model(self, name: str, model_id: str) -> ModelConfig:
+        """Return the settings for another model of the person's ChatGPT plan.
+
+        ``name`` is a ChatGPT plan model of the settings (or "chatgpt", if
+        the settings declare none), and ``model_id`` a model the plan offers.
+
+        Raises:
+            SemanticAgentError: if nobody is signed in, or the plan does
+                not offer the model.
+        """
+
+        declared = self.workspace.settings.models.get(name)
 
         # Ask OpenAI what the plan offers, and check the ID against it.
         offered = [offered_id for offered_id, _label in plan_models()]
