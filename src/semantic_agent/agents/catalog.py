@@ -270,6 +270,7 @@ ASSISTANT = Agent(
         "check_project",
         "show_history",
         "endpoint_status",
+        "inspect_ontology",
     ),
     result=NoResult,
     check=_talks,

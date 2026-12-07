@@ -1,13 +1,18 @@
 """Tools for looking at an ontology.
 
-* ``list_ontologies``  which ontologies the workspace has
-* ``search_entities``  find classes, properties and individuals by name
-* ``describe_entity``  everything the records say about one thing
-* ``class_tree``       the class hierarchy, or a part of it, as an indented tree
-* ``class_schema``     the JSON Schema of the Python class built for a class
+* ``list_ontologies``   which ontologies the workspace has
+* ``search_entities``   find classes, properties and individuals by name
+* ``describe_entity``   everything the records say about one thing
+* ``class_tree``        the class hierarchy, or a part of it, as an indented tree
+* ``class_schema``      the JSON Schema of the Python class built for a class
+* ``inspect_ontology``  one ontology whole: a summary, then everything in it
 
-All five only read. They work on the records (``ontology/records.py``); no
+All six only read. They work on the records (``ontology/records.py``); no
 endpoint has to be running.
+
+``inspect_ontology`` writes the text that ``semantic-agent inspect`` shows.
+That command runs this tool and prints what it gives (``run_tool`` in
+``cli_common.py``), so the command and the tool cannot come to differ.
 """
 
 from __future__ import annotations
@@ -421,6 +426,101 @@ def class_schema(context: ToolContext, arguments: ClassSchemaArguments) -> str:
 
 
 # ---------------------------------------------------------------------------
+# inspect_ontology
+# ---------------------------------------------------------------------------
+
+
+class InspectOntologyArguments(Arguments):
+    ontology: str = Field(description="Name of the ontology.")
+
+
+def inspect_ontology(context: ToolContext, arguments: InspectOntologyArguments) -> str:
+    """Write one ontology out whole: a summary, then every class, property and individual.
+
+    This is the text that ``semantic-agent inspect NAME`` prints. The
+    ontology's files are read directly; no endpoint has to be running.
+
+    Raises:
+        ManifestError: if the project has no ontology of that name.
+        OntologyError: if a file of the ontology cannot be read.
+
+    Both are errors meant for the user, so the registry hands their message
+    back: the command prints it as an error, and a model reads it.
+    """
+
+    workspace = context.workspace
+    name = arguments.ontology
+    snapshot = workspace.load_snapshot(name)
+    ontology = snapshot.ontology  # the records
+
+    # A short summary first. The fingerprint is long, so show its first 12 characters.
+    lines = [
+        f"{name}: {len(ontology.classes)} classes, {len(ontology.properties)} properties, "
+        f"{len(ontology.individuals)} individuals",
+        f"Ontology IRI: {ontology.iri or '(none)'}",
+        f"Fingerprint: {snapshot.content_hash[:12]}",
+    ]
+    # The two files that hold accepted changes, if there are any. Their
+    # paths are written as they are on this machine, for the person at the
+    # terminal. For a model the registry shortens them (``run`` in
+    # ``registry.py``).
+    if workspace.ontology_overlay(name).exists():
+        lines.append(f"Added statements: {workspace.ontology_overlay(name)}")
+    if workspace.ontology_removed(name).exists():
+        lines.append(f"Removed statements: {workspace.ontology_removed(name)}")
+    if ontology.imports:
+        lines.append("Imports (listed only, not loaded): " + ", ".join(ontology.imports))
+
+    # Each class: one line with its name and IRI, then one indented line for
+    # every further fact we know about it. `_add_detail` adds nothing when
+    # there is nothing to say.
+    lines.append("Classes:")
+    for record in ontology.classes.values():
+        flag = "  [deprecated]" if record.deprecated else ""
+        lines.append(f"  {record.label()}  <{record.iri}>{flag}")
+        _add_detail(lines, "parents", _names(record.parents))
+        _add_detail(lines, "subclass of", _texts(record.superclass_expressions))
+        _add_detail(lines, "equivalent to", _texts(record.equivalent_to))
+        _add_detail(lines, "disjoint with", _names(record.disjoint_with))
+        for key in record.keys:
+            _add_detail(lines, "key", _names(key))
+
+    # Each property: its name, its kind and characteristics, then the details.
+    lines.append("Properties:")
+    for prop in ontology.properties.values():
+        words = ", ".join([prop.kind, *prop.characteristics])
+        flag = "  [deprecated]" if prop.deprecated else ""
+        lines.append(f"  {prop.label()} ({words})  <{prop.iri}>{flag}")
+        _add_detail(lines, "parents", _names(prop.parents))
+        _add_detail(lines, "domain", _names(prop.domains) + _texts(prop.domain_expressions))
+        _add_detail(lines, "range", _names(prop.ranges) + _texts(prop.range_expressions))
+        _add_detail(lines, "inverse of", _names(prop.inverse_of))
+        _add_detail(lines, "equivalent to", _names(prop.equivalent_to))
+        _add_detail(lines, "disjoint with", _names(prop.disjoint_with))
+        for chain in prop.chains:
+            # "o" is the usual sign for "followed by" in a property chain.
+            _add_detail(lines, "chain", [" o ".join(_names(chain))])
+
+    lines.append("Individuals:")
+    for individual in ontology.individuals.values():
+        lines.append(f"  {individual.label()}  <{individual.iri}>")
+        _add_detail(lines, "types", _names(individual.types))
+
+    return "\n".join(lines)
+
+
+def _add_detail(lines: list[str], title: str, items: list[str]) -> None:
+    """Add one detail line of ``inspect_ontology``, e.g. "      parents: Person, Agent".
+
+    The line starts six spaces in, so that it stands under the name of the
+    thing it belongs to. Nothing is added when ``items`` is empty.
+    """
+
+    if items:
+        lines.append(f"      {title}: " + ", ".join(items))
+
+
+# ---------------------------------------------------------------------------
 # The tools of this file
 # ---------------------------------------------------------------------------
 
@@ -494,5 +594,30 @@ TOOLS = [
         ),
         parameters=ClassSchemaArguments,
         handler=class_schema,
+    ),
+    Tool(
+        name="inspect_ontology",
+        group="ontology",
+        effect="read",
+        command="inspect",
+        description=(
+            "Write out one ontology whole. First a summary: how many classes, "
+            "properties and individuals it has, its IRI, its fingerprint, the files "
+            "that hold its accepted changes, and the ontologies it imports (these "
+            "are named only, not loaded). Then every class, every property and "
+            "every individual: one line with its name and IRI, and below it one "
+            "indented line for each thing known about it. For a class these are "
+            "its parents, the formulas it is a subclass of or equivalent to, what "
+            "it is disjoint with, and its keys; for a property its kind, domain, "
+            "range, inverse and chains; for an individual its types. Labels in "
+            "other languages and definitions are left out: describe_entity gives "
+            "them. For a large ontology the result is long, and a result over the "
+            "limit is cut. So to find one thing use search_entities, to read "
+            "about one thing describe_entity, and to see how the classes are "
+            "arranged class_tree. Use this tool for a small ontology, or when "
+            "the person asks to see an ontology as a whole."
+        ),
+        parameters=InspectOntologyArguments,
+        handler=inspect_ontology,
     ),
 ]

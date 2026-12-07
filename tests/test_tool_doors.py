@@ -13,9 +13,15 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
+from semantic_agent.blocks import BlockStore, Selector, fetch_block
 from semantic_agent.cli import app
 from semantic_agent.endpoints import EndpointDriver
-from semantic_agent.proposals import accept_proposal, propose_add, reject_proposal
+from semantic_agent.proposals import (
+    accept_proposal,
+    propose_add,
+    propose_remove,
+    reject_proposal,
+)
 from semantic_agent.state import add_ontology
 from semantic_agent.tools import ToolContext, default_registry
 from semantic_agent.workspace import Workspace, create_manifest, write_manifest
@@ -50,6 +56,7 @@ DOORS: list[tuple[list[str], str, dict[str, object]]] = [
     (["check"], "check_project", {}),
     (["proposal", "history"], "show_history", {}),
     (["endpoint", "status"], "endpoint_status", {}),
+    (["inspect", "library"], "inspect_ontology", {"ontology": "library"}),
 ]
 
 
@@ -94,9 +101,10 @@ def test_the_tool_of_a_command_names_that_command(
 
     assert found is not None
     # "block get --about" is the command "block get", used with --about.
-    assert found.command.partition(" --")[0] == " ".join(
-        word for word in words if not word.startswith("-")
-    )
+    command = found.command.partition(" --")[0].split()
+    # The words typed begin with the command. What follows it is what the
+    # command is given, such as the name of an ontology after "inspect".
+    assert words[: len(command)] == command
 
 
 # ----- check ------------------------------------------------------------------------------
@@ -276,6 +284,183 @@ def test_endpoint_status_as_a_tool_tells_a_model_the_names_and_no_full_path(
     assert "no endpoint named 'other'" in asked_for_another.text
     assert "(declared: main)" in asked_for_another.text
     assert str(endpoint_workspace.root) not in asked_for_another.text
+
+
+# ----- inspect ----------------------------------------------------------------------------
+
+# An ontology with one of everything that `inspect` has words for: an
+# import, a deprecated class and a deprecated property, a formula, a key, a
+# chain of properties, and an individual.
+PRESS_TTL = """\
+@prefix : <http://example.org/press#> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+
+<http://example.org/press> a owl:Ontology ; owl:imports <http://example.org/base> .
+
+:Person a owl:Class ; owl:hasKey ( :email ) .
+:Author a owl:Class ;
+    rdfs:subClassOf :Person ,
+        [ a owl:Restriction ; owl:onProperty :writes ; owl:someValuesFrom :Book ] .
+:Book a owl:Class ; owl:disjointWith :Person .
+:Scroll a owl:Class ; owl:deprecated true .
+
+:writes a owl:ObjectProperty , owl:AsymmetricProperty ;
+    rdfs:domain :Author ; rdfs:range :Book ; owl:inverseOf :writtenBy .
+:writtenBy a owl:ObjectProperty .
+:coAuthorOf a owl:ObjectProperty ; owl:propertyChainAxiom ( :writes :writtenBy ) .
+:penned a owl:ObjectProperty ; owl:deprecated true ; owl:equivalentProperty :writes .
+:email a owl:DatatypeProperty .
+
+:anna a owl:NamedIndividual , :Author .
+"""
+
+# What `inspect press` prints, from its fourth line on. (The third line is
+# the fingerprint, which the test reads from the ontology.)
+PRESS_LISTING = """\
+Imports (listed only, not loaded): http://example.org/base
+Classes:
+  Author  <http://example.org/press#Author>
+      parents: Person
+      subclass of: writes some Book
+  Book  <http://example.org/press#Book>
+      disjoint with: Person
+  Person  <http://example.org/press#Person>
+      disjoint with: Book
+      key: email
+  Scroll  <http://example.org/press#Scroll>  [deprecated]
+Properties:
+  coAuthorOf (object)  <http://example.org/press#coAuthorOf>
+      chain: writes o writtenBy
+  email (data)  <http://example.org/press#email>
+  penned (object)  <http://example.org/press#penned>  [deprecated]
+      equivalent to: writes
+  writes (object, asymmetric)  <http://example.org/press#writes>
+      domain: Author
+      range: Book
+      inverse of: writtenBy
+      equivalent to: penned
+  writtenBy (object)  <http://example.org/press#writtenBy>
+      inverse of: writes
+Individuals:
+  anna  <http://example.org/press#anna>
+      types: Author
+"""
+
+
+def take_novel_out(project: Workspace) -> None:
+    """Accept a change that takes the class Novel out of the library ontology.
+
+    After it the project keeps a removed list for the ontology, beside the
+    file of added statements that it has already.
+    """
+
+    graph, fingerprint = project.load_graph("library")
+    block, _outcome = fetch_block(
+        BlockStore(project.blocks_dir),
+        "library",
+        graph,
+        fingerprint,
+        Selector(kind="entity", iri="http://example.org/lib#Novel"),
+        project.root,
+    )
+    accept_proposal(project, propose_remove(project, block.id).id)
+
+
+def test_inspect_prints_a_summary_then_every_thing_with_its_details(project: Workspace) -> None:
+    (project.root / "press.ttl").write_text(PRESS_TTL, encoding="utf-8")
+    workspace, _name = add_ontology(Workspace.load(project.root), project.root / "press.ttl")
+    fingerprint = workspace.load_snapshot("press").content_hash
+
+    typed = runner.invoke(app, ["inspect", "press", "--project", str(project.root)])
+
+    assert typed.exit_code == 0
+    assert typed.output == (
+        "press: 4 classes, 5 properties, 1 individuals\n"
+        "Ontology IRI: http://example.org/press\n"
+        f"Fingerprint: {fingerprint[:12]}\n" + PRESS_LISTING
+    )
+
+
+def test_inspect_shows_a_person_the_full_paths_of_the_accepted_changes(
+    project: Workspace,
+) -> None:
+    take_novel_out(project)
+    expected = what_the_command_should_print(project, "inspect_ontology", {"ontology": "library"})
+
+    typed = runner.invoke(app, ["inspect", "library", "--project", str(project.root)])
+
+    assert typed.exit_code == 0
+    assert typed.output == expected
+    # The two files that hold the accepted changes, as they are on this disk.
+    kept = project.root / ".semantic-space" / "ontologies" / "library"
+    assert f"Added statements: {kept / 'accepted.ttl'}\n" in typed.output
+    assert f"Removed statements: {kept / 'removed.json'}\n" in typed.output
+    # What was accepted shows: Essay was put in, and Novel was taken out.
+    assert "library: 2 classes, 0 properties, 0 individuals\n" in typed.output
+    assert "  Essay  <http://example.org/lib#Essay>\n" in typed.output
+    assert "Novel" not in typed.output
+
+
+def test_inspect_as_a_tool_gives_a_model_no_full_path_of_the_project(project: Workspace) -> None:
+    take_novel_out(project)
+    context = ToolContext(workspace=Workspace.load(project.root))
+
+    result = default_registry().run(context, "inspect_ontology", {"ontology": "library"})
+
+    assert result.ok
+    # The same lines as a person gets, with the project folder shortened.
+    kept = "<workspace>/.semantic-space/ontologies/library"
+    assert f"Added statements: {kept}/accepted.ttl\n" in result.text
+    assert f"Removed statements: {kept}/removed.json\n" in result.text
+    assert str(project.root) not in result.text
+
+
+def test_inspect_of_a_name_that_is_not_an_ontology_of_the_project_is_an_error(
+    project: Workspace,
+) -> None:
+    typed = runner.invoke(app, ["inspect", "papers", "--project", str(project.root)])
+
+    assert typed.exit_code == 1
+    # Nothing is listed; the error names the manifest and what it declares.
+    assert typed.output == (
+        f"Error: no ontology named 'papers' in {project.manifest} (declared: library)\n"
+    )
+    assert typed.output == what_the_command_should_print(
+        project, "inspect_ontology", {"ontology": "papers"}
+    )
+
+
+def test_inspect_as_a_tool_tells_a_model_which_ontologies_the_project_has(
+    project: Workspace,
+) -> None:
+    context = ToolContext(workspace=Workspace.load(project.root))
+
+    result = default_registry().run(context, "inspect_ontology", {"ontology": "papers"})
+
+    # The same words as a person gets, with the project folder shortened.
+    # The model can try again with a name that exists.
+    assert not result.ok
+    assert result.text == (
+        "no ontology named 'papers' in <workspace>/.semantic-space/config.toml (declared: library)"
+    )
+
+
+def test_inspect_of_an_ontology_whose_file_cannot_be_read_is_an_error(
+    project: Workspace,
+) -> None:
+    # The manifest names a file that is not there.
+    with project.manifest.open("a", encoding="utf-8") as manifest:
+        manifest.write('\n[ontologies.lost]\nsource = "lost.ttl"\n')
+    expected = what_the_command_should_print(project, "inspect_ontology", {"ontology": "lost"})
+
+    typed = runner.invoke(app, ["inspect", "lost", "--project", str(project.root)])
+
+    assert typed.exit_code == 1
+    assert typed.output == expected
+    # Nothing is listed; the error names the file, with its full path.
+    assert typed.output.startswith(f"Error: cannot read {project.root / 'lost.ttl'}: ")
+    assert typed.output.count("\n") == 1
 
 
 # ----- the debug mode ---------------------------------------------------------------------

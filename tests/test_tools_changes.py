@@ -493,6 +493,7 @@ def arguments_for_every_tool(
         # run in test_memory.py, which looks at the blocks afterwards as well.
         "query_memory": {"query": "ASK { ?s ?p ?o }"},
         "check_project": {},
+        "inspect_ontology": {"ontology": "library"},
         # The project declares no endpoint, so this tool only says so. With
         # one, it is run in test_tool_doors.py.
         "endpoint_status": {},

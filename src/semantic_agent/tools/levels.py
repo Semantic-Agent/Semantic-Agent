@@ -103,7 +103,6 @@ COMMANDS_WITH_NO_TOOL_YET = (
     # They only look.
     "status",
     "config",
-    "inspect",
     "run list",
     "run show",
     "agent list",

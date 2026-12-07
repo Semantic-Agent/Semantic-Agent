@@ -78,12 +78,10 @@ from semantic_agent.errors import SemanticAgentError
 from semantic_agent.lock import project_lock
 from semantic_agent.memory import load_ontology_graph, sync_memory
 from semantic_agent.ontology import (
-    Expression,
     OntologyError,
     Snapshot,
     export_ontology,
 )
-from semantic_agent.ontology.records import short_name
 from semantic_agent.state import StateError, add_ontology, shown_path
 from semantic_agent.workspace import (
     ManifestError,
@@ -432,80 +430,11 @@ def inspect(
     """
 
     ws = load_workspace(workspace)
-    snapshot = _load_declared_snapshot(ws, name)
-    ontology = snapshot.ontology  # the records
 
-    # A short summary first. The fingerprint is long, so show its first 12 characters.
-    typer.echo(
-        f"{name}: {len(ontology.classes)} classes, {len(ontology.properties)} properties, "
-        f"{len(ontology.individuals)} individuals"
-    )
-    typer.echo(f"Ontology IRI: {ontology.iri or '(none)'}")
-    typer.echo(f"Fingerprint: {snapshot.content_hash[:12]}")
-    # The two files that hold accepted changes, if there are any.
-    if ws.ontology_overlay(name).exists():
-        typer.echo(f"Added statements: {ws.ontology_overlay(name)}")
-    if ws.ontology_removed(name).exists():
-        typer.echo(f"Removed statements: {ws.ontology_removed(name)}")
-    if ontology.imports:
-        typer.echo("Imports (listed only, not loaded): " + ", ".join(ontology.imports))
-
-    # Each class: one line with its name and IRI, then one indented line for
-    # every further fact we know about it. `_print_detail` prints nothing
-    # when there is nothing to say.
-    typer.echo("Classes:")
-    for record in ontology.classes.values():
-        flag = "  [deprecated]" if record.deprecated else ""
-        typer.echo(f"  {record.label()}  <{record.iri}>{flag}")
-        _print_detail("parents", _names(record.parents))
-        _print_detail("subclass of", _texts(record.superclass_expressions))
-        _print_detail("equivalent to", _texts(record.equivalent_to))
-        _print_detail("disjoint with", _names(record.disjoint_with))
-        for key in record.keys:
-            _print_detail("key", _names(key))
-
-    # Each property: its name, its kind and characteristics, then the details.
-    typer.echo("Properties:")
-    for prop in ontology.properties.values():
-        words = ", ".join([prop.kind, *prop.characteristics])
-        flag = "  [deprecated]" if prop.deprecated else ""
-        typer.echo(f"  {prop.label()} ({words})  <{prop.iri}>{flag}")
-        _print_detail("parents", _names(prop.parents))
-        _print_detail("domain", _names(prop.domains) + _texts(prop.domain_expressions))
-        _print_detail("range", _names(prop.ranges) + _texts(prop.range_expressions))
-        _print_detail("inverse of", _names(prop.inverse_of))
-        _print_detail("equivalent to", _names(prop.equivalent_to))
-        _print_detail("disjoint with", _names(prop.disjoint_with))
-        for chain in prop.chains:
-            # "o" is the usual sign for "followed by" in a property chain.
-            _print_detail("chain", [" o ".join(_names(chain))])
-
-    typer.echo("Individuals:")
-    for individual in ontology.individuals.values():
-        typer.echo(f"  {individual.label()}  <{individual.iri}>")
-        _print_detail("types", _names(individual.types))
-
-
-def _names(iris: tuple[str, ...]) -> list[str]:
-    """Shorten each IRI to its last part, e.g. ".../people#Person" to "Person"."""
-
-    return [short_name(iri) for iri in iris]
-
-
-def _texts(expressions: tuple[Expression, ...]) -> list[str]:
-    """Turn each formula into readable text, e.g. "reviews some Paper"."""
-
-    return [expression.text() for expression in expressions]
-
-
-def _print_detail(title: str, items: list[str]) -> None:
-    """Print one indented detail line, e.g. "      parents: Person, Agent".
-
-    Nothing is printed when ``items`` is empty.
-    """
-
-    if items:
-        typer.echo(f"      {title}: " + ", ".join(items))
+    # The work is the tool's (see tools/ontology_tools.py). A name that is
+    # not an ontology of the project, and a file that cannot be read, are
+    # printed as an error and end the command with status 1.
+    run_tool(ws, "inspect_ontology", ontology=name)
 
 
 @app.command()
