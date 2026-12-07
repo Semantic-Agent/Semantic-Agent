@@ -104,7 +104,6 @@ COMMANDS_WITH_NO_TOOL_YET = (
     "status",
     "config",
     "inspect",
-    "proposal history",
     "run list",
     "run show",
     "endpoint status",

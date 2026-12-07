@@ -14,7 +14,7 @@ import pytest
 from typer.testing import CliRunner
 
 from semantic_agent.cli import app
-from semantic_agent.proposals import accept_proposal, propose_add
+from semantic_agent.proposals import accept_proposal, propose_add, reject_proposal
 from semantic_agent.state import add_ontology
 from semantic_agent.tools import ToolContext, default_registry
 from semantic_agent.workspace import Workspace, create_manifest
@@ -47,6 +47,7 @@ def project(tmp_path: Path) -> Workspace:
 # "semantic-agent", the tool, and the tool's arguments that say the same.
 DOORS: list[tuple[list[str], str, dict[str, object]]] = [
     (["check"], "check_project", {}),
+    (["proposal", "history"], "show_history", {}),
 ]
 
 
@@ -137,3 +138,67 @@ def test_check_as_a_tool_tells_a_model_the_problem_and_no_full_path(project: Wor
     assert "  PROBLEM  " in result.text
     assert "problem(s) found; nothing was changed" in result.text.splitlines()[-1]
     assert str(project.root) not in result.text
+
+
+# ----- proposal history -------------------------------------------------------------------
+
+
+def test_proposal_history_says_so_when_nothing_has_been_decided(tmp_path: Path) -> None:
+    # A project in which nothing has been proposed: it has no change log yet.
+    create_manifest(tmp_path)
+    empty = Workspace.load(tmp_path)
+    expected = what_the_command_should_print(empty, "show_history", {})
+
+    typed = runner.invoke(app, ["proposal", "history", "--project", str(tmp_path)])
+
+    assert typed.output == expected == "No changes yet.\n"
+    assert typed.exit_code == 0
+
+
+def test_proposal_history_reports_a_change_log_that_cannot_be_read(project: Workspace) -> None:
+    # A line written into the change log by hand, which is not a decision.
+    with project.change_log.open("a", encoding="utf-8") as stream:
+        stream.write("not a decision\n")
+    expected = what_the_command_should_print(project, "show_history", {})
+
+    typed = runner.invoke(app, ["proposal", "history", "--project", str(project.root)])
+
+    # Nothing of the log is printed, only what is wrong with it, as an error.
+    assert typed.exit_code == 1
+    assert typed.output == expected
+    assert typed.output.startswith(
+        f"Error: {project.change_log} holds a line that is not a decision:\n"
+    )
+
+
+def test_show_history_gives_a_model_every_decision_oldest_first(project: Workspace) -> None:
+    # The project has one accepted proposal. A second one is rejected after it.
+    second = propose_add(project, "library", ":Letter a owl:Class .")
+    reject_proposal(project, second.id, reason="not needed")
+    context = ToolContext(workspace=Workspace.load(project.root))
+
+    result = default_registry().run(context, "show_history", {})
+
+    assert result.ok
+    accepted, rejected = result.text.splitlines()
+    assert "  accepted  library  by command line  " in accepted
+    assert rejected.endswith(f"  {second.id}  rejected  library  by command line  (not needed)")
+
+
+# ----- the debug mode ---------------------------------------------------------------------
+
+
+def test_the_debug_log_says_where_an_error_of_a_tool_came_from(project: Workspace) -> None:
+    # A line written into the change log by hand, which is not a decision.
+    with project.change_log.open("a", encoding="utf-8") as stream:
+        stream.write("not a decision\n")
+
+    typed = runner.invoke(app, ["--debug", "proposal", "history", "--project", str(project.root)])
+
+    # The command says what is wrong. In debug mode, the lines that follow
+    # name the function that found it, though the error was raised inside
+    # a tool and reached the command only as words.
+    assert typed.exit_code == 1
+    assert "Error: " in typed.output
+    assert "show_history raised:" in typed.output
+    assert "in read_change_log" in typed.output

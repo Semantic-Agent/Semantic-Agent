@@ -10,6 +10,13 @@ reading proposals, and none for accepting one.
 * ``propose_replace``  replace a block by a rewritten version of itself
 * ``show_proposal``    read a proposal, and what became of it
 * ``list_proposals``   list the proposals that are kept
+* ``show_history``     read the change log: every proposal accepted or rejected
+
+The work of ``show_history`` is done by ``read_change_log`` and
+``history_as_text`` (in ``proposals/``), which the chat's ``/history``
+prints as well. The terminal command ``semantic-agent proposal history``
+runs this tool and prints what it gives (``run_tool`` in ``cli_common.py``),
+so the command and the tool cannot come to differ.
 """
 
 from __future__ import annotations
@@ -21,10 +28,12 @@ from pydantic import Field
 from semantic_agent.proposals import (
     Proposal,
     ProposalStore,
+    history_as_text,
     proposal_as_text,
     propose_add,
     propose_remove,
     propose_replace,
+    read_change_log,
 )
 from semantic_agent.tools.registry import Arguments, Tool, ToolContext
 
@@ -187,6 +196,27 @@ def list_proposals(context: ToolContext, arguments: ListProposalsArguments) -> s
 
 
 # ---------------------------------------------------------------------------
+# show_history
+# ---------------------------------------------------------------------------
+
+
+class ShowHistoryArguments(Arguments):
+    """``show_history`` takes no arguments."""
+
+
+def show_history(context: ToolContext, _arguments: ShowHistoryArguments) -> str:
+    """Return the change log: every accepted and rejected proposal, oldest first.
+
+    One decision per line, or "No changes yet." if nothing has been decided.
+    A change log that cannot be read raises a ProposalError, whose message
+    names the file and says what is wrong with it.
+    """
+
+    decisions = read_change_log(context.workspace.change_log)
+    return history_as_text(decisions)
+
+
+# ---------------------------------------------------------------------------
 # The tools of this file
 # ---------------------------------------------------------------------------
 
@@ -271,5 +301,23 @@ TOOLS = [
         ),
         parameters=ListProposalsArguments,
         handler=list_proposals,
+    ),
+    Tool(
+        name="show_history",
+        group="proposals",
+        effect="read",
+        command="proposal history",
+        description=(
+            "Return the change log: every proposal a person has accepted or rejected, "
+            "oldest first, one per line: when it was decided, the proposal's id, accepted "
+            "or rejected, the ontology, and who decided. The line of an accepted proposal "
+            "ends with the ontology's fingerprint before and after the change; a reason "
+            "given for the decision follows in brackets. Proposals still waiting are not in "
+            "it; list_proposals lists those. Use it to see what has been decided and in what "
+            "order: whether a proposal you made was accepted, or how an ontology came to be "
+            "as it is. show_proposal gives what one of them changed."
+        ),
+        parameters=ShowHistoryArguments,
+        handler=show_history,
     ),
 ]

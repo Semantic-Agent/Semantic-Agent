@@ -488,6 +488,7 @@ def arguments_for_every_tool(
         },
         "show_proposal": {"proposal": proposal},
         "list_proposals": {},
+        "show_history": {},
         # Without a running endpoint this tool stops early. With one, it is
         # run in test_memory.py, which looks at the blocks afterwards as well.
         "query_memory": {"query": "ASK { ?s ?p ?o }"},

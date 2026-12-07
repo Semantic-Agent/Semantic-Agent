@@ -31,7 +31,14 @@ from typing import TYPE_CHECKING, Annotated
 
 import typer
 
-from semantic_agent.cli_common import ByName, ProjectDir, fail, load_workspace, person_name
+from semantic_agent.cli_common import (
+    ByName,
+    ProjectDir,
+    fail,
+    load_workspace,
+    person_name,
+    run_tool,
+)
 from semantic_agent.errors import SemanticAgentError
 from semantic_agent.memory import refresh_running_endpoints
 from semantic_agent.ontology.formats import NOT_UTF_8
@@ -41,12 +48,10 @@ from semantic_agent.proposals import (
     ProposalStore,
     accept_proposal,
     check_proposal,
-    history_as_text,
     proposal_as_text,
     propose_add,
     propose_remove,
     propose_replace,
-    read_change_log,
     reject_proposal,
 )
 
@@ -292,13 +297,11 @@ def proposal_history(workspace: ProjectDir = None) -> None:
     """Print the change log: every accepted and rejected proposal, oldest first."""
 
     ws = load_workspace(workspace)
-    try:
-        decisions = read_change_log(ws.change_log)
-    except ProposalError as error:
-        fail(str(error))
 
-    # The chat's /history prints the same text (see proposals/show.py).
-    typer.echo(history_as_text(decisions))
+    # The work is the tool's (see tools/proposal_tools.py). The chat's
+    # /history prints the same text. A change log that cannot be read is
+    # printed as an error, and ends the command with status 1.
+    run_tool(ws, "show_history")
 
 
 # ---------------------------------------------------------------------------
