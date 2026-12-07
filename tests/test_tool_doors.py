@@ -14,10 +14,11 @@ import pytest
 from typer.testing import CliRunner
 
 from semantic_agent.cli import app
+from semantic_agent.endpoints import EndpointDriver
 from semantic_agent.proposals import accept_proposal, propose_add, reject_proposal
 from semantic_agent.state import add_ontology
 from semantic_agent.tools import ToolContext, default_registry
-from semantic_agent.workspace import Workspace, create_manifest
+from semantic_agent.workspace import Workspace, create_manifest, write_manifest
 
 runner = CliRunner()
 
@@ -48,6 +49,7 @@ def project(tmp_path: Path) -> Workspace:
 DOORS: list[tuple[list[str], str, dict[str, object]]] = [
     (["check"], "check_project", {}),
     (["proposal", "history"], "show_history", {}),
+    (["endpoint", "status"], "endpoint_status", {}),
 ]
 
 
@@ -183,6 +185,97 @@ def test_show_history_gives_a_model_every_decision_oldest_first(project: Workspa
     accepted, rejected = result.text.splitlines()
     assert "  accepted  library  by command line  " in accepted
     assert rejected.endswith(f"  {second.id}  rejected  library  by command line  (not needed)")
+
+
+# ----- endpoint status --------------------------------------------------------------------
+#
+# The fixtures ``driver``, ``endpoint_workspace`` (one endpoint, called "main")
+# and ``oxigraph_installed`` come from ``conftest.py``. The lines expected
+# below are those the command printed before it was a door to its tool.
+
+
+@pytest.mark.usefixtures("oxigraph_installed")
+def test_endpoint_status_names_a_running_endpoint_with_its_address_and_pid(
+    driver: EndpointDriver, endpoint_workspace: Workspace
+) -> None:
+    started = driver.start()  # the fixture stops it again after the test
+    expected = what_the_command_should_print(
+        endpoint_workspace, "endpoint_status", {"endpoint": "main"}
+    )
+
+    typed = runner.invoke(
+        app, ["endpoint", "status", "main", "--project", str(endpoint_workspace.root)]
+    )
+
+    assert typed.output == expected
+    assert typed.output == f"main: running at {started.sparql_url} (pid {started.pid})\n"
+    assert typed.exit_code == 0
+
+
+def test_endpoint_status_without_a_name_gives_a_line_for_each_endpoint_by_name(
+    tmp_path: Path,
+) -> None:
+    # Two endpoints, declared in the other order than that of their names.
+    # Neither is started: the ports are only written down.
+    write_manifest(
+        tmp_path,
+        '[endpoints.zeta]\nkind = "managed"\nport = 9001\n'
+        '[endpoints.alpha]\nkind = "managed"\nport = 9002\n',
+    )
+    expected = what_the_command_should_print(Workspace.load(tmp_path), "endpoint_status", {})
+
+    typed = runner.invoke(app, ["endpoint", "status", "--project", str(tmp_path)])
+
+    assert typed.output == expected
+    assert typed.output == "alpha: stopped\nzeta: stopped\n"
+    assert typed.exit_code == 0
+
+
+def test_endpoint_status_of_a_name_that_is_no_endpoint_says_which_there_are(
+    endpoint_workspace: Workspace,
+) -> None:
+    expected = what_the_command_should_print(
+        endpoint_workspace, "endpoint_status", {"endpoint": "other"}
+    )
+
+    typed = runner.invoke(
+        app, ["endpoint", "status", "other", "--project", str(endpoint_workspace.root)]
+    )
+
+    assert typed.output == expected
+    assert typed.output == (
+        f"Error: no endpoint named 'other' in {endpoint_workspace.manifest} (declared: main)\n"
+    )
+    assert typed.exit_code == 1
+
+
+def test_endpoint_status_in_a_project_without_endpoints_is_an_error(tmp_path: Path) -> None:
+    write_manifest(tmp_path, "")
+    workspace = Workspace.load(tmp_path)
+    expected = what_the_command_should_print(workspace, "endpoint_status", {})
+
+    typed = runner.invoke(app, ["endpoint", "status", "--project", str(tmp_path)])
+
+    assert typed.output == expected
+    assert typed.output == f"Error: {workspace.manifest} declares no endpoints\n"
+    assert typed.exit_code == 1
+
+
+def test_endpoint_status_as_a_tool_tells_a_model_the_names_and_no_full_path(
+    endpoint_workspace: Workspace,
+) -> None:
+    context = ToolContext(workspace=endpoint_workspace)
+
+    asked_for_all = default_registry().run(context, "endpoint_status", {})
+    asked_for_another = default_registry().run(context, "endpoint_status", {"endpoint": "other"})
+
+    assert asked_for_all.ok
+    assert asked_for_all.text == "main: stopped"
+    # A name that is not an endpoint: the model is told which names there are.
+    assert not asked_for_another.ok
+    assert "no endpoint named 'other'" in asked_for_another.text
+    assert "(declared: main)" in asked_for_another.text
+    assert str(endpoint_workspace.root) not in asked_for_another.text
 
 
 # ----- the debug mode ---------------------------------------------------------------------

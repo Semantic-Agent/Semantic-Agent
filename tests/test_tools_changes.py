@@ -493,6 +493,9 @@ def arguments_for_every_tool(
         # run in test_memory.py, which looks at the blocks afterwards as well.
         "query_memory": {"query": "ASK { ?s ?p ?o }"},
         "check_project": {},
+        # The project declares no endpoint, so this tool only says so. With
+        # one, it is run in test_tool_doors.py.
+        "endpoint_status": {},
     }
 
 
@@ -527,8 +530,10 @@ def test_no_tool_decides(context: ToolContext) -> None:
 
     for tool in registry.all():
         result = registry.run(context, tool.name, arguments[tool.name])
-        # The tool did its real work (only the memory tool has nothing to ask here).
-        assert result.ok or tool.name == "query_memory", f"{tool.name}: {result.text}"
+        # The tool did its real work. Only the two tools that need an endpoint
+        # have nothing to look at here: the project declares none.
+        needs_an_endpoint = tool.name in {"query_memory", "endpoint_status"}
+        assert result.ok or needs_an_endpoint, f"{tool.name}: {result.text}"
         assert what_was_decided(context.workspace) == [], f"after {tool.name}"
 
     # No ontology was changed either: accepting is the only thing that does that.

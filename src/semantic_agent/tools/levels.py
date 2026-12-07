@@ -106,7 +106,6 @@ COMMANDS_WITH_NO_TOOL_YET = (
     "inspect",
     "run list",
     "run show",
-    "endpoint status",
     "agent list",
     "agent show",
     # It brings the endpoint up to date: a copy that can be rebuilt.

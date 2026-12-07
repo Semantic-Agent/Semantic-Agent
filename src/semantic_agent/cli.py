@@ -71,7 +71,8 @@ from semantic_agent.endpoints import (
     EndpointDriver,
     EndpointError,
     EndpointStatus,
-    driver_for,
+    drivers_to_act_on,
+    status_line,
 )
 from semantic_agent.errors import SemanticAgentError
 from semantic_agent.lock import project_lock
@@ -205,33 +206,20 @@ def _drivers(workspace: Workspace, name: str | None) -> list[EndpointDriver]:
     """Return the drivers for the endpoints a command should act on.
 
     If the user named one endpoint, that is the only one. If not, we take
-    every endpoint in the manifest.
+    every endpoint in the manifest. (The choice is made by
+    ``drivers_to_act_on``, which the tool ``endpoint_status`` uses too.)
     """
 
-    if name is not None:
-        names = [name]
-    else:
-        names = sorted(workspace.config.endpoints)
-
-    if not names:
-        fail(f"{workspace.manifest} declares no endpoints")
-
-    drivers = []
-    for each in names:
-        try:
-            drivers.append(driver_for(workspace, each))
-        except EndpointError as error:
-            fail(str(error))
-    return drivers
+    try:
+        return drivers_to_act_on(workspace, name)
+    except EndpointError as error:
+        fail(str(error))
 
 
 def _print_status(status: EndpointStatus) -> None:
-    """Print one line describing an endpoint."""
+    """Print one line describing an endpoint (see ``status_line``)."""
 
-    if status.running:
-        typer.echo(f"{status.name}: running at {status.sparql_url} (pid {status.pid})")
-    else:
-        typer.echo(f"{status.name}: stopped")
+    typer.echo(status_line(status))
 
 
 def _print_version(requested: bool) -> None:
@@ -693,5 +681,6 @@ def endpoint_down(name: EndpointName = None, workspace: ProjectDir = None) -> No
 def endpoint_status(name: EndpointName = None, workspace: ProjectDir = None) -> None:
     """Show whether managed endpoints are running."""
 
-    for driver in _drivers(load_workspace(workspace), name):
-        _print_status(driver.status())
+    # The work is the tool's (see tools/endpoint_tools.py). An endpoint that
+    # is not declared, or none at all, is printed as an error with status 1.
+    run_tool(load_workspace(workspace), "endpoint_status", endpoint=name)

@@ -269,6 +269,7 @@ ASSISTANT = Agent(
         "query_memory",
         "check_project",
         "show_history",
+        "endpoint_status",
     ),
     result=NoResult,
     check=_talks,

@@ -14,6 +14,7 @@ The files in this folder:
 * ``proposal_tools.py``  propose changes: add, remove, replace; read proposals
 * ``memory_tools.py``    read long-term memory, the endpoint
 * ``project_tools.py``   look at the project as a whole: check it
+* ``endpoint_tools.py``  look at the endpoints: are they running?
 
 To add a tool, write three things in the file of its group: a class for its
 arguments, the function that does the work, and an entry in that file's
@@ -33,6 +34,7 @@ Other parts of the program import from here, for example::
 
 from semantic_agent.tools import (
     block_tools,
+    endpoint_tools,
     memory_tools,
     ontology_tools,
     project_tools,
@@ -59,6 +61,7 @@ def default_registry() -> ToolRegistry:
             *proposal_tools.TOOLS,
             *memory_tools.TOOLS,
             *project_tools.TOOLS,
+            *endpoint_tools.TOOLS,
         ]
     )
 

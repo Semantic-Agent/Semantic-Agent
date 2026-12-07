@@ -10,6 +10,9 @@ start, stop and status for the server; load, load_dataset and drop_graph for
 what it holds; and query. A "driver" is the piece of code that carries out
 those actions for one particular engine. To support a new engine, write a
 new driver with the same seven methods; nothing else has to change.
+
+What ``status`` gives is described in one line by ``status_line``, which
+every command and tool that shows an endpoint's status uses.
 """
 
 from __future__ import annotations
@@ -41,6 +44,23 @@ class EndpointStatus:
     running: bool  # True if the server is running right now
     sparql_url: str  # where to send SPARQL queries
     pid: int | None = None  # process id of the server; None when it is not running
+
+
+def status_line(status: EndpointStatus) -> str:
+    """Return the line that describes one endpoint, as the endpoint commands print it.
+
+    Examples::
+
+        workspace: running at http://127.0.0.1:7878/query (pid 4242)
+        workspace: stopped
+
+    ``endpoint up``, ``endpoint down`` and the tool ``endpoint_status`` all
+    describe an endpoint with this line, so they cannot come to differ.
+    """
+
+    if status.running:
+        return f"{status.name}: running at {status.sparql_url} (pid {status.pid})"
+    return f"{status.name}: stopped"
 
 
 # A `Protocol` is a checklist of methods. It contains no working code (the

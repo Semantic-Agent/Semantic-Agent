@@ -18,7 +18,12 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from semantic_agent.endpoints.driver import EndpointDriver, EndpointError, EndpointStatus
+from semantic_agent.endpoints.driver import (
+    EndpointDriver,
+    EndpointError,
+    EndpointStatus,
+    status_line,
+)
 from semantic_agent.endpoints.oxigraph import OxigraphDriver
 
 # Only needed by the type checker, not when the program runs.
@@ -26,7 +31,15 @@ if TYPE_CHECKING:
     from semantic_agent.workspace import Workspace
 
 # The names other parts of the program are meant to import from this package.
-__all__ = ["EndpointDriver", "EndpointError", "EndpointStatus", "driver_for", "the_driver"]
+__all__ = [
+    "EndpointDriver",
+    "EndpointError",
+    "EndpointStatus",
+    "driver_for",
+    "drivers_to_act_on",
+    "status_line",
+    "the_driver",
+]
 
 
 def driver_for(workspace: Workspace, name: str) -> EndpointDriver:
@@ -76,3 +89,27 @@ def the_driver(workspace: Workspace, name: str | None = None) -> EndpointDriver:
         msg = "the workspace has several endpoints; say which with --endpoint: " + ", ".join(names)
         raise EndpointError(msg)
     return driver_for(workspace, names[0])
+
+
+def drivers_to_act_on(workspace: Workspace, name: str | None = None) -> list[EndpointDriver]:
+    """Return the drivers of the endpoints a command or a tool should act on.
+
+    If ``name`` is given, that endpoint is the only one. If not, every
+    endpoint in the manifest, in the order of their names. This is what
+    ``endpoint up``, ``endpoint down`` and ``endpoint status`` act on.
+
+    Raises:
+        EndpointError: if there is no endpoint called ``name``, or the
+            manifest declares no endpoint at all.
+    """
+
+    if name is not None:
+        names = [name]
+    else:
+        names = sorted(workspace.config.endpoints)
+
+    if not names:
+        msg = f"{workspace.manifest} declares no endpoints"
+        raise EndpointError(msg)
+
+    return [driver_for(workspace, each) for each in names]
