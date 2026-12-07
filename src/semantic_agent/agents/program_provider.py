@@ -103,7 +103,10 @@ class Heard:
     words: str = ""  # words of the model that are complete
     session: str = ""  # the id under which the program keeps this conversation
     model: str = ""  # the model that is answering
-    usage: Usage | None = None  # tokens that were used
+    usage: Usage | None = None  # tokens that were used since the program last said
+    # The tokens of the whole conversation so far, from a program that
+    # reports a running total and not what each turn used (``codex``).
+    total: Usage | None = None
     finished: bool = False  # the program says that the model's turn is over
     problem: str = ""  # the program says what went wrong
 
@@ -196,6 +199,9 @@ class ProgramConversation:
         # waiting for their answer, the connection the answer goes back on.
         self._calls: dict[str, ToolCall] = {}
         self._waiting: dict[str, socket.socket] = {}
+        # The running total of tokens the program reported last, if it
+        # reports one (see ``Heard.total``).
+        self._total = Usage()
 
     def send(
         self,
@@ -376,11 +382,12 @@ class ProgramConversation:
             if heard.model:
                 self.model = heard.model
             if heard.usage is not None:
-                usage = Usage(
-                    usage.input_tokens + heard.usage.input_tokens,
-                    usage.output_tokens + heard.usage.output_tokens,
-                    usage.cached_tokens + heard.usage.cached_tokens,
-                )
+                usage = _together(usage, heard.usage)
+            if heard.total is not None:
+                # A running total: what was used since the total before it
+                # is the difference of the two.
+                usage = _together(usage, _since(self._total, heard.total))
+                self._total = heard.total
             if heard.piece:
                 shown_as_pieces = True
                 if on_text is not None:
@@ -633,6 +640,37 @@ class _Door:
                 pass  # a socket that was never connected refuses it; no matter
             open_socket.close()
         shutil.rmtree(self.folder, ignore_errors=True)
+
+
+def _together(first: Usage, second: Usage) -> Usage:
+    """Add two counts of tokens."""
+
+    return Usage(
+        first.input_tokens + second.input_tokens,
+        first.output_tokens + second.output_tokens,
+        first.cached_tokens + second.cached_tokens,
+    )
+
+
+def _since(before: Usage, now: Usage) -> Usage:
+    """Return what was used between two running totals of one conversation.
+
+    Example: a total of 18,748 tokens sent, and later one of 37,527, means
+    that 18,779 were sent in between.
+
+    A total can only grow. If ``now`` is below ``before`` in any count, it
+    is not a later total of the same conversation (the program began a new
+    one), and ``now`` is itself what was used.
+    """
+
+    used = Usage(
+        now.input_tokens - before.input_tokens,
+        now.output_tokens - before.output_tokens,
+        now.cached_tokens - before.cached_tokens,
+    )
+    if min(used.input_tokens, used.output_tokens, used.cached_tokens) < 0:
+        return now
+    return used
 
 
 def _as_written(history: Sequence[Exchange]) -> str:

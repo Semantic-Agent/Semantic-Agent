@@ -14,6 +14,8 @@ test, as a script: a list of runs, and for each run a list of steps.
     {"say": "Hello."}                               the model writes these words
     {"call": "list_ontologies", "arguments": {}}    the model calls this tool
     {"fail": "Not logged in"}                       the program reports a failure
+    {"tokens": {"input_tokens": 500, ...}}          codex: the tokens to report at the
+                                                    end of this run
     {"die": "something broke", "status": 3}         the program writes this as an
                                                     error and ends at once
 
@@ -51,7 +53,8 @@ CODEX_THREAD = "thread-1"
 
 # The tokens a stand-in reports. Claude Code reports them for each reply of
 # the model: what was sent (in three parts) and what was written. Codex
-# reports them once, at the end of a turn.
+# reports them once, at the end of a turn, and as a running total of the
+# whole conversation: after the second run it reports twice these, and so on.
 CLAUDE_USAGE = {
     "input_tokens": 100,
     "cache_read_input_tokens": 40,
@@ -140,7 +143,7 @@ def main(name: str, folder_text: str) -> None:
         sys.exit(steps[0].get("status", 1))
 
     play = _play_claude if name == "claude" else _play_codex
-    anyio.run(play, folder, steps)
+    anyio.run(play, folder, steps, number + 1)
 
 
 def _note(folder: Path, note: dict[str, Any]) -> None:
@@ -178,7 +181,7 @@ def _tools_server(command: str, arguments: list[str]) -> Any:
 # ----- claude ------------------------------------------------------------------------
 
 
-async def _play_claude(folder: Path, steps: list[dict[str, Any]]) -> None:
+async def _play_claude(folder: Path, steps: list[dict[str, Any]], _run: int) -> None:
     """Play one run as ``claude --print --output-format stream-json`` would."""
 
     from mcp import Client
@@ -306,8 +309,8 @@ async def _play_claude(folder: Path, steps: list[dict[str, Any]]) -> None:
 # ----- codex -------------------------------------------------------------------------
 
 
-async def _play_codex(folder: Path, steps: list[dict[str, Any]]) -> None:
-    """Play one run as ``codex exec --json`` would."""
+async def _play_codex(folder: Path, steps: list[dict[str, Any]], run: int) -> None:
+    """Play one run as ``codex exec --json`` would. ``run`` counts the runs, from 1."""
 
     from mcp import Client
 
@@ -358,4 +361,9 @@ async def _play_codex(folder: Path, steps: list[dict[str, Any]]) -> None:
                 item["status"] = "failed" if failed else "completed"
                 _print({"type": "item.completed", "item": item})
 
-    _print({"type": "turn.completed", "usage": CODEX_USAGE})
+    # The tokens: a running total, unless the script says what to report.
+    usage = {name: count * run for name, count in CODEX_USAGE.items()}
+    for step in steps:
+        if "tokens" in step:
+            usage = step["tokens"]
+    _print({"type": "turn.completed", "usage": usage})

@@ -576,6 +576,36 @@ def test_the_codex_program_is_told_what_it_needs(
     assert second["stdin"] == "Thanks!"
 
 
+def test_the_tokens_of_a_turn_are_what_codex_used_since_the_turn_before(
+    codex_workspace: Workspace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Codex reports the tokens of the whole conversation so far. These are
+    # the totals of a real chat of three turns, on 7 December 2026.
+    def reports(sent: int, cached: int, written: int) -> dict[str, Any]:
+        total = {"input_tokens": sent, "cached_input_tokens": cached, "output_tokens": written}
+        return {"tokens": total}
+
+    script = [
+        [{"say": "One."}, reports(18_748, 0, 21)],
+        [{"say": "Two."}, reports(37_527, 18_560, 195)],
+        [{"say": "Three."}, reports(127_576, 102_784, 760)],
+    ]
+    a_program(tmp_path, monkeypatch, "codex", script)
+    chat = start_chat(codex_workspace, Person())
+
+    chat.handle("First")
+    chat.handle("Second")
+    chat.handle("Third")
+
+    # Each turn is recorded with what it used itself.
+    used = [
+        (step.input_tokens, step.cached_tokens, step.output_tokens) for step in chat.record.steps
+    ]
+    assert used == [(18_748, 0, 21), (18_779, 18_560, 174), (90_049, 84_224, 565)]
+    # So the whole chat adds up to the last total, and not to the sum of the totals.
+    assert chat.record.tokens() == (127_576, 760, 102_784)
+
+
 def test_a_failure_of_codex_says_how_to_sign_in(
     codex_workspace: Workspace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

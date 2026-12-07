@@ -49,18 +49,16 @@ Three differences from ``claude``, for whoever reads a record:
 
 * the words of the model arrive whole, not while they are written;
 * the program's own instructions stay, and ours are added to them;
-* the tokens are reported once, at the end of a turn.
+* the tokens are reported once, at the end of a turn, and as a running total
+  of the conversation: what a turn used is the difference to the total
+  before it (``ProgramConversation`` works that out).
 
 The command line and the events are written from OpenAI's documentation
 and the program's source, and tested against a stand-in
 (``tests/program_standin.py``). Tried with the real program once, on
 7 December 2026 (codex-cli 0.173.0): a chat in which the model answered and
-used tools. Two things to know:
-
-* it is not proven that the settings above take the program's own shell away;
-* the tokens the program reported in that chat were those of the whole
-  conversation so far, not of the turn. They are recorded as reported, so
-  the tokens of a chat of several turns add up too high.
+used tools. It is not proven that the settings above take the program's
+own shell away.
 """
 
 from __future__ import annotations
@@ -150,11 +148,14 @@ class Codex:
             return Heard()
 
         if kind == "turn.completed":
-            # The turn is over. `input_tokens` holds the cached part too.
+            # The turn is over. The tokens Codex reports here are those of
+            # the whole conversation so far, not of this turn, so they are
+            # handed on as a running total. `input_tokens` holds the cached
+            # part too.
             usage = dict_of(event.get("usage"))
             return Heard(
                 finished=True,
-                usage=Usage(
+                total=Usage(
                     input_tokens=number_of(usage.get("input_tokens")),
                     output_tokens=number_of(usage.get("output_tokens")),
                     cached_tokens=number_of(usage.get("cached_input_tokens")),
