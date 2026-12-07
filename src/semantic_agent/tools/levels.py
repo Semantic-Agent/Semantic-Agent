@@ -102,7 +102,6 @@ COMMANDS_WITHOUT_A_TOOL = (
 COMMANDS_WITH_NO_TOOL_YET = (
     # They only look.
     "status",
-    "check",
     "config",
     "inspect",
     "proposal history",

@@ -12,12 +12,21 @@ needs to use it:
   decide something, or reach outside the project?
 * the terminal command that does the same, for a person.
 
-A tool that is defined once can be used in four ways:
+A tool that is defined once can be used in five ways:
 
 * by an agent, which is shown the name, description and argument schema;
 * by a chat program such as Claude Code, through MCP (``mcp_server.py``);
 * from the command line: ``semantic-agent tool run NAME --args '{...}'``;
+* by the terminal command that does the same, such as ``semantic-agent
+  check`` for ``check_project`` (``run_tool`` in ``cli_common.py``);
 * from Python: ``registry.run(context, "search_entities", {...})``.
+
+A tool is run for one of two readers, and the registry has a method for each:
+
+* ``run``, for a model. The result is made ready for it: full paths are
+  shortened, and a result that is too long is cut.
+* ``run_for_a_person``, for someone at the terminal. The result is as the
+  tool gave it: full paths, however long.
 
 This file defines the pieces:
 
@@ -42,7 +51,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
-from semantic_agent.debug import DETAIL, in_one_line
+from semantic_agent.debug import DETAIL, in_one_line, traceback_of
 from semantic_agent.errors import SemanticAgentError
 
 # Imports under TYPE_CHECKING are only used by the type checker (mypy), not
@@ -70,6 +79,13 @@ if TYPE_CHECKING:
 # ontology directly, and none verifies or accepts.
 Effect = Literal["read", "write", "propose", "decide", "outside"]
 
+
+# The most characters of a result that a model is given. A longer result is
+# cut there, with a line that says so (see ``_within_the_limit``). One query
+# can give hundreds of thousands of characters, which no model can take in,
+# and which it would be sent again with every later step. 40,000 characters
+# are about 10,000 tokens.
+MOST_CHARACTERS = 40_000
 
 # What this file writes down in debug mode (see debug.py).
 log = logging.getLogger(__name__)
@@ -119,10 +135,16 @@ class Tool:
 
     # The function that does the work. It receives the context and the
     # checked arguments (an object of the ``parameters`` class), and returns
-    # the text to show. It reports a problem by raising an error that
-    # derives from SemanticAgentError.
+    # the text to show. If it cannot do what was asked, it raises an error
+    # that derives from SemanticAgentError.
+    #
+    # A tool that looks whether something is in order, such as
+    # ``check_project``, may return two things in place of one: the text,
+    # and the problem. The problem is ``None`` when all is in order, and
+    # otherwise one sentence that says what is not. Either way the tool has
+    # done what was asked.
     # (The second argument is typed `Any` because each tool has its own class.)
-    handler: Callable[[ToolContext, Any], str]
+    handler: Callable[[ToolContext, Any], str | tuple[str, str | None]]
 
     # The terminal command that does the same, as it is typed after
     # "semantic-agent": "block show". Where one command stands for several
@@ -146,6 +168,13 @@ class ToolResult:
 
     ok: bool  # False if the tool could not do what was asked
     text: str  # the result, or, if `ok` is False, what went wrong
+
+    # What the tool found not to be in order, in one sentence: "2 problems
+    # found". Empty if it found nothing wrong, or does not look for that.
+    # The tool has worked, so `ok` is True. A model reads the sentence as
+    # the last line of `text`; a terminal command gets it apart from the
+    # text, prints it as an error, and ends with status 1.
+    problem: str = ""
 
 
 class ToolRegistry:
@@ -180,7 +209,7 @@ class ToolRegistry:
         return list(self._tools.values())
 
     def run(self, context: ToolContext, name: str, arguments: dict[str, Any]) -> ToolResult:
-        """Run the tool called ``name`` with the given arguments.
+        """Run the tool called ``name`` with the given arguments, for a model.
 
         Nothing the caller can get wrong raises an error here: an unknown
         tool, bad arguments, and a tool that could not do its work all come
@@ -188,13 +217,46 @@ class ToolRegistry:
         is what an agent needs, because the explanation is shown to the
         model, which can then try again.
 
+        The result is made ready for a model (see ``_for_a_model``): full
+        paths are shortened, a problem the tool found is the last line of
+        the text, and a text that is too long is cut. Every way a model
+        uses a tool (an agent, a chat, the MCP server) goes through here,
+        and so does ``tool run``, which shows a person what a model gets.
+        """
+
+        return self._run(context, name, arguments, for_a_model=True)
+
+    def run_for_a_person(
+        self, context: ToolContext, name: str, arguments: dict[str, Any]
+    ) -> ToolResult:
+        """Run the tool called ``name`` for a person at the terminal.
+
+        The same as ``run``, except that the result is as the tool gave it:
+        with full paths, whole however long it is, and with a problem the
+        tool found kept apart from the text. A terminal command that has a
+        tool goes through here (``run_tool`` in ``cli_common.py``).
+        """
+
+        return self._run(context, name, arguments, for_a_model=False)
+
+    def _run(
+        self, context: ToolContext, name: str, arguments: dict[str, Any], *, for_a_model: bool
+    ) -> ToolResult:
+        """Do what ``run`` and ``run_for_a_person`` describe.
+
         The work itself is done by ``_carry_out``; this method writes the
-        call into the debug log around it. Every way to use a tool (an
-        agent, a chat, ``tool run``, the MCP server) goes through here.
+        call into the debug log around it.
         """
 
         started = monotonic()
-        result = self._carry_out(context, name, arguments)
+        # Where an error of the tool came from is written at the less
+        # detailed level for a person, whose command it ends, and at the
+        # detailed level for a model, which often has to try twice.
+        result = self._carry_out(
+            context, name, arguments, origin_level=DETAIL if for_a_model else logging.DEBUG
+        )
+        if for_a_model:
+            result = _for_a_model(result, context)
         seconds = monotonic() - started
 
         # The less detailed level: the tool, its arguments on one line, and
@@ -211,8 +273,14 @@ class ToolRegistry:
         log.log(DETAIL, "%s answered:\n%s", name, result.text)
         return result
 
-    def _carry_out(self, context: ToolContext, name: str, arguments: dict[str, Any]) -> ToolResult:
-        """Do what ``run`` describes: find the tool, check the arguments, call it."""
+    def _carry_out(
+        self, context: ToolContext, name: str, arguments: dict[str, Any], *, origin_level: int
+    ) -> ToolResult:
+        """Find the tool, check the arguments, call it, and return what it gave, as it is.
+
+        ``origin_level`` is the level of the debug log at which the place an
+        error came from is written down.
+        """
 
         tool = self.find(name)
         if tool is None:
@@ -232,19 +300,70 @@ class ToolRegistry:
             )
 
         try:
-            text = tool.handler(context, checked)
+            returned = tool.handler(context, checked)
         except SemanticAgentError as error:
             # An error meant for the user: hand its message back.
             # Any other error is a bug and is not caught.
-            return ToolResult(ok=False, text=_without_full_paths(str(error), context))
+            # (In debug mode: where in the code the error came from.
+            # Whoever reads the result has only the error's words.)
+            if log.isEnabledFor(origin_level):
+                log.log(origin_level, "%s raised:\n%s", name, traceback_of(error).rstrip())
+            return ToolResult(ok=False, text=str(error))
 
-        return ToolResult(ok=True, text=_without_full_paths(text, context))
+        # A tool that looks whether something is in order returns two
+        # things: the text, and the problem if there is one (see ``Tool``).
+        if isinstance(returned, tuple):
+            text, problem = returned
+            return ToolResult(ok=True, text=text, problem=problem or "")
+        return ToolResult(ok=True, text=returned)
+
+
+def _for_a_model(result: ToolResult, context: ToolContext) -> ToolResult:
+    """Make the result of a tool ready to be given to a language model.
+
+    Three things are done, in this order:
+
+    * a problem the tool found becomes the last line of the text, so that
+      the model reads it;
+    * full paths are shortened (see ``_without_full_paths``);
+    * a text that is too long is cut (see ``_within_the_limit``).
+    """
+
+    text = result.text
+    if result.problem:
+        text = f"{text}\n{result.problem}"
+    text = _within_the_limit(_without_full_paths(text, context))
+    return ToolResult(ok=result.ok, text=text, problem=_without_full_paths(result.problem, context))
+
+
+def _within_the_limit(text: str) -> str:
+    """Cut ``text`` if it is longer than a model is given, and say so in a last line.
+
+    The text is cut at the end of a line, so that the model does not read
+    half a statement. The line that is added says how long the result was,
+    so that the model knows how much it has not seen, and what to do.
+    """
+
+    if len(text) <= MOST_CHARACTERS:
+        return text
+
+    kept = text[:MOST_CHARACTERS]
+    # `rfind` gives the place of the last line break, or -1 if there is none.
+    line_end = kept.rfind("\n")
+    if line_end > 0:
+        kept = kept[:line_end]
+    note = (
+        f"[Cut here: the result has {len(text):,} characters, and a result of more than "
+        f"{MOST_CHARACTERS:,} is not given whole. Ask for less: a narrower question, a "
+        "smaller limit, or one thing at a time.]"
+    )
+    return f"{kept}\n{note}"
 
 
 def _without_full_paths(text: str, context: ToolContext) -> str:
     """Shorten the full paths in ``text``: the project folder, and the home folder.
 
-    What a tool returns is sent to a language model, often on someone else's
+    What a tool returns for a model is sent to it, often on someone else's
     computer. Where the workspace sits on this machine (a path that usually
     holds the user's name) is none of the model's business, and it does not
     need it: every tool takes names, not paths. A long path also takes room

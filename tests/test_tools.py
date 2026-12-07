@@ -20,6 +20,7 @@ from semantic_agent.tools import (
     ToolResult,
     default_registry,
 )
+from semantic_agent.tools.registry import MOST_CHARACTERS
 from semantic_agent.workspace import Workspace, write_manifest
 
 NS = "http://example.org/lib#"  # every name in the test ontology starts with this
@@ -82,6 +83,98 @@ GREET = Tool(
     parameters=GreetArguments,
     handler=greet,
 )
+
+
+class NoArguments(Arguments):
+    pass
+
+
+def count(_context: ToolContext, _arguments: NoArguments) -> str:
+    # 10,000 lines of ten characters each: far more than a model is given.
+    return "\n".join(f"line {number:05}" for number in range(10_000))
+
+
+COUNT = Tool(
+    name="count",
+    group="examples",
+    effect="read",
+    description="Count to ten thousand.",
+    parameters=NoArguments,
+    handler=count,
+)
+
+
+def test_a_long_result_is_cut_for_a_model_and_says_so(context: ToolContext) -> None:
+    registry = ToolRegistry([COUNT])
+
+    result = registry.run(context, "count", {})
+
+    assert result.ok
+    kept, _, note = result.text.rpartition("\n")
+    # What is kept is within the limit and ends with a whole line.
+    assert len(kept) <= MOST_CHARACTERS
+    assert kept.startswith("line 00000\nline 00001\n")
+    assert len(kept.splitlines()[-1]) == len("line 00000")
+    # The last line says that the result was cut, how much there was, and what to do.
+    assert note.startswith("[Cut here: the result has 109,999 characters")
+    assert "Ask for less" in note
+
+
+def test_a_result_within_the_limit_is_given_whole(context: ToolContext) -> None:
+    registry = ToolRegistry([GREET])
+
+    result = registry.run(context, "greet", {"name": "Ada", "times": 100})
+
+    assert result.text.count("Hello Ada") == 100
+    assert "Cut here" not in result.text
+
+
+def test_a_person_at_the_terminal_gets_a_long_result_whole(context: ToolContext) -> None:
+    registry = ToolRegistry([COUNT])
+
+    result = registry.run_for_a_person(context, "count", {})
+
+    assert result.ok
+    assert len(result.text.splitlines()) == 10_000
+
+
+def look_at_the_shelves(context: ToolContext, _arguments: NoArguments) -> tuple[str, str | None]:
+    # A tool that looks whether something is in order returns two things:
+    # what it saw, and the problem, if there is one.
+    return f"The shelves of {context.workspace.root}:\n  shelf 1  empty", "1 shelf is empty"
+
+
+SHELVES = Tool(
+    name="look_at_the_shelves",
+    group="examples",
+    effect="read",
+    description="Look at the shelves.",
+    parameters=NoArguments,
+    handler=look_at_the_shelves,
+)
+
+
+def test_a_tool_that_finds_a_problem_has_still_worked(context: ToolContext) -> None:
+    registry = ToolRegistry([SHELVES])
+
+    for_a_model = registry.run(context, "look_at_the_shelves", {})
+    for_a_person = registry.run_for_a_person(context, "look_at_the_shelves", {})
+
+    # A model reads the problem as the last line of the text, and no full path.
+    assert for_a_model.ok
+    assert for_a_model.text == "The shelves of <workspace>:\n  shelf 1  empty\n1 shelf is empty"
+    # A terminal command gets the two apart, to print the problem as an
+    # error, and the text as it is.
+    assert for_a_person.ok
+    assert for_a_person.text == f"The shelves of {context.workspace.root}:\n  shelf 1  empty"
+    assert for_a_person.problem == "1 shelf is empty"
+
+
+def test_a_person_at_the_terminal_gets_an_error_with_its_full_path(context: ToolContext) -> None:
+    result = default_registry().run_for_a_person(context, "show_block", {"block": "b-0000000000"})
+
+    assert not result.ok
+    assert str(context.workspace.root) in result.text
 
 
 def test_a_tool_runs_with_checked_arguments(context: ToolContext) -> None:

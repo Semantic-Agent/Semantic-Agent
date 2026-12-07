@@ -52,7 +52,6 @@ import typer
 from typer.core import TyperGroup
 
 from semantic_agent import __version__, debug
-from semantic_agent.check import check_as_text
 from semantic_agent.cli_agent import agent_app, run_app
 from semantic_agent.cli_block import block_app
 from semantic_agent.cli_chat import chat
@@ -61,6 +60,7 @@ from semantic_agent.cli_common import (
     fail,
     load_workspace,
     require_declared_ontology,
+    run_tool,
 )
 from semantic_agent.cli_config import config
 from semantic_agent.cli_login import chatgpt_app
@@ -428,13 +428,9 @@ def check(workspace: ProjectDir = None) -> None:
     # goes on, and reports the file as a problem beside what else it finds.
     ws = load_workspace(workspace, state_must_be_readable=False)
 
-    # The chat's /check prints the same text (see check.py).
-    text, problem = check_as_text(ws)
-    typer.echo(text)
-
-    # Report failure at the very end, so the user still sees the full listing.
-    if problem is not None:
-        fail(problem)
+    # The work is the tool's (see tools/project_tools.py). A problem is
+    # printed as an error after the listing, and ends the command with status 1.
+    run_tool(ws, "check_project")
 
 
 @app.command()

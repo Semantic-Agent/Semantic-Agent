@@ -491,6 +491,7 @@ def arguments_for_every_tool(
         # Without a running endpoint this tool stops early. With one, it is
         # run in test_memory.py, which looks at the blocks afterwards as well.
         "query_memory": {"query": "ASK { ?s ?p ?o }"},
+        "check_project": {},
     }
 
 

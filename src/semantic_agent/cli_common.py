@@ -4,8 +4,8 @@ The commands are spread over several files: ``cli.py`` for the main ones,
 and one file for each group, such as ``cli_block.py`` for the ``block``
 commands and ``cli_agent.py`` for ``agent`` and ``run``. This file holds what they
 share: the ``--project`` and ``--by`` options, finding and loading the
-project's workspace, and the helpers that stop the program with a readable
-error.
+project's workspace, the helpers that stop the program with a readable
+error, and ``run_tool``, with which a command that has a tool runs it.
 
 Two places here speak to the debug mode (``debug.py``): ``load_workspace``
 tells it which project the command works on, and writes the lines every
@@ -25,6 +25,7 @@ from semantic_agent.debug import DETAIL
 from semantic_agent.settings import describe_model, settings_in_force
 from semantic_agent.state import StateError, state_problems
 from semantic_agent.system import SystemConfigError, system_config_path
+from semantic_agent.tools import ToolContext, default_registry
 from semantic_agent.workspace import (
     SPACE_DIR_NAME,
     ManifestError,
@@ -142,6 +143,37 @@ def load_workspace(folder: Path | None, *, state_must_be_readable: bool = True) 
     if problems:
         typer.echo("  'semantic-agent check' says what differs.", err=True)
     return workspace
+
+
+def run_tool(workspace: Workspace, name: str, **arguments: object) -> None:
+    """Run the tool called ``name`` for the person at the terminal, and print what it gives.
+
+    A terminal command that has a tool does no work of its own. It turns
+    what was typed into the tool's arguments and calls this function, as
+    ``semantic-agent check`` does::
+
+        run_tool(workspace, "check_project")
+
+    So the command and the tool cannot come to differ: there is only the
+    tool. (An assistant is given the same tool; see ``tools/registry.py``.)
+
+    What is printed, and how the command ends:
+
+    * the tool's text, with full paths and whole however long it is;
+    * if the tool found something that is not in order, that problem as an
+      error after the text, and exit code 1;
+    * if the tool could not do what was asked, what went wrong as an error,
+      and exit code 1.
+    """
+
+    context = ToolContext(workspace=workspace)
+    result = default_registry().run_for_a_person(context, name, arguments)
+    if not result.ok:
+        fail(result.text)
+    typer.echo(result.text)
+    # A problem is reported at the very end, so the user still sees the full text.
+    if result.problem:
+        fail(result.problem)
 
 
 def _settings_at_a_glance(workspace: Workspace) -> str:

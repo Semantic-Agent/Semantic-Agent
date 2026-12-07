@@ -267,6 +267,7 @@ ASSISTANT = Agent(
         "show_proposal",
         "list_proposals",
         "query_memory",
+        "check_project",
     ),
     result=NoResult,
     check=_talks,

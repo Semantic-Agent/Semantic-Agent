@@ -13,6 +13,7 @@ The files in this folder:
 * ``block_tools.py``     take and read blocks, the recorded pieces of an ontology
 * ``proposal_tools.py``  propose changes: add, remove, replace; read proposals
 * ``memory_tools.py``    read long-term memory, the endpoint
+* ``project_tools.py``   look at the project as a whole: check it
 
 To add a tool, write three things in the file of its group: a class for its
 arguments, the function that does the work, and an entry in that file's
@@ -30,7 +31,13 @@ Other parts of the program import from here, for example::
     print(result.ok, result.text)
 """
 
-from semantic_agent.tools import block_tools, memory_tools, ontology_tools, proposal_tools
+from semantic_agent.tools import (
+    block_tools,
+    memory_tools,
+    ontology_tools,
+    project_tools,
+    proposal_tools,
+)
 from semantic_agent.tools.registry import (
     Arguments,
     Effect,
@@ -51,6 +58,7 @@ def default_registry() -> ToolRegistry:
             *block_tools.TOOLS,
             *proposal_tools.TOOLS,
             *memory_tools.TOOLS,
+            *project_tools.TOOLS,
         ]
     )
 
