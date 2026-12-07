@@ -686,6 +686,7 @@ tool is defined once and can be run by hand, exactly as an agent would run it:
 ```bash
 uv run semantic-agent tool list
 uv run semantic-agent tool show search_entities
+uv run semantic-agent tool run search_entities ontology=people text=author
 uv run semantic-agent tool run search_entities \
     --args '{"ontology": "people", "text": "author"}'
 ```
@@ -701,7 +702,8 @@ with the command and the levels. Eight commands that only look do their work by 
 tool, so that you and an assistant get the same text: `status`, `check`, `config`, `inspect`,
 `proposal history`, `run list`, `run show` and `endpoint status`. A result that is given to a
 model is cut after 40,000 characters, with a last line that says so; at the terminal you get
-it whole. `tool run` takes the arguments as JSON and exits with status 1 if the
+it whole. `tool run` takes the arguments as words, each `ARG=VALUE`, or all of them as JSON
+after `--args`, as a model writes them. It exits with status 1 if the
 tool could not do what was asked. What a tool returns goes to a model, so it never holds the
 full path of the project or of your home folder: they are written as `<workspace>` and `~`.
 

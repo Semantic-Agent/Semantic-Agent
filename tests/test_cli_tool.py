@@ -110,6 +110,93 @@ def test_run_prints_the_result(workspace: Path) -> None:
     assert result.output.strip() == "class  Novel  <http://example.org/lib#Novel>"
 
 
+def run_tool_with(workspace: Path, *words: str) -> tuple[int, str]:
+    """Run ``semantic-agent tool run`` with these words; return the exit code and the output."""
+
+    result = runner.invoke(app, ["tool", "run", *words, "--project", str(workspace)])
+    return result.exit_code, result.output
+
+
+def test_run_takes_the_arguments_as_words_too(workspace: Path) -> None:
+    code, output = run_tool_with(workspace, "search_entities", "ontology=library", "text=novel")
+
+    assert code == 0
+    assert output.strip() == "class  Novel  <http://example.org/lib#Novel>"
+
+
+def test_a_word_is_read_as_the_kind_of_value_its_argument_takes(workspace: Path) -> None:
+    # `text` takes text, so "2" stays text; `limit` takes a number, so "1" is the number 1.
+    as_text = run_tool_with(workspace, "search_entities", "ontology=library", "text=2")
+    as_number = run_tool_with(workspace, "search_entities", "ontology=library", "text=o", "limit=1")
+    not_a_number = run_tool_with(
+        workspace, "search_entities", "ontology=library", "text=o", "limit=few"
+    )
+
+    assert as_text == (0, "Nothing in 'library' matches '2'.\n")
+    assert as_number[0] == 0
+    assert len(as_number[1].splitlines()) == 2  # one thing, and the line that says there are more
+    assert not_a_number[0] == 1
+    assert "Error: limit=few: 'few' is not a value that 'limit' can take." in not_a_number[1]
+    assert "It takes a whole number, such as limit=5" in not_a_number[1]
+
+
+def test_a_value_may_hold_an_equals_sign(workspace: Path) -> None:
+    code, output = run_tool_with(workspace, "search_entities", "ontology=library", "text=a=b")
+
+    assert code == 0
+    assert output == "Nothing in 'library' matches 'a=b'.\n"
+
+
+def test_a_word_that_names_no_argument_is_answered_with_what_to_type(workspace: Path) -> None:
+    # A bare word: which argument is it?
+    code, output = run_tool_with(workspace, "show_block", "b-0000000000")
+
+    assert code == 1
+    assert output == (
+        "Error: 'b-0000000000' does not say which argument it is. Write each argument as "
+        "ARG=VALUE, such as block=b-0000000000, or all of them as JSON after --args. "
+        "show_block takes: block\n"
+    )
+
+
+def test_a_word_for_an_argument_the_tool_does_not_have_is_answered_with_its_arguments(
+    workspace: Path,
+) -> None:
+    code, output = run_tool_with(workspace, "search_entities", "ontology=library", "word=novel")
+
+    assert code == 1
+    assert output == (
+        "Error: search_entities has no argument 'word'. It takes: ontology, text, limit\n"
+    )
+
+
+def test_a_word_for_a_tool_without_arguments_is_answered_plainly(workspace: Path) -> None:
+    code, output = run_tool_with(workspace, "list_ontologies", "library")
+
+    assert code == 1
+    assert (
+        output == "Error: list_ontologies takes no arguments, so 'library' cannot be given to it\n"
+    )
+
+
+def test_the_arguments_come_as_words_or_as_json_not_both(workspace: Path) -> None:
+    code, output = run_tool_with(
+        workspace, "search_entities", "ontology=library", "--args", '{"text": "novel"}'
+    )
+
+    assert code == 1
+    assert output == (
+        "Error: give the arguments either as words (ARG=VALUE) or as JSON after --args, not both\n"
+    )
+
+
+def test_a_word_for_a_tool_that_does_not_exist_names_the_tools(workspace: Path) -> None:
+    code, output = run_tool_with(workspace, "fly", "high=yes")
+
+    assert code == 1
+    assert "Error: there is no tool called 'fly'. Tools: " in output
+
+
 def test_run_without_args_runs_a_tool_that_needs_none(workspace: Path) -> None:
     result = runner.invoke(app, ["tool", "run", "list_ontologies", "--project", str(workspace)])
 
