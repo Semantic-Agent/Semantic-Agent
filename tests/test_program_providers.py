@@ -43,7 +43,7 @@ from semantic_agent.agents import (
 from semantic_agent.agents.chat import ChatIO, ChatSession
 from semantic_agent.agents.claude_code_provider import ClaudeCode
 from semantic_agent.agents.codex_provider import Codex
-from semantic_agent.agents.program_provider import ProgramProvider
+from semantic_agent.agents.program_provider import ProgramProvider, _meant
 from semantic_agent.settings import ModelConfig, describe_model
 from semantic_agent.tools import default_registry
 from semantic_agent.workspace import Workspace, manifest_path, write_manifest
@@ -67,15 +67,15 @@ ANSWER = {"say": "Novel is a kind of Book."}
 GOOD_ANSWER = {"answer": "Novel is the only kind of Book.", "terms": [NS + "Novel", NS + "Book"]}
 
 
-def a_workspace(folder: Path, provider: str) -> Workspace:
-    """Make a project whose only model is reached through a program."""
+def a_workspace(folder: Path, provider: str, model: str = "model-1") -> Workspace:
+    """Make a project whose only declared model is reached through a program."""
 
     folder.mkdir()
     (folder / "library.ttl").write_text(LIBRARY_TTL, encoding="utf-8")
     write_manifest(
         folder,
         '[ontologies.library]\nsource = "library.ttl"\n\n'
-        f'[models.plan]\nprovider = "{provider}"\nmodel = "model-1"\n',
+        f'[models.plan]\nprovider = "{provider}"\nmodel = "{model}"\n',
     )
     return Workspace.load(folder)
 
@@ -609,21 +609,110 @@ def test_the_tokens_of_a_turn_are_what_codex_used_since_the_turn_before(
 def test_a_failure_of_codex_says_how_to_sign_in(
     codex_workspace: Workspace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # What the real program said on 7 December 2026 about a model it was
-    # asked for by the name shown in its list, not by its id.
-    said = "The 'GPT-6.2-Sol' model is not supported when using Codex with a ChatGPT account."
-    a_program(tmp_path, monkeypatch, "codex", [[{"fail": said}]])
+    a_program(tmp_path, monkeypatch, "codex", [[{"fail": "401 Unauthorized"}]])
     person = Person()
     chat = start_chat(codex_workspace, person)
 
     chat.handle("Hello?")
 
-    # Its sentence ends with a full stop already; ours does not add a second.
     assert person.shown[-1] == (
-        "Error: the codex program reported: The 'GPT-6.2-Sol' model is not supported when "
-        "using Codex with a ChatGPT account. "
+        "Error: the codex program reported: 401 Unauthorized. "
         "If it says that you are not signed in: run 'codex login', and try again."
     )
+
+
+# ----- the name of a model -------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("written", "asked_for"),
+    [
+        ("GPT-6.2-Sol", "gpt-6.2-sol"),  # as Codex shows it, and as it takes it
+        ("GPT-6.1 Terra", "gpt-6.1-terra"),  # shown with a space
+        ("gpt 6.2 sol", "gpt-6.2-sol"),
+        ("gpt-6.2-sol", "gpt-6.2-sol"),  # right already
+        ("my-own-model", "my-own-model"),  # not in the list: left to Codex
+        ("GPT-Reserve", "GPT-Reserve"),  # in the catalogue, but not listed for choosing
+    ],
+)
+def test_a_models_name_as_codex_shows_it_is_taken_as_its_id(
+    written: str, asked_for: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workspace = a_workspace(tmp_path / "project", "codex", model=written)
+    codex = a_program(tmp_path, monkeypatch, "codex", [[ANSWER], [{"say": "You're welcome."}]])
+    chat = start_chat(workspace, Person())
+
+    chat.handle("Is there a class for novels?")
+    chat.handle("Thanks!")
+
+    first, second = codex.seen("start")
+    assert option(first["argv"], "--model") == asked_for
+    assert option(second["argv"], "--model") == asked_for
+    # Codex was asked for its models once, not for every message.
+    assert len(codex.seen("catalogue")) == 1
+    # The record names the model that was asked for.
+    assert chat.record.steps[0].model == asked_for
+
+
+def test_a_refused_model_is_answered_with_the_names_codex_takes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # What the real program said on 7 December 2026 about a model it was
+    # asked for by a name it does not take.
+    said = "The 'gpt-7' model is not supported when using Codex with a ChatGPT account."
+    workspace = a_workspace(tmp_path / "project", "codex", model="gpt-7")
+    a_program(tmp_path, monkeypatch, "codex", [[{"fail": said}]])
+    person = Person()
+    chat = start_chat(workspace, person)
+
+    chat.handle("Hello?")
+
+    # Its sentence ends with a full stop already; ours does not add a second.
+    # Then the names to choose from, in place of the advice about signing in.
+    assert person.shown[-1] == (
+        "Error: the codex program reported: The 'gpt-7' model is not supported when "
+        "using Codex with a ChatGPT account. "
+        "Names of models it takes: model-1, gpt-6.2-sol, gpt-6.1-terra."
+    )
+
+
+def test_a_short_name_of_claude_code_is_taken_in_small_letters(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workspace = a_workspace(tmp_path / "project", "claude-code", model="Sonnet")
+    claude = a_program(tmp_path, monkeypatch, "claude", [[ANSWER]])
+    chat = start_chat(workspace, Person())
+
+    chat.handle("Is there a class for novels?")
+
+    (start,) = claude.seen("start")
+    assert option(start["argv"], "--model") == "sonnet"
+
+
+def test_a_full_name_for_claude_code_is_left_as_it_is(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Claude Code takes a model's full name too; only its short names are known here.
+    workspace = a_workspace(tmp_path / "project", "claude-code", model="claude-sonnet-5-5")
+    claude = a_program(tmp_path, monkeypatch, "claude", [[ANSWER]])
+    chat = start_chat(workspace, Person())
+
+    chat.handle("Is there a class for novels?")
+
+    (start,) = claude.seen("start")
+    assert option(start["argv"], "--model") == "claude-sonnet-5-5"
+
+
+def test_a_name_that_fits_two_models_is_left_as_it_is() -> None:
+    offered = [("gpt-6-sol", "GPT 6 Sol"), ("gpt6sol", "Another")]
+
+    assert _meant("GPT6-SOL", offered) == "GPT6-SOL"  # both fit: the program decides
+    assert _meant("gpt6sol", offered) == "gpt6sol"  # a name the program takes, as it is
+    assert _meant("anything", []) == "anything"  # a program that cannot say
+
+
+def test_codex_that_cannot_be_asked_offers_no_names(tmp_path: Path) -> None:
+    assert Codex().offered(str(tmp_path / "no-such-program")) == []
 
 
 def test_text_for_codex_is_written_as_toml() -> None:

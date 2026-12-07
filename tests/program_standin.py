@@ -64,6 +64,16 @@ CLAUDE_USAGE = {
 CLAUDE_WRITTEN = 7  # output tokens, reported when a reply ends
 CODEX_USAGE = {"input_tokens": 120, "cached_input_tokens": 30, "output_tokens": 9}
 
+# The catalogue of models the codex stand-in prints for "codex debug models":
+# for each model its id, the name it shows, and whether it is listed for
+# choosing. The real catalogue has many more fields.
+CODEX_CATALOGUE = [
+    {"slug": "model-1", "display_name": "Model-1", "visibility": "list"},
+    {"slug": "gpt-6.2-sol", "display_name": "GPT-6.2-Sol", "visibility": "list"},
+    {"slug": "gpt-6.1-terra", "display_name": "GPT-6.1 Terra", "visibility": "list"},
+    {"slug": "gpt-reserve", "display_name": "GPT-Reserve", "visibility": "hide"},
+]
+
 
 @dataclass
 class Standin:
@@ -81,7 +91,8 @@ class Standin:
 
         The kinds: "start" (a run began: ``argv`` and ``stdin``), "tools"
         (the ``names`` its MCP server offered), "answer" (what a tool call
-        gave back: ``failed`` and ``text``).
+        gave back: ``failed`` and ``text``), "catalogue" (codex was asked
+        for its models).
         """
 
         path = self.folder / "seen.jsonl"
@@ -127,6 +138,13 @@ def main(name: str, folder_text: str) -> None:
     import anyio
 
     folder = Path(folder_text)
+
+    # "codex debug models" prints the catalogue of models, and is no run.
+    if name == "codex" and sys.argv[1:] == ["debug", "models"]:
+        _note(folder, {"what": "catalogue"})
+        print(json.dumps({"models": CODEX_CATALOGUE}))
+        return
+
     message = sys.stdin.read()
     _note(folder, {"what": "start", "argv": sys.argv[1:], "stdin": message})
 

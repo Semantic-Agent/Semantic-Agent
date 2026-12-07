@@ -32,6 +32,7 @@ and what each event means. The classes here:
 * ``ProgramConversation``  one conversation
 * ``_Run``                 one run of the program: its process and its events
 * ``_Door``                the socket file where the model's tool calls arrive
+* ``_meant``               the model a name written by a person most likely means
 * ``dict_of`` and three more: small readers for the files that read events
 
 One rule of ``Conversation.send`` cannot be kept in full. If a run fails
@@ -146,6 +147,15 @@ class Program(Protocol):
         """Say what one event the program printed tells us."""
         ...
 
+    def offered(self, path: str) -> list[tuple[str, str]]:
+        """Return the names of models the program takes, as far as it can say.
+
+        Each is a pair: the name to ask for, and the name as the program
+        shows it to a person, which may be written differently. An empty
+        list if the program cannot say.
+        """
+        ...
+
 
 class ProgramProvider:
     """Reaches a model through a program on this machine."""
@@ -209,6 +219,10 @@ class ProgramConversation:
         # The running total of tokens the program reported last, if it
         # reports one (see ``Heard.total``).
         self._total = Usage()
+        # Where the program is, and the names of models it takes; both are
+        # found out when the program is first needed.
+        self._path = ""
+        self._offered: list[tuple[str, str]] | None = None
 
     def send(
         self,
@@ -277,6 +291,22 @@ class ProgramConversation:
         if importlib.util.find_spec("mcp") is None:
             msg = "the MCP library is not installed; run 'uv sync --extra mcp'"
             raise ProviderError(msg)
+        self._path = path
+
+        # A person may have written the model's name as the program shows
+        # it, "GPT-6.2-Sol", where the program takes only "gpt-6.2-sol". The
+        # first time, the name is set right from the names the program takes.
+        if self._model_asked and self._offered is None:
+            meant = _meant(self._model_asked, self._names_offered())
+            if meant != self._model_asked:
+                log.debug(
+                    "the model '%s' of the settings is taken as '%s', which the %s program lists",
+                    self._model_asked,
+                    meant,
+                    name,
+                )
+                self._model_asked = meant
+                self.model = meant
 
         arrivals: _Arrivals = queue.Queue()
         try:
@@ -308,6 +338,13 @@ class ProgramConversation:
         # `weakref.finalize` calls the function when this conversation is
         # thrown away, or when the whole program ends, whichever is first.
         self._at_the_end = weakref.finalize(self, self._run.stop)
+
+    def _names_offered(self) -> list[tuple[str, str]]:
+        """Return the names of models the program takes; it is asked once."""
+
+        if self._offered is None:
+            self._offered = self._program.offered(self._path)
+        return self._offered
 
     def _stop(self) -> None:
         """Stop the run that is under way, if one is."""
@@ -438,9 +475,14 @@ class ProgramConversation:
 
         name = self._program.name
         if problem:
-            # The program's own words; then what to do if they are about
-            # signing in. Its sentence may end with a full stop of its own.
+            # The program's own words. Its sentence may end with a full
+            # stop of its own.
             said = in_one_line(problem).rstrip(".")
+            names = ", ".join(taken for taken, _shown in self._names_offered())
+            if "model" in said.lower() and names:
+                # It is about the model: say which names the program takes.
+                return f"the {name} program reported: {said}. Names of models it takes: {names}."
+            # Else, what to do if it is about signing in.
             return f"the {name} program reported: {said}. {self._program.sign_in}"
         if status is None:
             how = f"the {name} program gave no answer and had to be stopped"
@@ -647,6 +689,32 @@ class _Door:
                 pass  # a socket that was never connected refuses it; no matter
             open_socket.close()
         shutil.rmtree(self.folder, ignore_errors=True)
+
+
+def _meant(asked: str, offered: Sequence[tuple[str, str]]) -> str:
+    """Return the name of the model that ``asked`` most likely means.
+
+    ``offered`` holds the names a program takes, each with the name as the
+    program shows it (see ``Program.offered``). A name that the program
+    takes is returned as it is. Otherwise it is compared with both names of
+    each pair, letters in small and capital alike and without spaces and
+    hyphens: "GPT-6.1 Terra" means "gpt-6.1-terra". If exactly one pair
+    fits, its name is returned; if none or several do, ``asked`` is returned
+    unchanged, and the program says what it thinks of it.
+    """
+
+    if any(asked == taken for taken, _shown in offered):
+        return asked
+    fitting = {taken for taken, shown in offered if _plain(asked) in (_plain(taken), _plain(shown))}
+    if len(fitting) == 1:
+        return fitting.pop()
+    return asked
+
+
+def _plain(name: str) -> str:
+    """Return ``name`` in small letters, with only its letters, digits and dots."""
+
+    return "".join(letter for letter in name.lower() if letter.isalnum() or letter == ".")
 
 
 def _together(first: Usage, second: Usage) -> Usage:

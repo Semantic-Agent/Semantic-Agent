@@ -9,7 +9,8 @@ particular to ``claude``:
 
 * ``command``  the command line of one run, in the program's print mode
   (``claude --print``), which answers one message and ends;
-* ``hear``     what each event the program prints means.
+* ``hear``     what each event the program prints means;
+* ``offered``  the short names it takes for a model.
 
 In the settings::
 
@@ -118,6 +119,15 @@ class ClaudeCode:
         if session:
             command += ["--resume", session]
         return command
+
+    def offered(self, _path: str) -> list[tuple[str, str]]:
+        """Return the short names Claude Code takes for a model.
+
+        The program has no list to ask for. These are the short names its
+        documentation gives; it also takes a model's full name.
+        """
+
+        return [("sonnet", "Sonnet"), ("opus", "Opus"), ("haiku", "Haiku"), ("fable", "Fable")]
 
     def hear(self, event: dict[str, Any]) -> Heard:
         """Say what one event tells us.

@@ -8,7 +8,8 @@ this file holds only what is particular to ``codex``:
 
 * ``command``  the command line of one run, in the program's mode without a
   person (``codex exec``), which answers one message and ends;
-* ``hear``     what each event the program prints means.
+* ``hear``     what each event the program prints means;
+* ``offered``  the models it lists, asked from the program itself.
 
 In the settings::
 
@@ -68,12 +69,14 @@ own shell away.
 from __future__ import annotations
 
 import json
+import subprocess
 from typing import TYPE_CHECKING, Any
 
 from semantic_agent.agents.program_provider import (
     SERVER_NAME,
     Heard,
     dict_of,
+    list_of,
     number_of,
     text_of,
 )
@@ -130,6 +133,38 @@ class Codex:
             command.append(session)
         command.append("-")  # the message is read from standard input
         return command
+
+    def offered(self, path: str) -> list[tuple[str, str]]:
+        """Return the models Codex lists for choosing: each id, and the name it shows.
+
+        ``codex debug models`` prints the program's catalogue of models as
+        JSON; it sends nothing to a model. Each entry has a ``slug`` (the id
+        that ``--model`` takes), a ``display_name`` and a ``visibility``,
+        which is "list" for the models Codex offers to a person. If the
+        catalogue cannot be had, the list is empty.
+        """
+
+        try:
+            done = subprocess.run(
+                [path, "debug", "models"],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=20,
+                check=False,
+            )
+            catalogue = json.loads(done.stdout)
+        except (OSError, subprocess.TimeoutExpired, ValueError):
+            return []
+
+        models = []
+        for entry in list_of(dict_of(catalogue).get("models")):
+            listed = dict_of(entry)
+            if listed.get("visibility") == "list" and text_of(listed.get("slug")):
+                models.append((text_of(listed.get("slug")), text_of(listed.get("display_name"))))
+        return models
 
     def hear(self, event: dict[str, Any]) -> Heard:
         """Say what one event tells us.

@@ -463,6 +463,10 @@ provider = "codex"
 model = "MODEL-ID"          # as 'codex --model' takes it
 ```
 
+A model's name may be written as the program shows it: `GPT-6.2-Sol` is taken as
+`gpt-6.2-sol`, the name Codex takes. If the program refuses a model, the error lists the
+names it takes.
+
 What to know:
 
 - **The model works with Semantic Agent's tools, and with nothing else.** The program is
