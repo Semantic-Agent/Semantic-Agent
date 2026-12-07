@@ -1,14 +1,17 @@
 """Tests for the map between tools and terminal commands.
 
 Every tool says which terminal command does the same (``Tool.command``).
-These tests hold that map to the program as it is: a tool may only name a
-command that exists, with an option that the command has.
+These tests hold that map to the program as it is, in both directions: a
+tool may only name a command that exists, with an option that the command
+has; and every command of the program is some tool's command, or stands on
+one of two lists in ``tools/levels.py``.
 """
 
 import typer
 
 from semantic_agent.cli import app
 from semantic_agent.tools import default_registry
+from semantic_agent.tools.levels import COMMANDS_WITH_NO_TOOL_YET, COMMANDS_WITHOUT_A_TOOL
 
 # The tools that no terminal command matches yet. Each is to get a command
 # of its own; this list is then empty, and is deleted.
@@ -81,3 +84,36 @@ def test_one_command_can_stand_for_several_tools_told_apart_by_an_option() -> No
         "get_block_lines": "block get --lines",
         "get_block_query": "block get --query",
     }
+
+
+def test_every_command_of_the_program_has_its_place() -> None:
+    commands = set(commands_of_the_program())
+    # "block get --about" is the command "block get".
+    of_a_tool = {
+        tool.command.partition(" --")[0] for tool in default_registry().all() if tool.command
+    }
+    without_a_tool = set(COMMANDS_WITHOUT_A_TOOL)
+    no_tool_yet = set(COMMANDS_WITH_NO_TOOL_YET)
+
+    # Every command is in one of the three places. A new command that is in
+    # none of them is named here: give it a tool, or put it on a list.
+    assert commands - of_a_tool - without_a_tool - no_tool_yet == set()
+    # And in one only.
+    assert of_a_tool & without_a_tool == set()
+    assert of_a_tool & no_tool_yet == set()
+    assert without_a_tool & no_tool_yet == set()
+    # The lists name nothing that the program does not have.
+    assert without_a_tool - commands == set()
+    assert no_tool_yet - commands == set()
+
+
+def test_how_many_commands_are_in_each_place_today() -> None:
+    # The third number goes down as tools are written; then that list is deleted.
+    of_a_tool = {
+        tool.command.partition(" --")[0] for tool in default_registry().all() if tool.command
+    }
+
+    assert len(commands_of_the_program()) == 42
+    assert len(of_a_tool) == 14
+    assert len(COMMANDS_WITHOUT_A_TOOL) == 8
+    assert len(COMMANDS_WITH_NO_TOOL_YET) == 20
