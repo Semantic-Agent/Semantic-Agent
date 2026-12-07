@@ -14,6 +14,12 @@ What a chat adds
   conversation (/file, /clear, /resume) and switch the debug mode
   (/debug). This is how deciding stays with the
   person: the model has no tool that accepts a proposal or verifies a block.
+* **Any terminal command can follow "/" as well**: ``/block list``,
+  ``/proposal accept ID``, ``/endpoint status``. A word that is not one of
+  the chat's own is looked up among the commands of the program, and the
+  command is run for the chat's project (``_terminal_command``). The chat
+  does not know the commands itself: whoever starts it hands it a function
+  that runs one (``run_command``; the terminal's is in ``cli_chat.py``).
 * **Proposals are put to the person at once.** After every turn, each new
   proposal the model made is shown, with the question "accept this?"
   (yes / no / later). Only those whole words decide. Anything else typed
@@ -42,6 +48,7 @@ terminal.
 from __future__ import annotations
 
 import logging
+import shlex
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -126,6 +133,13 @@ The conversation
   /help                  this text
   /quit                  end the chat (Ctrl-D does the same)
 
+Any other command of the terminal works here too: type it after / in place of
+"semantic-agent". It is run for this project, and the assistant is told if it
+changed something.
+  /block list            the blocks kept in the project
+  /run show ID           an earlier chat or run, step by step
+  /tool list             every tool, with the command that does the same
+
 Ctrl-C stops the assistant's current turn; the chat goes on."""
 
 # The largest file /file attaches, in characters. Everything attached is
@@ -145,6 +159,25 @@ _LATER = ("", "l", "later")
 
 # How many other models /model lists under one model, at most.
 MOST_NAMES = 12
+
+
+# `frozen=True` makes the object read-only after it is created.
+@dataclass(frozen=True)
+class CommandRun:
+    """What became of a terminal command that was run inside a chat."""
+
+    name: str  # the command, as it is typed after "semantic-agent": "block list"
+    status: int  # its exit status: 0 if it did what was asked
+    first_line: str  # the first line it printed; "" if it printed nothing
+    only_looked: bool  # True if the command changes nothing, whatever it is given
+
+
+# A function that runs a terminal command inside a chat. It is given the
+# words typed after "/", the project folder, the name of the person, and
+# the function that shows a line; it shows what the command prints, and
+# returns what became of it, or ``None`` if the words name no command.
+# (`type` gives the long description a name of its own.)
+type RunCommand = Callable[[list[str], Path, str, Callable[[str], None]], CommandRun | None]
 
 
 @dataclass
@@ -187,6 +220,7 @@ class ChatSession:
         make_provider: Callable[[ModelConfig], Provider] | None = None,
         limits: Limits | None = None,
         resume: Run | None = None,
+        run_command: RunCommand | None = None,
     ) -> None:
         """Start a chat, or reopen one.
 
@@ -197,7 +231,8 @@ class ChatSession:
         ``make_provider`` turns a model's
         settings into a provider; by default the real ones (the tests pass a
         scripted one). ``resume`` is the record of an earlier chat to go on
-        with.
+        with. ``run_command`` runs a terminal command that the person types
+        after "/"; without it, only the chat's own commands are known.
 
         Raises:
             ManifestError: if there is no model of that name.
@@ -208,6 +243,7 @@ class ChatSession:
         self.agent = agent
         self.io = io
         self.person = person  # written into decisions the person makes here
+        self.run_command = run_command
         # How a provider is made for a model. Unless the caller gives another
         # way, it is `provider_for`, which may tell the person something
         # through this chat's own output (which account's plan is used).
@@ -773,8 +809,55 @@ class ChatSession:
             else:
                 self._list_chats()
         else:
-            self.io.show(f"Not a command I know: {line}. Type /help.")
+            # Not one of the chat's own words: a command of the terminal, perhaps.
+            self._terminal_command(line)
         return True
+
+    def _terminal_command(self, line: str) -> None:
+        """Run the terminal command typed after "/", if the words name one.
+
+        ``/block list`` is ``semantic-agent block list``, run for the
+        chat's project. What the command prints is shown; an error is shown
+        as the command shows it, and the chat goes on.
+
+        Afterwards the project is read again, so that the chat does not go
+        on with a state the command has changed (a new ontology, other
+        settings). And if the command may have changed something, the
+        assistant is told at the person's next message, as it is told after
+        /accept: which command, and the first line it printed.
+        """
+
+        # Split the line into words as a terminal does: quotes hold several
+        # words together, as in /tool run NAME --args '{"a": "b c"}'.
+        try:
+            words = shlex.split(line[1:])
+        except ValueError as error:  # for example a quote that is never closed
+            self.io.show(f"Error: {line} cannot be read as a command: {error}")
+            return
+
+        ran = None
+        if self.run_command is not None and words:
+            ran = self.run_command(words, self.workspace.root, self.person, self.io.show)
+        if ran is None:
+            self.io.show(f"Not a command I know: {line}. Type /help.")
+            return
+        log.debug(
+            "the terminal command '%s' was run in the chat; exit status %d", ran.name, ran.status
+        )
+
+        # Read the project again. (If it cannot be read now, the next
+        # command or message says so; the chat keeps what it had.)
+        try:
+            self.workspace = Workspace.load(self.workspace.root)
+        except SemanticAgentError as error:
+            self.io.show(f"Error: {error}")
+            return
+        self.context = ToolContext(workspace=self.workspace, caller=self.record.caller)
+
+        # Tell the assistant, unless the command failed or only looked.
+        if ran.status == 0 and not ran.only_looked:
+            answered = f"It answered: {ran.first_line}" if ran.first_line else "It printed nothing."
+            self._note(f"The person ran the command '{line[1:].strip()}'. {answered}")
 
     # -- deciding and looking --
 

@@ -535,6 +535,7 @@ Lines that start with `/` are carried out by the program and never sent to the m
 | `/cost`, `/clear` | tokens used so far; start a fresh conversation |
 | `/resume`, `/resume ID` | list the earlier chats; reopen one |
 | `/help`, `/quit` | |
+| `/` and any other terminal command | `/block list`, `/proposal accept ID`, `/run show ID`, `/tool list`: the command is run for the chat's project and prints what it prints at the terminal. The words above are tried first. If the command changed something, the assistant is told at your next message. `/chat`, `/mcp` and `/init` are refused, and so is `--project` |
 
 **Continuing a conversation.** Every chat is kept in `.semantic-space/runs/`, and can be reopened:
 

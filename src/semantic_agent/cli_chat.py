@@ -14,6 +14,10 @@ the terminal:
   turns while nothing is being written (``_TurnDisplay``). The assistant
   writes Markdown, and the ``rich`` library renders it: headings, bold,
   lists, tables, code. With ``--plain`` everything is printed as plain text.
+* **The other commands.** In a chat, any terminal command can be typed
+  after "/": ``/block list`` is ``semantic-agent block list``. The chat
+  itself does not know the commands; this file hands it the function that
+  finds one and runs it (``run_command_in_chat``).
 
 ::
 
@@ -25,9 +29,10 @@ the terminal:
 
 from __future__ import annotations
 
+import contextlib
 import getpass
 import sys
-from typing import TYPE_CHECKING, Annotated
+from typing import TYPE_CHECKING, Annotated, Any
 
 import typer
 from prompt_toolkit import PromptSession
@@ -39,7 +44,7 @@ from rich.segment import Segment
 from rich.text import Text
 
 from semantic_agent.agents import AGENTS, Limits, RunStore
-from semantic_agent.agents.chat import ChatIO, ChatSession, latest_chat
+from semantic_agent.agents.chat import ChatIO, ChatSession, CommandRun, latest_chat
 from semantic_agent.cli_common import (
     ByName,
     ProjectDir,
@@ -54,7 +59,6 @@ from semantic_agent.tools import default_registry
 # Imports under TYPE_CHECKING are only used by the type checker (mypy), not
 # when the program runs.
 if TYPE_CHECKING:
-    import contextlib
     from collections.abc import Callable
     from pathlib import Path
     from typing import Self
@@ -64,6 +68,156 @@ if TYPE_CHECKING:
 
     from semantic_agent.agents import Run
     from semantic_agent.workspace import Workspace
+
+
+# ---------------------------------------------------------------------------
+# A terminal command, run inside a chat
+# ---------------------------------------------------------------------------
+
+# The commands that cannot be run inside a chat, each with the reason.
+_NOT_IN_A_CHAT = {
+    "chat": "it would start a second chat on this terminal",
+    "mcp": "it would take this terminal for a conversation with another program",
+    "init": "it could replace the manifest of the project this chat is working on",
+}
+
+# The commands that have no tool and only look. (Whether a command that has
+# a tool only looks is known from the tool's effect.)
+_ONLY_LOOK = frozenset({"tool list", "tool show", "agent list", "agent show"})
+
+
+def run_command_in_chat(
+    words: list[str], project: Path, person: str, show: Callable[[str], None]
+) -> CommandRun | None:
+    """Run the terminal command that ``words`` name, inside a chat.
+
+    ``words`` are what the person typed after "/", split as a terminal
+    splits them: ``["block", "show", "b-0d0162bffa"]``. The command is run
+    for the chat's project, ``project``. Each line it prints is handed to
+    ``show`` as soon as it is complete. A command that records who decided
+    (``proposal accept``, ``block verify``) records ``person``, as the
+    chat's own /accept does.
+
+    Returns:
+        What became of the command, or ``None`` if the first word is not a
+        command of the program.
+    """
+
+    # Imported here, not at the top: `cli.py` puts the commands together,
+    # and it imports this file for the `chat` command.
+    from semantic_agent.cli import app
+    from semantic_agent.tools import default_registry
+
+    # Follow the words down the groups of commands: "block" is a group,
+    # "show" a command in it, and what comes after are its arguments.
+    command: Any = typer.main.get_command(app)
+    names: list[str] = []
+    rest = list(words)
+    while rest:
+        # (A group holds its commands by name; a command has none.)
+        found = getattr(command, "commands", {}).get(rest[0])
+        if found is None:
+            break
+        command = found
+        names.append(rest.pop(0))
+    if not names:
+        return None
+    name = " ".join(names)
+
+    def refused(why: str) -> CommandRun:
+        show(f"Error: {why}")
+        return CommandRun(name=name, status=1, first_line="", only_looked=True)
+
+    if name in _NOT_IN_A_CHAT:
+        return refused(f"/{name} cannot be run inside a chat: {_NOT_IN_A_CHAT[name]}")
+    if any(word in ("--project", "-p") or word.startswith("--project=") for word in rest):
+        return refused("a command typed in a chat is for the chat's project; leave --project out")
+
+    # The command is told which project, and who the person is, if it has
+    # an option for that and the person did not use it themselves.
+    options = {option for parameter in command.params for option in parameter.opts}
+    arguments = list(rest)
+    if "--project" in options:
+        arguments += ["--project", str(project)]
+    if "--by" in options and not any(word.startswith("--by") for word in rest):
+        arguments += ["--by", person]
+
+    # Run it. A command of the program ends by raising SystemExit with its
+    # exit status, also when all went well; an error it prints itself.
+    lines = _LinesAsTheyComplete(show)
+    with contextlib.redirect_stdout(lines), contextlib.redirect_stderr(lines):
+        try:
+            command.main(args=arguments, prog_name=f"semantic-agent {name}")
+            status = 0
+        except SystemExit as ended:
+            status = ended.code if isinstance(ended.code, int) else 1
+    lines.close()
+
+    # Does the command only look? A group asked for its help, and "--help",
+    # print and change nothing. Otherwise the tools that the command stands
+    # for say it; `tool run NAME` is as that tool is.
+    registry = default_registry()
+    if name == "tool run" and rest:
+        tools = [tool for tool in [registry.find(rest[0])] if tool is not None]
+    else:
+        tools = [tool for tool in registry.all() if tool.command.partition(" --")[0] == name]
+    only_looked = (
+        hasattr(command, "commands")
+        or "--help" in rest
+        or name in _ONLY_LOOK
+        or (bool(tools) and all(tool.effect == "read" for tool in tools))
+    )
+    return CommandRun(name=name, status=status, first_line=lines.first, only_looked=only_looked)
+
+
+class _LinesAsTheyComplete:
+    """Stands in for the terminal while a command runs inside a chat.
+
+    A command prints by writing to standard output. While it runs, this
+    object takes the place of standard output, and of the error output. It
+    gathers what is written into lines and hands each line to ``show`` as
+    soon as it is complete, so that a command that takes a while is seen
+    working.
+    """
+
+    def __init__(self, show: Callable[[str], None]) -> None:
+        self._show = show
+        self._unfinished = ""  # the beginning of a line whose end has not come yet
+        self.first = ""  # the first line that was not empty
+        # The real outputs. `show` may print to them itself, so they are put
+        # back for as long as it runs: otherwise what it prints would come
+        # round to this object again, without end.
+        self._output = sys.stdout
+        self._errors = sys.stderr
+
+    def write(self, text: str) -> int:
+        """Take what a command writes; show every line that is now complete."""
+
+        *complete, self._unfinished = (self._unfinished + text).split("\n")
+        for line in complete:
+            self._hand_on(line)
+        return len(text)
+
+    def flush(self) -> None:
+        """Nothing to do: a line is shown as soon as it is complete."""
+
+    def isatty(self) -> bool:
+        """Say that this is not a terminal, so that a command prints plain text."""
+
+        return False
+
+    def close(self) -> None:
+        """Show a last line that did not end with a line break."""
+
+        if self._unfinished:
+            self._hand_on(self._unfinished)
+            self._unfinished = ""
+
+    def _hand_on(self, line: str) -> None:
+        if not self.first:
+            self.first = line.strip()
+        with contextlib.redirect_stdout(self._output), contextlib.redirect_stderr(self._errors):
+            self._show(line)
 
 
 def chat(
@@ -112,6 +266,7 @@ def chat(
                 max_seconds=ws.settings.agents.max_seconds,
             ),
             resume=earlier,
+            run_command=run_command_in_chat,
         )
     except SemanticAgentError as error:
         fail(str(error))

@@ -22,7 +22,7 @@ from semantic_agent.agents.provider import Usage
 from semantic_agent.agents.scripted import ScriptedProvider, calls, says
 from semantic_agent.blocks import BlockStore
 from semantic_agent.cli import app
-from semantic_agent.cli_chat import _TurnDisplay
+from semantic_agent.cli_chat import _TurnDisplay, run_command_in_chat
 from semantic_agent.proposals import ProposalStore, read_change_log
 from semantic_agent.settings import ModelConfig
 from semantic_agent.system import load_system_config, system_config_path
@@ -90,6 +90,7 @@ def start_chat(
         person="ann",
         make_provider=lambda _config: model,  # every model is the scripted one
         limits=limits,
+        run_command=run_command_in_chat,  # as the terminal's chat has it
     )
 
 
@@ -473,6 +474,196 @@ def test_the_assistant_can_say_what_the_chat_has_cost_so_far(workspace: Workspac
     chat.handle("/cost")
     assert person.shown[-1].startswith("Tokens so far: 1200 in (300 of them cached), 80 out. ")
     assert person.shown[-1].endswith(" tokens long; /clear starts afresh.")
+
+
+# ----- any terminal command, typed after "/" ------------------------------------------
+
+
+def typed_at_the_terminal(workspace: Workspace, *words: str) -> str:
+    """Return what ``semantic-agent WORDS`` prints at the terminal for this project."""
+
+    return runner.invoke(app, [*words, "--project", str(workspace.root)]).output
+
+
+def test_a_terminal_command_typed_after_a_slash_is_run_for_the_chat_s_project(
+    workspace: Workspace,
+) -> None:
+    model = ScriptedProvider([])
+    person = Person()
+    chat = start_chat(workspace, model, person)
+
+    assert chat.handle("/inspect library")
+
+    # The chat shows what the command prints at the terminal, line for line.
+    assert person.screen + "\n" == typed_at_the_terminal(workspace, "inspect", "library")
+    assert "library: 2 classes, 0 properties, 0 individuals" in person.shown
+    # Nothing went to the model.
+    assert model.sent == []
+
+
+def test_the_words_after_a_slash_are_read_as_a_terminal_reads_them(workspace: Workspace) -> None:
+    person = Person()
+    chat = start_chat(workspace, ScriptedProvider([]), person)
+
+    # Quotes hold several words together, as they do in a terminal.
+    chat.handle("""/tool run search_entities --args '{"ontology": "library", "text": "novel"}'""")
+    chat.handle("/tool run search_entities ontology=library text=book")
+
+    assert person.shown == [
+        "class  Novel  <http://example.org/lib#Novel>",
+        "class  Book  <http://example.org/lib#Book>",
+    ]
+
+
+def test_a_command_that_fails_shows_its_error_and_the_chat_goes_on(workspace: Workspace) -> None:
+    model = ScriptedProvider([says("Hello.")])
+    person = Person()
+    chat = start_chat(workspace, model, person)
+
+    assert chat.handle("/inspect papers")
+
+    (error,) = person.shown
+    assert error.startswith("Error: no ontology named 'papers' in ")
+    # The chat goes on: the next message reaches the model, with no note about the command.
+    chat.handle("Hello?")
+    assert "papers" not in model.sent[-1].text
+
+
+def test_a_word_that_is_no_command_anywhere_is_still_answered_so(workspace: Workspace) -> None:
+    person = Person()
+    chat = start_chat(workspace, ScriptedProvider([]), person)
+
+    chat.handle("/dance")
+    chat.handle("/block dance")
+    chat.handle("/inspect 'library")
+
+    assert person.shown[0] == "Not a command I know: /dance. Type /help."
+    # A group of commands with a word that is none of its commands: the
+    # group says which commands it has.
+    assert "No such command 'dance'" in person.screen
+    # Quotes that do not close cannot be read as words.
+    assert person.shown[-1].startswith("Error: /inspect 'library cannot be read as a command: ")
+
+
+def test_the_chat_s_own_word_wins_over_a_terminal_command_of_the_same_name(
+    workspace: Workspace,
+) -> None:
+    person = Person()
+    chat = start_chat(workspace, ScriptedProvider([]), person)
+
+    chat.handle("/config")
+
+    # The chat's /config, which begins with the model in use; the terminal's
+    # `config` begins with "Settings files".
+    assert "Settings files" not in person.screen
+
+
+@pytest.mark.parametrize("command", ["/chat", "/mcp", "/init", "/init --force"])
+def test_three_commands_cannot_be_run_inside_a_chat(workspace: Workspace, command: str) -> None:
+    manifest_before = workspace.manifest.read_text(encoding="utf-8")
+    person = Person()
+    chat = start_chat(workspace, ScriptedProvider([]), person)
+
+    assert chat.handle(command)
+
+    (error,) = person.shown
+    name = command.split()[0]  # "/init --force" is the command /init
+    assert error.startswith(f"Error: {name} cannot be run inside a chat: ")
+    assert workspace.manifest.read_text(encoding="utf-8") == manifest_before
+
+
+@pytest.mark.parametrize(
+    "command", ["/inspect library --project .", "/inspect library -p .", "/inspect --project=. x"]
+)
+def test_a_command_in_a_chat_is_for_the_chat_s_project(workspace: Workspace, command: str) -> None:
+    person = Person()
+    chat = start_chat(workspace, ScriptedProvider([]), person)
+
+    chat.handle(command)
+
+    assert person.shown == [
+        "Error: a command typed in a chat is for the chat's project; leave --project out"
+    ]
+
+
+def test_after_a_command_the_chat_knows_what_the_command_changed(
+    workspace: Workspace, tmp_path: Path
+) -> None:
+    (tmp_path / "films.ttl").write_text(
+        "@prefix owl: <http://www.w3.org/2002/07/owl#> .\n"
+        "<http://example.org/films#Film> a owl:Class .\n",
+        encoding="utf-8",
+    )
+    model = ScriptedProvider([calls(("list_ontologies", {})), says("Two ontologies.")])
+    person = Person()
+    chat = start_chat(workspace, model, person)
+
+    chat.handle(f"/add {tmp_path / 'films.ttl'}")
+    chat.handle("Which ontologies are there?")
+
+    assert person.shown[0] == "Added ontology 'films': 1 classes, 0 properties, 0 individuals."
+    # The assistant's tool sees the new ontology: the chat read the project again.
+    listed = model.sent[1].answers[0].text
+    assert "films: 1 classes" in listed
+    assert "library: 2 classes" in listed
+    # And the assistant was told that the person ran the command.
+    assert (
+        f"[Note from the program: The person ran the command 'add {tmp_path / 'films.ttl'}'. "
+        "It answered: Added ontology 'films': 1 classes, 0 properties, 0 individuals.]"
+    ) in model.sent[0].text
+
+
+def test_a_decision_made_with_the_terminal_s_words_is_the_person_s_and_is_told(
+    workspace: Workspace,
+) -> None:
+    model = ScriptedProvider([calls(ADD_ESSAY), says("I proposed adding Essay."), says("Noted.")])
+    person = Person(answers=["later"])
+    chat = start_chat(workspace, model, person)
+    chat.handle("Add a class Essay.")
+    (proposal,) = ProposalStore(workspace.proposals_dir).all()
+
+    # The terminal's words, where the chat's short form is /accept ID.
+    chat.handle(f"/proposal accept {proposal.id}")
+
+    decided = ProposalStore(workspace.proposals_dir).get(proposal.id)
+    assert (decided.status, decided.decided_by) == ("accepted", "ann")
+    # The assistant is told at the next message, as after /accept.
+    chat.handle("Good.")
+    assert model.sent[-1].text.startswith(
+        f"[Note from the program: The person ran the command 'proposal accept {proposal.id}'. "
+        f"It answered: Accepted {proposal.id}"
+    )
+    assert model.sent[-1].text.endswith("Good.")
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["/block list", "/tool list", "/agent show explorer", "/proposal accept --help", "/block"],
+)
+def test_a_command_that_only_looks_leaves_no_note_for_the_assistant(
+    workspace: Workspace, command: str
+) -> None:
+    model = ScriptedProvider([says("Hello.")])
+    person = Person()
+    chat = start_chat(workspace, model, person)
+    chat.handle("/cost")  # (so that something is on the screen before the command)
+
+    chat.handle(command)
+    chat.handle("Hello?")
+
+    assert len(person.shown) > 1
+    assert "The person ran the command" not in model.sent[0].text
+
+
+def test_help_says_that_any_terminal_command_can_follow_a_slash(workspace: Workspace) -> None:
+    person = Person()
+    chat = start_chat(workspace, ScriptedProvider([]), person)
+
+    chat.handle("/help")
+
+    assert "Any other command of the terminal works here too" in person.screen
+    assert "/block list" in person.screen
+    assert "/tool list" in person.screen
 
 
 def test_verify_and_show_a_block(workspace: Workspace) -> None:
