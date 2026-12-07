@@ -17,6 +17,9 @@ The other classes here are the plain pieces that travel across the
 interface: a tool the model may use (``ToolSpec``), a call the model makes
 (``ToolCall``), our answer to it (``ToolAnswer``), how many tokens a reply
 cost (``Usage``), and one step of a past conversation (``Exchange``).
+
+Beside the interface, two small things that the providers share for asking
+a service which models it offers: ``SECONDS_FOR_A_LIST`` and ``ids_in``.
 """
 
 from __future__ import annotations
@@ -81,6 +84,26 @@ def log_reply(provider_log: logging.Logger, started: float, reply: object) -> No
         provider_log.log(
             DETAIL, "the reply in full, after %.2f s:\n%s", monotonic() - started, as_json(reply)
         )
+
+
+# How long a service is given to say which models it offers. That is asked
+# while a person waits for a list (the chat's /model), so not long.
+SECONDS_FOR_A_LIST = 5.0
+
+
+def ids_in(listed: object) -> list[str]:
+    """Return the IDs in a list of models, as the Anthropic and OpenAI libraries hand it over.
+
+    Both give an object whose ``data`` is a list of models, each with an
+    ``id``. Anything of another shape is passed over: a server may answer
+    the question with something else than a list.
+    """
+
+    data = getattr(listed, "data", None)
+    if not isinstance(data, list):
+        return []
+    ids = [getattr(model, "id", None) for model in data]
+    return [model_id for model_id in ids if isinstance(model_id, str) and model_id]
 
 
 # The name a provider gives to a tool call whose arguments it could not read:

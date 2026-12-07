@@ -525,7 +525,7 @@ Lines that start with `/` are carried out by the program and never sent to the m
 | `/check` | check that every ontology's files say what the project's records say, as `semantic-agent check` does |
 | `/status` | the project, its ontologies and endpoints, as `semantic-agent status` shows them |
 | `/model`, `/model NAME` | list the models; go on with another one, which is given the conversation so far and a note that the model was changed |
-| `/model NAME MODEL-ID` | go on with another model that is reached the same way as `NAME`: another model of your ChatGPT plan, of the `codex` program, of the same server. `/model` lists the ones it knows of: a plan's when you are signed in, a program's when it is installed |
+| `/model NAME MODEL-ID` | go on with another model that is reached the same way as `NAME`: another model of your ChatGPT plan, of the `codex` program, of the same server. `/model` lists the ones it can find out, under each model after `also:`: a plan's when you are signed in, a program's when it is installed, a server's and Anthropic's when they answer. For that, `/model` sends one small question to each server and, if a key is set, to Anthropic or OpenAI; none goes to a model |
 | `/effort LEVEL` | how hard Claude thinks: `low`, `medium`, `high`, `xhigh` or `max` |
 | `/steps N` | how many steps the assistant may take per turn |
 | `/config` | show the settings in use |

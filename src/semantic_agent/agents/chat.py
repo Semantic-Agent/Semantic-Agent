@@ -143,6 +143,10 @@ _NO = ("n", "no")
 _LATER = ("", "l", "later")
 
 
+# How many other models /model lists under one model, at most.
+MOST_NAMES = 12
+
+
 @dataclass
 class ChatIO:
     """How the session reaches the person.
@@ -901,10 +905,14 @@ class ChatSession:
             origin = settings.origins.get(f"models.{name}", "")
             self.io.show(f"  {mark} {name:<10} {describe_model(models[name])}  [{origin}]")
             # The other models that can be had the same way, if that is
-            # known: the names a program takes, when the program is installed.
+            # known: whoever offers them is asked (see ``names_offered``).
             others = [other for other in names_offered(models[name]) if other != models[name].model]
             if others:
-                self.io.show(f"      also: {', '.join(others)}")
+                # A service may list a hundred models; the first few say enough.
+                shown = ", ".join(others[:MOST_NAMES])
+                if len(others) > MOST_NAMES:
+                    shown += f", and {len(others) - MOST_NAMES} more"
+                self.io.show(f"      also: {shown}")
                 listed_more = listed_more or name
         if self.config is None:
             self.io.show("Choose one: /model NAME.")

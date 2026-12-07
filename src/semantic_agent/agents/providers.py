@@ -56,13 +56,27 @@ def provider_for(config: ModelConfig, *, report: Callable[[str], None] | None = 
 def names_offered(config: ModelConfig) -> list[str]:
     """Return the names of models that can be had the way ``config`` is reached.
 
-    Known for a model reached through a program that is installed: Codex
-    is asked for its catalogue, and Claude Code has four short names. For
-    every other model the list is empty. (A ChatGPT plan has a list of its
-    own, see ``plan_models`` in ``chatgpt_provider.py``.)
+    Whoever offers the models is asked:
 
-    Nothing is sent to a model.
+    * a program that is installed: Codex prints its catalogue, and Claude
+      Code has four short names;
+    * Anthropic's API, if there is a key to ask with;
+    * a server that speaks the OpenAI protocol, and OpenAI itself if there
+      is a key.
+
+    The list is empty if it cannot be had: a program that is not installed,
+    no key, a server that is not running or does not answer the question.
+    (A ChatGPT plan has a list of its own, see ``plan_models`` in
+    ``chatgpt_provider.py``.)
+
+    Nothing is sent to a model. To Anthropic and to a server one small
+    request is sent, which costs nothing.
     """
+
+    if config.provider == "anthropic":
+        return AnthropicProvider(config).offered()
+    if config.provider == "openai":
+        return OpenAIProvider(config).offered()
 
     program: ClaudeCode | Codex
     if config.provider == "claude-code":

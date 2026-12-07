@@ -16,11 +16,14 @@ from typing import Any
 import pytest
 from typer.testing import CliRunner
 
-from semantic_agent.agents import ProviderError, RunStore, ToolAnswer, ToolSpec
+from semantic_agent.agents import AGENTS, ProviderError, RunStore, ToolAnswer, ToolSpec
 from semantic_agent.agents.anthropic_provider import AnthropicProvider
+from semantic_agent.agents.chat import ChatIO, ChatSession
 from semantic_agent.agents.openai_provider import OpenAIProvider
+from semantic_agent.agents.providers import names_offered
 from semantic_agent.cli import app
 from semantic_agent.settings import ModelConfig
+from semantic_agent.tools import default_registry
 from semantic_agent.workspace import Workspace, write_manifest
 from standin import StandIn, claude_stream, openai_answer
 
@@ -595,3 +598,113 @@ def test_a_chat_moves_from_a_local_model_to_claude(
     last = messages[4]["content"][-1]["text"]
     assert last.startswith("[Note from the program: The person changed the model.")
     assert last.endswith("Is that all?")
+
+
+# ---------------------------------------------------------------------------
+# Which models a service offers (the chat's /model asks)
+# ---------------------------------------------------------------------------
+
+
+class Person:
+    """Stands in for the terminal: keeps what is shown."""
+
+    def __init__(self) -> None:
+        self.shown: list[str] = []
+
+    def show(self, text: str) -> None:
+        self.shown.append(text)
+
+    def ask(self, _question: str) -> str:
+        return ""
+
+
+def test_anthropic_is_asked_which_models_it_offers(
+    server: StandIn, claude: AnthropicProvider
+) -> None:
+    server.models = ["claude-opus-5-5", "claude-sonnet-5-5"]
+
+    assert claude.offered() == ["claude-opus-5-5", "claude-sonnet-5-5"]
+
+    # One question, with the key the settings name; and nothing went to a model.
+    (question,) = server.questions
+    # (The library sends the key in one of two headers, depending on its version.)
+    sent_key = question.get("x-api-key") or question.get("authorization")
+    assert sent_key is not None and "not-a-real-key" in sent_key
+    assert server.requests == []
+
+
+def test_without_a_key_anthropic_is_not_asked() -> None:
+    # No key is in the shell of a test, and the address is Anthropic's own.
+    # A try to reach it would fail this test (see conftest.py).
+    config = ModelConfig(provider="anthropic", model="claude-opus-5-5")
+
+    assert names_offered(config) == []
+
+
+def test_a_server_is_asked_which_models_it_offers(
+    server: StandIn, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", "a-key-for-openai-only")
+    server.models = ["qwen", "llama"]
+    config = ModelConfig(provider="openai", model="qwen", base_url=f"{server.url}/v1")
+
+    assert names_offered(config) == ["qwen", "llama"]
+
+    # The key for OpenAI's own API is not sent to a server at another address.
+    (question,) = server.questions
+    assert "a-key-for-openai-only" not in question["authorization"]
+    assert server.requests == []
+
+
+def test_a_server_that_does_not_list_its_models_offers_none(server: StandIn) -> None:
+    # `server.models` is left as it is: the server answers that question with "not found".
+    config = ModelConfig(provider="openai", model="qwen", base_url=f"{server.url}/v1")
+
+    assert names_offered(config) == []
+
+
+def test_a_server_that_is_not_running_offers_none() -> None:
+    # Nothing listens on port 9 of this machine.
+    config = ModelConfig(provider="openai", model="qwen", base_url="http://127.0.0.1:9/v1")
+
+    assert names_offered(config) == []
+
+
+def test_without_a_key_openai_is_not_asked() -> None:
+    config = ModelConfig(provider="openai", model="some-model")  # OpenAI's own address
+
+    assert names_offered(config) == []
+
+
+def test_model_lists_what_a_server_offers_and_takes_one_of_it(
+    server: StandIn, tmp_path: Path
+) -> None:
+    server.models = ["qwen", *[f"model-{number}" for number in range(1, 16)]]
+    write_manifest(
+        tmp_path,
+        f'[models.local]\nprovider = "openai"\nmodel = "qwen"\nbase_url = "{server.url}/v1"\n',
+    )
+    person = Person()
+    chat = ChatSession(
+        Workspace.load(tmp_path),
+        AGENTS["assistant"],
+        default_registry(),
+        ChatIO(show=person.show, ask=person.ask),
+        person="ann",
+    )
+
+    chat.handle("/model")
+
+    # Under the model, the others the server lists: the first twelve, and how many more.
+    at = person.shown.index(f"  * local      qwen, at {server.url}/v1  [project]")
+    first_twelve = ", ".join(f"model-{number}" for number in range(1, 13))
+    assert person.shown[at + 1] == f"      also: {first_twelve}, and 3 more"
+    assert "Use one listed after 'also' with: /model local MODEL-ID" in person.shown
+
+    # One of them is taken, and the next message goes to it.
+    chat.handle("/model local model-2")
+    server.answer_json(openai_answer("Hello."))
+    chat.handle("Hi")
+
+    assert server.requests[0]["body"]["model"] == "model-2"
+    assert person.shown[-1] == "Hello."

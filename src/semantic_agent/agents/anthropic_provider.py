@@ -47,11 +47,13 @@ from time import monotonic
 from typing import TYPE_CHECKING, Any
 
 from semantic_agent.agents.provider import (
+    SECONDS_FOR_A_LIST,
     ProviderError,
     Reply,
     Stop,
     ToolCall,
     Usage,
+    ids_in,
     log_reply,
     log_request,
 )
@@ -112,6 +114,37 @@ class AnthropicProvider:
         """
 
         return AnthropicConversation(self._get_client(), self.config, instructions, tools, history)
+
+    def offered(self) -> list[str]:
+        """Return the IDs of the models that can be had where this one is, as far as known.
+
+        Anthropic's API, or the gateway at ``base_url``, is asked for its
+        list of models: one small request, which goes to no model and costs
+        nothing. The list is empty, and nothing is sent, if there is no key
+        to ask with; and it is empty if the question fails for any reason.
+        A person looking at the models they can choose from should not be
+        stopped by a list that cannot be had.
+        """
+
+        # Anthropic's own API needs a key. Without one in the shell nothing
+        # is asked. (A gateway is asked: whether it wants a key is its affair.)
+        variable = self.config.api_key_env or "ANTHROPIC_API_KEY"
+        if self.config.base_url is None and not os.environ.get(variable):
+            return []
+        try:
+            client = self._get_client()
+        except ProviderError:
+            return []  # the library is not installed
+
+        import anthropic
+
+        try:
+            # One try, and not long: this is asked while a person waits.
+            asking = client.with_options(timeout=SECONDS_FOR_A_LIST, max_retries=0)
+            listed = asking.models.list(limit=100)
+        except anthropic.AnthropicError:
+            return []
+        return ids_in(listed)
 
     def _get_client(self) -> Any:
         """Return the library's client, making it on first use."""

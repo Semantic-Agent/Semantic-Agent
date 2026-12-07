@@ -26,6 +26,11 @@ class StandIn:
         # that breaks off).
         self.answers: list[tuple[int, str, bytes, int]] = []
         self.requests: list[dict[str, Any]] = []  # each: path, headers, body (parsed JSON)
+        # The models the server lists when it is asked which it offers, and
+        # the headers of each such question. None: it does not answer that
+        # question (as a server that only knows how to chat).
+        self.models: list[str] | None = None
+        self.questions: list[dict[str, str]] = []
         stand_in = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -41,6 +46,39 @@ class StandIn:
                 self.send_header("Content-Length", str(announced))
                 self.end_headers()
                 self.wfile.write(answer)
+
+            def do_GET(self) -> None:
+                # The one question answered: "which models do you offer?",
+                # in a form that both the Anthropic and the OpenAI library read.
+                if stand_in.models is None or not self.path.split("?")[0].endswith("/models"):
+                    self.send_response(404)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                headers = {name.lower(): value for name, value in self.headers.items()}
+                stand_in.questions.append(headers)
+                listed = [
+                    {
+                        "id": model,
+                        "object": "model",
+                        "type": "model",
+                        "display_name": model,
+                        "created": 0,
+                        "created_at": "2026-01-01T00:00:00Z",
+                        "owned_by": "stand-in",
+                    }
+                    for model in stand_in.models
+                ]
+                answer = {"object": "list", "data": listed, "has_more": False}
+                if stand_in.models:
+                    answer["first_id"] = stand_in.models[0]
+                    answer["last_id"] = stand_in.models[-1]
+                body = json.dumps(answer).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
 
             def log_message(self, *_arguments: object) -> None:
                 pass  # keep the test output quiet

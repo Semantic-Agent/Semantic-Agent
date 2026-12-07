@@ -37,12 +37,14 @@ from time import monotonic
 from typing import TYPE_CHECKING, Any
 
 from semantic_agent.agents.provider import (
+    SECONDS_FOR_A_LIST,
     UNREADABLE_CALL,
     ProviderError,
     Reply,
     Stop,
     ToolCall,
     Usage,
+    ids_in,
     log_reply,
     log_request,
 )
@@ -88,6 +90,33 @@ class OpenAIProvider:
         """
 
         return OpenAIConversation(self._get_client(), self.config, instructions, tools, history)
+
+    def offered(self) -> list[str]:
+        """Return the IDs of the models the server offers, as far as known.
+
+        The server is asked for its list of models: one small request,
+        which goes to no model and costs nothing. The list is empty, and
+        nothing is sent, if a key is needed and there is none; and it is
+        empty if the question fails for any reason (the server is not
+        running, or does not answer it). A person looking at the models
+        they can choose from should not be stopped by a list that cannot
+        be had.
+        """
+
+        try:
+            client = self._get_client()
+        except ProviderError:
+            return []  # no key, or the library is not installed
+
+        import openai
+
+        try:
+            # One try, and not long: this is asked while a person waits.
+            asking = client.with_options(timeout=SECONDS_FOR_A_LIST, max_retries=0)
+            listed = asking.models.list()
+        except openai.OpenAIError:
+            return []
+        return ids_in(listed)
 
     def _get_client(self) -> Any:
         """Return the library's client, making it on first use."""
