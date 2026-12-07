@@ -19,9 +19,10 @@ read from the cache, at a fraction of the price.
 
 Nothing already in the list is ever changed. Claude's thinking is tied to
 the exact conversation it was produced in, and the API refuses a
-conversation whose earlier messages were edited. The list only grows; the
-one exception is a send that fails or is refused, which is taken back whole,
-so that the conversation is as it was before.
+conversation whose earlier messages were edited. The list only grows, with
+two exceptions. A send that fails or is refused is taken back whole, so that
+the conversation is as it was before. And a reply that holds nothing is not
+added: the API accepts no empty reply in the history.
 
 The reply is read as a stream. Claude can think for minutes before it
 answers, and a streamed reply keeps the connection alive meanwhile; the

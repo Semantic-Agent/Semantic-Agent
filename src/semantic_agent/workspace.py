@@ -17,7 +17,9 @@ it, the **project workspace**::
         ├── proposals/              proposals
         ├── history/changes.jsonl   every decision, in order
         ├── runs/                   agent runs and chats
-        └── cache/                  can be deleted: the endpoint's store, logs
+        ├── state.json              where each ontology stands (see state.py)
+        └── cache/                  can be deleted: the endpoint's store and pid
+                                    file, the debug logs, the lock
 
 So your files and the tool's are never mixed, and the hidden folder holds
 the state of the project: move or copy the project folder, and it comes

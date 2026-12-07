@@ -2,7 +2,7 @@
 
 The files in this folder:
 
-* ``driver.py``    what every engine must be able to do (start, stop, status, load)
+* ``driver.py``    what every engine must be able to do (start, stop, status, load, query, ...)
 * ``oxigraph.py``  how those actions are carried out with Oxigraph
 * ``process.py``   how a server is started in the background and found again
 

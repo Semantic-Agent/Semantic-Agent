@@ -338,9 +338,10 @@ def _restore_disjoint_groups(ontology: pyhornedowl.PyIndexedOntology, graph: Gra
     "A with C" and "A with D". The pairs that do not involve the first class
     (B with C, B with D, C with D) are lost.
 
-    We put them back: for every such statement with three or more classes we
-    add a "disjoint with" triple for every pair to ``graph``. Only named
-    classes are handled; nameless formulas in such a group are rare.
+    We put them back: for every such statement we add a "disjoint with"
+    triple for every pair to ``graph``. (For a statement about two classes
+    that is the one pair it already has.) Only named classes are handled;
+    nameless formulas in such a group are rare.
     """
 
     for statement in ontology.get_axioms():

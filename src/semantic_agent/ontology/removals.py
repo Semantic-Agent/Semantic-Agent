@@ -428,7 +428,10 @@ def removals_for(statements: Graph, *, proposal: str = "") -> list[Removal]:
                 )
             )
 
-    # Sort, so that the same statements always give the same list.
+    # Sort, so that the entries come in a fixed order. For plain statements
+    # the same statements then always give the same list. Not so for a
+    # formula: its entry holds the made-up names of its nameless nodes,
+    # which differ from one reading of a file to the next.
     removals.sort(
         key=lambda removal: (
             removal.kind,
@@ -442,7 +445,13 @@ def removals_for(statements: Graph, *, proposal: str = "") -> list[Removal]:
 
 
 def _as_n_triples(graph: Graph) -> str:
-    """Write a small graph as N-Triples text, with its lines in a fixed order."""
+    """Write a small graph as N-Triples text, with its lines sorted.
+
+    The text is the same each time for statements between named things. A
+    nameless node is written with a made-up name, which differs from one
+    reading of a file to the next; formulas are therefore compared by what
+    they say, never by this text.
+    """
 
     # rdflib writes one statement per line. Cut at the line end "\n" only.
     # `splitlines()` would also cut at other characters, such as U+2028,

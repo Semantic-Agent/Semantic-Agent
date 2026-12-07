@@ -7,8 +7,11 @@ actually saw. They live in the ``blocks/`` folder of the workspace::
     blocks/
         b-0d0162bffa.json     one block, with all its versions
 
-Nothing in a block file is ever removed. Saving a block that already exists
-writes the file again with one more version at the end.
+No version is ever taken out of a block file. Saving a block that already
+exists writes the file again, with one more version at the end or with a
+version marked as verified. (One case is still open: content that returns
+to an earlier state is kept twice under the same fingerprint, and a mark is
+then written to both entries; see ``verify.py``.)
 
 Whoever changes a block reads its file, works out the new one and writes it.
 All of that is done while holding the project's lock (``BlockStore.lock``),

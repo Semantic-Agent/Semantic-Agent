@@ -1,7 +1,8 @@
 """Tools: the things an agent can do.
 
 A tool is a function with a name, a description and typed arguments, defined
-once and usable by an agent, from the command line and from Python. How
+once and usable by an agent, by a chat program through MCP, from the command
+line and from Python. How
 tools work is explained in ``registry.py``.
 
 The files in this folder:

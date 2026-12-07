@@ -1,8 +1,8 @@
 """The interface between the agent loop and a language model.
 
 The loop never talks to a model's own library. It talks to two small
-interfaces defined here, and every model (Claude, an OpenAI-style server,
-the scripted model used in tests) is written to fit them:
+interfaces defined here, and every model (Claude, an OpenAI-style server, a
+ChatGPT plan, the scripted model used in tests) is written to fit them:
 
 * a ``Provider`` starts a ``Conversation``, given the instructions and the
   tools the model may use;
@@ -142,8 +142,10 @@ class Conversation(Protocol):
 
         ``on_text``, if given, is called with each piece of the model's
         words as it arrives, so that a person can read along. The pieces
-        together are the reply's text; the reply that is returned at the
-        end holds it whole, and is the one that counts. A provider that
+        together are the model's words as they were written. The reply that
+        is returned at the end holds the text whole, and is the one that
+        counts: a provider may join separate parts of the text there with a
+        line break that never came as a piece. A provider that
         cannot hand the words over piece by piece calls ``on_text`` once,
         with all of them.
 

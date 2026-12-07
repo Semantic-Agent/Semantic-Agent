@@ -1,8 +1,9 @@
 """The record of a run: everything an agent was told, said and did.
 
-A run is kept as one JSON file in the workspace's ``runs/`` folder, and is
-written again after every step, so that a run that is interrupted or runs
-into a limit still leaves a complete record up to that point.
+A run is kept as one JSON file in the workspace's ``runs/`` folder. An
+agent's run is written again after every step, so that a run that is
+interrupted or runs into a limit still leaves a complete record up to that
+point. A chat is written at the end of every turn.
 
 The record answers, long afterwards: what was the agent asked, what was it
 told, which tools did it use with which arguments, what came back, how long

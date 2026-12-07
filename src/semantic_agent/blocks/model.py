@@ -107,7 +107,8 @@ class Selector(_Record):
             return f"the result of the query: {one_line(self.query)}"
         if self.kind == "written":
             return "written, not taken from an ontology"
-        # union
+        # union. (A "statement" recipe that names no statement ends here too,
+        # and gives an empty text; `select` refuses to carry such a recipe out.)
         return " + ".join(part.describe() for part in self.parts)
 
     def title(self) -> str:

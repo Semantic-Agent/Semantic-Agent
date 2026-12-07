@@ -5,10 +5,11 @@ Today the only engine is Oxigraph (see ``oxigraph.py``), but others, such as
 Fuseki or GraphDB, should be easy to add.
 
 To make that possible, the rest of the program never talks to Oxigraph
-directly. It only uses the four actions listed in ``EndpointDriver`` below:
-start, stop, status and load. A "driver" is the piece of code that carries
-out those actions for one particular engine. To support a new engine, write a
-new driver with the same four methods; nothing else has to change.
+directly. It only uses the seven actions listed in ``EndpointDriver`` below:
+start, stop and status for the server; load, load_dataset and drop_graph for
+what it holds; and query. A "driver" is the piece of code that carries out
+those actions for one particular engine. To support a new engine, write a
+new driver with the same seven methods; nothing else has to change.
 """
 
 from __future__ import annotations
@@ -69,7 +70,11 @@ class EndpointDriver(Protocol):
         ...
 
     def status(self) -> EndpointStatus:
-        """Say whether the server is running. Changes nothing."""
+        """Say whether the server is running. The server and its data are not touched.
+
+        A driver may put its own notes right while it looks: Oxigraph's
+        removes a pid file left behind by a server that is gone.
+        """
         ...
 
     def load(self, graph_iri: str, source: Path) -> int:

@@ -361,8 +361,14 @@ def write_block_tool(context: ToolContext, arguments: WriteBlockArguments) -> st
 
 class ReviseBlockArguments(Arguments):
     block: str = Field(description="The id of a written block, such as b-7c1e22a0b4.")
-    text: str = Field(default="", description="The new content, in plain words; or give ...")
-    statements: str = Field(default="", description="... the new content as Turtle. Not both.")
+    text: str = Field(
+        default="",
+        description="The new content, in plain words. Give this or 'statements', not both.",
+    )
+    statements: str = Field(
+        default="",
+        description="The new content as Turtle. Give this or 'text', not both.",
+    )
 
 
 def revise_block_tool(context: ToolContext, arguments: ReviseBlockArguments) -> str:

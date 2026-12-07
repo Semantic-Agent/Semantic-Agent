@@ -46,7 +46,9 @@ if TYPE_CHECKING:
     from semantic_agent.agents import Agent, Run, StepRecord
 
 # The two groups of sub-commands. `cli.py` attaches them to the main application.
-agent_app = typer.Typer(help="List the agents and see what a model is told.", no_args_is_help=True)
+agent_app = typer.Typer(
+    help="List the agents, see what a model is told, and run one.", no_args_is_help=True
+)
 run_app = typer.Typer(help="List and read the records of agent runs.", no_args_is_help=True)
 
 # How much of a long text `run show` prints, unless --full is given.

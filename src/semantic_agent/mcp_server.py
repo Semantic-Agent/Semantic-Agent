@@ -12,7 +12,8 @@ function that returns text.
 
 What it does not do: the other program owns the conversation, so there is
 no record of the session here, no limit on steps, and no check of results.
-For those, see the agent loop (planned).
+For those, see the agent loop (``agents/loop.py``) and the chat
+(``agents/chat.py``).
 
 How it is started::
 

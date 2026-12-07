@@ -27,7 +27,8 @@ Commands defined here::
     semantic-agent tool ...              list the tools agents use; run one (see cli_tool.py)
     semantic-agent memory ...            sync and query long-term memory (see cli_memory.py)
     semantic-agent mcp                   offer the tools to a chat program such as Claude Code
-    semantic-agent agent ...             list the agents and what they are told (see cli_agent.py)
+    semantic-agent agent ...             list the agents, show what they are told, run one
+                                         (see cli_agent.py)
     semantic-agent run ...               read the records of agent runs (see cli_agent.py)
     semantic-agent chat                  talk with the assistant (see cli_chat.py)
     semantic-agent config                show the settings in use (see cli_config.py)
@@ -566,7 +567,7 @@ def export(
         typer.Option(
             "--to",
             dir_okay=False,  # it must be a file, not a folder
-            help="File to write: .ttl (Turtle), .owl or .rdf (RDF/XML), .nt or .jsonld.",
+            help="File to write: .ttl (Turtle), .owl, .rdf or .xml (RDF/XML), .nt or .jsonld.",
         ),
     ],
     force: Annotated[bool, typer.Option("--force", help="Replace the file if it exists.")] = False,

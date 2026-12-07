@@ -10,9 +10,10 @@ needs to use it:
   function runs and can be shown to the model as a JSON Schema;
 * its effect: does it only look, write working material, or propose a change?
 
-A tool that is defined once can be used in three ways:
+A tool that is defined once can be used in four ways:
 
 * by an agent, which is shown the name, description and argument schema;
+* by a chat program such as Claude Code, through MCP (``mcp_server.py``);
 * from the command line: ``semantic-agent tool run NAME --args '{...}'``;
 * from Python: ``registry.run(context, "search_entities", {...})``.
 

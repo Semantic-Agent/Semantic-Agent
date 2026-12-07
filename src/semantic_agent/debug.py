@@ -608,7 +608,8 @@ def end(because: str = "") -> None:
 
         _open_the_file(session.file, system_dir() / LOGS_DIR_NAME)
 
-    # Leave the logging as it was found.
+    # Take our handlers off, and put the logger back to how Python makes
+    # one: no level of its own, and its lines passed on to the loggers above.
     _PACKAGE_LOGGER.removeHandler(session.file)
     if session.screen is not None:
         _PACKAGE_LOGGER.removeHandler(session.screen)

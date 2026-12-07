@@ -22,8 +22,8 @@ workspace's cache, ``.semantic-space/cache/endpoints/<name>/``::
     server.pid    the process id of the running server
     server.log    what the server printed
 
-The methods of ``OxigraphDriver`` are the four actions required by
-``EndpointDriver`` in ``driver.py``: start, stop, status and load.
+The methods of ``OxigraphDriver`` are the seven actions required by
+``EndpointDriver`` in ``driver.py``.
 """
 
 from __future__ import annotations
@@ -70,6 +70,8 @@ _REQUEST_TIMEOUT_S = 300.0
 # Which RDF format we assume for each file ending. The server needs to be
 # told the format (the "media type") of a file we upload.
 # Note: ".owl" is assumed to be RDF/XML, the most common case.
+# (The tool itself uploads only ".nt" and ".ttl" files that it wrote; the
+# other endings are for a file handed to `load` by other code.)
 _MEDIA_TYPE_FOR_SUFFIX = {
     ".jsonld": "application/ld+json",
     ".nt": "application/n-triples",

@@ -34,9 +34,9 @@ them: someone edited one by hand, or a change was interrupted half-way. The
 tool then says so before it does anything else, instead of working on a
 state nobody intended.
 
-``format`` is the number of the workspace's layout. A newer version of the
-tool can bring an older workspace up to date; this version refuses a
-workspace that a newer one has written, instead of damaging it.
+``format`` is the number of the workspace's layout. There is one layout so
+far, and no code that brings an older one up to date. This version refuses
+a workspace that a newer one has written, instead of damaging it.
 """
 
 from __future__ import annotations

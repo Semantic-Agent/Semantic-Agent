@@ -1,7 +1,8 @@
 """Pieces that every group of commands needs.
 
-The commands are spread over several files (``cli.py`` for the main ones,
-``cli_block.py`` for the ``block`` commands). This file holds what they
+The commands are spread over several files: ``cli.py`` for the main ones,
+and one file for each group, such as ``cli_block.py`` for the ``block``
+commands and ``cli_agent.py`` for ``agent`` and ``run``. This file holds what they
 share: the ``--project`` and ``--by`` options, finding and loading the
 project's workspace, and the helpers that stop the program with a readable
 error.

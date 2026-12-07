@@ -11,6 +11,7 @@ The files in this folder:
 * ``scripted.py``  a model whose replies are fixed in advance, for tests
 * ``anthropic_provider.py``  Claude, through Anthropic's API
 * ``openai_provider.py``     OpenAI, and local servers such as vLLM that speak its protocol
+* ``chatgpt_provider.py``    a ChatGPT plan, after signing in
 * ``providers.py``  chooses the provider for a model named in the manifest
 * ``context.py``   what a model is told: instructions, and a briefing on the workspace
 * ``catalog.py``   the agents that exist

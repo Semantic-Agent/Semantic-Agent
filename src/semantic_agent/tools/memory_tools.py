@@ -29,7 +29,9 @@ class QueryMemoryArguments(Arguments):
             "prefixes sa:, rdf:, rdfs:, owl:, xsd: and skos: need not be declared."
         )
     )
-    limit: int = Field(default=200, ge=1, le=2000, description="At most this many rows.")
+    limit: int = Field(
+        default=200, ge=1, le=2000, description="At most this many rows of a SELECT are returned."
+    )
 
 
 def query_memory(context: ToolContext, arguments: QueryMemoryArguments) -> str:

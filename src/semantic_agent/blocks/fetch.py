@@ -30,7 +30,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
 
-from rdflib import BNode, Graph, URIRef
+from rdflib import Graph, URIRef
 from rdflib.compare import to_isomorphic
 
 from semantic_agent.blocks.model import Block, BlockError, BlockVersion, Selector, block_id
@@ -215,6 +215,6 @@ def _about(selector: Selector, selection: Selection) -> tuple[str, ...]:
         return ()  # plain text or a table: we cannot tell
     subjects = set()
     for subject in selection.statements.subjects():
-        if isinstance(subject, URIRef) and not isinstance(subject, BNode):
+        if isinstance(subject, URIRef):  # a named thing; a nameless node is not one
             subjects.add(str(subject))
     return tuple(sorted(subjects))

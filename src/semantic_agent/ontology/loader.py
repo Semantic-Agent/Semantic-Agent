@@ -26,8 +26,20 @@ What is read, for OWL 1 and OWL 2 alike:
 * individuals: labels and the classes they belong to
 * the ontology's own IRI, version IRI and list of imports
 
-Not done: imported ontologies are listed but not loaded, and statements
-between individuals (who knows whom) stay in the endpoint only.
+Not done:
+
+* imported ontologies are listed but not loaded;
+* statements between individuals (who knows whom) stay in the endpoint only;
+* a file with two ``owl:Ontology`` nodes: only one is read (the one with
+  an IRI, or the first in alphabetical order), and the imports and the
+  version IRI of the other are left out;
+* a text in a regional form of English, such as ``@en-GB``, does not count
+  as English: only ``@en`` and a text without a language are preferred;
+* of the SKOS relations only ``skos:broader`` gives a parent: a vocabulary
+  written with ``skos:narrower`` alone has no hierarchy here;
+* a class that is used but never declared (``:Dog rdfs:subClassOf
+  :Animal`` without ``:Dog a owl:Class``) is not a class here, and what
+  is said to be one of its members is not an individual.
 
 RDFS and SKOS vocabularies are read the same way; they simply use fewer of
 these features.
