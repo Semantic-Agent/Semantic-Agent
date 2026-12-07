@@ -15,6 +15,7 @@ from pathlib import Path
 
 import pytest
 
+from semantic_agent.agents.record import RunStore, new_run
 from semantic_agent.blocks import BlockStore, verify_block
 from semantic_agent.ontology import fingerprint_of
 from semantic_agent.proposals import ProposalStore, accept_proposal, read_change_log
@@ -460,6 +461,9 @@ def arguments_for_every_tool(
     assert written.ok and second.ok
     written_block = block_ref(written).split("@")[0]
     second_block = block_ref(second).split("@")[0]
+    # The record of a run, for the tool that shows one. No model is needed to write it.
+    recorded = new_run("explorer", "Which books?", "scripted", "Answer.", [])
+    RunStore(context.workspace.runs_dir).save(recorded)
 
     return {
         "list_ontologies": {},
@@ -494,6 +498,8 @@ def arguments_for_every_tool(
         "query_memory": {"query": "ASK { ?s ?p ?o }"},
         "check_project": {},
         "inspect_ontology": {"ontology": "library"},
+        "list_runs": {},
+        "show_run": {"run": recorded.id},
         # The project declares no endpoint, so this tool only says so. With
         # one, it is run in test_tool_doors.py.
         "endpoint_status": {},

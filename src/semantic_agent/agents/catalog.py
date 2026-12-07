@@ -271,6 +271,8 @@ ASSISTANT = Agent(
         "show_history",
         "endpoint_status",
         "inspect_ontology",
+        "list_runs",
+        "show_run",
     ),
     result=NoResult,
     check=_talks,

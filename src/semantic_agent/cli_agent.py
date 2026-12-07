@@ -26,15 +26,13 @@ from semantic_agent.agents import (
     FINISH,
     GIVE_UP,
     Limits,
-    RunError,
-    RunStore,
     briefing,
     instructions_for,
     missing_tools,
     provider_for,
     run_agent,
 )
-from semantic_agent.cli_common import ProjectDir, fail, load_workspace, project_option
+from semantic_agent.cli_common import ProjectDir, fail, load_workspace, project_option, run_tool
 from semantic_agent.errors import SemanticAgentError
 from semantic_agent.tools import default_registry
 
@@ -50,9 +48,6 @@ agent_app = typer.Typer(
     help="List the agents, see what a model is told, and run one.", no_args_is_help=True
 )
 run_app = typer.Typer(help="List and read the records of agent runs.", no_args_is_help=True)
-
-# How much of a long text `run show` prints, unless --full is given.
-_SHORT = 400
 
 
 # ---------------------------------------------------------------------------
@@ -210,19 +205,8 @@ def run_list(workspace: ProjectDir = None) -> None:
     """List the runs kept in the workspace, oldest first."""
 
     ws = load_workspace(workspace)
-    try:
-        runs = RunStore(ws.runs_dir).all()
-    except RunError as error:
-        fail(str(error))
-
-    for run in runs:
-        started = run.started_at.strftime("%Y-%m-%d %H:%M")
-        typer.echo(
-            f"{run.id}  {started}  {run.agent:<9}  {run.outcome:<10}  "
-            f"{len(run.steps):>2} steps  {_one_line(run.goal, 60)}"
-        )
-    if not runs:
-        typer.echo("No runs.")
+    # The work is the tool's (see tools/run_tools.py).
+    run_tool(ws, "list_runs")
 
 
 @run_app.command("show")
@@ -236,22 +220,8 @@ def run_show(
     """Print one run: what the agent was asked, each step, and how it ended."""
 
     ws = load_workspace(workspace)
-    try:
-        run = RunStore(ws.runs_dir).get(run_id)
-    except RunError as error:
-        fail(str(error))
-
-    _print_run_heading(run)
-    for number, step in enumerate(run.steps, start=1):
-        typer.echo("")
-        _print_step(number, step, full)
-
-    typer.echo("")
-    typer.echo(f"Outcome: {run.outcome}")
-    if run.problem:
-        typer.echo(f"  {run.problem}")
-    if run.result is not None:
-        typer.echo(json.dumps(run.result, indent=2, ensure_ascii=False))
+    # The work is the tool's (see tools/run_tools.py).
+    run_tool(ws, "show_run", run=run_id, full=full)
 
 
 # ---------------------------------------------------------------------------
@@ -313,62 +283,6 @@ def _print_outcome(run: Run, project: Path | None) -> None:
     )
     # `project` is what --project named, if anything; the hint names it again.
     typer.echo(f"To read it again: semantic-agent run show {run.id}{project_option(project)}")
-
-
-def _print_run_heading(run: Run) -> None:
-    """Print the lines about a run as a whole."""
-
-    input_tokens, output_tokens, cached_tokens = run.tokens()
-    typer.echo(f"Run {run.id}  ({run.kind})")
-    typer.echo(f"  agent:   {run.agent}")
-    typer.echo(f"  model:   {run.model}")
-    typer.echo(f"  goal:    {run.goal}")
-    typer.echo(f"  started: {run.started_at.strftime('%Y-%m-%d %H:%M:%S')} UTC")
-    typer.echo(
-        f"  tokens:  {input_tokens} in ({cached_tokens} of them cached), {output_tokens} out"
-    )
-
-
-def _print_step(number: int, step: StepRecord, full: bool) -> None:
-    """Print one step: what the model said, and each tool it called with the answer."""
-
-    typer.echo(f"Step {number}  ({step.model}, {step.seconds:g} s, stop: {step.stop})")
-    if step.sent:
-        # What the model was sent in words. The end matters most: in a chat
-        # it is what the person said, in a run it is the goal; what stands
-        # in front of it is the briefing on the workspace.
-        typer.echo("  sent: " + _shorten_start(step.sent, full).replace("\n", "\n        "))
-    if step.reply:
-        typer.echo("  says: " + _shorten(step.reply, full).replace("\n", "\n        "))
-    for call in step.calls:
-        arguments = json.dumps(call.arguments, ensure_ascii=False)
-        typer.echo(f"  calls {call.name} {_shorten(arguments, full)}")
-        if call.ok is None:
-            continue  # finish or give_up, which nothing answered
-        mark = "ok" if call.ok else "failed"
-        answer = _shorten(call.answer, full).replace("\n", "\n      ")
-        typer.echo(f"    -> {mark}: {answer}")
-        if call.fault:
-            # A bug in the program. Its traceback is never shortened: it is
-            # what the bug is found by.
-            typer.echo("       a fault of the program; its traceback:")
-            typer.echo("         " + call.fault.replace("\n", "\n         "))
-
-
-def _shorten(text: str, full: bool) -> str:
-    """Return ``text``, cut to a readable length unless ``full`` is set."""
-
-    if full or len(text) <= _SHORT:
-        return text
-    return text[:_SHORT] + f" ... ({len(text) - _SHORT} more characters; --full shows all)"
-
-
-def _shorten_start(text: str, full: bool) -> str:
-    """Return ``text``, with its beginning cut off unless ``full`` is set."""
-
-    if full or len(text) <= _SHORT:
-        return text
-    return f"({len(text) - _SHORT} earlier characters; --full shows all) ... " + text[-_SHORT:]
 
 
 def _one_line(text: str, limit: int) -> str:

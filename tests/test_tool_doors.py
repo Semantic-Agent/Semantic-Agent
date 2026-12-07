@@ -8,11 +8,13 @@ the same project and compare the two, character for character.
 Whoever makes a command a door to a tool adds a row to ``DOORS``.
 """
 
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 from typer.testing import CliRunner
 
+from semantic_agent.agents.record import CallRecord, Run, RunStore, StepRecord
 from semantic_agent.blocks import BlockStore, Selector, fetch_block
 from semantic_agent.cli import app
 from semantic_agent.endpoints import EndpointDriver
@@ -37,16 +39,65 @@ LIBRARY_TTL = """\
 :Novel a owl:Class ; rdfs:subClassOf :Book .
 """
 
+# The id of the run the project holds. It is fixed here so that the rows of
+# DOORS can name it: the loop makes a run's id from the moment it starts.
+RUN = "r-0123456789"
+
+
+def a_recorded_run() -> Run:
+    """The record of a run of the explorer: a search, then its result.
+
+    It is written by hand, in the form the loop writes, so no model is
+    needed. What the model was sent first is long, so that ``run show``
+    shortens it unless --full is given.
+    """
+
+    return Run(
+        id=RUN,
+        agent="explorer",
+        goal="Which books?",
+        model="scripted",
+        instructions="Answer questions about the ontologies.",
+        tools=["search_entities", "finish"],
+        started_at=datetime(2026, 12, 1, 9, 30, tzinfo=UTC),
+        steps=[
+            StepRecord(
+                sent="A briefing on the project. " * 20 + "\nYour task:\nWhich books?",
+                reply="Let me look.",
+                calls=[
+                    CallRecord(
+                        name="search_entities",
+                        arguments={"ontology": "library", "text": "novel"},
+                        ok=True,
+                        answer="class  Novel  <http://example.org/lib#Novel>",
+                    )
+                ],
+                stop="tools",
+                model="scripted",
+            ),
+            StepRecord(
+                sent="",
+                reply="",
+                calls=[CallRecord(name="finish", arguments={"answer": "Novel."})],
+                stop="tools",
+                model="scripted",
+            ),
+        ],
+        outcome="finished",
+        result={"answer": "Novel."},
+    )
+
 
 @pytest.fixture
 def project(tmp_path: Path) -> Workspace:
-    """A project with the library ontology added, and one accepted change."""
+    """A project with the library ontology added, one accepted change, and one recorded run."""
 
     create_manifest(tmp_path)
     (tmp_path / "library.ttl").write_text(LIBRARY_TTL, encoding="utf-8")
     workspace, _name = add_ontology(Workspace.load(tmp_path), tmp_path / "library.ttl")
     added = propose_add(workspace, "library", ":Essay a owl:Class .")
     accept_proposal(workspace, added.id)
+    RunStore(workspace.runs_dir).save(a_recorded_run())
     return workspace
 
 
@@ -57,6 +108,9 @@ DOORS: list[tuple[list[str], str, dict[str, object]]] = [
     (["proposal", "history"], "show_history", {}),
     (["endpoint", "status"], "endpoint_status", {}),
     (["inspect", "library"], "inspect_ontology", {"ontology": "library"}),
+    (["run", "list"], "list_runs", {}),
+    (["run", "show", RUN], "show_run", {"run": RUN}),
+    (["run", "show", RUN, "--full"], "show_run", {"run": RUN, "full": True}),
 ]
 
 
@@ -102,9 +156,12 @@ def test_the_tool_of_a_command_names_that_command(
     assert found is not None
     # "block get --about" is the command "block get", used with --about.
     command = found.command.partition(" --")[0].split()
-    # The words typed begin with the command. What follows it is what the
-    # command is given, such as the name of an ontology after "inspect".
-    assert words[: len(command)] == command
+    # The words typed, without the options, are the command, then the values
+    # it is given: "run show r-0123456789" is "run show", given a run's id.
+    typed = [word for word in words if not word.startswith("-")]
+    given = [str(value) for value in arguments.values()]
+    assert typed[: len(command)] == command
+    assert all(word in given for word in typed[len(command) :])
 
 
 # ----- check ------------------------------------------------------------------------------
@@ -461,6 +518,61 @@ def test_inspect_of_an_ontology_whose_file_cannot_be_read_is_an_error(
     # Nothing is listed; the error names the file, with its full path.
     assert typed.output.startswith(f"Error: cannot read {project.root / 'lost.ttl'}: ")
     assert typed.output.count("\n") == 1
+
+
+# ----- run list, run show -----------------------------------------------------------------
+
+
+def test_run_list_without_runs_prints_what_its_tool_gives(project: Workspace) -> None:
+    RunStore(project.runs_dir).path_of(RUN).unlink()
+    expected = what_the_command_should_print(project, "list_runs", {})
+
+    typed = runner.invoke(app, ["run", "list", "--project", str(project.root)])
+
+    assert typed.exit_code == 0
+    assert typed.output == expected == "No runs.\n"
+
+
+def test_run_show_of_a_run_that_is_not_there_prints_the_error_of_its_tool(
+    project: Workspace,
+) -> None:
+    expected = what_the_command_should_print(project, "show_run", {"run": "r-0000000000"})
+
+    typed = runner.invoke(app, ["run", "show", "r-0000000000", "--project", str(project.root)])
+
+    assert typed.exit_code == 1
+    assert typed.output == expected
+    assert expected.startswith("Error: no run 'r-0000000000' in ")
+
+
+@pytest.mark.parametrize(
+    ("words", "tool", "arguments"),
+    [(["run", "list"], "list_runs", {}), (["run", "show", RUN], "show_run", {"run": RUN})],
+)
+def test_a_run_file_that_cannot_be_read_is_printed_as_the_error_of_the_tool(
+    project: Workspace, words: list[str], tool: str, arguments: dict[str, object]
+) -> None:
+    RunStore(project.runs_dir).path_of(RUN).write_text("not a run", encoding="utf-8")
+    expected = what_the_command_should_print(project, tool, arguments)
+
+    typed = runner.invoke(app, [*words, "--project", str(project.root)])
+
+    assert typed.exit_code == 1
+    assert typed.output == expected
+    assert expected.startswith("Error: ")
+    assert f"{RUN}.json is not a valid run file:\n" in expected
+
+
+def test_show_run_tells_a_model_of_a_missing_run_without_the_full_path(
+    project: Workspace,
+) -> None:
+    context = ToolContext(workspace=Workspace.load(project.root))
+
+    result = default_registry().run(context, "show_run", {"run": "r-0000000000"})
+
+    assert not result.ok
+    assert result.text.startswith("no run 'r-0000000000' in <workspace>")
+    assert str(project.root) not in result.text
 
 
 # ----- the debug mode ---------------------------------------------------------------------

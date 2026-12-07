@@ -103,8 +103,6 @@ COMMANDS_WITH_NO_TOOL_YET = (
     # They only look.
     "status",
     "config",
-    "run list",
-    "run show",
     "agent list",
     "agent show",
     # It brings the endpoint up to date: a copy that can be rebuilt.

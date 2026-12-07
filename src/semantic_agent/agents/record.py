@@ -13,11 +13,19 @@ did it take, how many tokens did it cost, and how did it end.
 * ``StepRecord``  one reply of the model, with the calls it made
 * ``Run``         the whole run
 * ``RunStore``    reads and writes the files
+* ``runs_as_text``  the runs, one per line
+* ``run_as_text``   one run, step by step
+
+These two are what the tools ``list_runs`` and ``show_run`` return
+(``tools/run_tools.py``), and so what the commands ``semantic-agent run
+list`` and ``run show`` print: a person and a language model read the same
+text.
 """
 
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import re
 from datetime import UTC, datetime
@@ -34,6 +42,7 @@ from semantic_agent.settings import describe_problems
 # Imports under TYPE_CHECKING are only used by the type checker (mypy), not
 # when the program runs.
 if TYPE_CHECKING:
+    from collections.abc import Sequence
     from pathlib import Path
 
 # What this file writes down in debug mode (see debug.py).
@@ -44,6 +53,10 @@ log = logging.getLogger(__name__)
 # looks up nothing that has another form: not a path, and not a character
 # that no file name can hold.
 _RUN_ID = re.compile(r"r-[0-9a-f]{10}")
+
+# How much of a long text `run_as_text` writes, unless it is asked for every
+# text in full.
+_SHORT = 400
 
 # How a run can end. "running" means it has not ended yet.
 Outcome = Literal[
@@ -249,3 +262,108 @@ class RunStore:
             runs.append(self.get(path.stem))
         runs.sort(key=lambda run: run.started_at)
         return runs
+
+
+def runs_as_text(runs: Sequence[Run]) -> str:
+    """Write runs as text: one run per line, in the order given.
+
+    ``runs`` are the runs as ``RunStore.all`` returns them, oldest first. A
+    line gives the id, when the run started (UTC), the agent, how it ended,
+    how many steps it took, and what it was asked, on one line and cut at
+    60 characters::
+
+        r-3f9a1c0b72  2026-12-01 09:30  explorer   finished     2 steps  Which books?
+    """
+
+    lines = []
+    for run in runs:
+        started = run.started_at.strftime("%Y-%m-%d %H:%M")
+        lines.append(
+            f"{run.id}  {started}  {run.agent:<9}  {run.outcome:<10}  "
+            f"{len(run.steps):>2} steps  {_one_line(run.goal, 60)}"
+        )
+
+    if not lines:
+        return "No runs."
+    return "\n".join(lines)
+
+
+def run_as_text(run: Run, *, full: bool = False) -> str:
+    """Write one run as text: a few lines about it, each step, and how it ended.
+
+    A step says what the model was sent and what it said, and each tool it
+    called with the answer. A text longer than 400 characters is cut unless
+    ``full`` is set, and the cut says how much was left out, and that
+    "--full shows all" (the option of ``semantic-agent run show``). The
+    traceback of a fault of the program is never cut.
+    """
+
+    input_tokens, output_tokens, cached_tokens = run.tokens()
+    lines = [
+        f"Run {run.id}  ({run.kind})",
+        f"  agent:   {run.agent}",
+        f"  model:   {run.model}",
+        f"  goal:    {run.goal}",
+        f"  started: {run.started_at.strftime('%Y-%m-%d %H:%M:%S')} UTC",
+        f"  tokens:  {input_tokens} in ({cached_tokens} of them cached), {output_tokens} out",
+    ]
+    for number, step in enumerate(run.steps, start=1):
+        lines.append("")
+        lines += _step_as_lines(number, step, full)
+
+    lines += ["", f"Outcome: {run.outcome}"]
+    if run.problem:
+        lines.append(f"  {run.problem}")
+    if run.result is not None:
+        lines.append(json.dumps(run.result, indent=2, ensure_ascii=False))
+    return "\n".join(lines)
+
+
+def _step_as_lines(number: int, step: StepRecord, full: bool) -> list[str]:
+    """Write one step: what the model said, and each tool it called with the answer."""
+
+    lines = [f"Step {number}  ({step.model}, {step.seconds:g} s, stop: {step.stop})"]
+    if step.sent:
+        # What the model was sent in words. The end matters most: in a chat
+        # it is what the person said, in a run it is the goal; what stands
+        # in front of it is the briefing on the workspace.
+        lines.append("  sent: " + _shorten_start(step.sent, full).replace("\n", "\n        "))
+    if step.reply:
+        lines.append("  says: " + _shorten(step.reply, full).replace("\n", "\n        "))
+    for call in step.calls:
+        arguments = json.dumps(call.arguments, ensure_ascii=False)
+        lines.append(f"  calls {call.name} {_shorten(arguments, full)}")
+        if call.ok is None:
+            continue  # finish or give_up, which nothing answered
+        mark = "ok" if call.ok else "failed"
+        answer = _shorten(call.answer, full).replace("\n", "\n      ")
+        lines.append(f"    -> {mark}: {answer}")
+        if call.fault:
+            # A bug in the program. Its traceback is never shortened: it is
+            # what the bug is found by.
+            lines.append("       a fault of the program; its traceback:")
+            lines.append("         " + call.fault.replace("\n", "\n         "))
+    return lines
+
+
+def _shorten(text: str, full: bool) -> str:
+    """Return ``text``, cut to a readable length unless ``full`` is set."""
+
+    if full or len(text) <= _SHORT:
+        return text
+    return text[:_SHORT] + f" ... ({len(text) - _SHORT} more characters; --full shows all)"
+
+
+def _shorten_start(text: str, full: bool) -> str:
+    """Return ``text``, with its beginning cut off unless ``full`` is set."""
+
+    if full or len(text) <= _SHORT:
+        return text
+    return f"({len(text) - _SHORT} earlier characters; --full shows all) ... " + text[-_SHORT:]
+
+
+def _one_line(text: str, limit: int) -> str:
+    """Squeeze ``text`` onto one line and shorten it to ``limit`` characters."""
+
+    squeezed = " ".join(text.split())
+    return squeezed if len(squeezed) <= limit else squeezed[: limit - 1] + "…"

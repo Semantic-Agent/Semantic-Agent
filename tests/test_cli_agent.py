@@ -158,6 +158,20 @@ def test_run_show_reports_an_unknown_run(workspace: Workspace) -> None:
     assert "no run 'r-0000000000'" in output
 
 
+def test_run_list_and_show_report_a_run_file_that_cannot_be_read(workspace: Workspace) -> None:
+    workspace.runs_dir.mkdir(parents=True, exist_ok=True)
+    (workspace.runs_dir / "r-0123456789.json").write_text("not a run", encoding="utf-8")
+
+    listed = run(workspace, "run", "list")
+    shown = run(workspace, "run", "show", "r-0123456789")
+
+    # Both stop at the file, name it, and print nothing else.
+    for code, output in (listed, shown):
+        assert code == 1
+        assert output.startswith("Error: ")
+        assert "r-0123456789.json is not a valid run file:\n" in output
+
+
 # ----- agent run --------------------------------------------------------------------
 
 
