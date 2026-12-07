@@ -37,7 +37,9 @@ What works today:
   vLLM, and read the record of every run (`agent`, `run`);
 - talk with an assistant about your ontologies in the terminal, and watch its words and its
   tool calls as they happen (`chat`);
-- use your ChatGPT plan as the model, after signing in (`chatgpt login`).
+- use your ChatGPT plan as the model, after signing in (`chatgpt login`);
+- use the `claude` program (Claude Code) or the `codex` program as the model, if you have
+  one installed and signed in.
 
 Not built yet: matching two ontologies, querying a database through an ontology, and the
 agents that will do them; snapshots of a project and taking in a new version of an ontology
@@ -428,6 +430,50 @@ For a project with `system_workspace = false`, declare `[models.chatgpt]` in
 the login list. `semantic-agent config` shows which model declaration the project uses.
 To end the active login on this machine, run `uv run --extra chatgpt semantic-agent chatgpt logout`.
 
+### Use the `claude` or the `codex` program as the model
+
+Some plans may be used only through the company's own program: Claude Code (`claude`) for a
+Claude plan, Codex (`codex`) for a ChatGPT plan. If you have such a program installed and
+signed in, Semantic Agent can use it as the model. It starts the program for each message
+you send. It has no sign-in of its own for this, and never sees a key or a token.
+
+Sign in to the program itself first: start `claude` and type `/login`, or run `codex login`.
+Then declare the model, in `~/.semantic-agent/config.toml` or in a project's
+`.semantic-space/config.toml`:
+
+```toml
+[models.claude-code]
+provider = "claude-code"
+model = "sonnet"            # as 'claude --model' takes it
+
+[models.codex]
+provider = "codex"
+model = "MODEL-ID"          # as 'codex --model' takes it
+```
+
+and name it when you start a chat or a run:
+
+```bash
+uv run semantic-agent chat --model claude-code --project /path/to/project
+uv run semantic-agent agent run explorer "Which classes are here?" --model codex --project /path/to/project
+```
+
+What to know:
+
+- **The model works with Semantic Agent's tools, and with nothing else.** The program is
+  told to switch its own tools off (its shell, reading and writing files, the web). Each tool
+  the model calls is carried out by Semantic Agent itself, as for any other model: the limits
+  on steps and time hold, and every call is in the record of the chat or the run.
+- **The program keeps a copy of the conversation**, as it does for its own sessions, and is
+  started again for each message to go on with it. A chat that is reopened, or that goes on
+  with another model, is handed over as written text.
+- **With `codex`**, a reply appears when it is complete, not while it is written, and Codex's
+  own instructions stay in place beside Semantic Agent's.
+- **Requests count against your plan** with Anthropic or OpenAI.
+- `base_url`, `api_key_env`, `max_tokens` and `effort` cannot be set for such a model: the
+  program holds the sign-in and decides the rest.
+- The MCP library is needed (`uv sync --extra mcp`): it is how the program is given the tools.
+
 ## Chat
 
 ```bash
@@ -618,7 +664,8 @@ in the model's table to turn this off.
 
 The libraries are optional extras, installed by `uv sync` for development. A plain install
 can install the chosen provider with `uv sync --extra anthropic`, `--extra openai` or
-`--extra chatgpt`.
+`--extra chatgpt`. A model reached through the `claude` or the `codex` program needs
+`--extra mcp`.
 
 ## Tools
 

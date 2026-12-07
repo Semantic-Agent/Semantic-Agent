@@ -60,6 +60,11 @@ DEFAULT_MODEL_ID = "claude-opus-5-5"
 # the person's ChatGPT plan: the table [models.chatgpt].
 PLAN_MODEL_NAME = "chatgpt"
 
+# The providers that reach a model through a program on this machine, each
+# with the name of its program as it is typed in a terminal (see
+# ``agents/program_provider.py``).
+PROGRAMS = {"claude-code": "claude", "codex": "codex"}
+
 # Where a setting in use can come from. These words are shown to the user.
 BUILT_IN = "built in"
 SYSTEM = "system"
@@ -109,8 +114,11 @@ class ModelConfig(StrictModel):
     #   "openai"     the OpenAI protocol, which OpenAI and many servers that
     #                run models locally (vLLM, Ollama) speak
     #   "chatgpt"    the user's authorized ChatGPT plan, through Responses
+    #   "claude-code"  the `claude` program on this machine (Claude Code),
+    #                  which the user has installed and signed in to
+    #   "codex"        the `codex` program on this machine, likewise
     # `Literal[...]` means the value must be exactly one of the listed strings.
-    provider: Literal["anthropic", "openai", "chatgpt"]
+    provider: Literal["anthropic", "openai", "chatgpt", "claude-code", "codex"]
 
     # The model's name, as the provider knows it, e.g. "claude-opus-5-5".
     model: str = Field(min_length=1)
@@ -174,6 +182,17 @@ class ModelConfig(StrictModel):
         ):
             msg = "omit base_url, api_key_env and max_tokens for a ChatGPT plan model"
             raise ValueError(msg)
+        # A model reached through a program on this machine: the program
+        # holds the sign-in, knows where to send a request, and sets the
+        # length of a reply. So the same three settings have no meaning.
+        if self.provider in PROGRAMS and (
+            self.base_url is not None or self.api_key_env is not None or self.max_tokens is not None
+        ):
+            msg = (
+                "omit base_url, api_key_env and max_tokens for a model reached through "
+                f"the {PROGRAMS[self.provider]} program"
+            )
+            raise ValueError(msg)
         return self
 
     @property
@@ -185,6 +204,8 @@ class ModelConfig(StrictModel):
 
         if self.provider == "chatgpt":
             return "OpenAI (ChatGPT plan)"
+        if self.provider in PROGRAMS:
+            return f"the {PROGRAMS[self.provider]} program on this machine"
         if self.base_url is not None:
             return _without_password(self.base_url)
         if self.provider == "anthropic":
