@@ -54,6 +54,7 @@ TOOLS = [
         name="query_memory",
         group="memory",
         effect="read",
+        command="memory query",
         description=(
             "Ask the long-term memory a question in SPARQL. The memory is an "
             "endpoint that holds only checked material: each ontology of the "

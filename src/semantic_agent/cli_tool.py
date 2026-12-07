@@ -10,6 +10,11 @@ would::
 
 The arguments of ``tool run`` are written as JSON, because that is how a
 language model writes them.
+
+``tool list`` and ``tool show`` also say two things about a tool that are
+for a person, not for a model: the terminal command that does the same, and
+the tool's level in each mode, which is whether an assistant may call it by
+itself (see ``tools/levels.py``).
 """
 
 from __future__ import annotations
@@ -22,6 +27,7 @@ import typer
 
 from semantic_agent.cli_common import ProjectDir, fail, load_workspace
 from semantic_agent.tools import ToolContext, default_registry
+from semantic_agent.tools.levels import MODES, level_of
 
 # The group of sub-commands. `cli.py` attaches it to the main application.
 tool_app = typer.Typer(
@@ -34,27 +40,39 @@ ToolName = Annotated[str, typer.Argument(help="The name of a tool, such as searc
 
 @tool_app.command("list")
 def tool_list() -> None:
-    """List every tool: its name, group, effect, and what it is for."""
+    """List every tool: its name, group, effect, command, levels, and what it is for.
 
-    tools = default_registry().all()
+    The command is the terminal command that does the same as the tool. The
+    three levels say whether an assistant may call the tool by itself, in
+    manual, auto and -p mode: free, ask, judge or never.
+    """
 
-    # Line the columns up: each is as wide as its longest entry.
-    name_width = max(len(tool.name) for tool in tools)
-    group_width = max(len(tool.group) for tool in tools)
-    for tool in tools:
+    # One row for each tool, under a first row that names the columns.
+    rows = [["tool", "group", "effect", "command", *MODES, "what it is for"]]
+    for tool in default_registry().all():
         # The beginning of the description, up to the first full stop or
         # colon, is enough for a list.
         summary = re.split(r"[.:]", tool.description)[0]
-        typer.echo(
-            f"{tool.name:<{name_width}}  {tool.group:<{group_width}}  {tool.effect:<7}  {summary}"
-        )
+        levels = [level_of(tool, mode) for mode in MODES]
+        # ("-" stands where no command does what the tool does.)
+        rows.append([tool.name, tool.group, tool.effect, tool.command or "-", *levels, summary])
+
+    # Line the columns up: each is as wide as its longest entry. The last
+    # column, the description, is as long as it is.
+    widths = [max(len(row[column]) for row in rows) for column in range(len(rows[0]) - 1)]
+    for row in rows:
+        # (`row[:-1]` is the row without its last entry, the description.)
+        cells = [f"{cell:<{width}}" for cell, width in zip(row[:-1], widths, strict=True)]
+        typer.echo("  ".join([*cells, row[-1]]))
 
 
 @tool_app.command("show")
 def tool_show(name: ToolName) -> None:
     """Print what a language model is told about one tool.
 
-    That is its description and the JSON Schema of its arguments.
+    That is its description and the JSON Schema of its arguments. Above
+    them, for a person: the terminal command that does the same, and the
+    tool's level in each mode.
     """
 
     tool = default_registry().find(name)
@@ -62,6 +80,10 @@ def tool_show(name: ToolName) -> None:
         fail(f"there is no tool called '{name}'; see 'semantic-agent tool list'")
 
     typer.echo(f"{tool.name}  (group: {tool.group}, effect: {tool.effect})")
+    command = f"semantic-agent {tool.command}" if tool.command else "none"
+    typer.echo(f"Command: {command}")
+    levels = ", ".join(f"{mode} {level_of(tool, mode)}" for mode in MODES)
+    typer.echo(f"Levels: {levels}")
     typer.echo("")
     typer.echo(tool.description)
     typer.echo("")

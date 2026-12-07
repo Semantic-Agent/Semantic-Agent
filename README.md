@@ -690,10 +690,14 @@ uv run semantic-agent tool run search_entities \
     --args '{"ontology": "people", "text": "author"}'
 ```
 
-`tool list` shows every tool with its group and effect. The effect is `read` (it only looks) or
-`propose` (it writes a proposal for you to accept or reject); no tool changes an ontology.
-`tool show` prints what a language model is told about a tool: its description and the JSON
-Schema of its arguments. `tool run` takes the arguments as JSON and exits with status 1 if the
+`tool list` shows every tool with its group and effect. The effect is `read` (it only looks),
+`write` (it writes working material) or `propose` (it writes a proposal for you to accept or
+reject); no tool changes an ontology. Beside them stand the terminal command that does the same
+as the tool (`block get --about` for `get_block_about`; `-` where there is none yet), and the
+tool's level in each of three modes, `manual`, `auto` and `-p`: whether an assistant may call it
+by itself. Every tool of today is `free` in all three. `tool show` prints what a language model
+is told about a tool: its description and the JSON Schema of its arguments, under two lines
+with the command and the levels. `tool run` takes the arguments as JSON and exits with status 1 if the
 tool could not do what was asked. What a tool returns goes to a model, so it never holds the
 full path of the project or of your home folder: they are written as `<workspace>` and `~`.
 

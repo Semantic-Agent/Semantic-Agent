@@ -202,6 +202,7 @@ TOOLS = [
         name="propose_add",
         group="proposals",
         effect="propose",
+        command="propose add",
         description=(
             "Propose to add new statements to an ontology, written as Turtle: "
             "a new class, a new property, a label, a parent link. "
@@ -217,6 +218,7 @@ TOOLS = [
         name="propose_remove",
         group="proposals",
         effect="propose",
+        command="propose remove",
         description=(
             "Propose to remove the statements of a block from its ontology. "
             + _ABOUT_PROPOSALS
@@ -232,6 +234,7 @@ TOOLS = [
         name="propose_replace",
         group="proposals",
         effect="propose",
+        command="propose replace",
         description=(
             "Propose to replace a block by a rewritten version of it. Take the "
             "block first, edit its Turtle, and pass the whole edited Turtle "
@@ -248,6 +251,7 @@ TOOLS = [
         name="show_proposal",
         group="proposals",
         effect="read",
+        command="proposal show",
         description=(
             "Return a proposal: which statements it takes out and puts in, "
             "and whether it is still waiting, was accepted, or was rejected "
@@ -260,6 +264,7 @@ TOOLS = [
         name="list_proposals",
         group="proposals",
         effect="read",
+        command="proposal list",
         description=(
             "List the proposals kept in the workspace, oldest first: id, "
             "status, ontology, kind of change, and the note of who made it."

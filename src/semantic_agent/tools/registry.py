@@ -10,6 +10,7 @@ needs to use it:
   function runs and can be shown to the model as a JSON Schema;
 * its effect: does it only look, write working material, propose a change,
   decide something, or reach outside the project?
+* the terminal command that does the same, for a person.
 
 A tool that is defined once can be used in four ways:
 
@@ -122,6 +123,12 @@ class Tool:
     # derives from SemanticAgentError.
     # (The second argument is typed `Any` because each tool has its own class.)
     handler: Callable[[ToolContext, Any], str]
+
+    # The terminal command that does the same, as it is typed after
+    # "semantic-agent": "block show". Where one command stands for several
+    # tools, the option that chooses this one follows: "block get --about".
+    # Left empty if no command does what this tool does.
+    command: str = ""
 
     def schema(self) -> dict[str, Any]:
         """Return the JSON Schema of the arguments.

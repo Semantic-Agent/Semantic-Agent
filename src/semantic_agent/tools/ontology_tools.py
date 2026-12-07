@@ -485,6 +485,7 @@ TOOLS = [
         name="class_schema",
         group="ontology",
         effect="read",
+        command="schema",
         description=(
             "Return the JSON Schema of the Python class built for an ontology "
             "class: the fields an object of that class may have, taken from "

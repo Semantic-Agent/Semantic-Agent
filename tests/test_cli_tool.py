@@ -39,9 +39,31 @@ def test_list_shows_every_tool_on_one_line() -> None:
     assert result.exit_code == 0
     lines = result.output.splitlines()
     search = next(line for line in lines if line.startswith("search_entities"))
-    # name, group, effect, and the beginning of the description
+    # name, group, effect, and at the end the beginning of the description
     assert search.split()[:3] == ["search_entities", "ontology", "read"]
     assert "Find classes, properties and individuals" in search
+
+
+def test_list_shows_the_command_and_the_levels_of_each_tool() -> None:
+    result = runner.invoke(app, ["tool", "list"])
+
+    lines = result.output.splitlines()
+    # The first line names the columns.
+    assert lines[0].split()[:7] == ["tool", "group", "effect", "command", "manual", "auto", "-p"]
+    assert lines[0].endswith("what it is for")
+    # A tool whose command is one word: the command, then the level in each mode.
+    schema = next(line for line in lines if line.startswith("class_schema"))
+    assert schema.split()[3:7] == ["schema", "free", "free", "free"]
+    # A tool whose command is told apart by an option.
+    about = next(line for line in lines if line.startswith("get_block_about"))
+    assert "  block get --about  " in about
+    assert about.split()[6:9] == ["free", "free", "free"]
+    # A tool that no command matches yet.
+    search = next(line for line in lines if line.startswith("search_entities"))
+    assert search.split()[3:7] == ["-", "free", "free", "free"]
+    # The columns stand under their names.
+    assert about.index("block get") == lines[0].index("command")
+    assert about.index("free") == lines[0].index("manual")
 
 
 def test_show_prints_what_a_model_is_told() -> None:
@@ -49,9 +71,18 @@ def test_show_prints_what_a_model_is_told() -> None:
 
     assert result.exit_code == 0
     assert "search_entities  (group: ontology, effect: read)" in result.output
+    assert "Command: none" in result.output
+    assert "Levels: manual free, auto free, -p free" in result.output
     # After "Arguments:" comes the JSON Schema of the arguments.
     schema = json.loads(result.output.split("Arguments:\n", 1)[1])
     assert schema["required"] == ["ontology", "text"]
+
+
+def test_show_names_the_command_that_does_the_same() -> None:
+    result = runner.invoke(app, ["tool", "show", "get_block_about"])
+
+    assert result.exit_code == 0
+    assert "Command: semantic-agent block get --about" in result.output
 
 
 def test_show_reports_an_unknown_tool() -> None:

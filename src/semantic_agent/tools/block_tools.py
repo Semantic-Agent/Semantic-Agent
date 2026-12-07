@@ -403,6 +403,7 @@ TOOLS = [
         name="get_block_about",
         group="blocks",
         effect="read",
+        command="block get --about",
         description=(
             "Take the block of everything the ontology says about one class, "
             "property or individual, with its formulas (restrictions) whole. "
@@ -417,6 +418,7 @@ TOOLS = [
         name="get_block_mentions",
         group="blocks",
         effect="read",
+        command="block get --mentions",
         description=(
             "Take the block of the statements elsewhere in the ontology that refer "
             "to one thing, such as its subclasses' parent links, domains and "
@@ -431,6 +433,7 @@ TOOLS = [
         name="get_block_lines",
         group="blocks",
         effect="read",
+        command="block get --lines",
         description=(
             "Take the block of the statements written in a span of lines of the "
             "ontology's own file. If the span does not hold whole statements, "
@@ -445,6 +448,7 @@ TOOLS = [
         name="get_block_query",
         group="blocks",
         effect="read",
+        command="block get --query",
         description=(
             "Take the block that a SPARQL query gives on one ontology. "
             "CONSTRUCT and DESCRIBE give statements; SELECT gives a table, "
@@ -459,6 +463,7 @@ TOOLS = [
         name="combine_blocks",
         group="blocks",
         effect="read",
+        command="block combine",
         description=(
             "Join several blocks of the same ontology into one new block, for "
             "example a class together with its parent. " + _ABOUT_BLOCKS
@@ -470,6 +475,7 @@ TOOLS = [
         name="show_block",
         group="blocks",
         effect="read",
+        command="block show",
         description=(
             "Return a block that was taken before, as it was stored, without "
             "reading the ontology again. Use the get_block tools instead when "
@@ -482,6 +488,7 @@ TOOLS = [
         name="refresh_block",
         group="blocks",
         effect="read",
+        command="block refresh",
         description=(
             "Take a block again, the same way it was taken the first time, to see "
             "whether the ontology still says the same. The first line of the "
@@ -497,6 +504,7 @@ TOOLS = [
         name="write_block",
         group="blocks",
         effect="write",
+        command="block write",
         description=(
             "Write down something you learned, so that it is not lost when this "
             "conversation ends: a lesson about working with the ontology, a fact "
@@ -514,6 +522,7 @@ TOOLS = [
         name="revise_block",
         group="blocks",
         effect="write",
+        command="block revise",
         description=(
             "Give a written block a new version, when what it says turned out to "
             "be incomplete or wrong. The earlier versions are kept. Only blocks "
@@ -526,6 +535,7 @@ TOOLS = [
         name="list_blocks",
         group="blocks",
         effect="read",
+        command="block list",
         description=(
             "List the blocks kept in the workspace, one per line: id and "
             "version, ontology, what the block holds, and its title."
