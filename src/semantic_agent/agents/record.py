@@ -15,11 +15,14 @@ did it take, how many tokens did it cost, and how did it end.
 * ``RunStore``    reads and writes the files
 * ``runs_as_text``  the runs, one per line
 * ``run_as_text``   one run, step by step
+* ``cost_as_text``  the tokens a run has used so far
+* ``run_id_of``     the run that a tool's caller names, if it names one
 
-These two are what the tools ``list_runs`` and ``show_run`` return
+The first two are what the tools ``list_runs`` and ``show_run`` return
 (``tools/run_tools.py``), and so what the commands ``semantic-agent run
 list`` and ``run show`` print: a person and a language model read the same
-text.
+text. ``cost_as_text`` is what the tool ``show_cost`` returns and the
+chat's ``/cost`` prints.
 """
 
 from __future__ import annotations
@@ -142,7 +145,11 @@ class Run(BaseModel):
 
     @property
     def caller(self) -> str:
-        """How this run is named in the records its tools create (blocks, proposals)."""
+        """How this run is named in the records its tools create (blocks, proposals).
+
+        A tool is told who calls it by this name; ``run_id_of`` reads the
+        run's id out of it again.
+        """
 
         return f"agent {self.agent}, run {self.id}"
 
@@ -317,6 +324,44 @@ def run_as_text(run: Run, *, full: bool = False) -> str:
     if run.result is not None:
         lines.append(json.dumps(run.result, indent=2, ensure_ascii=False))
     return "\n".join(lines)
+
+
+def cost_as_text(run: Run) -> str:
+    """Say in two sentences how many tokens a run has used so far.
+
+    The first sentence adds up every step: what was sent to the model, how
+    much of that the provider had kept from before (cached), and what the
+    model wrote. The second gives the size of what was sent in the last
+    step, which is about how long the conversation is now::
+
+        Tokens so far: 2400 in (900 of them cached), 120 out. The conversation
+        is now about 1400 tokens long
+
+    The text has no full stop at its end: the chat's ``/cost`` goes on with
+    "; /clear starts afresh.", and the tool ``show_cost`` ends it there.
+    """
+
+    input_tokens, output_tokens, cached_tokens = run.tokens()
+    last = run.steps[-1].input_tokens if run.steps else 0
+    return (
+        f"Tokens so far: {input_tokens} in ({cached_tokens} of them cached), "
+        f"{output_tokens} out. The conversation is now about {last} tokens long"
+    )
+
+
+def run_id_of(caller: str) -> str | None:
+    """Return the id of the run that ``caller`` names, or ``None`` if it names none.
+
+    ``caller`` is who a tool is told is calling it (``ToolContext.caller``).
+    For a tool called in a run or a chat that is ``Run.caller``, such as
+    "agent assistant, run r-3f9a1c0b72". From the terminal it is "command
+    line", and from another chat program something else again: neither is
+    a run of ours.
+    """
+
+    # `fullmatch` means the whole text must have this form, not a part of it.
+    found = re.fullmatch(rf"agent .+, run ({_RUN_ID.pattern})", caller)
+    return found.group(1) if found else None
 
 
 def _step_as_lines(number: int, step: StepRecord, full: bool) -> list[str]:

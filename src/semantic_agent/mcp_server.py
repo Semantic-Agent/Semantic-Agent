@@ -2,9 +2,12 @@
 
 MCP (the Model Context Protocol) is a standard way for a chat program, such
 as Claude Code or Claude Desktop, to use tools from outside. This file is a
-small adapter: it offers every tool of the registry (``tools/``) through
+small adapter: it offers the tools of the registry (``tools/``) through
 that standard. A person can then talk to their ontologies inside a chat
 program they already use, with that program's own access to a model.
+
+Every tool is offered but those named in ``NOT_OFFERED``, which are about
+a chat of our own and have nothing to say in another program's.
 
 What the adapter does is short, because a tool already has the four things
 MCP asks for: a name, a description, the schema of its arguments, and a
@@ -48,14 +51,24 @@ log = logging.getLogger(__name__)
 # Who is written into the records (blocks, proposals) that tools create here.
 CALLER = "a chat program, through MCP"
 
+# The tools that a chat program is not offered. `show_cost` counts the
+# tokens of the chat it is called in, from that chat's record. The other
+# program owns its conversation and keeps its own count: here the tool
+# could only answer that it was not called in a chat.
+NOT_OFFERED = frozenset({"show_cost"})
+
 
 def build_server(workspace: Workspace, registry: ToolRegistry | None = None) -> Server[Any]:
     """Build an MCP server that offers the tools for one workspace.
 
-    ``registry`` holds the tools to offer; by default, every tool of the program.
+    ``registry`` holds the tools to offer; by default, every tool of the
+    program. Those named in ``NOT_OFFERED`` are left out: the chat program
+    is not shown them, and a call to one is answered as a call to a tool
+    that does not exist.
     """
 
-    tools = registry if registry is not None else default_registry()
+    every_tool = registry if registry is not None else default_registry()
+    tools = ToolRegistry(tool for tool in every_tool.all() if tool.name not in NOT_OFFERED)
     context = ToolContext(workspace=workspace, caller=CALLER)
 
     # A chat program may ask for several tools at the same moment. Two tools

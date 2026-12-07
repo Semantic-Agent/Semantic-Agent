@@ -56,7 +56,7 @@ from semantic_agent.agents.history import history_of
 from semantic_agent.agents.loop import Limits, take_turn
 from semantic_agent.agents.provider import Exchange, ProviderError, ToolAnswer, ToolSpec
 from semantic_agent.agents.providers import names_offered, provider_for
-from semantic_agent.agents.record import RunStore, new_run
+from semantic_agent.agents.record import RunStore, cost_as_text, new_run
 from semantic_agent.blocks import BlockStore, block_as_text, unverify_block, verify_block
 from semantic_agent.check import check_as_text
 from semantic_agent.debug import in_one_line
@@ -435,6 +435,10 @@ class ChatSession:
                 # Only if this chat's output can show words while they are written.
                 on_text=self._write if self.io.writing is not None else None,
                 on_call=self._show_call,
+                # The record in the file holds the reply before its tools
+                # run: a tool may read it (show_cost). What the person typed
+                # is written into it when the turn is over, below.
+                before_tools=lambda: self.store.save(self.record),
             )
             # A turn that ended half-way (an error, Ctrl-C) may have left
             # words on the screen that no step closed.
@@ -877,13 +881,9 @@ class ChatSession:
         )
 
     def _cost(self) -> None:
-        input_tokens, output_tokens, cached_tokens = self.record.tokens()
-        last = self.record.steps[-1].input_tokens if self.record.steps else 0
-        self.io.show(
-            f"Tokens so far: {input_tokens} in ({cached_tokens} of them cached), "
-            f"{output_tokens} out. The conversation is now about {last} tokens long; "
-            "/clear starts afresh."
-        )
+        # The count is the one the assistant's tool show_cost gives (see
+        # agents/record.py); the advice after it is for the person.
+        self.io.show(f"{cost_as_text(self.record)}; /clear starts afresh.")
 
     # -- settings --
 

@@ -502,6 +502,9 @@ def arguments_for_every_tool(
         "inspect_ontology": {"ontology": "library"},
         "list_runs": {},
         "show_run": {"run": recorded.id},
+        # Called from the terminal, as here, this tool has no chat to count. In a
+        # chat it is run in test_chat.py.
+        "show_cost": {},
         # The project declares no endpoint, so this tool only says so. With
         # one, it is run in test_tool_doors.py.
         "endpoint_status": {},
@@ -539,10 +542,11 @@ def test_no_tool_decides(context: ToolContext) -> None:
 
     for tool in registry.all():
         result = registry.run(context, tool.name, arguments[tool.name])
-        # The tool did its real work. Only the two tools that need an endpoint
-        # have nothing to look at here: the project declares none.
-        needs_an_endpoint = tool.name in {"query_memory", "endpoint_status"}
-        assert result.ok or needs_an_endpoint, f"{tool.name}: {result.text}"
+        # The tool did its real work. Three tools have nothing to look at
+        # here: the two that need an endpoint, because the project declares
+        # none, and the one that counts the tokens of the chat it is called in.
+        nothing_to_look_at = tool.name in {"query_memory", "endpoint_status", "show_cost"}
+        assert result.ok or nothing_to_look_at, f"{tool.name}: {result.text}"
         assert what_was_decided(context.workspace) == [], f"after {tool.name}"
 
     # No ontology was changed either: accepting is the only thing that does that.

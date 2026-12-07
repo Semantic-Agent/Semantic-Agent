@@ -700,7 +700,9 @@ by itself. Every tool of today is `free` in all three. `tool show` prints what a
 is told about a tool: its description and the JSON Schema of its arguments, under two lines
 with the command and the levels. Eight commands that only look do their work by running their
 tool, so that you and an assistant get the same text: `status`, `check`, `config`, `inspect`,
-`proposal history`, `run list`, `run show` and `endpoint status`. A result that is given to a
+`proposal history`, `run list`, `run show` and `endpoint status`. One tool has no command:
+`show_cost` tells an assistant how many tokens its chat has used so far, which `/cost` tells
+you in a chat; a chat program on the MCP server is not offered it. A result that is given to a
 model is cut after 40,000 characters, with a last line that says so; at the terminal you get
 it whole. `tool run` takes the arguments as words, each `ARG=VALUE`, or all of them as JSON
 after `--args`, as a model writes them. It exits with status 1 if the

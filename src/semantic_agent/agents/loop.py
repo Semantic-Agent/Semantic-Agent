@@ -159,6 +159,7 @@ def take_turn(
     on_step: Callable[[StepRecord], None] | None = None,
     on_text: Callable[[str], None] | None = None,
     on_call: Callable[[CallRecord], None] | None = None,
+    before_tools: Callable[[], None] | None = None,
 ) -> Turn:
     """Send one message, and run tools until the model answers in words.
 
@@ -174,6 +175,11 @@ def take_turn(
     ``on_text`` is given each piece of the model's words as it arrives,
     ``on_call`` each tool call as soon as it has been carried out, and
     ``on_step`` each step when it is complete.
+
+    ``before_tools`` is called each time the model has asked for tools, when
+    its reply is in ``record`` and before the first tool is run. Whoever
+    keeps the record in a file saves it there, so that a tool which reads
+    the record of its own run (``show_cost``) finds it up to date.
 
     This function does not raise when the model cannot be reached or a
     person presses Ctrl-C: the returned ``Turn`` says so, and says what the
@@ -260,6 +266,11 @@ def take_turn(
             )
             _report(step, on_step)
             return _ended(Turn(ended="ending", reply=reply, ending_call=only_call))
+
+        # The reply is in the record now. Let whoever keeps the record save
+        # it, before a tool may want to read it.
+        if before_tools is not None:
+            before_tools()
 
         # Run every tool the model asked for, in order.
         new_answers: list[ToolAnswer] = []
@@ -438,6 +449,8 @@ def run_agent(
                 max_steps=limits.max_steps,
                 deadline=deadline,
                 on_step=after_step,
+                # The record in the file holds the reply before its tools run.
+                before_tools=lambda: store.save(run),
             )
 
             if turn.ended == "error":

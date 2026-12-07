@@ -275,6 +275,7 @@ ASSISTANT = Agent(
         "inspect_ontology",
         "list_runs",
         "show_run",
+        "show_cost",
     ),
     result=NoResult,
     check=_talks,

@@ -17,6 +17,11 @@ from semantic_agent.tools.levels import COMMANDS_WITH_NO_TOOL_YET, COMMANDS_WITH
 # of its own; this list is then empty, and is deleted.
 NO_COMMAND_YET = {"list_ontologies", "search_entities", "describe_entity", "class_tree"}
 
+# The tools that are to have no terminal command. `show_cost` counts the
+# tokens of the chat it is called in, and at the terminal there is no chat;
+# in a chat the person has /cost.
+NO_COMMAND = {"show_cost"}
+
 
 def commands_of_the_program() -> dict[str, set[str]]:
     """Return every terminal command, as typed after "semantic-agent", with its options.
@@ -55,7 +60,7 @@ def test_every_tool_names_a_command_that_the_program_has() -> None:
     commands = commands_of_the_program()
 
     for tool in default_registry().all():
-        if tool.name in NO_COMMAND_YET:
+        if tool.name in NO_COMMAND_YET | NO_COMMAND:
             assert tool.command == "", tool.name
             continue
         # "block get --about" is the command "block get", used with --about.

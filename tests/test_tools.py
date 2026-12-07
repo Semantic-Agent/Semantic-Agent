@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 from pydantic import Field
 
+from semantic_agent.agents.record import RunStore, StepRecord, new_run
 from semantic_agent.tools import (
     Arguments,
     Tool,
@@ -473,3 +474,64 @@ def test_class_schema_refuses_what_is_not_a_class(context: ToolContext) -> None:
     result = run(context, "class_schema", ontology="library", class_name="writes")
 
     assert result == ToolResult(ok=False, text=f"<{NS}writes> is not a class, so it has no schema")
+
+
+# ----- show_cost: the tokens of the chat or run a tool is called in ------------------
+
+
+def a_step(input_tokens: int, output_tokens: int, cached_tokens: int) -> StepRecord:
+    """One step of a run, of which only the tokens matter here."""
+
+    return StepRecord(
+        sent="",
+        reply="",
+        stop="end",
+        model="scripted",
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+        cached_tokens=cached_tokens,
+    )
+
+
+def test_show_cost_counts_the_tokens_of_the_run_it_is_called_in(context: ToolContext) -> None:
+    # A run of two steps, kept in the project. A tool called in that run is
+    # told so by its caller's name (see ``Run.caller``).
+    recorded = new_run("explorer", "Which books?", "scripted", "Answer.", [])
+    recorded.steps = [
+        a_step(input_tokens=1000, output_tokens=50, cached_tokens=0),
+        a_step(input_tokens=1400, output_tokens=70, cached_tokens=900),
+    ]
+    RunStore(context.workspace.runs_dir).save(recorded)
+    in_that_run = ToolContext(workspace=context.workspace, caller=recorded.caller)
+
+    result = default_registry().run(in_that_run, "show_cost", {})
+
+    assert result.ok
+    assert result.text == (
+        "Tokens so far: 2400 in (900 of them cached), 120 out. "
+        "The conversation is now about 1400 tokens long."
+    )
+
+
+def test_show_cost_called_from_outside_a_chat_says_where_the_tokens_of_a_run_are(
+    context: ToolContext,
+) -> None:
+    # `context` is that of the terminal: no chat and no run.
+    result = run(context, "show_cost")
+
+    assert not result.ok
+    assert result.text == (
+        "show_cost counts the tokens of the chat or run it is called in, and it was not "
+        "called in one. The tool show_run, or 'semantic-agent run show ID', gives the "
+        "tokens of a run that is kept"
+    )
+
+
+def test_show_cost_takes_only_a_run_s_own_name_for_a_run(context: ToolContext) -> None:
+    # A caller's name that merely holds something like an id is not a run.
+    someone = ToolContext(workspace=context.workspace, caller="a person who typed r-0123456789")
+
+    result = default_registry().run(someone, "show_cost", {})
+
+    assert not result.ok
+    assert "it was not called in one" in result.text

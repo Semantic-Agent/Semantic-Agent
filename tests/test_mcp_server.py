@@ -14,7 +14,7 @@ import anyio
 import pytest
 from mcp import Client, StdioServerParameters
 
-from semantic_agent.mcp_server import CALLER, build_server, instructions_for
+from semantic_agent.mcp_server import CALLER, NOT_OFFERED, build_server, instructions_for
 from semantic_agent.tools import default_registry
 from semantic_agent.workspace import Workspace, write_manifest
 
@@ -49,7 +49,9 @@ def text_of(result: object) -> str:
 # an event loop. Each test defines one such function and runs it with anyio.
 
 
-def test_every_tool_of_the_registry_is_offered(workspace: Workspace) -> None:
+def test_every_tool_of_the_registry_is_offered_but_the_one_about_our_own_chat(
+    workspace: Workspace,
+) -> None:
     async def scenario() -> list[str]:
         async with Client(build_server(workspace)) as client:
             listed = await client.list_tools()
@@ -62,7 +64,25 @@ def test_every_tool_of_the_registry_is_offered(workspace: Workspace) -> None:
 
     names = anyio.run(scenario)
 
-    assert names == [tool.name for tool in default_registry().all()]
+    # `show_cost` counts the tokens of the chat it is called in. A chat
+    # program keeps its own conversation and its own count, so it is not
+    # offered that tool.
+    assert sorted(NOT_OFFERED) == ["show_cost"]
+    every_tool = [tool.name for tool in default_registry().all()]
+    assert names == [name for name in every_tool if name not in NOT_OFFERED]
+
+
+def test_a_tool_that_is_not_offered_cannot_be_called_either(workspace: Workspace) -> None:
+    async def scenario() -> tuple[bool, str]:
+        async with Client(build_server(workspace)) as client:
+            result = await client.call_tool("show_cost", {})
+            return result.is_error, text_of(result)
+
+    is_error, text = anyio.run(scenario)
+
+    assert is_error
+    assert text.startswith("there is no tool called 'show_cost'. Tools: ")
+    assert "show_cost," not in text.split("Tools: ")[1]
 
 
 def test_a_tool_can_be_called(workspace: Workspace) -> None:
@@ -194,5 +214,5 @@ def test_the_real_command_speaks_mcp(
 
     count, text = anyio.run(scenario)
 
-    assert count == len(default_registry().all())
+    assert count == len(default_registry().all()) - len(NOT_OFFERED)
     assert text.startswith("library: 2 classes")

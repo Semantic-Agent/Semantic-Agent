@@ -15,7 +15,7 @@ The files in this folder:
 * ``memory_tools.py``    read long-term memory, the endpoint
 * ``project_tools.py``   look at the project as a whole: check it, its status, its settings
 * ``endpoint_tools.py``  look at the endpoints: are they running?
-* ``run_tools.py``       read the records of earlier runs: the runs of agents, and the chats
+* ``run_tools.py``       read the records of runs and chats, and what this one has cost
 
 To add a tool, write three things in the file of its group: a class for its
 arguments, the function that does the work, and an entry in that file's

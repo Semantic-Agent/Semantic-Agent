@@ -7,6 +7,7 @@ without a real model.
 """
 
 import io
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +18,7 @@ from typer.testing import CliRunner
 
 from semantic_agent.agents import AGENTS, FINISH, Limits, ProviderError, Reply, RunStore, run_agent
 from semantic_agent.agents.chat import EFFORTS, ChatIO, ChatSession, latest_chat
+from semantic_agent.agents.provider import Usage
 from semantic_agent.agents.scripted import ScriptedProvider, calls, says
 from semantic_agent.blocks import BlockStore
 from semantic_agent.cli import app
@@ -441,6 +443,36 @@ def test_commands_never_reach_the_model(workspace: Workspace) -> None:
     assert "Tokens so far: 0 in" in person.screen
     assert "Not a command I know: /dance. Type /help." in person.screen
     assert chat.handle("/quit") is False
+
+
+def test_the_assistant_can_say_what_the_chat_has_cost_so_far(workspace: Workspace) -> None:
+    # The model's first reply calls the tool. That reply itself took tokens.
+    # (`replace` makes a copy of the reply with its count of tokens set.)
+    asks = replace(
+        calls(("show_cost", {})),
+        usage=Usage(input_tokens=1200, output_tokens=80, cached_tokens=300),
+    )
+    model = ScriptedProvider([asks, says("About 1,300 tokens so far.")])
+    person = Person()
+    chat = start_chat(workspace, model, person)
+
+    chat.handle("How much has this chat used?")
+
+    # The tool counted the reply that asked, though the turn is not over:
+    # the chat's record is kept up to date before a tool is run.
+    answer = model.sent[1].answers[0]
+    assert answer.ok
+    assert answer.text == (
+        "Tokens so far: 1200 in (300 of them cached), 80 out. "
+        "The conversation is now about 1200 tokens long."
+    )
+
+    # The person's /cost says the same of the same moment, in the same words.
+    record_then = RunStore(workspace.runs_dir).get(chat.record.id)
+    assert len(record_then.steps) == 2
+    chat.handle("/cost")
+    assert person.shown[-1].startswith("Tokens so far: 1200 in (300 of them cached), 80 out. ")
+    assert person.shown[-1].endswith(" tokens long; /clear starts afresh.")
 
 
 def test_verify_and_show_a_block(workspace: Workspace) -> None:

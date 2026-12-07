@@ -2,16 +2,24 @@
 
 Every run of an agent, and every chat, is kept in the project as a record
 (see ``agents/record.py``): what the model was sent, what it said, which
-tools it called, and what came back. Two tools read them:
+tools it called, and what came back. Three tools read them:
 
 * ``list_runs``  the runs kept in the project, one per line
 * ``show_run``   one run, step by step
+* ``show_cost``  the tokens used so far by the chat or run the tool is called in
 
-The text is written by ``runs_as_text`` and ``run_as_text`` in
-``agents/record.py``, beside the record itself. The terminal commands
-``semantic-agent run list`` and ``semantic-agent run show`` run these tools
-and print what they give (``run_tool`` in ``cli_common.py``), so a command
-and its tool cannot come to differ.
+The text is written by ``runs_as_text``, ``run_as_text`` and
+``cost_as_text`` in ``agents/record.py``, beside the record itself. The
+terminal commands ``semantic-agent run list`` and ``semantic-agent run
+show`` run the first two tools and print what they give (``run_tool`` in
+``cli_common.py``), so a command and its tool cannot come to differ.
+
+``show_cost`` has no terminal command: it is about the chat it is called
+in, and at the terminal there is none. In a chat the person's ``/cost``
+prints the same count. The tool reads the record of its own chat from the
+project, so it needs that record to be up to date while a turn is under
+way: a turn saves the record before it runs the tools of a step (see
+``take_turn`` in ``agents/loop.py``).
 
 ``agents/record.py`` is imported inside each tool, not at the top of this
 file. Importing anything from the ``agents`` folder first runs
@@ -26,7 +34,7 @@ from __future__ import annotations
 
 from pydantic import Field
 
-from semantic_agent.tools.registry import Arguments, Tool, ToolContext
+from semantic_agent.tools.registry import Arguments, Tool, ToolContext, ToolError
 
 # ---------------------------------------------------------------------------
 # list_runs
@@ -84,6 +92,41 @@ def show_run(context: ToolContext, arguments: ShowRunArguments) -> str:
 
 
 # ---------------------------------------------------------------------------
+# show_cost
+# ---------------------------------------------------------------------------
+
+
+class ShowCostArguments(Arguments):
+    """``show_cost`` takes no arguments."""
+
+
+def show_cost(context: ToolContext, _arguments: ShowCostArguments) -> str:
+    """Say how many tokens the chat or run that calls this tool has used so far.
+
+    Which run that is, the tool reads from who is calling it; the count
+    comes from that run's record in the project.
+
+    Raises:
+        ToolError: if the tool is not called in a chat or a run: from the
+            terminal, or by another chat program.
+    """
+
+    # Imported here, not at the top: see the top of this file.
+    from semantic_agent.agents.record import RunStore, cost_as_text, run_id_of
+
+    run_id = run_id_of(context.caller)
+    if run_id is None:
+        msg = (
+            "show_cost counts the tokens of the chat or run it is called in, and it was not "
+            "called in one. The tool show_run, or 'semantic-agent run show ID', gives the "
+            "tokens of a run that is kept"
+        )
+        raise ToolError(msg)
+    run = RunStore(context.workspace.runs_dir).get(run_id)
+    return cost_as_text(run) + "."
+
+
+# ---------------------------------------------------------------------------
 
 TOOLS = [
     Tool(
@@ -116,5 +159,20 @@ TOOLS = [
         ),
         parameters=ShowRunArguments,
         handler=show_run,
+    ),
+    Tool(
+        name="show_cost",
+        group="runs",
+        effect="read",
+        description=(
+            "Say how many tokens this conversation has used so far: how many were sent to "
+            "the model in all its steps together, how many of those the provider had kept "
+            "from before (cached), and how many the model wrote; and about how long the "
+            "conversation is now, which is what the last step sent. Use it when the person "
+            "asks what the chat has used or cost, or whether it is getting long. It counts "
+            "tokens, not money: what a token costs depends on the model and the plan."
+        ),
+        parameters=ShowCostArguments,
+        handler=show_cost,
     ),
 ]
