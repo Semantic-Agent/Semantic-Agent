@@ -1355,8 +1355,11 @@ def test_the_log_says_when_the_model_cannot_be_asked(
             "model      request to qwen at http://127.0.0.1:9/v1: ",
             "model      step 1: the model could not be asked: cannot reach http://127.0.0.1:9/v1",
             # At the detailed level: where in the code the error came from.
+            # The error of the model's own library comes first, then ours.
             "model      where that came from:",
             "Traceback (most recent call last)",
+            "openai.APIConnectionError",
+            "The above exception was the direct cause of the following exception",
             "ProviderError",
             "agent      the turn ended: the model could not be asked",
         ],

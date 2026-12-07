@@ -21,9 +21,12 @@ cost (``Usage``), and one step of a past conversation (``Exchange``).
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
+from time import monotonic
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
+from semantic_agent.debug import DETAIL, as_json
 from semantic_agent.errors import SemanticAgentError
 
 # Imports under TYPE_CHECKING are only used by the type checker (mypy), not
@@ -37,6 +40,47 @@ if TYPE_CHECKING:
 #   "cut_off"  it ran into the limit on the length of one reply
 #   "refused"  the model, or its provider's safety filter, declined
 Stop = Literal["tools", "end", "cut_off", "refused"]
+
+
+def log_request(
+    provider_log: logging.Logger, model: str, where: str, parts: str, tools: int, request: object
+) -> None:
+    """Write a request to a model into the debug log.
+
+    Every provider calls this just before it sends, with its own logger, so
+    that the three write the same lines. At the less detailed level it is
+    one line: the model, where the request goes, how much it holds and
+    about how large it is. At the detailed level the request follows in
+    full. A request holds no key and no token: those travel in a header.
+
+    ``where`` says where it goes, such as "at Anthropic". ``parts`` says how
+    much of a conversation it holds, such as "3 message(s)".
+
+    (Asking first, with ``isEnabledFor``, keeps the texts from being made
+    when the debug mode is off.)
+    """
+
+    if not provider_log.isEnabledFor(logging.DEBUG):
+        return
+    size = len(as_json(request, packed=True).encode("utf-8"))
+    provider_log.debug(
+        "request to %s %s: %s, %d tool(s), about %d bytes", model, where, parts, tools, size
+    )
+    if provider_log.isEnabledFor(DETAIL):
+        provider_log.log(DETAIL, "the request in full:\n%s", as_json(request))
+
+
+def log_reply(provider_log: logging.Logger, started: float, reply: object) -> None:
+    """Write a model's reply into the debug log, in full: at the detailed level only.
+
+    ``started`` is what ``time.monotonic()`` gave when the request was sent;
+    the line says how long the reply took.
+    """
+
+    if provider_log.isEnabledFor(DETAIL):
+        provider_log.log(
+            DETAIL, "the reply in full, after %.2f s:\n%s", monotonic() - started, as_json(reply)
+        )
 
 
 # The name a provider gives to a tool call whose arguments it could not read:

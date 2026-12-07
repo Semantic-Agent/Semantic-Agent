@@ -43,8 +43,9 @@ from semantic_agent.agents.provider import (
     Stop,
     ToolCall,
     Usage,
+    log_reply,
+    log_request,
 )
-from semantic_agent.debug import DETAIL, as_json
 
 # Imports under TYPE_CHECKING are only used by the type checker (mypy), not
 # when the program runs.
@@ -210,32 +211,21 @@ class OpenAIConversation:
 
         # The debug log: what goes over the wire, and what comes back. The
         # request holds no key: the library sends that in a header of its own.
-        # (Asking first keeps the text from being made when the mode is off.)
-        if log.isEnabledFor(logging.DEBUG):
-            size = len(as_json(request, packed=True).encode("utf-8"))
-            log.debug(
-                "request to %s at %s: %d message(s), %d tool(s), about %d bytes",
-                self._config.model,
-                self._config.location,
-                len(self._messages),
-                len(self._tools),
-                size,
-            )
-            if log.isEnabledFor(DETAIL):
-                log.log(DETAIL, "the request in full:\n%s", as_json(request))
+        log_request(
+            log,
+            self._config.model,
+            f"at {self._config.location}",
+            f"{len(self._messages)} message(s)",
+            len(self._tools),
+            request,
+        )
         started = monotonic()
 
         try:
             response = _explained(
                 lambda: self._client.chat.completions.create(**request), self._config
             )
-            if log.isEnabledFor(DETAIL):
-                log.log(
-                    DETAIL,
-                    "the reply in full, after %.2f s:\n%s",
-                    monotonic() - started,
-                    as_json(response),
-                )
+            log_reply(log, started, response)
             if not response.choices:
                 msg = f"the server sent no reply for model '{self._config.model}'"
                 raise ProviderError(msg)
@@ -380,9 +370,14 @@ def _explained(ask: Any, config: ModelConfig) -> Any:
     # Where the request went, in words. A password written into the address
     # is not repeated: these messages end up on the screen and in a record.
     where = config.location
+    # In each branch `cause` remembers the library's own error. It is attached
+    # to ours at the end ("raise ... from cause"), so that the debug log can
+    # show where the error first arose.
+    cause: Exception
     try:
         return ask()
-    except openai.AuthenticationError:
+    except openai.AuthenticationError as error:
+        cause = error
         if config.api_key_env is None and config.base_url is not None:
             # No key was sent (see ``_get_client``), so there is none to check.
             msg = (
@@ -391,11 +386,14 @@ def _explained(ask: Any, config: ModelConfig) -> Any:
             )
         else:
             msg = f"{where} did not accept the key; check {config.api_key_env or 'OPENAI_API_KEY'}"
-    except openai.NotFoundError:
+    except openai.NotFoundError as error:
+        cause = error
         msg = f"{where} does not know the model '{config.model}'; check the name in the manifest"
-    except openai.RateLimitError:
+    except openai.RateLimitError as error:
+        cause = error
         msg = f"the rate limit of {where} was reached; wait a minute and try again"
     except openai.BadRequestError as error:
+        cause = error
         msg = f"{where} refused the request: {error.message}"
         if "tool" in error.message.lower():
             msg += (
@@ -405,9 +403,12 @@ def _explained(ask: Any, config: ModelConfig) -> Any:
         if "context length" in error.message.lower() or "max_tokens" in error.message.lower():
             msg += ". The conversation, or max_tokens in the manifest, is too large for this model"
     except openai.APIStatusError as error:
+        cause = error
         msg = f"{where} answered with an error ({error.status_code}): {error.message}"
-    except openai.APIConnectionError:
+    except openai.APIConnectionError as error:
+        cause = error
         msg = f"cannot reach {where}; is the server running?"
     except openai.APIError as error:
+        cause = error
         msg = f"{where} reported an error: {error.message}"
-    raise ProviderError(msg)
+    raise ProviderError(msg) from cause

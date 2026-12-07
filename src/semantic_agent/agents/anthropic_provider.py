@@ -46,8 +46,15 @@ import re
 from time import monotonic
 from typing import TYPE_CHECKING, Any
 
-from semantic_agent.agents.provider import ProviderError, Reply, Stop, ToolCall, Usage
-from semantic_agent.debug import DETAIL, as_json
+from semantic_agent.agents.provider import (
+    ProviderError,
+    Reply,
+    Stop,
+    ToolCall,
+    Usage,
+    log_reply,
+    log_request,
+)
 
 # Imports under TYPE_CHECKING are only used by the type checker (mypy), not
 # when the program runs.
@@ -275,28 +282,17 @@ class AnthropicConversation:
 
         # The debug log: what goes over the wire, and what comes back. The
         # request holds no key: the library sends that in a header of its own.
-        # (Asking first keeps the text from being made when the mode is off.)
-        if log.isEnabledFor(logging.DEBUG):
-            size = len(as_json(request, packed=True).encode("utf-8"))
-            log.debug(
-                "request to %s at %s: %d message(s), %d tool(s), about %d bytes",
-                self._config.model,
-                self._config.location,
-                len(self._messages),
-                len(self._tools),
-                size,
-            )
-            if log.isEnabledFor(DETAIL):
-                log.log(DETAIL, "the request in full:\n%s", as_json(request))
+        log_request(
+            log,
+            self._config.model,
+            f"at {self._config.location}",
+            f"{len(self._messages)} message(s)",
+            len(self._tools),
+            request,
+        )
         started = monotonic()
         response = _explained(ask, self._config)
-        if log.isEnabledFor(DETAIL):
-            log.log(
-                DETAIL,
-                "the reply in full, after %.2f s:\n%s",
-                monotonic() - started,
-                as_json(response),
-            )
+        log_reply(log, started, response)
         if response.stop_reason is None:
             # The stream ended before Claude said why it stopped, so the reply
             # is not whole: it may end in the middle of a sentence, or hold a
@@ -415,9 +411,14 @@ def _explained(ask: Any, config: ModelConfig) -> Any:
     import anthropic
     import httpx2  # the library Anthropic's own is built on; installed with it
 
+    # In each branch `cause` remembers the library's own error. It is attached
+    # to ours at the end ("raise ... from cause"), so that the debug log can
+    # show where the error first arose.
+    cause: Exception
     try:
         return ask()
-    except anthropic.AuthenticationError:
+    except anthropic.AuthenticationError as error:
+        cause = error
         if config.api_key_env is None and config.base_url is not None:
             # No key was sent (see ``_get_client``), so there is none to check.
             msg = (
@@ -430,23 +431,31 @@ def _explained(ask: Any, config: ModelConfig) -> Any:
                 "check that it is correct"
             )
     except anthropic.PermissionDeniedError as error:
+        cause = error
         msg = f"this key may not use model '{config.model}': {error.message}"
-    except anthropic.NotFoundError:
+    except anthropic.NotFoundError as error:
+        cause = error
         msg = f"Anthropic does not know the model '{config.model}'; check the name in the manifest"
-    except anthropic.RateLimitError:
+    except anthropic.RateLimitError as error:
+        cause = error
         msg = "Anthropic's rate limit was reached; wait a minute and try again"
     except anthropic.BadRequestError as error:
+        cause = error
         msg = f"Anthropic refused the request: {error.message}"
     except anthropic.APIStatusError as error:
+        cause = error
         msg = f"Anthropic answered with an error ({error.status_code}): {error.message}"
-    except anthropic.APIConnectionError:
+    except anthropic.APIConnectionError as error:
+        cause = error
         msg = "cannot reach Anthropic; check the network connection"
-    except httpx2.HTTPError:
+    except httpx2.HTTPError as error:
+        cause = error
         # The library turns a lost connection into an error of its own only
         # until the reply begins. One that is lost while the reply is being
         # read comes out as the error of the HTTP library below it.
         msg = "the connection to Anthropic was lost before the reply was complete; try again"
     except anthropic.APIError as error:
+        cause = error
         # Any other error of the library, such as one that arrives in the
         # middle of a streamed reply.
         msg = f"Anthropic reported an error: {error.message}"
@@ -455,11 +464,12 @@ def _explained(ask: Any, config: ModelConfig) -> Any:
         # finds no key and no sign-in. Any other TypeError is a bug: pass it on.
         if "authentication method" not in str(error):
             raise
+        cause = error
         msg = (
             "no Anthropic key found; set ANTHROPIC_API_KEY in your shell "
             "(or sign in with Anthropic's 'ant auth login')"
         )
-    raise ProviderError(msg)
+    raise ProviderError(msg) from cause
 
 
 def _key_from(variable: str | None) -> str | None:

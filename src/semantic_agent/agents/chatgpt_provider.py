@@ -51,8 +51,10 @@ from semantic_agent.agents.provider import (
     Stop,
     ToolCall,
     Usage,
+    log_reply,
+    log_request,
 )
-from semantic_agent.debug import DETAIL, as_json
+from semantic_agent.debug import DETAIL
 
 # Imports under TYPE_CHECKING are only used by the type checker (mypy), not
 # when the program runs.
@@ -208,20 +210,15 @@ class ChatGPTConversation:
 
         # The debug log: what goes over the wire, and what comes back. The
         # payload holds no token: that travels in a header, which is never
-        # written down. (Asking first keeps the text from being made when
-        # the mode is off.)
-        if log.isEnabledFor(logging.DEBUG):
-            size = len(as_json(payload, packed=True).encode("utf-8"))
-            log.debug(
-                "request to %s on a ChatGPT plan, at %s: %d item(s), %d tool(s), about %d bytes",
-                self.model,
-                endpoint,
-                len(self.history) + len(pending),
-                self.number_of_tools,
-                size,
-            )
-            if log.isEnabledFor(DETAIL):
-                log.log(DETAIL, "the request in full:\n%s", as_json(payload))
+        # written down.
+        log_request(
+            log,
+            self.model,
+            f"on a ChatGPT plan, at {endpoint}",
+            f"{len(self.history) + len(pending)} item(s)",
+            self.number_of_tools,
+            payload,
+        )
         started = monotonic()
 
         with chatgpt_oauth.connection("receive the ChatGPT reply", endpoint) as client:
@@ -243,13 +240,7 @@ class ChatGPTConversation:
             # outside the retry so an interruption cannot submit the same turn twice.
             with closing(chatgpt_oauth.send(client, request, stream=True)) as response:
                 data = _completed_response(_reply_events(response), on_text)
-        if log.isEnabledFor(DETAIL):
-            log.log(
-                DETAIL,
-                "the reply in full, after %.2f s:\n%s",
-                monotonic() - started,
-                as_json(data),
-            )
+        log_reply(log, started, data)
         try:
             reply = _read_reply(data, self.model)
         except (KeyError, TypeError, ValueError, AttributeError):
