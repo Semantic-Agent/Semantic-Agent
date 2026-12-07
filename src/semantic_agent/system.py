@@ -56,6 +56,7 @@ from semantic_agent.ontology.formats import read_text_file, write_safely
 from semantic_agent.settings import (
     DEFAULT_MODEL_ID,
     PLAN_MODEL_NAME,
+    PROGRAM_MODELS,
     ModelConfig,
     SettingsTables,
     describe_problems,
@@ -127,7 +128,8 @@ class SystemConfig(SettingsTables):
         # This file is read by every project, so the model it names must be
         # one it declares itself: it cannot count on a project's models.
         chosen = self.agents.model
-        if chosen is not None and chosen not in self.models:
+        # (A model of one of the two programs is there without being declared.)
+        if chosen is not None and chosen not in self.models and chosen not in PROGRAM_MODELS:
             declared = ", ".join(sorted(self.models)) or "none"
             msg = (
                 f"agents.model is '{chosen}', but no [models.{chosen}] is declared "

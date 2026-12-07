@@ -42,7 +42,7 @@ def test_without_any_file_everything_is_built_in(tmp_path: Path) -> None:
     )
     assert f"  project  none: {tmp_path.resolve()} is not in a project" in output
     assert line_about(output, "claude")[-2:] == ["built", "in"]
-    assert "not set (claude is the only model)" in output
+    assert "not set (claude is used)" in output
     assert line_about(output, "max_steps")[1:] == ["24", "built", "in"]
 
 

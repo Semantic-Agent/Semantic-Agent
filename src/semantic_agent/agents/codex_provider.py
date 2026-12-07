@@ -14,7 +14,11 @@ In the settings::
 
     [models.codex]
     provider = "codex"
-    model = "MODEL-ID"          # as 'codex --model' takes it
+    model = "MODEL-ID"          # as 'codex --model' takes it; left out, the
+                                # program uses its own usual model
+
+A model called ``codex`` is there without this table, with the program's
+usual model (``PROGRAM_MODELS`` in ``settings.py``).
 
 What the program is told, and why. Codex takes most of it as settings, each
 written ``-c KEY=VALUE`` with the value in TOML:
@@ -23,7 +27,7 @@ written ``-c KEY=VALUE`` with the value in TOML:
 ``exec`` / ``exec resume ID``            a new conversation / go on with one
 ``--json``                               print events as lines of JSON
 ``--skip-git-repo-check``                the folder need not be a git repository
-``--model``                              the model
+``--model``                              the model, if the settings name one
 ``-`` (last)                             the message comes on standard input
 ``sandbox_mode = "read-only"``           whatever the program runs itself may
                                          change no file
@@ -117,7 +121,9 @@ class Codex:
         command = [path, "exec"]
         if session:
             command.append("resume")
-        command += ["--json", "--skip-git-repo-check", "--model", model]
+        command += ["--json", "--skip-git-repo-check"]
+        if model:
+            command += ["--model", model]
         for setting in settings:
             command += ["-c", setting]
         if session:

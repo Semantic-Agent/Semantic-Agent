@@ -138,9 +138,10 @@ def _rows_about_agents(settings: Settings) -> list[Row]:
     # Which model agents use. If no file names one, say what happens then.
     if agents.model is not None:
         model = agents.model
-    elif len(settings.models) == 1:
-        only = next(iter(settings.models))
-        model = f"not set ({only} is the only model)"
+    elif len(settings.chosen_from()) == 1:
+        # (The models built in for the two programs are not chosen by themselves.)
+        only = settings.chosen_from()[0]
+        model = f"not set ({only} is used)"
     else:
         model = "not set (choose with --model)"
 

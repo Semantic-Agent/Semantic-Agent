@@ -46,7 +46,7 @@ from semantic_agent.agents.codex_provider import Codex
 from semantic_agent.agents.program_provider import ProgramProvider
 from semantic_agent.settings import ModelConfig, describe_model
 from semantic_agent.tools import default_registry
-from semantic_agent.workspace import Workspace, write_manifest
+from semantic_agent.workspace import Workspace, manifest_path, write_manifest
 
 NS = "http://example.org/lib#"  # every name in the test ontology starts with this
 
@@ -697,6 +697,144 @@ def test_a_program_takes_no_address_and_no_key(setting: dict[str, str]) -> None:
         "omit base_url, api_key_env and max_tokens for a model reached through the claude program"
         in str(caught.value)
     )
+
+
+# ----- the two models that are there without any settings ------------------------------
+
+
+@pytest.fixture
+def plain_workspace(tmp_path: Path) -> Workspace:
+    """A project that declares an ontology and no model at all."""
+
+    folder = tmp_path / "plain"
+    folder.mkdir()
+    (folder / "library.ttl").write_text(LIBRARY_TTL, encoding="utf-8")
+    write_manifest(folder, '[ontologies.library]\nsource = "library.ttl"\n')
+    return Workspace.load(folder)
+
+
+def test_a_program_can_be_named_without_any_settings(
+    plain_workspace: Workspace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    codex = a_program(tmp_path, monkeypatch, "codex", [[ANSWER]])
+    person = Person()
+    chat = ChatSession(
+        plain_workspace,
+        AGENTS["assistant"],
+        default_registry(),
+        ChatIO(show=person.show, ask=person.ask),
+        person="ann",
+        model_name="codex",  # as 'chat --model codex' gives it
+    )
+
+    chat.handle("Is there a class for novels?")
+
+    assert person.shown[-1] == "Novel is a kind of Book."
+    # No model is asked for: the program uses the one it would use by itself.
+    (start,) = codex.seen("start")
+    assert "--model" not in start["argv"]
+    # Codex does not say which model that is, so the record says it in words.
+    assert chat.record.steps[0].model == "its usual model"
+
+
+def test_claude_code_says_which_model_its_usual_one_is(
+    plain_workspace: Workspace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    claude = a_program(tmp_path, monkeypatch, "claude", [[ANSWER]])
+    _name, config = plain_workspace.model("claude-code")
+    conversation = provider_for(config).start("Be brief.", [])
+
+    reply = conversation.send("Is there a class for novels?")
+
+    (start,) = claude.seen("start")
+    assert "--model" not in start["argv"]
+    assert reply.model == CLAUDE_MODEL
+
+
+def test_a_programs_model_is_used_only_when_it_is_named(plain_workspace: Workspace) -> None:
+    settings = plain_workspace.settings
+
+    # Three models are there without any settings...
+    assert sorted(settings.models) == ["claude", "claude-code", "codex"]
+    assert describe_model(settings.models["codex"]) == (
+        "its usual model, at the codex program on this machine"
+    )
+    # ...but a chat that names none takes Claude through Anthropic, as
+    # before: nobody's plan is used without their saying so.
+    assert plain_workspace.usual_model_name() == "claude"
+
+
+def test_a_declared_model_is_still_the_only_one_to_choose_from(tmp_path: Path) -> None:
+    folder = tmp_path / "one-model"
+    folder.mkdir()
+    write_manifest(
+        folder, '[models.local]\nprovider = "openai"\nmodel = "qwen"\nbase_url = "http://x/v1"\n'
+    )
+
+    workspace = Workspace.load(folder)
+
+    # The two built-in models do not make it "several models, choose one".
+    assert workspace.usual_model_name() == "local"
+
+
+def test_the_settings_can_name_a_programs_model_as_the_usual_one(tmp_path: Path) -> None:
+    folder = tmp_path / "usual"
+    folder.mkdir()
+    write_manifest(folder, '[agents]\nmodel = "codex"\n')  # and no [models.codex] table
+
+    workspace = Workspace.load(folder)
+
+    name, config = workspace.model()
+    assert (name, config.provider, config.model) == ("codex", "codex", "its usual model")
+
+
+def test_a_table_takes_the_place_of_the_built_in_model(tmp_path: Path) -> None:
+    folder = tmp_path / "own-table"
+    folder.mkdir()
+    write_manifest(folder, '[models.codex]\nprovider = "codex"\nmodel = "model-1"\n')
+
+    workspace = Workspace.load(folder)
+
+    assert workspace.settings.models["codex"].model == "model-1"
+    assert workspace.settings.origins["models.codex"] == "project"
+    # A model that a file declares counts like any other.
+    assert workspace.usual_model_name() == "codex"
+
+
+def test_the_model_may_be_left_out_for_a_program_only() -> None:
+    assert ModelConfig(provider="codex").model == "its usual model"
+
+    with pytest.raises(ValidationError) as caught:
+        ModelConfig(provider="openai")
+
+    assert "model is missing: write the model's name, as the provider knows it" in str(caught.value)
+
+
+def test_save_keeps_a_programs_model_as_the_usual_one(
+    plain_workspace: Workspace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    a_program(tmp_path, monkeypatch, "codex", [])
+    person = Person()
+    chat = ChatSession(
+        plain_workspace,
+        AGENTS["assistant"],
+        default_registry(),
+        ChatIO(show=person.show, ask=person.ask),
+        person="ann",
+    )
+
+    chat.handle("/model codex")
+    assert person.shown[-1].startswith(
+        "Now using 'codex': its usual model, at the codex program on this machine."
+    )
+    chat.handle("/save project")
+
+    # The manifest names it, and holds no model id: the program's own is used.
+    manifest = tomllib.loads(manifest_path(plain_workspace.root).read_text(encoding="utf-8"))
+    assert manifest["models"]["codex"] == {"provider": "codex"}
+    assert manifest["agents"]["model"] == "codex"
+    # The project loads again, and now uses it without being told.
+    assert Workspace.load(plain_workspace.root).usual_model_name() == "codex"
 
 
 def test_nothing_is_started_until_a_message_is_sent(

@@ -438,7 +438,19 @@ signed in, Semantic Agent can use it as the model. It starts the program for eac
 you send. It has no sign-in of its own for this, and never sees a key or a token.
 
 Sign in to the program itself first: start `claude` and type `/login`, or run `codex login`.
-Then declare the model, in `~/.semantic-agent/config.toml` or in a project's
+Then name the program's model when you start a chat or a run. Nothing has to be written in
+a settings file: the two models `claude-code` and `codex` are there by themselves.
+
+```bash
+uv run semantic-agent chat --model claude-code --project /path/to/project
+uv run semantic-agent agent run explorer "Which classes are here?" --model codex --project /path/to/project
+```
+
+In a chat, `/model codex` goes on with it, and `/save` keeps it as the model you start with.
+Such a model is used only when you name it; a chat that names no model works as before.
+
+The program then answers with the model it would use by itself. To ask it for another one,
+declare the model, in `~/.semantic-agent/config.toml` or in a project's
 `.semantic-space/config.toml`:
 
 ```toml
@@ -449,13 +461,6 @@ model = "sonnet"            # as 'claude --model' takes it
 [models.codex]
 provider = "codex"
 model = "MODEL-ID"          # as 'codex --model' takes it
-```
-
-and name it when you start a chat or a run:
-
-```bash
-uv run semantic-agent chat --model claude-code --project /path/to/project
-uv run semantic-agent agent run explorer "Which classes are here?" --model codex --project /path/to/project
 ```
 
 What to know:

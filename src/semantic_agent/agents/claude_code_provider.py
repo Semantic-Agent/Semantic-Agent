@@ -15,7 +15,11 @@ In the settings::
 
     [models.claude-code]
     provider = "claude-code"
-    model = "sonnet"            # as 'claude --model' takes it
+    model = "sonnet"            # as 'claude --model' takes it; left out, the
+                                # program uses its own usual model
+
+A model called ``claude-code`` is there without this table, with the
+program's usual model (``PROGRAM_MODELS`` in ``settings.py``).
 
 What the program is told, and why:
 
@@ -24,6 +28,7 @@ What the program is told, and why:
 ``--output-format stream-json``  print events as lines of JSON, as they
 ``--verbose``                  happen (the format needs ``--verbose``)
 ``--include-partial-messages``  include the words while they are written
+``--model``                    the model, if the settings name one
 ``--system-prompt``            our instructions, in place of the program's own
 ``--tools ""``                 none of the program's own tools: no shell, no
                                reading or writing of files, no web
@@ -98,8 +103,6 @@ class ClaudeCode:
             "stream-json",
             "--verbose",
             "--include-partial-messages",
-            "--model",
-            model,
             "--system-prompt",
             instructions,
             "--tools",
@@ -108,6 +111,8 @@ class ClaudeCode:
             json.dumps(servers),
             "--strict-mcp-config",
         ]
+        if model:
+            command += ["--model", model]
         if allowed:
             command += ["--allowedTools", allowed]
         if session:

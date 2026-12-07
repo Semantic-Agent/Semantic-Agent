@@ -158,7 +158,7 @@ def _settings_at_a_glance(workspace: Workspace) -> str:
     settings = workspace.settings
     usual = workspace.usual_model_name()
     if usual is None:
-        declared = ", ".join(sorted(settings.models))
+        declared = ", ".join(sorted(settings.chosen_from()))
         model = f"no usual model: several are declared ({declared}) and [agents] names none"
     else:
         described = describe_model(settings.models[usual])

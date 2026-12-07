@@ -901,12 +901,13 @@ class ChatSession:
             self.io.show(f"  {mark} {name:<10} {describe_model(models[name])}  [{origin}]")
         if self.config is None:
             self.io.show("Choose one: /model NAME.")
-        elif len(models) > 1:
-            self.io.show("Go on with another one: /model NAME.")
         else:
-            # Nothing to switch to yet: say where and how a model is added.
-            self.io.show("This is the only model. To add one, for example a vLLM server, put")
-            self.io.show("these lines into one of the files below and start the chat again:")
+            self.io.show("Go on with another one: /model NAME.")
+        if self.config is not None and len(settings.chosen_from()) == 1:
+            # No settings file declares a second model: say where and how
+            # one is added. (The models of the two programs are built in.)
+            self.io.show("To add a model, for example a vLLM server, put these lines")
+            self.io.show("into one of the files below and start the chat again:")
             self.io.show("")
             self.io.show("  [models.local]")
             self.io.show('  provider = "openai"')

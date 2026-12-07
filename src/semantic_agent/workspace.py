@@ -84,6 +84,7 @@ from semantic_agent.ontology import Snapshot, load_graph, load_snapshot
 from semantic_agent.ontology.formats import read_text_file, write_safely
 from semantic_agent.settings import (
     DEFAULT_MODEL_ID,
+    PROGRAM_MODELS,
     ModelConfig,
     Name,
     Settings,
@@ -409,7 +410,9 @@ class Workspace:
         # names for agents must be declared, in the manifest or in the
         # system settings file.
         chosen = config.agents.model
-        if chosen is not None and chosen not in config.models and chosen not in system.models:
+        declared_somewhere = chosen in config.models or chosen in system.models
+        # (A model of one of the two programs is there without being declared.)
+        if chosen is not None and not declared_somewhere and chosen not in PROGRAM_MODELS:
             declared = ", ".join(sorted({*config.models, *system.models})) or "none"
             msg = (
                 f"{manifest} is not valid:\n"
@@ -501,7 +504,9 @@ class Workspace:
 
         That is the model named in [agents]; else the only model there is.
         (With no model declared anywhere, the only one is Claude, through
-        Anthropic.)
+        Anthropic.) The two models that are built in for the ``claude`` and
+        the ``codex`` program do not count here: they are used only when
+        somebody names them.
 
         With several models and none named in [agents] there is no usual
         one, and this returns ``None``: somebody has to say which. A chat
@@ -511,9 +516,10 @@ class Workspace:
         settings = self.settings
         if settings.agents.model is not None:
             return settings.agents.model
-        if len(settings.models) > 1:
+        candidates = settings.chosen_from()
+        if len(candidates) > 1:
             return None
-        return next(iter(settings.models))
+        return candidates[0]
 
     def model(self, name: str | None = None) -> tuple[str, ModelConfig]:
         """Return the model agents should use, with its name.

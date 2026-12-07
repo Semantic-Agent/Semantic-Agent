@@ -160,7 +160,8 @@ def test_both_files_can_declare_models(tmp_path: Path, system_home: Path) -> Non
         tmp_path, '[models.claude]\nprovider = "anthropic"\nmodel = "claude-opus-5-5"\n'
     )
 
-    assert sorted(workspace.settings.models) == ["claude", "local"]
+    # (Beside the two models that are built in for the claude and the codex program.)
+    assert sorted(workspace.settings.chosen_from()) == ["claude", "local"]
     assert workspace.model()[0] == "local"  # the system's [agents] says so
     assert workspace.model("claude")[0] == "claude"
     assert workspace.settings.origins["models.claude"] == PROJECT
@@ -209,7 +210,10 @@ def test_without_any_settings_everything_is_built_in(tmp_path: Path) -> None:
 
     settings = workspace.settings
 
-    assert list(settings.models) == ["claude"]
+    # Claude through Anthropic, which is used when no model is named; and
+    # one model for each of the two programs, for whoever names it.
+    assert list(settings.models) == ["claude", "claude-code", "codex"]
+    assert settings.chosen_from() == ["claude"]
     assert settings.agents.max_steps == 24
     assert set(settings.origins.values()) == {BUILT_IN}
 
@@ -277,7 +281,8 @@ def test_with_the_system_workspace_off_nothing_of_it_is_read(
 
     # Everything is as if there were no system settings file at all.
     assert settings.your_name is None
-    assert list(settings.models) == ["claude"]  # the built-in model, not the system's "local"
+    # The built-in models, not the system's "local".
+    assert list(settings.models) == ["claude", "claude-code", "codex"]
     assert settings.agents.max_steps == 24
     assert set(settings.origins.values()) == {BUILT_IN}
 

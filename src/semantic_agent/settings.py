@@ -63,7 +63,17 @@ PLAN_MODEL_NAME = "chatgpt"
 # The providers that reach a model through a program on this machine, each
 # with the name of its program as it is typed in a terminal (see
 # ``agents/program_provider.py``).
+#
+# For each of them there is a model of the same name without any settings:
+# ``--model codex`` reaches whatever model the ``codex`` program itself
+# uses. A table of that name in a settings file takes its place.
 PROGRAMS = {"claude-code": "claude", "codex": "codex"}
+
+# What ``model`` holds when a table for such a program does not name a
+# model: the program then uses the model it would use by itself. The words
+# are shown as they are, for example in "its usual model, at the codex
+# program on this machine".
+USUAL_MODEL = "its usual model"
 
 # Where a setting in use can come from. These words are shown to the user.
 BUILT_IN = "built in"
@@ -121,7 +131,9 @@ class ModelConfig(StrictModel):
     provider: Literal["anthropic", "openai", "chatgpt", "claude-code", "codex"]
 
     # The model's name, as the provider knows it, e.g. "claude-opus-5-5".
-    model: str = Field(min_length=1)
+    # It must be written, except for a model reached through a program on
+    # this machine: left out there, the program uses its own usual model.
+    model: str = Field(default=USUAL_MODEL, min_length=1)
 
     # Where the provider is. Needed for a local server, such as
     # "http://localhost:8000/v1"; leave out for Anthropic's or OpenAI's own.
@@ -171,6 +183,11 @@ class ModelConfig(StrictModel):
     # two fields at once.
     @model_validator(mode="after")
     def _check_provider_settings(self) -> Self:
+        # `model_fields_set` is pydantic's list of the fields that were
+        # really written, as opposed to those left at their default.
+        if "model" not in self.model_fields_set and self.provider not in PROGRAMS:
+            msg = "model is missing: write the model's name, as the provider knows it"
+            raise ValueError(msg)
         if self.effort is not None and self.provider != "anthropic":
             msg = 'effort can only be set for provider = "anthropic"'
             raise ValueError(msg)
@@ -255,6 +272,13 @@ class AgentsConfig(StrictModel):
 # The model agents use when no file declares one: Claude, through Anthropic.
 DEFAULT_MODEL = ModelConfig(provider="anthropic", model=DEFAULT_MODEL_ID, effort="medium")
 
+# The models that are there without any settings, beside that one: for each
+# program, a model of the provider's name that uses the program's usual model.
+PROGRAM_MODELS = {
+    "claude-code": ModelConfig(provider="claude-code"),
+    "codex": ModelConfig(provider="codex"),
+}
+
 
 def describe_model(config: ModelConfig) -> str:
     """Describe a model in a few words: its name, where it is, and its effort.
@@ -307,6 +331,21 @@ class Settings:
     # written as in the files: "you.name", "models.claude", "agents.max_steps".
     origins: dict[str, str]
 
+    def chosen_from(self) -> list[str]:
+        """Return the names of the models one of which is used when none is named.
+
+        Those are all models but the two that are built in for the
+        ``claude`` and the ``codex`` program. A program's model is there
+        for whoever asks for it by name; it is never taken by itself, or a
+        chat would use somebody's plan without their saying so.
+        """
+
+        return [
+            name
+            for name in self.models
+            if not (name in PROGRAM_MODELS and self.origins[f"models.{name}"] == BUILT_IN)
+        ]
+
 
 def layer_settings(system: SettingsTables, project: SettingsTables) -> Settings:
     """Put the system's settings and a project's together.
@@ -315,6 +354,9 @@ def layer_settings(system: SettingsTables, project: SettingsTables) -> Settings:
     * **Models.** Every model of both files can be used. If both declare a
       model of the same name, the project's table is taken as a whole. If
       neither declares any model, there is one: Claude, through Anthropic.
+      And there is always a model for each of the two programs, ``claude``
+      and ``codex``, under the provider's name, unless a file declares a
+      model of that name itself (see ``PROGRAM_MODELS``).
     * **Agent settings.** Each one is taken from the project if the project
       wrote it, else from the system if the system wrote it, else it keeps
       its built-in value.
@@ -344,6 +386,10 @@ def layer_settings(system: SettingsTables, project: SettingsTables) -> Settings:
     if not models:
         models[DEFAULT_MODEL_NAME] = DEFAULT_MODEL
         origins[f"models.{DEFAULT_MODEL_NAME}"] = BUILT_IN
+    for name, model in PROGRAM_MODELS.items():
+        if name not in models:
+            models[name] = model
+            origins[f"models.{name}"] = BUILT_IN
 
     # Agent settings, one by one. `model_fields_set` is pydantic's list of
     # the fields a file really wrote, as opposed to those left at their

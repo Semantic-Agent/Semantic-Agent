@@ -72,6 +72,7 @@ from semantic_agent.agents.provider import (
     Usage,
 )
 from semantic_agent.debug import DETAIL, as_json, in_one_line
+from semantic_agent.settings import USUAL_MODEL
 
 # Imports under TYPE_CHECKING are only used by the type checker (mypy), not
 # when the program runs.
@@ -132,8 +133,9 @@ class Program(Protocol):
     ) -> list[str]:
         """Return the command line for one run of the program.
 
-        ``path`` is where the program is. ``tools_command`` is the command
-        that starts the MCP server with our tools. ``session`` is the id of
+        ``path`` is where the program is. ``model`` is the model to ask
+        for, or "" for the one the program uses by itself. ``tools_command``
+        is the command that starts the MCP server with our tools. ``session`` is the id of
         the conversation to go on with, or "" for a new one. The message is
         not part of the command: it is written to the program's standard
         input.
@@ -149,7 +151,11 @@ class ProgramProvider:
     """Reaches a model through a program on this machine."""
 
     def __init__(self, program: Program, model: str) -> None:
-        """Remember the program and the model. Nothing is started yet."""
+        """Remember the program and the model. Nothing is started yet.
+
+        ``model`` is the model as the settings name it. If they name none
+        (``USUAL_MODEL``), the program is asked for none and uses its own.
+        """
 
         self.program = program
         self.model = model
@@ -176,10 +182,11 @@ class ProgramConversation:
         tools: Sequence[ToolSpec],
         history: Sequence[Exchange] = (),
     ) -> None:
-        # The model as the settings name it, which is what the program is
-        # asked for; and the model that answers, as the program reports it
-        # (it may write the same model with a longer name).
-        self._model_asked = model
+        # The model the program is asked for: the one the settings name,
+        # or "" if they name none. And the model that answers, as the
+        # program reports it (it may write the same model with a longer
+        # name; a program that reports none leaves the settings' words).
+        self._model_asked = "" if model == USUAL_MODEL else model
         self.model = model
         self._program = program
         self._instructions = instructions
@@ -289,7 +296,7 @@ class ProgramConversation:
             "starting the %s program for the model %s, %s: %d tool(s), a message of %d "
             "character(s)",
             name,
-            self._model_asked,
+            self._model_asked or USUAL_MODEL,
             f"to go on with its conversation {self._session}" if self._session else "anew",
             len(self._tools),
             len(message),

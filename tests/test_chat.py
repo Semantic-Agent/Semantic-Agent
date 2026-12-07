@@ -888,7 +888,12 @@ def test_with_one_model_the_chat_says_how_to_add_another(workspace: Workspace) -
     chat.handle("/model")
 
     assert "  * claude     claude-opus-5-5, at Anthropic, effort medium  [built in]" in person.shown
-    assert "This is the only model. To add one, for example a vLLM server, put" in person.shown
+    # The models of the two programs are there by themselves, to be named.
+    assert (
+        "    codex      its usual model, at the codex program on this machine  [built in]"
+        in person.shown
+    )
+    assert "To add a model, for example a vLLM server, put these lines" in person.shown
     assert "  [models.local]" in person.shown
     assert person.shown[-2] == f"Models for all your work:     {system_config_path()}"
 
@@ -1258,7 +1263,7 @@ def test_a_chat_starts_without_a_model_and_the_person_chooses_one(
     chat.handle("Is there a class for novels?")
     assert person.shown[-1] == (
         "Your message was not sent. No model is chosen yet. "
-        "Choose one with /model NAME: claude, local."
+        "Choose one with /model NAME: claude, claude-code, codex, local."
     )
     assert local.sent == []
 
@@ -1290,7 +1295,9 @@ def test_without_a_model_the_settings_say_that_none_is_chosen(no_usual_model: Wo
     chat.handle("/config")
     assert "  model:      none chosen yet; choose one with /model NAME" in person.shown
 
-    how_to_choose = "No model is chosen yet. Choose one with /model NAME: claude, local."
+    how_to_choose = (
+        "No model is chosen yet. Choose one with /model NAME: claude, claude-code, codex, local."
+    )
     chat.handle("/effort high")
     assert person.shown[-1] == how_to_choose
     chat.handle("/save")
@@ -1337,7 +1344,8 @@ def test_the_chat_command_starts_without_a_model(no_usual_model: Workspace) -> N
 
     assert result.exit_code == 0
     assert (
-        "Semantic Agent chat · No model is chosen yet. Choose one with /model NAME: claude, local."
+        "Semantic Agent chat · No model is chosen yet. "
+        "Choose one with /model NAME: claude, claude-code, codex, local."
     ) in result.output
     assert "Your message was not sent." in result.output
 
