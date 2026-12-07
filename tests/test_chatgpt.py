@@ -297,16 +297,16 @@ def test_plan_config_refuses_api_key_routing_and_unsupported_options(field: str)
 @pytest.mark.parametrize(
     ("claim", "value", "reason"),
     [
-        ("iss", "other issuer", "issuer (iss)"),
-        ("aud", "other client", "audience (aud)"),
-        ("aud", ["issued-id", "another client"], "multiple audiences"),
-        ("azp", "other party", "authorized party (azp)"),
+        ("iss", "other issuer", "was not issued by OpenAI"),
+        ("aud", "other client", "was not made out to this registration"),
+        ("aud", ["issued-id", "another client"], "made out to several programs"),
+        ("azp", "other party", "asked for by another program"),
         ("exp", 1, "has expired"),
         ("iat", 4_102_444_800, "not valid yet"),
-        ("nonce", "wrong nonce", "nonce did not match"),
-        ("nonce", None, "missing the required 'nonce'"),
-        ("sub", "", "invalid account identifier"),
-        ("sub", 123, "invalid account identifier"),
+        ("nonce", "wrong nonce", "belongs to another sign-in"),
+        ("nonce", None, "lacks the field 'nonce'"),
+        ("sub", "", "does not name an account"),
+        ("sub", 123, "does not name an account"),
     ],
 )
 def test_identity_must_match_this_sign_in(
@@ -347,8 +347,8 @@ def test_ssh_login_refreshes_a_stale_public_key_list_once(
 @pytest.mark.parametrize(
     ("kid", "reason", "reads"),
     [
-        (None, "missing its signing key identifier", 0),
-        ("unpublished", "no matching signing key", 2),
+        (None, "does not say which key signed it", 0),
+        ("unpublished", "do not include the one that signed", 2),
     ],
 )
 def test_missing_signing_key_is_reported_without_using_another_key(
@@ -371,7 +371,7 @@ def test_discovery_cannot_send_the_verifier_to_another_issuer(plan: PlanServer) 
 
     result = runner.invoke(app, ["chatgpt", "login"])
 
-    assert result.exit_code == 1 and "invalid jwks_uri" in result.output
+    assert result.exit_code == 1 and "no usable address for 'jwks_uri'" in result.output
     assert all(request.url.host == "auth.openai.com" for request in plan.requests)
 
 
@@ -381,7 +381,7 @@ def test_bad_signature_cannot_authorize_plan_calls(plan: PlanServer) -> None:
 
     result = runner.invoke(app, ["chatgpt", "login"])
 
-    assert result.exit_code == 1 and "signature did not match" in result.output
+    assert result.exit_code == 1 and "is not signed with OpenAI's key" in result.output
     assert not any(request.url.host == "api.openai.com" for request in plan.requests)
     assert sum(str(request.url) == plan.jwks_uri for request in plan.requests) == 1
 
@@ -394,7 +394,7 @@ def test_failed_returning_sign_in_preserves_the_last_verified_session(plan: Plan
     plan.claims["nonce"] = "value-from-another-attempt"
     result = runner.invoke(app, ["chatgpt", "login"], input="1\n")
 
-    assert result.exit_code == 1 and "nonce did not match" in result.output
+    assert result.exit_code == 1 and "belongs to another sign-in" in result.output
     assert "value-from-another-attempt" not in result.output
     # The session from before is still there, and still the one in use.
     assert auth.active_session() == previous
@@ -1230,6 +1230,60 @@ def test_a_tool_call_with_unreadable_arguments_is_not_sent_back_as_it_came(
     assert (call["name"], call["arguments"]) == ("search_entities", "{}")
 
 
+@pytest.mark.parametrize(
+    "output",
+    [
+        pytest.param("not a list", id="no-list-of-items"),
+        pytest.param(["not an object"], id="an-item-that-is-no-object"),
+        pytest.param([{"content": []}], id="an-item-without-a-kind"),
+        pytest.param([{"type": "message"}], id="a-message-without-parts"),
+        pytest.param(
+            [{"type": "message", "content": [{"type": "output_text"}]}], id="a-part-without-text"
+        ),
+        pytest.param(
+            [{"type": "function_call", "name": "search_entities", "arguments": "{}"}],
+            id="a-call-without-an-id",
+        ),
+        pytest.param(
+            [{"type": "function_call", "call_id": "call-1", "name": "search_entities"}],
+            id="a-call-without-arguments",
+        ),
+    ],
+)
+def test_a_reply_of_the_wrong_shape_is_reported_as_unreadable(
+    plan: PlanServer, output: object
+) -> None:
+    login()
+    conversation = new_chat()
+    plan.streams.append(
+        [{"type": "response.completed", "response": {"status": "completed", "output": output}}]
+    )
+
+    with pytest.raises(ProviderError, match="OpenAI returned an unreadable ChatGPT reply"):
+        conversation.send("Hello.")
+
+    assert conversation.history == []  # the conversation is as it was
+
+
+def test_a_mistake_in_reading_a_reply_is_not_taken_for_openais(
+    plan: PlanServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    login()
+    conversation = new_chat()
+    plan.reply(message("Hello."))
+
+    # A bug of our own in the reading of a reply, put there for the test.
+    def broken(_data: dict[str, Any], _model: str) -> None:
+        raise KeyError("a bug of our own")
+
+    monkeypatch.setattr("semantic_agent.agents.chatgpt_provider._read_reply", broken)
+
+    # It keeps its own kind and its traceback: it is not reported as
+    # "OpenAI returned an unreadable ChatGPT reply".
+    with pytest.raises(KeyError, match="a bug of our own"):
+        conversation.send("Hello.")
+
+
 def test_a_reply_with_one_call_id_twice_is_not_taken(plan: PlanServer) -> None:
     login()
     conversation = new_chat()
@@ -1443,7 +1497,7 @@ def test_the_detailed_debug_log_follows_a_sign_in_and_holds_no_secret(
     # The log says what happened, step by step.
     for step in (
         "chatgpt    signing in for a new registration; 0 are saved already",
-        "chatgpt    the sign-in link is shown (a first sign-in for this terminal); waiting",
+        "chatgpt    the sign-in link is shown (a first sign-in on this machine); waiting",
         "chatgpt    the browser opened the sign-in link: it is sent on to OpenAI",
         "chatgpt    the browser came back from OpenAI after ",
         "chatgpt    it brought a one-time sign-in code, and a registration issued just now",
@@ -1502,7 +1556,7 @@ def test_the_less_detailed_debug_log_of_a_sign_in_is_a_short_account(
     wanted = [
         "command    semantic-agent ",
         "chatgpt    signing in for a new registration; 0 are saved already",
-        "chatgpt    the sign-in link is shown (a first sign-in for this terminal); waiting",
+        "chatgpt    the sign-in link is shown (a first sign-in on this machine); waiting",
         "chatgpt    the browser came back from OpenAI after ",
         "chatgpt    it brought a one-time sign-in code, and a registration issued just now",
         "chatgpt    OpenAI answered the request to exchange the sign-in code",

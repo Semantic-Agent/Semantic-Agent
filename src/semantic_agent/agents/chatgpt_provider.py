@@ -243,7 +243,10 @@ class ChatGPTConversation:
         log_reply(log, started, data)
         try:
             reply = _read_reply(data, self.model)
-        except (KeyError, TypeError, ValueError, AttributeError):
+        except _UnreadableReply as error:
+            # What was wrong is our own short description (it quotes nothing
+            # of the reply), and goes to the debug log.
+            log.debug("the reply could not be read: %s", error)
             raise ProviderError("OpenAI returned an unreadable ChatGPT reply.") from None
         if reply.stop != "refused":
             # Preserve completed output items, including encrypted reasoning between
@@ -288,13 +291,29 @@ def _input_items(text: str, answers: Sequence[ToolAnswer]) -> list[dict[str, Any
 
 
 def _first_reply_bytes(chunks: Iterator[bytes]) -> bytes:
-    """Recognize a framing prefix even if the server splits it across network reads."""
+    """Read the beginning of a reply: enough of it to tell what kind of body it is.
+
+    The body arrives in pieces of any size, so the first few bytes may come
+    spread over several of them. Pieces are taken from ``chunks`` until what
+    has arrived can no longer be the beginning of something longer that we
+    look for. The rest of ``chunks`` is left for the caller to read.
+
+    Returns:
+        What was read, without a byte order mark and leading white space.
+        Empty if the body is empty.
+    """
+
     prefix = b""
     for chunk in chunks:
         prefix += chunk
+        # Some servers put an invisible "byte order mark" first. While only a
+        # part of it has arrived, wait for the next piece.
         if BOM_UTF8.startswith(prefix) and prefix != BOM_UTF8:
             continue
         prefix = prefix.removeprefix(BOM_UTF8).lstrip()
+        # A line of an event stream begins with a word such as "data:". If
+        # what we have could still grow into one of those words ("da"), wait
+        # for more; otherwise it is enough to decide by.
         if prefix and not any(
             field.startswith(prefix) and field != prefix for field in _SSE_FIELDS
         ):
@@ -303,7 +322,20 @@ def _first_reply_bytes(chunks: Iterator[bytes]) -> bytes:
 
 
 def _reply_events(response: httpx2.Response) -> Iterator[httpx2.ServerSentEvent]:
-    """Read the original response once. Its body can be correctly framed despite a wrong header."""
+    """Read the events of a reply, one after the other, as they arrive.
+
+    A reply should be labelled as a stream of events (``text/event-stream``).
+    A proxy between us and OpenAI sometimes changes the label, or hands the
+    reply on as one JSON document. The body is then still good, so it is read
+    by what its first bytes say: a stream of events, or JSON. The response is
+    read once only, in either case.
+
+    Raises:
+        PlanError: if OpenAI answered with an error.
+        ProviderError: if the body is neither of the two, for example a web
+            page that a proxy put in the reply's place.
+    """
+
     import httpx2
 
     chatgpt_oauth.check_response(response)
@@ -359,7 +391,19 @@ def _reply_events(response: httpx2.Response) -> Iterator[httpx2.ServerSentEvent]
 
 
 def _json_reply_events(chunks: Iterable[bytes]) -> Iterator[httpx2.ServerSentEvent]:
-    """Accept a complete Responses document or JSON events with the same completion checks."""
+    """Read a reply that came as JSON, and hand it on as the events a stream would give.
+
+    Three forms are known: one JSON document that is the whole reply; one
+    that is a single event; and several events, one per line. Each comes out
+    as events of the same kind as a stream's, so that ``_completed_response``
+    makes the same checks on it: a reply counts only once OpenAI has said
+    that it is complete.
+
+    Raises:
+        ProviderError: if the body is larger than ``MAX_EVENT_BYTES``, is not
+            text in UTF-8, or is a reply that OpenAI has not completed.
+    """
+
     import httpx2
 
     body = bytearray()
@@ -449,32 +493,80 @@ def _completed_response(
     raise ProviderError("The ChatGPT stream ended before the reply completed. Try again.")
 
 
+class _UnreadableReply(Exception):
+    """A completed reply does not have the shape the protocol gives it.
+
+    Raised by ``_read_reply`` only, with a few words of our own that say
+    what was wrong. The caller turns it into the message for the person.
+    """
+
+
+def _text_in(part: dict[str, Any], name: str) -> str:
+    """Return the text that a part of a message holds under ``name``.
+
+    Raises:
+        _UnreadableReply: if there is no text there.
+    """
+
+    value = part.get(name)
+    if not isinstance(value, str):
+        msg = f"a part of a message has no text under '{name}'"
+        raise _UnreadableReply(msg)
+    return value
+
+
 def _read_reply(data: dict[str, Any], model: str) -> Reply:
     """Turn a completed reply from OpenAI into our ``Reply``.
 
     A reply holds a list of items: messages (text for the person, or a
     refusal) and tool calls. Items of other kinds, such as the sealed
     reasoning, are not for us to read.
+
+    Every part is looked at before it is used. So a reply of the wrong
+    shape is reported as that; and a mistake in this function itself shows
+    as what it is, a bug with its traceback, and is not taken for a fault
+    of OpenAI's.
+
+    Raises:
+        _UnreadableReply: if the reply does not have the shape the protocol
+            gives it.
+        ProviderError: if it holds a tool call that is not ours to run,
+            nothing at all, or two calls with one id.
     """
 
     text = []
     calls = []
     refused = False
-    output = data["output"]
+    output = data.get("output")
     if not isinstance(output, list):
-        raise ValueError
+        msg = "it has no list of output items"
+        raise _UnreadableReply(msg)
     for item in output:
+        if not isinstance(item, dict) or not isinstance(item.get("type"), str):
+            msg = "an output item does not say what kind it is"
+            raise _UnreadableReply(msg)
         if item["type"] == "message":
-            for part in item["content"]:
+            content = item.get("content")
+            if not isinstance(content, list):
+                msg = "a message has no list of parts"
+                raise _UnreadableReply(msg)
+            for part in content:
+                if not isinstance(part, dict) or not isinstance(part.get("type"), str):
+                    msg = "a part of a message does not say what kind it is"
+                    raise _UnreadableReply(msg)
                 if part["type"] == "output_text":
-                    text.append(part["text"])
+                    text.append(_text_in(part, "text"))
                 elif part["type"] == "refusal":
                     refused = True
-                    text.append(part["refusal"])
+                    text.append(_text_in(part, "refusal"))
         elif item["type"] == "function_call":
-            call_id, name = item["call_id"], item["name"]
+            call_id, name = item.get("call_id"), item.get("name")
             if not isinstance(call_id, str) or not call_id or not isinstance(name, str):
-                raise ValueError
+                msg = "a tool call has no id, or no name"
+                raise _UnreadableReply(msg)
+            if "arguments" not in item:
+                msg = "a tool call has no arguments"
+                raise _UnreadableReply(msg)
             if item.get("namespace") not in (None, NAMESPACE) or item.get("status") not in (
                 None,
                 "completed",
@@ -502,7 +594,13 @@ def _read_reply(data: dict[str, Any], model: str) -> Reply:
 
     # Token counts, where OpenAI gives them; zero where it does not.
     usage = data.get("usage") or {}
+    if not isinstance(usage, dict):
+        msg = "its count of tokens is not an object"
+        raise _UnreadableReply(msg)
     details = usage.get("input_tokens_details") or {}
+    if not isinstance(details, dict):
+        msg = "the details of its count of tokens are not an object"
+        raise _UnreadableReply(msg)
     return Reply(
         text="\n".join(text),
         calls=tuple(calls),

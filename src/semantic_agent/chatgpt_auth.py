@@ -1,7 +1,10 @@
 """Keep ChatGPT registrations and renewable sessions on this user's machine.
 
-``chatgpt_oauth.py`` talks to OpenAI. This module remembers what came of it,
-in one private file::
+``chatgpt_oauth.py`` holds the sign-in in the browser and the HTTP layer. This
+module remembers what came of it, in one private file, and keeps the sessions
+in that file usable: it builds the request that renews a session, knows which
+of OpenAI's answers mean that a session has ended, and asks OpenAI which
+models an account may use. The file::
 
     ~/.config/semantic-agent/chatgpt/
         accounts.json     who is signed in, and their tokens; readable by you only
@@ -113,12 +116,12 @@ class Accounts(BaseModel):
     registrations: dict[str, Registration] = Field(default_factory=dict)  # by client ID
 
     def save(self) -> None:
-        """Replace even the first credential file atomically and with mode 0600.
+        """Write the file, so that it is never seen half-written or readable by others.
 
-        The contents are written to a new file, which is then renamed over
-        the old one. So the file is never seen half-written, and it never
-        exists with wider permissions: a temporary file is created readable
-        by its owner only ("mode 0600").
+        This holds for the very first file too. The contents are written to
+        a new file, which is then renamed over the old one. So the file is
+        never seen half-written, and it never exists with wider permissions:
+        a temporary file is created readable by its owner only ("mode 0600").
         """
 
         directory = _directory()
@@ -309,7 +312,10 @@ def sign_in(
     with _locked_accounts() as state:
         # The file may have been replaced while the browser was open.
         if state.host_id != before.host_id:
-            raise ProviderError("The local ChatGPT installation changed. Start sign-in again.")
+            raise ProviderError(
+                "The saved ChatGPT sign-ins were replaced while the browser was open. "
+                "Start signing in again."
+            )
         if selected is None:
             if grant.client_id in state.registrations:
                 raise ProviderError(
@@ -365,7 +371,10 @@ def signed_in() -> str | None:
 
 
 def active_session(expected: str | None = None, *, renew_early: bool = True) -> Session:
-    """Read the active login, refreshing under the file lock.
+    """Return the session to use now, renewing it first if its access token has run out.
+
+    The file's lock is held meanwhile, so that two programs do not renew the
+    same session at once.
 
     ``expected`` is the client ID a running conversation started with; if
     another account has become active since, the conversation must not go
@@ -494,7 +503,10 @@ def available_models(client_id: str) -> list[tuple[str, str]]:
 
 
 def sign_out() -> None:
-    """Revoke every renewable session. A network failure still ends the local login.
+    """End every session, at OpenAI and on this machine.
+
+    The tokens are removed here whatever OpenAI answers, also when it cannot
+    be reached.
 
     Every registration that holds tokens is signed out, not only the active
     one: the tokens of an account signed in to before would otherwise stay
