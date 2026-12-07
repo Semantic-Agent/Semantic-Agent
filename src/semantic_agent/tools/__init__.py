@@ -8,6 +8,7 @@ tools work is explained in ``registry.py``.
 The files in this folder:
 
 * ``registry.py``        Tool, ToolContext, ToolResult, ToolRegistry
+* ``levels.py``          whether an assistant may call a tool by itself, in each mode
 * ``ontology_tools.py``  look at an ontology: list, search, describe, schema
 * ``block_tools.py``     take and read blocks, the recorded pieces of an ontology
 * ``proposal_tools.py``  propose changes: add, remove, replace; read proposals

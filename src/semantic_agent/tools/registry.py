@@ -8,7 +8,8 @@ needs to use it:
 * a description in plain words, which the model reads to decide when to use it;
 * its arguments, as a pydantic model, so that they are checked before the
   function runs and can be shown to the model as a JSON Schema;
-* its effect: does it only look, write working material, or propose a change?
+* its effect: does it only look, write working material, propose a change,
+  decide something, or reach outside the project?
 
 A tool that is defined once can be used in four ways:
 
@@ -58,8 +59,15 @@ if TYPE_CHECKING:
 #              long-term memory only if a person verifies it.
 #   "propose"  it writes a proposal, which changes nothing until a person
 #              accepts it.
-# No tool changes an ontology directly, and none verifies or accepts.
-Effect = Literal["read", "write", "propose"]
+#   "decide"   it changes an ontology, or what the long-term memory holds as
+#              verified: accepting or rejecting a proposal, verifying a block.
+#   "outside"  it reaches outside the project, or costs something: a server
+#              is started or stopped, a file elsewhere on the disk is read or
+#              written, another agent is run.
+# The effect says whether an assistant may call the tool by itself: see
+# ``levels.py``. No tool has one of the last two effects yet: none changes an
+# ontology directly, and none verifies or accepts.
+Effect = Literal["read", "write", "propose", "decide", "outside"]
 
 
 # What this file writes down in debug mode (see debug.py).
