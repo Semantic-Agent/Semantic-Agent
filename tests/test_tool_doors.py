@@ -24,9 +24,11 @@ from semantic_agent.proposals import (
     propose_remove,
     reject_proposal,
 )
+from semantic_agent.settings import SettingsTables, layer_settings
 from semantic_agent.state import add_ontology
+from semantic_agent.system import load_system_config
 from semantic_agent.tools import ToolContext, default_registry
-from semantic_agent.workspace import Workspace, create_manifest, write_manifest
+from semantic_agent.workspace import Workspace, config_as_text, create_manifest, write_manifest
 
 runner = CliRunner()
 
@@ -105,6 +107,8 @@ def project(tmp_path: Path) -> Workspace:
 # "semantic-agent", the tool, and the tool's arguments that say the same.
 DOORS: list[tuple[list[str], str, dict[str, object]]] = [
     (["check"], "check_project", {}),
+    (["status"], "show_status", {}),
+    (["config"], "show_config", {}),
     (["proposal", "history"], "show_history", {}),
     (["endpoint", "status"], "endpoint_status", {}),
     (["inspect", "library"], "inspect_ontology", {"ontology": "library"}),
@@ -205,6 +209,108 @@ def test_check_as_a_tool_tells_a_model_the_problem_and_no_full_path(project: Wor
     assert "  PROBLEM  " in result.text
     assert "problem(s) found; nothing was changed" in result.text.splitlines()[-1]
     assert str(project.root) not in result.text
+
+
+# ----- status -----------------------------------------------------------------------------
+
+
+def test_status_prints_a_problem_as_an_error_after_the_listing(project: Workspace) -> None:
+    # Both files of the ontology are taken away: the tool's own copy, and
+    # the file it was copied from.
+    project.ontology_base("library").unlink()
+    project.ontology_origin("library").unlink()
+    expected = what_the_command_should_print(project, "show_status", {})
+
+    typed = runner.invoke(app, ["status", "--project", str(project.root)])
+
+    assert typed.exit_code == 1
+    # Every command first warns that an ontology is not as the tool left it.
+    # After that warning comes what the tool gives, and nothing else.
+    warning, _, after_it = typed.output.partition("'semantic-agent check' says what differs.\n")
+    assert warning.startswith("Warning: the ontology 'library' cannot be read")
+    assert after_it == expected
+    listing, _, last_line = typed.output.rstrip("\n").rpartition("\n")
+    assert "library.ttl  [file not found]" in listing
+    assert last_line.startswith("Error: 1 ontology file(s) not found; put each file back")
+
+
+def test_status_as_a_tool_tells_a_model_the_problem_and_no_full_path(project: Workspace) -> None:
+    project.ontology_base("library").unlink()
+    project.ontology_origin("library").unlink()
+    context = ToolContext(workspace=Workspace.load(project.root))
+
+    result = default_registry().run(context, "show_status", {})
+
+    # The tool did what was asked: it looked, and says what it found.
+    assert result.ok
+    assert "Project:   <workspace>" in result.text
+    assert "  library: <workspace>/library.ttl  [file not found]" in result.text
+    assert result.text.splitlines()[-1].startswith("1 ontology file(s) not found")
+    assert str(project.root) not in result.text
+
+
+# ----- config -----------------------------------------------------------------------------
+
+
+def test_config_as_a_tool_never_shows_the_password_in_an_address(
+    project: Workspace, system_home: Path
+) -> None:
+    # Two models whose address holds a password: one declared in the system
+    # settings file, the other in the project's manifest.
+    (system_home / "config.toml").write_text(
+        '[models.gateway]\nprovider = "openai"\nmodel = "qwen"\n'
+        'base_url = "https://ann:PASSWORD123@gateway.example.org/v1"\n',
+        encoding="utf-8",
+    )
+    manifest = project.manifest
+    manifest.write_text(
+        manifest.read_text(encoding="utf-8")
+        + '\n[models.local]\nprovider = "openai"\nmodel = "llama"\n'
+        'base_url = "http://ann:PASSWORD456@localhost:8000/v1"\n',
+        encoding="utf-8",
+    )
+    context = ToolContext(workspace=Workspace.load(project.root))
+
+    for_a_model = default_registry().run(context, "show_config", {})
+    for_a_person = default_registry().run_for_a_person(context, "show_config", {})
+
+    # Where requests go is still said, with the password left out...
+    assert for_a_model.ok
+    assert "qwen, at https://ann:***@gateway.example.org/v1" in for_a_model.text
+    assert "llama, at http://ann:***@localhost:8000/v1" in for_a_model.text
+    # ...for a model, and for the person at the terminal as well.
+    assert "PASSWORD" not in for_a_model.text
+    assert "PASSWORD" not in for_a_person.text
+
+
+def test_config_as_a_tool_tells_a_model_the_manifest_and_no_full_path_of_the_project(
+    project: Workspace,
+) -> None:
+    context = ToolContext(workspace=Workspace.load(project.root))
+
+    result = default_registry().run(context, "show_config", {})
+
+    assert result.ok
+    assert "  project  <workspace>/.semantic-space/config.toml" in result.text
+    assert str(project.root) not in result.text
+
+
+def test_config_outside_a_project_prints_the_same_listing_for_the_system_alone(
+    tmp_path: Path, system_home: Path
+) -> None:
+    # An empty folder is not a project: there is no workspace, and so no tool
+    # to run. The command then prints the text of the function the tool
+    # calls, for the settings of the system settings file alone.
+    (system_home / "config.toml").write_text('[you]\nname = "Ann"\n', encoding="utf-8")
+    system_alone = layer_settings(load_system_config(), SettingsTables())
+    expected = config_as_text(system_alone, manifest=None, uses_system=True, folder=tmp_path)
+
+    typed = runner.invoke(app, ["config", "--project", str(tmp_path)])
+
+    assert typed.output == f"{expected}\n"
+    assert typed.exit_code == 0
+    assert f"  project  none: {tmp_path.resolve()} is not in a project\n" in typed.output
+    assert "  name             Ann" in typed.output
 
 
 # ----- proposal history -------------------------------------------------------------------

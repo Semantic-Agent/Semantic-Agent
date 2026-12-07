@@ -497,6 +497,8 @@ def arguments_for_every_tool(
         # run in test_memory.py, which looks at the blocks afterwards as well.
         "query_memory": {"query": "ASK { ?s ?p ?o }"},
         "check_project": {},
+        "show_status": {},
+        "show_config": {},
         "inspect_ontology": {"ontology": "library"},
         "list_runs": {},
         "show_run": {"run": recorded.id},

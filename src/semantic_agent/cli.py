@@ -88,7 +88,6 @@ from semantic_agent.workspace import (
     Workspace,
     create_manifest,
     ontology_graph,
-    status_as_text,
 )
 
 # Under this name the words typed after "semantic-agent" are kept for the
@@ -390,12 +389,11 @@ def status(workspace: ProjectDir = None) -> None:
     """
 
     ws = load_workspace(workspace)
-    # The chat's /status prints the same text (see workspace.py).
-    text, problem = status_as_text(ws)
-    typer.echo(text)
-    # Report failure at the very end, so the user still sees the full listing.
-    if problem is not None:
-        fail(problem)
+
+    # The work is the tool's (see tools/project_tools.py). A missing file is
+    # printed as an error after the listing, so the user still sees the full
+    # listing, and ends the command with status 1.
+    run_tool(ws, "show_status")
 
 
 @app.command()

@@ -268,6 +268,8 @@ ASSISTANT = Agent(
         "list_proposals",
         "query_memory",
         "check_project",
+        "show_status",
+        "show_config",
         "show_history",
         "endpoint_status",
         "inspect_ontology",

@@ -697,7 +697,11 @@ as the tool (`block get --about` for `get_block_about`; `-` where there is none 
 tool's level in each of three modes, `manual`, `auto` and `-p`: whether an assistant may call it
 by itself. Every tool of today is `free` in all three. `tool show` prints what a language model
 is told about a tool: its description and the JSON Schema of its arguments, under two lines
-with the command and the levels. `tool run` takes the arguments as JSON and exits with status 1 if the
+with the command and the levels. Eight commands that only look do their work by running their
+tool, so that you and an assistant get the same text: `status`, `check`, `config`, `inspect`,
+`proposal history`, `run list`, `run show` and `endpoint status`. A result that is given to a
+model is cut after 40,000 characters, with a last line that says so; at the terminal you get
+it whole. `tool run` takes the arguments as JSON and exits with status 1 if the
 tool could not do what was asked. What a tool returns goes to a model, so it never holds the
 full path of the project or of your home folder: they are written as `<workspace>` and `~`.
 

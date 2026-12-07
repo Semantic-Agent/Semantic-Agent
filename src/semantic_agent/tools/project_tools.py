@@ -1,19 +1,31 @@
 """Tools that look at the project as a whole.
 
-One tool so far:
+Three tools so far:
 
 * ``check_project``  do the files of every ontology say what the records say?
+* ``show_status``    what does the project declare: its ontologies and endpoints?
+* ``show_config``    which settings are in force, and which file does each come from?
 
-The work is done by ``check_as_text`` in ``check.py``, which the chat's
-``/check`` prints as well. The terminal command ``semantic-agent check``
-runs this tool and prints what it gives (``run_tool`` in ``cli_common.py``),
-so the command and the tool cannot come to differ.
+None does the work itself. Each returns the text of a function that is
+written once, elsewhere:
+
+* ``check_project``  ``check_as_text`` in ``check.py``       (also the chat's ``/check``)
+* ``show_status``    ``status_as_text`` in ``workspace.py``  (also the chat's ``/status``)
+* ``show_config``    ``config_as_text`` in ``workspace.py``
+
+The terminal commands ``semantic-agent check``, ``semantic-agent status``
+and ``semantic-agent config`` run these tools and print what they give
+(``run_tool`` in ``cli_common.py``), so a command and its tool cannot come
+to differ. One command does a little more than its tool: ``config`` also
+works outside any project, where there is no workspace and so no tool to
+run, and it has ``--create`` (see ``cli_config.py``).
 """
 
 from __future__ import annotations
 
 from semantic_agent.check import check_as_text
 from semantic_agent.tools.registry import Arguments, Tool, ToolContext
+from semantic_agent.workspace import config_as_text, status_as_text
 
 # ---------------------------------------------------------------------------
 # check_project
@@ -38,6 +50,52 @@ def check_project(
 
 
 # ---------------------------------------------------------------------------
+# show_status
+# ---------------------------------------------------------------------------
+
+
+class ShowStatusArguments(Arguments):
+    """``show_status`` takes no arguments."""
+
+
+def show_status(context: ToolContext, _arguments: ShowStatusArguments) -> tuple[str, str | None]:
+    """List what the project declares, and say whether every ontology file is there.
+
+    Returns two things, as a tool does that looks whether something is in
+    order (see ``Tool.handler``): the listing, and the problem. The problem
+    is ``None`` when the file of every ontology is there.
+    """
+
+    return status_as_text(context.workspace)
+
+
+# ---------------------------------------------------------------------------
+# show_config
+# ---------------------------------------------------------------------------
+
+
+class ShowConfigArguments(Arguments):
+    """``show_config`` takes no arguments."""
+
+
+def show_config(context: ToolContext, _arguments: ShowConfigArguments) -> str:
+    """List the settings in force for the project, each with the file it comes from.
+
+    The text never holds a password: one written into a model's address is
+    shown as ``***`` (see ``config_as_text``). That matters here more than
+    anywhere, because what a tool returns is given to a language model.
+    """
+
+    workspace = context.workspace
+    return config_as_text(
+        workspace.settings,
+        manifest=workspace.manifest,
+        uses_system=workspace.uses_system,
+        folder=workspace.root,
+    )
+
+
+# ---------------------------------------------------------------------------
 
 TOOLS = [
     Tool(
@@ -56,5 +114,44 @@ TOOLS = [
         ),
         parameters=CheckProjectArguments,
         handler=check_project,
+    ),
+    Tool(
+        name="show_status",
+        group="project",
+        effect="read",
+        command="status",
+        description=(
+            "List what the project declares: the project folder and its workspace, every "
+            "ontology by name with the file it is read from, and every SPARQL endpoint with "
+            "its address. An ontology whose file is not there is marked '[file not found]', "
+            "and the last line then says how many files are missing and what to do about "
+            "it. Nothing is changed. Use it when the person asks what the project holds or "
+            "where a file is, or when an ontology cannot be read. It does not say what is "
+            "inside an ontology (list_ontologies does), nor whether an endpoint is running."
+        ),
+        parameters=ShowStatusArguments,
+        handler=show_status,
+    ),
+    Tool(
+        name="show_config",
+        group="project",
+        effect="read",
+        command="config",
+        description=(
+            "List the settings in force for the project, and where each one comes from: the "
+            "project's manifest ('project'), the system settings file ('system'), or neither "
+            "('built in'). The answer names the two files, then the person's name, every "
+            "language model that can be used (its ID, where requests to it go, and its "
+            "effort if one is set), and what agents use unless told otherwise: the model, "
+            "the most steps and seconds a run may take, and how many lines of a class "
+            "hierarchy an agent is shown when it starts. A password in a model's address is "
+            "shown as '***'. Nothing is changed. Use it when the person asks which models "
+            "are declared or which limits hold, or why a setting is not what they wrote: "
+            "the project's value wins over the system's. It shows what the two files say: a "
+            "model, effort or number of steps that the person has chosen for the chat alone "
+            "is not shown here."
+        ),
+        parameters=ShowConfigArguments,
+        handler=show_config,
     ),
 ]

@@ -44,7 +44,7 @@ nothing is read from the system workspace for it: no settings, no name, no
 notes for the agents. Everything then comes from the manifest and the
 project folder, so the project behaves the same on every machine.
 
-This module does five things:
+This module does six things:
 
 1. describes what a valid manifest looks like (the ``...Config`` classes;
    those for models and agents are in ``settings.py``),
@@ -55,7 +55,9 @@ This module does five things:
 4. writes a manifest: a starter one for a new project (``create_manifest``),
    and changed agent settings into an existing one (``save_settings``),
 5. writes what a project declares as text (``status_as_text``): the command
-   ``status`` and the chat's /status both print it.
+   ``status`` and the chat's /status both print it,
+6. writes the settings in force as text (``config_as_text``): the command
+   ``config`` prints it.
 
 Example manifest::
 
@@ -83,6 +85,7 @@ from semantic_agent.lock import project_lock
 from semantic_agent.ontology import Snapshot, load_graph, load_snapshot
 from semantic_agent.ontology.formats import read_text_file, write_safely
 from semantic_agent.settings import (
+    BUILT_IN,
     DEFAULT_MODEL_ID,
     PROGRAM_MODELS,
     ModelConfig,
@@ -90,6 +93,7 @@ from semantic_agent.settings import (
     Settings,
     SettingsTables,
     StrictModel,
+    describe_model,
     describe_problems,
     layer_settings,
     put_settings,
@@ -598,7 +602,9 @@ def status_as_text(workspace: Workspace) -> tuple[str, str | None]:
     """Write as text what a project declares: its folders, ontologies and endpoints.
 
     The command ``status`` and the chat's /status both print this text, so
-    the two cannot come to differ.
+    the two cannot come to differ. The command gets it from the tool
+    ``show_status`` (``tools/project_tools.py``), which an assistant can
+    call as well.
 
     Returns:
         The text, and the problem: None when every ontology file is there,
@@ -644,6 +650,135 @@ def status_as_text(workspace: Workspace) -> tuple[str, str | None]:
         f"shown above, or correct its source in {workspace.manifest}"
     )
     return text, problem
+
+
+# ---------------------------------------------------------------------------
+# The settings in force, as text
+# ---------------------------------------------------------------------------
+
+# One line of the listing: the setting's name, its value, and where it comes from.
+Row = tuple[str, str, str]
+
+
+def config_as_text(
+    settings: Settings, *, manifest: Path | None, uses_system: bool, folder: Path
+) -> str:
+    """Write as text the settings in force, and which file each one comes from.
+
+    The command ``config`` prints this text, and nothing else writes the
+    listing. Inside a project the command gets it from the tool
+    ``show_config`` (``tools/project_tools.py``), which an assistant can
+    call as well. Outside any project there is no workspace, and so no
+    tool: the command calls this function itself, for the settings of the
+    system settings file alone. The text looks like this::
+
+        Settings files
+          system   /home/ann/.semantic-agent/config.toml
+          project  /data/coins/.semantic-space/config.toml
+        What the project says wins over the system; what neither says is built in.
+
+        You
+          name             Ann                                           system
+
+        Models
+          claude           claude-opus-5-5, at Anthropic, effort medium  built in
+
+        Agents
+          model            not set (claude is used)                      built in
+          max_steps        10                                            project
+
+    Because the text is given to a language model too, it must never hold a
+    password. A model's address may have one in it
+    (``http://ann:secret@host/v1``); every model is described with
+    ``describe_model``, which writes such a password as ``***``.
+
+    Args:
+        settings: the settings in force.
+        manifest: the manifest of the project; None outside any project.
+        uses_system: whether the system settings file counts. A project can
+            turn it off; outside any project it always counts.
+        folder: the project folder. Outside any project: the folder that is
+            in none, which the listing then names.
+    """
+
+    # The two files.
+    lines = ["Settings files"]
+    system_path = system_config_path()
+    if not uses_system:
+        lines.append("  system   turned off for this project (system_workspace = false)")
+    elif system_path.exists():
+        lines.append(f"  system   {system_path}")
+    else:
+        lines.append(f"  system   {system_path}  (not there yet; 'config --create' makes it)")
+    if manifest is not None:
+        lines.append(f"  project  {manifest.resolve()}")
+    else:
+        lines.append(f"  project  none: {folder.resolve()} is not in a project")
+    lines.append("What the project says wins over the system; what neither says is built in.")
+
+    # The settings, in three groups.
+    groups = {
+        "You": _rows_about_you(settings),
+        "Models": _rows_about_models(settings),
+        "Agents": _rows_about_agents(settings),
+    }
+    # Every value is padded to the width of the longest one, so that the
+    # sources line up in one column.
+    width = max(len(value) for rows in groups.values() for _name, value, _origin in rows)
+    for title, rows in groups.items():
+        lines.append("")
+        lines.append(title)
+        for name, value, origin in rows:
+            lines.append(f"  {name:<16} {value:<{width}}  {origin}")
+    return "\n".join(lines)
+
+
+def _rows_about_you(settings: Settings) -> list[Row]:
+    """The ``[you]`` table: your name."""
+
+    if settings.your_name is not None:
+        return [("name", settings.your_name, settings.origins["you.name"])]
+    return [("name", "not set (--by says who you are)", BUILT_IN)]
+
+
+def _rows_about_models(settings: Settings) -> list[Row]:
+    """Every model that can be used, in order of name.
+
+    ``describe_model`` leaves out a password written into a model's address.
+    """
+
+    return [
+        (name, describe_model(settings.models[name]), settings.origins[f"models.{name}"])
+        for name in sorted(settings.models)
+    ]
+
+
+def _rows_about_agents(settings: Settings) -> list[Row]:
+    """The ``[agents]`` table: the model agents use, and the limits of a run."""
+
+    agents = settings.agents
+
+    # Which model agents use. If no file names one, say what happens then.
+    if agents.model is not None:
+        model = agents.model
+    elif len(settings.chosen_from()) == 1:
+        # (The models built in for the two programs are not chosen by themselves.)
+        only = settings.chosen_from()[0]
+        model = f"not set ({only} is used)"
+    else:
+        model = "not set (choose with --model)"
+
+    return [
+        ("model", model, settings.origins["agents.model"]),
+        ("max_steps", str(agents.max_steps), settings.origins["agents.max_steps"]),
+        # `:g` writes 600.0 as "600".
+        ("max_seconds", f"{agents.max_seconds:g}", settings.origins["agents.max_seconds"]),
+        (
+            "outline_classes",
+            str(agents.outline_classes),
+            settings.origins["agents.outline_classes"],
+        ),
+    ]
 
 
 # ---------------------------------------------------------------------------

@@ -13,7 +13,7 @@ The files in this folder:
 * ``block_tools.py``     take and read blocks, the recorded pieces of an ontology
 * ``proposal_tools.py``  propose changes: add, remove, replace; read proposals
 * ``memory_tools.py``    read long-term memory, the endpoint
-* ``project_tools.py``   look at the project as a whole: check it
+* ``project_tools.py``   look at the project as a whole: check it, its status, its settings
 * ``endpoint_tools.py``  look at the endpoints: are they running?
 * ``run_tools.py``       read the records of earlier runs: the runs of agents, and the chats
 

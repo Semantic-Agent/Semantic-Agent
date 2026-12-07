@@ -1539,20 +1539,22 @@ def _parts(log_text: str) -> list[str]:
     return [line[14:].split()[0] for line in log_text.splitlines() if not line.startswith(" ")]
 
 
-def test_the_less_detailed_log_of_a_small_command_is_four_lines(tmp_path: Path) -> None:
+def test_the_less_detailed_log_of_a_small_command_is_five_lines(tmp_path: Path) -> None:
     project = _project_with_the_library(tmp_path)
 
     text = _debug(project, "status", level="--debug")
 
     lines = text.splitlines()
-    assert _parts(text) == ["command", "command", "settings", "command"]
+    assert _parts(text) == ["command", "command", "settings", "tools", "command"]
     assert lines[0].endswith(f"· status --project {project}")
     assert f"project: {project}; ontologies: library; endpoints: workspace (port 7878)" in lines[1]
     assert (
         "settings   usual model: claude = claude-opus-5-5, at Anthropic, effort medium "
         "(built in); no system settings file"
     ) in lines[2]
-    assert "ended with exit status 0" in lines[3]
+    # The command does its work by running its tool, which the log names.
+    assert "tools      show_status {}: answered 6 line(s)" in lines[3]
+    assert "ended with exit status 0" in lines[4]
 
 
 def test_the_detailed_log_of_the_same_command_holds_every_step(tmp_path: Path) -> None:
