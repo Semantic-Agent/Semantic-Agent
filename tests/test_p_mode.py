@@ -311,6 +311,91 @@ def test_a_model_that_answers_nothing_is_not_an_answer(workspace: Workspace) -> 
     assert result.answer_file is None
 
 
+# ----- the answer in a file the person names ----------------------------------------------
+
+
+def test_the_answer_is_also_written_to_the_file_that_is_named(
+    workspace: Workspace, tmp_path: Path
+) -> None:
+    named = tmp_path / "answers" / "classes.md"
+    named.parent.mkdir()
+    model = ScriptedProvider([says("There are two classes.")])
+
+    result, _screen = run(workspace, model, "Count the classes.", output=named)
+
+    assert result.ok
+    assert result.output == named
+    assert named.read_text(encoding="utf-8") == "There are two classes.\n"
+    # The file beside the record is written as well: the record stays whole.
+    assert result.answer_file == workspace.runs_dir / f"{result.run}.answer.md"
+    assert result.answer_file.read_text(encoding="utf-8") == "There are two classes.\n"
+
+
+def test_a_file_that_is_there_already_is_not_written_over_unasked(
+    workspace: Workspace, tmp_path: Path
+) -> None:
+    named = tmp_path / "classes.md"
+    named.write_text("What was here before.\n", encoding="utf-8")
+    model = ScriptedProvider([says("There are two classes.")])
+
+    with pytest.raises(PModeError) as refused:
+        run(workspace, model, "Count the classes.", output=named)
+
+    assert str(refused.value) == f"{named} already exists; pass --force to replace it"
+    # It was refused before anything was sent, and the file is as it was.
+    assert model.sent == []
+    assert named.read_text(encoding="utf-8") == "What was here before.\n"
+
+
+def test_with_force_a_file_that_is_there_is_replaced(workspace: Workspace, tmp_path: Path) -> None:
+    named = tmp_path / "classes.md"
+    named.write_text("What was here before.\n", encoding="utf-8")
+    model = ScriptedProvider([says("There are two classes.")])
+
+    result, _screen = run(workspace, model, "Count the classes.", output=named, force=True)
+
+    assert result.ok
+    assert named.read_text(encoding="utf-8") == "There are two classes.\n"
+
+
+def test_a_file_in_a_folder_that_is_not_there_stops_the_run_before_anything_is_sent(
+    workspace: Workspace, tmp_path: Path
+) -> None:
+    named = tmp_path / "no-such-folder" / "classes.md"
+    model = ScriptedProvider([says("There are two classes.")])
+
+    with pytest.raises(PModeError) as refused:
+        run(workspace, model, "Count the classes.", output=named)
+
+    assert str(refused.value) == f"cannot write {named}: the folder {named.parent} is not there"
+    assert model.sent == []
+
+
+def test_the_last_words_of_a_run_that_could_not_end_are_written_to_the_file(
+    workspace: Workspace, tmp_path: Path
+) -> None:
+    named = tmp_path / "found.md"
+    look = calls(("list_ontologies", {}), text="Still looking.")
+
+    result, _screen = run(workspace, ScriptedProvider([look, look]), "Look.", steps=1, output=named)
+
+    assert not result.ok
+    assert result.output == named
+    assert named.read_text(encoding="utf-8") == "Still looking.\n"
+
+
+def test_no_file_is_made_when_the_assistant_wrote_nothing(
+    workspace: Workspace, tmp_path: Path
+) -> None:
+    named = tmp_path / "nothing.md"
+
+    result, _screen = run(workspace, ScriptedProvider([says("")]), "Look.", output=named)
+
+    assert not result.ok
+    assert result.output is None
+    assert not named.exists()
+
+
 def test_the_result_as_a_program_reads_it(workspace: Workspace) -> None:
     model = ScriptedProvider([calls(("list_ontologies", {})), says("One ontology.")])
 
@@ -622,3 +707,71 @@ def test_p_after_a_command_is_still_not_an_option_of_it(project: Path) -> None:
 
     assert typed.exit_code == 2
     assert "No such option: -p" in typed.output
+
+
+# ----- --output ------------------------------------------------------------------------------
+
+
+def test_output_names_the_file_for_the_answer_and_the_last_line_says_so(
+    server: StandIn, project: Path, tmp_path: Path
+) -> None:
+    server.answer_json(openai_answer("There are two classes."))
+    named = tmp_path / "classes.md"
+
+    typed = runner.invoke(
+        app, ["-p", "How many classes?", "--output", str(named), "--project", str(project)]
+    )
+
+    assert typed.exit_code == 0
+    # In a pipe the answer is on standard output as without the option ...
+    assert typed.stdout == "There are two classes.\n"
+    # ... and in the file.
+    assert named.read_text(encoding="utf-8") == "There are two classes.\n"
+    kept = typed.stderr.splitlines()[-1]
+    assert kept.startswith("Kept as r-")
+    assert kept.endswith(f"; the answer alone is in {named}")
+
+
+def test_with_json_the_named_file_still_holds_the_answer_as_text(
+    server: StandIn, project: Path, tmp_path: Path
+) -> None:
+    server.answer_json(openai_answer("There are two classes."))
+    named = tmp_path / "classes.md"
+
+    typed = runner.invoke(
+        app,
+        ["-p", "How many classes?", "--json", "--output", str(named), "--project", str(project)],
+    )
+
+    assert typed.exit_code == 0
+    assert json.loads(typed.stdout)["answer"] == "There are two classes."
+    assert named.read_text(encoding="utf-8") == "There are two classes.\n"
+
+
+def test_output_refuses_a_file_that_is_there_unless_force_is_given(
+    server: StandIn, project: Path, tmp_path: Path
+) -> None:
+    server.answer_json(openai_answer("There are two classes."))
+    named = tmp_path / "classes.md"
+    named.write_text("What was here before.\n", encoding="utf-8")
+    words = ["-p", "How many classes?", "--output", str(named), "--project", str(project)]
+
+    refused = runner.invoke(app, words)
+
+    assert refused.exit_code == 1
+    assert refused.stdout == ""
+    assert refused.stderr == f"Error: {named} already exists; pass --force to replace it\n"
+    assert server.requests == []
+    assert named.read_text(encoding="utf-8") == "What was here before.\n"
+
+    forced = runner.invoke(app, [*words, "--force"])
+
+    assert forced.exit_code == 0
+    assert named.read_text(encoding="utf-8") == "There are two classes.\n"
+
+
+def test_the_help_of_p_names_output_and_force() -> None:
+    of_the_command = runner.invoke(app, ["-p", "--help"])
+
+    assert "--output" in of_the_command.output
+    assert "--force" in of_the_command.output

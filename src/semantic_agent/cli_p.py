@@ -6,6 +6,7 @@
     cat request.txt | semantic-agent -p
     cat notes.txt | semantic-agent -p "Summarise this"
     semantic-agent -p "..." --json
+    semantic-agent -p "..." --output answer.md
 
 Nobody has to be at the keyboard. The assistant is given the task, takes as
 many steps as it needs, and ends with one result; the program then ends.
@@ -72,6 +73,17 @@ Files = Annotated[
 ]
 
 
+# --output : a file of the person's own for the answer.
+Output = Annotated[
+    Path | None,
+    typer.Option(
+        "--output",
+        dir_okay=False,  # it must be a file, not a folder
+        help="Also write the answer to this file. One that exists is replaced only with --force.",
+    ),
+]
+
+
 def p_mode(
     message: Annotated[
         str | None,
@@ -120,6 +132,11 @@ def p_mode(
         bool,
         typer.Option("--json", help="Print the result as one JSON object, for a program."),
     ] = False,
+    output: Output = None,
+    force: Annotated[
+        bool,
+        typer.Option("--force", help="Replace the file named with --output if it exists."),
+    ] = False,
     workspace: ProjectDir = None,
 ) -> None:
     """Give the assistant one task. It works by itself, and its result is printed.
@@ -157,6 +174,8 @@ def p_mode(
             steps=steps,
             seconds=seconds,
             files=file or [],
+            output=output,
+            force=force,
             project_words=project_option(workspace),
         )
     except SemanticAgentError as error:
@@ -250,6 +269,10 @@ def _print(
         )
     if result.run:
         kept = f"Kept as {result.run}"
-        if result.answer_file is not None:
+        # Where the answer is to be found alone: in the file the person
+        # named, or else in the one beside the record.
+        if result.output is not None:
+            kept += f"; the answer alone is in {result.output}"
+        elif result.answer_file is not None:
             kept += f"; the answer alone is in {result.answer_file.relative_to(workspace.root)}"
         typer.echo(kept, err=not watching)

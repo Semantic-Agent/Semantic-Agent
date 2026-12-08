@@ -17,7 +17,8 @@ It is the chat's session (``chat.py``) used once, with three differences:
 
 The run is kept as a chat is, in ``runs/r-ID.json``, so it can be looked at
 with ``run show`` and gone on with. Its answer is also written alone into a
-second file beside it, ``runs/r-ID.answer.md``.
+second file beside it, ``runs/r-ID.answer.md``, and into a file the person
+names, if they name one (``--output FILE``).
 
 ``run_p_mode`` does the work and returns a ``Result``: what a program that
 started the run wants to know.
@@ -68,6 +69,7 @@ class Result:
     tokens: dict[str, int]  # {"in": ..., "out": ...}, of this run
     error: str = ""  # why the assistant did not end with an answer; "" if it did
     answer_file: Path | None = None  # where the answer was also written; None if there is none
+    output: Path | None = None  # the file the person named, if the answer was written to it
 
     def as_json(self) -> dict[str, object]:
         """Return the result as a program reads it (``--json``)."""
@@ -99,6 +101,8 @@ def run_p_mode(
     steps: int | None = None,
     seconds: float | None = None,
     files: Sequence[Path] = (),
+    output: Path | None = None,
+    force: bool = False,
     make_provider: Callable[[ModelConfig], Provider] | None = None,
     project_words: str = "",
 ) -> Result:
@@ -108,13 +112,16 @@ def run_p_mode(
     ``ask`` is never used. ``resume`` is the record of an earlier chat or
     run to go on with. ``effort``, ``steps`` and ``seconds`` hold for this
     run in place of what the settings say; left out, the settings hold.
-    ``files`` are attached to the task. ``make_provider`` turns a model's
+    ``files`` are attached to the task. ``output`` is a file to write the
+    answer to as well; one that exists is replaced only with ``force``.
+    ``make_provider`` turns a model's
     settings into a provider; by default the real ones (the tests pass a
     scripted one). ``project_words`` is " --project FOLDER" if the person
     named the project, for a command that the result suggests.
 
     Raises:
-        PModeError: if no model is chosen, or effort cannot be set for it.
+        PModeError: if no model is chosen, effort cannot be set for it, or
+            the file for the answer exists already or has no folder.
         ChatError: if a file cannot be attached.
         SemanticAgentError: if there is no model of that name, or the
             project's ontologies cannot be read.
@@ -122,6 +129,8 @@ def run_p_mode(
     In all these cases nothing has been sent to a model.
     """
 
+    if output is not None:
+        _require_a_place_for(output, force)
     name, config = _the_model(workspace, model_name)
     if effort is not None:
         if effort not in EFFORTS:
@@ -178,6 +187,19 @@ def run_p_mode(
         answer_file = workspace.runs_dir / f"{record.id}.answer.md"
         answer_file.write_text(answer + "\n", encoding="utf-8")
 
+    # And in the file the person named. What the assistant wrote last is
+    # written there also when the run could not end; if it wrote nothing,
+    # no file is made.
+    written_to = None
+    if output is not None and answer:
+        try:
+            output.write_text(answer + "\n", encoding="utf-8")
+        except OSError as problem:
+            # The work is done and kept; only this copy could not be made.
+            error = error or f"cannot write {output}: {problem.strerror or problem}"
+        else:
+            written_to = output
+
     return Result(
         run=record.id if record is not None else "",
         ok=not error,
@@ -202,7 +224,29 @@ def run_p_mode(
         },
         error=error,
         answer_file=answer_file,
+        output=written_to,
     )
+
+
+def _require_a_place_for(output: Path, force: bool) -> None:
+    """Make sure the answer can be written to ``output`` before anything is sent.
+
+    A run can take long and costs something. So what can be known to go
+    wrong with the file is looked for first.
+
+    Raises:
+        PModeError: if the file exists and ``force`` is not given, or its
+            folder is not there.
+    """
+
+    if output.exists() and not force:
+        msg = f"{output} already exists; pass --force to replace it"
+        raise PModeError(msg)
+    # (`absolute()` gives the full path, so that "answer.md" has a folder to name.)
+    folder = output.absolute().parent
+    if not folder.is_dir():
+        msg = f"cannot write {output}: the folder {folder} is not there"
+        raise PModeError(msg)
 
 
 def _the_model(workspace: Workspace, model_name: str | None) -> tuple[str, ModelConfig]:

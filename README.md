@@ -593,6 +593,9 @@ uv run semantic-agent -p "Add a class for essays" --json
   A tool that would decide something, or reach outside the project, is not run in this mode.
 - **The run is kept** as a chat is, in `.semantic-space/runs/r-ID.json`, and its answer alone in
   `r-ID.answer.md` beside it. `--continue` and `--resume ID` go on with an earlier run or chat.
+- **A file of your own for the answer.** `--output FILE` writes the answer to FILE as well. A
+  file that is there already is not written over, and nothing is sent to the model, unless
+  you add `--force`.
 - **For one run** you can set `--model NAME`, `--effort LEVEL`, `--steps N`, `--seconds N`, and
   attach text files with `--file PATH`. Left out, the settings hold.
 - **The exit status** is 0 if the assistant ended with an answer, and 1 if it could not. If it
