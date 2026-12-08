@@ -266,7 +266,10 @@ def test_refresh_block_says_whether_the_ontology_still_says_the_same(
     assert "  (new version)\n" in changed.text
     assert "allValuesFrom" in changed.text
     shown = run(context, "show_block", block=block_id)
-    assert first_version in shown.text.splitlines()[-1]  # "All versions, oldest first: ..."
+    # Below "All versions, oldest first:" comes the first version, then the new one.
+    history = shown.text.partition("\nAll versions, oldest first:\n")[2].splitlines()
+    assert len(history) == 2
+    assert history[0].startswith(f"  {first_version}  taken ")
 
 
 def test_refresh_block_explains_what_cannot_be_taken_again(context: ToolContext) -> None:

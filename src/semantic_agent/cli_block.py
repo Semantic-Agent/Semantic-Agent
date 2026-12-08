@@ -17,6 +17,12 @@ list them, and check whether they are still up to date::
     semantic-agent block verify ID                    keep a version in long-term memory
     semantic-agent block unverify ID                  take it out of long-term memory again
 
+``block show`` and ``block list`` do no work of their own: each runs its
+tool, ``show_block`` and ``list_blocks`` (``tools/block_tools.py``), and
+prints what it gives (``run_tool`` in ``cli_common.py``), so a command and
+its tool cannot come to differ. The other commands are still written out
+here.
+
 Every block that is taken is kept, as a file in the workspace's ``blocks/``
 folder. Blocks are working material: the short-term memory of the workspace.
 Verifying a block moves it into long-term memory, the endpoint (see the
@@ -37,7 +43,6 @@ from semantic_agent.blocks import (
     Selector,
     block_as_text,
     fetch_block,
-    form_in_words,
     lines_selector,
     revise_block,
     unverify_block,
@@ -50,6 +55,7 @@ from semantic_agent.cli_common import (
     fail,
     load_workspace,
     person_name,
+    run_tool,
 )
 from semantic_agent.errors import SemanticAgentError
 from semantic_agent.lock import LockError, project_lock
@@ -159,7 +165,12 @@ def block_combine(
 
 @block_app.command("show")
 def block_show(
-    block_id: Annotated[str, typer.Argument(help="The id of a block, such as b-0d0162bffa.")],
+    block: Annotated[
+        str,
+        typer.Argument(
+            help="The id of a block, such as b-0d0162bffa, or id@version, as 'block list' has it."
+        ),
+    ],
     version: Annotated[
         str | None,
         typer.Option("--version", help="Show this earlier version instead of the latest."),
@@ -170,24 +181,24 @@ def block_show(
 
     This shows what is stored; the ontology is not read. Use "block refresh"
     to find out whether the block is still up to date.
+
+    An earlier version is named in one of two ways: after the id, as in
+    b-0d0162bffa@dac37eb2, or with --version.
     """
 
+    # The tool takes a version after the id. A version given with --version
+    # is written that way for it. Given both ways, which one is meant?
+    if version is not None:
+        if "@" in block:
+            fail("give the version once: as ID@VERSION, or with --version")
+        block = f"{block}@{version}"
+
     ws = load_workspace(workspace)
-    try:
-        block = BlockStore(ws.blocks_dir).get(block_id)
-        shown = block.latest if version is None else block.version(version)
-    except BlockError as error:
-        fail(str(error))
 
-    typer.echo(block_as_text(block, shown))
-
-    # The history, when there is more than one version.
-    if len(block.versions) > 1:
-        typer.echo("")
-        typer.echo("All versions, oldest first:")
-        for each in block.versions:
-            taken = each.captured_at.strftime("%Y-%m-%d %H:%M")
-            typer.echo(f"  {each.version}  taken {taken}  ({form_in_words(each)})")
+    # The work is the tool's (see tools/block_tools.py). A block or a
+    # version that is not there is printed as an error and ends the command
+    # with status 1.
+    run_tool(ws, "show_block", block=block)
 
 
 @block_app.command("list")
@@ -203,31 +214,9 @@ def block_list(
     """List the blocks that are kept in the workspace, one per line."""
 
     ws = load_workspace(workspace)
-    try:
-        blocks = BlockStore(ws.blocks_dir).all()
-    except BlockError as error:
-        fail(str(error))
 
-    shown = 0
-    for block in blocks:
-        if ontology is not None and block.ontology != ontology:
-            continue
-        if about is not None and about not in block.about:
-            continue
-        latest = block.latest
-        line = (
-            f"{block.id}@{latest.version}  {block.ontology}  {form_in_words(latest)}  {block.title}"
-        )
-        # Say so if the version shown is verified, and so in long-term memory.
-        # A verified version with other content, such as an earlier one, is
-        # not what this line shows, and does not count.
-        if any(version.verified for version in block.versions if version.version == latest.version):
-            line += "  [verified]"
-        typer.echo(line)
-        shown += 1
-
-    if shown == 0:
-        typer.echo("No blocks.")
+    # The work is the tool's (see tools/block_tools.py).
+    run_tool(ws, "list_blocks", ontology=ontology, about=about)
 
 
 @block_app.command("refresh")

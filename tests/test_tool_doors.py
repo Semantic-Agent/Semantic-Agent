@@ -15,7 +15,14 @@ import pytest
 from typer.testing import CliRunner
 
 from semantic_agent.agents.record import CallRecord, Run, RunStore, StepRecord
-from semantic_agent.blocks import BlockStore, Selector, fetch_block
+from semantic_agent.blocks import (
+    Block,
+    BlockStore,
+    Selector,
+    block_id,
+    fetch_block,
+    form_in_words,
+)
 from semantic_agent.cli import app
 from semantic_agent.endpoints import EndpointDriver
 from semantic_agent.proposals import (
@@ -40,6 +47,12 @@ LIBRARY_TTL = """\
 :Book a owl:Class .
 :Novel a owl:Class ; rdfs:subClassOf :Book .
 """
+
+# The class Book of the library, and the id of the block that holds
+# everything about it. The id is worked out from the ontology's name and the
+# recipe, so it is known here and the rows of DOORS can name it.
+BOOK = "http://example.org/lib#Book"
+BOOK_BLOCK = block_id("library", Selector(kind="entity", iri=BOOK))
 
 # The id of the run the project holds. It is fixed here so that the rows of
 # DOORS can name it: the loop makes a run's id from the moment it starts.
@@ -92,15 +105,30 @@ def a_recorded_run() -> Run:
 
 @pytest.fixture
 def project(tmp_path: Path) -> Workspace:
-    """A project with the library ontology added, one accepted change, and one recorded run."""
+    """A project with the library ontology, one accepted change, one block and one run."""
 
     create_manifest(tmp_path)
     (tmp_path / "library.ttl").write_text(LIBRARY_TTL, encoding="utf-8")
     workspace, _name = add_ontology(Workspace.load(tmp_path), tmp_path / "library.ttl")
     added = propose_add(workspace, "library", ":Essay a owl:Class .")
     accept_proposal(workspace, added.id)
+    take_the_block_about_book(workspace)
     RunStore(workspace.runs_dir).save(a_recorded_run())
     return workspace
+
+
+def take_the_block_about_book(workspace: Workspace) -> Block:
+    """Take the block of everything the library says about Book, as it is now.
+
+    Taken a second time after the ontology has changed, the block gets a
+    second version.
+    """
+
+    graph, fingerprint = workspace.load_graph("library")
+    selector = Selector(kind="entity", iri=BOOK)
+    store = BlockStore(workspace.blocks_dir)
+    block, _outcome = fetch_block(store, "library", graph, fingerprint, selector, workspace.root)
+    return block
 
 
 # One row for each command that is a door to a tool: the words typed after
@@ -115,6 +143,10 @@ DOORS: list[tuple[list[str], str, dict[str, object]]] = [
     (["run", "list"], "list_runs", {}),
     (["run", "show", RUN], "show_run", {"run": RUN}),
     (["run", "show", RUN, "--full"], "show_run", {"run": RUN, "full": True}),
+    (["block", "list"], "list_blocks", {}),
+    (["block", "list", "--ontology", "library"], "list_blocks", {"ontology": "library"}),
+    (["block", "list", "--about", BOOK], "list_blocks", {"about": BOOK}),
+    (["block", "show", BOOK_BLOCK], "show_block", {"block": BOOK_BLOCK}),
 ]
 
 
@@ -679,6 +711,149 @@ def test_show_run_tells_a_model_of_a_missing_run_without_the_full_path(
     assert not result.ok
     assert result.text.startswith("no run 'r-0000000000' in <workspace>")
     assert str(project.root) not in result.text
+
+
+# ----- block show, block list -------------------------------------------------------------
+
+
+def test_block_show_takes_a_block_as_block_list_prints_it(project: Workspace) -> None:
+    listed = runner.invoke(app, ["block", "list", "--project", str(project.root)])
+    # The first word of a line of the list: the block's id, "@", its version.
+    as_listed = listed.output.split()[0]
+    assert as_listed.startswith(f"{BOOK_BLOCK}@")
+    expected = what_the_command_should_print(project, "show_block", {"block": as_listed})
+
+    typed = runner.invoke(app, ["block", "show", as_listed, "--project", str(project.root)])
+
+    assert typed.exit_code == 0
+    assert typed.output == expected
+    assert typed.output.startswith(f"Block {as_listed}\n")
+
+
+def test_block_show_takes_the_version_after_an_option_as_well(project: Workspace) -> None:
+    first = take_the_block_about_book(project).latest.version
+    a_second_version_of_the_block_about_book(project)
+    expected = what_the_command_should_print(
+        project, "show_block", {"block": f"{BOOK_BLOCK}@{first}"}
+    )
+
+    typed = runner.invoke(
+        app, ["block", "show", BOOK_BLOCK, "--version", first, "--project", str(project.root)]
+    )
+
+    assert typed.exit_code == 0
+    assert typed.output == expected
+    # The earlier version is shown, not the latest.
+    assert typed.output.startswith(f"Block {BOOK_BLOCK}@{first}\n")
+
+
+def test_block_show_refuses_a_version_that_is_given_both_ways(project: Workspace) -> None:
+    version = take_the_block_about_book(project).latest.version
+
+    typed = runner.invoke(
+        app,
+        [
+            "block",
+            "show",
+            f"{BOOK_BLOCK}@{version}",
+            "--version",
+            version,
+            "--project",
+            str(project.root),
+        ],
+    )
+
+    assert typed.exit_code == 1
+    assert typed.output == "Error: give the version once: as ID@VERSION, or with --version\n"
+
+
+def a_second_version_of_the_block_about_book(project: Workspace) -> Block:
+    """Change what the library says about Book, and take its block again."""
+
+    changed = propose_add(project, "library", ':Book rdfs:label "Book"@en .')
+    accept_proposal(project, changed.id)
+    return take_the_block_about_book(Workspace.load(project.root))
+
+
+def test_block_show_lists_every_version_with_its_time_and_its_form(project: Workspace) -> None:
+    first = take_the_block_about_book(project).latest
+    second = a_second_version_of_the_block_about_book(project).latest
+    assert first.version != second.version
+    assert form_in_words(second) == "2 statements, can be rewritten"
+    expected = what_the_command_should_print(project, "show_block", {"block": BOOK_BLOCK})
+
+    typed = runner.invoke(app, ["block", "show", BOOK_BLOCK, "--project", str(project.root)])
+
+    assert typed.exit_code == 0
+    assert typed.output == expected
+    # After the block, an empty line, and then the versions: one line each.
+    taken = first.captured_at.strftime("%Y-%m-%d %H:%M")
+    taken_again = second.captured_at.strftime("%Y-%m-%d %H:%M")
+    assert typed.output.endswith(
+        "\n\n"
+        "All versions, oldest first:\n"
+        f"  {first.version}  taken {taken}  ({form_in_words(first)})\n"
+        f"  {second.version}  taken {taken_again}  ({form_in_words(second)})\n"
+    )
+
+
+def test_show_block_gives_a_model_the_same_lines_about_the_versions(project: Workspace) -> None:
+    a_second_version_of_the_block_about_book(project)
+    context = ToolContext(workspace=Workspace.load(project.root))
+
+    for_a_person = default_registry().run_for_a_person(context, "show_block", {"block": BOOK_BLOCK})
+    for_a_model = default_registry().run(context, "show_block", {"block": BOOK_BLOCK})
+
+    assert for_a_model.ok
+    assert for_a_model.text == for_a_person.text
+    assert "\nAll versions, oldest first:\n  " in for_a_model.text
+
+
+def test_block_show_of_a_block_that_is_not_there_prints_the_error_of_its_tool(
+    project: Workspace,
+) -> None:
+    expected = what_the_command_should_print(project, "show_block", {"block": "b-0000000000"})
+
+    typed = runner.invoke(app, ["block", "show", "b-0000000000", "--project", str(project.root)])
+
+    assert typed.exit_code == 1
+    assert typed.output == expected
+    # A person is told the folder in full; a model is not.
+    assert typed.output == f"Error: no block 'b-0000000000' in {project.blocks_dir}\n"
+    context = ToolContext(workspace=Workspace.load(project.root))
+    for_a_model = default_registry().run(context, "show_block", {"block": "b-0000000000"})
+    assert not for_a_model.ok
+    assert str(project.root) not in for_a_model.text
+
+
+def test_block_show_of_a_version_the_block_does_not_have_says_which_it_has(
+    project: Workspace,
+) -> None:
+    version = take_the_block_about_book(project).latest.version
+    expected = what_the_command_should_print(
+        project, "show_block", {"block": f"{BOOK_BLOCK}@00000000"}
+    )
+
+    typed = runner.invoke(
+        app, ["block", "show", f"{BOOK_BLOCK}@00000000", "--project", str(project.root)]
+    )
+
+    assert typed.exit_code == 1
+    assert typed.output == expected
+    assert typed.output == (
+        f"Error: block {BOOK_BLOCK} has no version '00000000' (it has: {version})\n"
+    )
+
+
+def test_block_list_says_so_when_no_block_is_kept(tmp_path: Path) -> None:
+    create_manifest(tmp_path)
+    empty = Workspace.load(tmp_path)
+    expected = what_the_command_should_print(empty, "list_blocks", {})
+
+    typed = runner.invoke(app, ["block", "list", "--project", str(tmp_path)])
+
+    assert typed.output == expected == "No blocks.\n"
+    assert typed.exit_code == 0
 
 
 # ----- the debug mode ---------------------------------------------------------------------

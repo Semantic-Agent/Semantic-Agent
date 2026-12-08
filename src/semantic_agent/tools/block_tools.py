@@ -221,17 +221,24 @@ class ShowBlockArguments(Arguments):
 
 
 def show_block(context: ToolContext, arguments: ShowBlockArguments) -> str:
-    """Return a block as it was stored. The ontology is not read again."""
+    """Return a block as it was stored. The ontology is not read again.
+
+    A block with more than one version is followed by its history: one line
+    for each version, with the time it was taken and what it holds.
+    """
 
     block_id, _, version = arguments.block.partition("@")
     block = BlockStore(context.workspace.blocks_dir).get(block_id)
     shown = block.version(version) if version else block.latest
 
-    text = block_as_text(block, shown)
+    lines = [block_as_text(block, shown)]
     if len(block.versions) > 1:
-        versions = ", ".join(each.version for each in block.versions)
-        text += f"\nAll versions, oldest first: {versions}"
-    return text
+        lines.append("")
+        lines.append("All versions, oldest first:")
+        for each in block.versions:
+            taken = each.captured_at.strftime("%Y-%m-%d %H:%M")
+            lines.append(f"  {each.version}  taken {taken}  ({form_in_words(each)})")
+    return "\n".join(lines)
 
 
 class RefreshBlockArguments(Arguments):
@@ -478,8 +485,10 @@ TOOLS = [
         command="block show",
         description=(
             "Return a block that was taken before, as it was stored, without "
-            "reading the ontology again. Use the get_block tools instead when "
-            "you need the content as it is now."
+            "reading the ontology again. A block with more than one version is "
+            "followed by a line for each version, oldest first: the version, when "
+            "it was taken, and what it holds. Use the get_block tools instead "
+            "when you need the content as it is now."
         ),
         parameters=ShowBlockArguments,
         handler=show_block,
