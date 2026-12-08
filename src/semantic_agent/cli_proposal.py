@@ -22,11 +22,14 @@ FILE is a Turtle file; write ``-`` to read the text from standard input.
 Only ``proposal accept`` changes an ontology, and even then the original
 file is never modified.
 
-The three ``propose`` commands and ``proposal history`` do no work of their
-own: each runs its tool (``tools/proposal_tools.py``) and prints what it
-gives (``run_tool`` in ``cli_common.py``), so a command and its tool cannot
-come to differ. What a ``propose`` command adds is to read FILE: the tool
-takes the statements as text.
+All of these commands but ``proposal accept`` and ``proposal reject`` do no
+work of their own: each runs its tool (``tools/proposal_tools.py``) and
+prints what it gives (``run_tool`` in ``cli_common.py``), so a command and
+its tool cannot come to differ. What a ``propose`` command adds is to read
+FILE: the tool takes the statements as text.
+
+``proposal accept`` and ``proposal reject`` have no tool: deciding on a
+proposal is a person's. They are written out here.
 """
 
 from __future__ import annotations
@@ -49,11 +52,7 @@ from semantic_agent.errors import SemanticAgentError
 from semantic_agent.memory import refresh_running_endpoints
 from semantic_agent.ontology.formats import NOT_UTF_8
 from semantic_agent.proposals import (
-    ProposalError,
-    ProposalStore,
     accept_proposal,
-    check_proposal,
-    proposal_as_text,
     reject_proposal,
 )
 
@@ -182,27 +181,16 @@ def proposal_list(
 ) -> None:
     """List the proposals that are kept in the workspace, oldest first."""
 
+    # A word that is no status would find nothing, and look like "none".
+    # (The tool would refuse it too, in words about its argument; here it
+    # is said in the words of the command.)
+    if status is not None and status not in ("proposed", "accepted", "rejected"):
+        fail(f"--status must be proposed, accepted or rejected, not '{status}'")
+
     ws = load_workspace(workspace)
-    try:
-        proposals = ProposalStore(ws.proposals_dir).all()
-    except ProposalError as error:
-        fail(str(error))
 
-    shown = 0
-    for proposal in proposals:
-        if status is not None and proposal.status != status:
-            continue
-        if ontology is not None and proposal.ontology != ontology:
-            continue
-        made = proposal.created_at.strftime("%Y-%m-%d %H:%M")
-        typer.echo(
-            f"{proposal.id}  {proposal.status:<8}  {proposal.ontology}  "
-            f"{proposal.kind:<7}  {made}  {proposal.note}".rstrip()
-        )
-        shown += 1
-
-    if shown == 0:
-        typer.echo("No proposals.")
+    # The work is the tool's (see tools/proposal_tools.py).
+    run_tool(ws, "list_proposals", status=status, ontology=ontology)
 
 
 @proposal_app.command("show")
@@ -210,36 +198,10 @@ def proposal_show(proposal_id: ProposalId, workspace: ProjectDir = None) -> None
     """Print a proposal: what it would take out and put in, and what became of it."""
 
     ws = load_workspace(workspace)
-    try:
-        proposal = ProposalStore(ws.proposals_dir).get(proposal_id)
-    except ProposalError as error:
-        fail(str(error))
 
-    typer.echo(proposal_as_text(ws, proposal))
-    typer.echo("")
-
-    if proposal.status == "proposed":
-        # Find out whether it could be accepted right now.
-        try:
-            check_proposal(ws, proposal)
-        except _ERRORS as error:
-            typer.echo(f"Cannot be accepted as it is: {error}")
-        else:
-            typer.echo(f"To accept it: semantic-agent proposal accept {proposal.id}")
-        return
-
-    # The proposal has been decided.
-    decided = ""
-    if proposal.decided_at is not None:
-        decided = proposal.decided_at.strftime("%Y-%m-%d %H:%M")
-    typer.echo(f"{proposal.status.capitalize()} by {proposal.decided_by}, {decided}")
-    if proposal.reason:
-        typer.echo(f"  reason: {proposal.reason}")
-    if proposal.status == "accepted":
-        typer.echo(
-            "  fingerprint of the ontology: "
-            f"{proposal.fingerprint_before[:12]} -> {proposal.fingerprint_after[:12]}"
-        )
+    # The work is the tool's (see tools/proposal_tools.py). A proposal that
+    # is not there is printed as an error and ends the command with status 1.
+    run_tool(ws, "show_proposal", proposal=proposal_id)
 
 
 @proposal_app.command("accept")

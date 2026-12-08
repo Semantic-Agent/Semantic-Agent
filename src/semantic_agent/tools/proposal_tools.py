@@ -25,9 +25,11 @@ from typing import Literal
 
 from pydantic import Field
 
+from semantic_agent.errors import SemanticAgentError
 from semantic_agent.proposals import (
     Proposal,
     ProposalStore,
+    check_proposal,
     history_as_text,
     proposal_as_text,
     propose_add,
@@ -164,18 +166,63 @@ class ShowProposalArguments(Arguments):
 
 
 def show_proposal(context: ToolContext, arguments: ShowProposalArguments) -> str:
-    """Return a proposal: what it takes out and puts in, and what became of it."""
+    """Return a proposal: what it takes out and puts in, and what became of it.
 
-    proposal = ProposalStore(context.workspace.proposals_dir).get(arguments.proposal)
-    text = proposal_as_text(context.workspace, proposal)
+    Below the proposal, after an empty line:
+
+    * for one that waits, whether it could be accepted right now, and if
+      not, why not. Nothing is written to find that out;
+    * for one that is decided, who decided and when, the reason if one was
+      given, and for an accepted one the ontology's fingerprint before and
+      after.
+    """
+
+    workspace = context.workspace
+    proposal = ProposalStore(workspace.proposals_dir).get(arguments.proposal)
+    lines = [proposal_as_text(workspace, proposal), ""]
 
     if proposal.status == "proposed":
-        return text + "\n\nNot decided yet."
+        lines.append(_whether_it_can_be_accepted(context, proposal))
+        return "\n".join(lines)
 
-    text += f"\n\n{proposal.status.capitalize()} by {proposal.decided_by}."
+    # The proposal has been decided.
+    decided = ""
+    if proposal.decided_at is not None:
+        decided = proposal.decided_at.strftime("%Y-%m-%d %H:%M")
+    lines.append(f"{proposal.status.capitalize()} by {proposal.decided_by}, {decided}")
     if proposal.reason:
-        text += f" Reason: {proposal.reason}"
-    return text
+        lines.append(f"  reason: {proposal.reason}")
+    if proposal.status == "accepted":
+        lines.append(
+            "  fingerprint of the ontology: "
+            f"{proposal.fingerprint_before[:12]} -> {proposal.fingerprint_after[:12]}"
+        )
+    return "\n".join(lines)
+
+
+def _whether_it_can_be_accepted(context: ToolContext, proposal: Proposal) -> str:
+    """Say in one line whether a proposal that waits could be accepted right now.
+
+    Accepting is a person's decision. So a person is told the command that
+    does it, and a model only that the proposal is in order, or what is
+    wrong with it: knowing that, it can make a better proposal.
+    """
+
+    try:
+        check_proposal(context.workspace, proposal)
+    except SemanticAgentError as error:
+        # (An error whose advice names a command has the same message in
+        # words for a model: see errors.py.)
+        return context.words(
+            for_a_person=f"Cannot be accepted as it is: {error}",
+            for_a_model=(
+                f"Not decided yet. Cannot be accepted as it is: {error.for_a_model or error}"
+            ),
+        )
+    return context.words(
+        for_a_person=f"To accept it: semantic-agent proposal accept {proposal.id}",
+        for_a_model="Not decided yet. It can be accepted as it is.",
+    )
 
 
 class ListProposalsArguments(Arguments):
@@ -194,10 +241,15 @@ def list_proposals(context: ToolContext, arguments: ListProposalsArguments) -> s
             continue
         if arguments.ontology is not None and proposal.ontology != arguments.ontology:
             continue
-        line = f"{proposal.id}  {proposal.status}  {proposal.ontology}  {proposal.kind}"
-        if proposal.note:
-            line += f"  {proposal.note}"
-        lines.append(line)
+        # The status and the kind of change are filled out to the longest
+        # of their words, so that the columns stand below each other.
+        made = proposal.created_at.strftime("%Y-%m-%d %H:%M")
+        line = (
+            f"{proposal.id}  {proposal.status:<8}  {proposal.ontology}  "
+            f"{proposal.kind:<7}  {made}  {proposal.note}"
+        )
+        # (`rstrip` takes off the spaces left at the end when there is no note.)
+        lines.append(line.rstrip())
 
     if not lines:
         return "No proposals."
@@ -292,9 +344,13 @@ TOOLS = [
         effect="read",
         command="proposal show",
         description=(
-            "Return a proposal: which statements it takes out and puts in, "
-            "and whether it is still waiting, was accepted, or was rejected "
-            "and why."
+            "Return a proposal: which statements it takes out and puts in, and "
+            "below them what became of it. For one that is still waiting, the last "
+            "line says whether it could be accepted as it is, and if not, why not: "
+            "use that to make a better proposal. For one that was decided, the last "
+            "lines say who accepted or rejected it and when, the reason if one was "
+            "given, and for an accepted one the ontology's fingerprint before and "
+            "after. Nothing is changed."
         ),
         parameters=ShowProposalArguments,
         handler=show_proposal,
@@ -305,8 +361,9 @@ TOOLS = [
         effect="read",
         command="proposal list",
         description=(
-            "List the proposals kept in the workspace, oldest first: id, "
-            "status, ontology, kind of change, and the note of who made it."
+            "List the proposals kept in the workspace, oldest first, one per line: "
+            "id, status (proposed, accepted or rejected), ontology, kind of change "
+            "(add, remove or replace), when it was made, and the note of who made it."
         ),
         parameters=ListProposalsArguments,
         handler=list_proposals,

@@ -28,9 +28,11 @@ from semantic_agent.blocks import (
 from semantic_agent.cli import app
 from semantic_agent.endpoints import EndpointDriver
 from semantic_agent.proposals import (
+    ProposalStore,
     accept_proposal,
     propose_add,
     propose_remove,
+    propose_replace,
     reject_proposal,
 )
 from semantic_agent.settings import SettingsTables, layer_settings
@@ -160,6 +162,10 @@ DOORS: list[tuple[list[str], str, dict[str, object]]] = [
         {"ontology": "library", "entity": "Book"},
     ),
     (["block", "refresh", BOOK_BLOCK], "refresh_block", {"block": BOOK_BLOCK}),
+    (["proposal", "list"], "list_proposals", {}),
+    (["proposal", "list", "--status", "accepted"], "list_proposals", {"status": "accepted"}),
+    (["proposal", "list", "--status", "rejected"], "list_proposals", {"status": "rejected"}),
+    (["proposal", "list", "--ontology", "library"], "list_proposals", {"ontology": "library"}),
 ]
 
 
@@ -1713,6 +1719,165 @@ def test_a_proposal_from_a_block_that_is_out_of_date_says_how_to_take_it_again(
             "and make the proposal from what it says now"
         ),
     )
+
+
+# ----- proposal list, proposal show -------------------------------------------------------
+
+
+def test_proposal_list_gives_each_proposal_a_line_with_the_time_it_was_made(
+    project: Workspace,
+) -> None:
+    # The project holds one accepted proposal. A second one waits, with a note.
+    waiting = propose_add(project, "library", POEM, note="a poem")
+    accepted = next(
+        proposal
+        for proposal in ProposalStore(project.proposals_dir).all()
+        if proposal.status == "accepted"
+    )
+    expected = what_the_command_should_print(project, "list_proposals", {})
+
+    typed = runner.invoke(app, ["proposal", "list", "--project", str(project.root)])
+
+    assert typed.exit_code == 0
+    assert typed.output == expected
+    # Oldest first. The status and the kind of change are filled out, so
+    # that the columns stand below each other.
+    made_first = accepted.created_at.strftime("%Y-%m-%d %H:%M")
+    made_second = waiting.created_at.strftime("%Y-%m-%d %H:%M")
+    assert typed.output == (
+        f"{accepted.id}  accepted  library  add      {made_first}\n"
+        f"{waiting.id}  proposed  library  add      {made_second}  a poem\n"
+    )
+    # A model is given the same lines.
+    context = ToolContext(workspace=Workspace.load(project.root))
+    for_a_model = default_registry().run(context, "list_proposals", {})
+    assert for_a_model.text + "\n" == typed.output
+
+
+def test_proposal_list_refuses_a_word_that_is_no_status(project: Workspace) -> None:
+    typed = runner.invoke(
+        app, ["proposal", "list", "--status", "pending", "--project", str(project.root)]
+    )
+
+    assert typed.exit_code == 1
+    assert typed.output == (
+        "Error: --status must be proposed, accepted or rejected, not 'pending'\n"
+    )
+
+
+def test_proposal_list_says_so_when_no_proposal_has_that_status(project: Workspace) -> None:
+    expected = what_the_command_should_print(project, "list_proposals", {"status": "proposed"})
+
+    typed = runner.invoke(
+        app, ["proposal", "list", "--status", "proposed", "--project", str(project.root)]
+    )
+
+    assert typed.exit_code == 0
+    assert typed.output == expected == "No proposals.\n"
+
+
+def test_proposal_show_of_one_that_waits_says_how_to_accept_it(project: Workspace) -> None:
+    waiting = propose_add(project, "library", POEM)
+    expected = what_the_command_should_print(project, "show_proposal", {"proposal": waiting.id})
+
+    typed = runner.invoke(app, ["proposal", "show", waiting.id, "--project", str(project.root)])
+
+    assert typed.exit_code == 0
+    assert typed.output == expected
+    # A person is told the command that accepts it ...
+    assert typed.output.endswith(f"\n\nTo accept it: semantic-agent proposal accept {waiting.id}\n")
+    # ... and a model that it could be accepted, which is not the model's to do.
+    context = ToolContext(workspace=Workspace.load(project.root))
+    for_a_model = default_registry().run(context, "show_proposal", {"proposal": waiting.id})
+    assert for_a_model.text.endswith("\n\nNot decided yet. It can be accepted as it is.")
+    assert "semantic-agent proposal accept" not in for_a_model.text
+
+
+def test_proposal_show_of_one_that_cannot_be_accepted_says_why_in_the_readers_words(
+    project: Workspace,
+) -> None:
+    # A proposal to rewrite Book, made from its block as it was read. Then
+    # the ontology comes to say more about Book, so the block is out of date.
+    version = take_the_block_about_book(project).latest.version
+    rewrite = ':Book a owl:Class ; rdfs:comment "Printed."@en .'
+    stale = propose_replace(project, f"{BOOK_BLOCK}@{version}", rewrite)
+    changed = propose_add(project, "library", ':Book rdfs:label "Book"@en .')
+    accept_proposal(project, changed.id)
+    expected = what_the_command_should_print(project, "show_proposal", {"proposal": stale.id})
+
+    typed = runner.invoke(app, ["proposal", "show", stale.id, "--project", str(project.root)])
+
+    assert typed.exit_code == 0
+    assert typed.output == expected
+    what_is_wrong = (
+        f"block {BOOK_BLOCK} is not at version {version} any more: the ontology has changed since. "
+    )
+    assert typed.output.endswith(
+        f"\n\nCannot be accepted as it is: {what_is_wrong}"
+        f"Take it again with 'block refresh {BOOK_BLOCK}' "
+        "and make the proposal from what it says now\n"
+    )
+    context = ToolContext(workspace=Workspace.load(project.root))
+    for_a_model = default_registry().run(context, "show_proposal", {"proposal": stale.id})
+    assert for_a_model.text.endswith(
+        f"\n\nNot decided yet. Cannot be accepted as it is: {what_is_wrong}"
+        "Take it again with refresh_block and make the proposal from what it says now"
+    )
+
+
+def test_proposal_show_of_an_accepted_one_says_who_when_and_the_fingerprints(
+    project: Workspace,
+) -> None:
+    accepted = next(
+        proposal
+        for proposal in ProposalStore(project.proposals_dir).all()
+        if proposal.status == "accepted"
+    )
+    assert accepted.decided_at is not None
+    expected = what_the_command_should_print(project, "show_proposal", {"proposal": accepted.id})
+
+    typed = runner.invoke(app, ["proposal", "show", accepted.id, "--project", str(project.root)])
+
+    assert typed.exit_code == 0
+    assert typed.output == expected
+    decided = accepted.decided_at.strftime("%Y-%m-%d %H:%M")
+    assert typed.output.endswith(
+        f"\n\nAccepted by command line, {decided}\n"
+        "  fingerprint of the ontology: "
+        f"{accepted.fingerprint_before[:12]} -> {accepted.fingerprint_after[:12]}\n"
+    )
+    # A model is given the same lines.
+    context = ToolContext(workspace=Workspace.load(project.root))
+    for_a_model = default_registry().run(context, "show_proposal", {"proposal": accepted.id})
+    assert for_a_model.text + "\n" == typed.output
+
+
+def test_proposal_show_of_a_rejected_one_gives_the_reason_on_a_line_of_its_own(
+    project: Workspace,
+) -> None:
+    turned_down = propose_add(project, "library", POEM)
+    rejected = reject_proposal(project, turned_down.id, reason="not a book", decided_by="ann")
+    assert rejected.decided_at is not None
+    expected = what_the_command_should_print(project, "show_proposal", {"proposal": rejected.id})
+
+    typed = runner.invoke(app, ["proposal", "show", rejected.id, "--project", str(project.root)])
+
+    assert typed.exit_code == 0
+    assert typed.output == expected
+    decided = rejected.decided_at.strftime("%Y-%m-%d %H:%M")
+    assert typed.output.endswith(f"\n\nRejected by ann, {decided}\n  reason: not a book\n")
+
+
+def test_proposal_show_of_a_proposal_that_is_not_there_prints_the_error_of_its_tool(
+    project: Workspace,
+) -> None:
+    expected = what_the_command_should_print(project, "show_proposal", {"proposal": "p-0000000000"})
+
+    typed = runner.invoke(app, ["proposal", "show", "p-0000000000", "--project", str(project.root)])
+
+    assert typed.exit_code == 1
+    assert typed.output == expected
+    assert typed.output.startswith("Error: no proposal 'p-0000000000'")
 
 
 # ----- the debug mode ---------------------------------------------------------------------

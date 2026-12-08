@@ -355,7 +355,10 @@ def test_an_agent_rewrites_a_block(context: ToolContext) -> None:
     described = run(context, "describe_entity", ontology="library", entity="Author")
     assert "writes only Book" in described.text
     shown = run(context, "show_proposal", proposal=proposal.id)
-    assert shown.text.endswith("Accepted by ann.")
+    # Below the proposal: who accepted it and when, then the fingerprints.
+    decided, fingerprints = shown.text.splitlines()[-2:]
+    assert decided.startswith("Accepted by ann, ")
+    assert fingerprints.startswith("  fingerprint of the ontology: ")
 
 
 def test_propose_add_and_list_proposals(context: ToolContext) -> None:
@@ -370,10 +373,15 @@ def test_propose_add_and_list_proposals(context: ToolContext) -> None:
     assert made.ok
     assert "Puts in 2 statements:" in made.text
     listed = run(context, "list_proposals", status="proposed")
-    assert listed.text == f"{proposal_id(made)}  proposed  library  add  essays are books"
+    # One line: id, status, ontology, kind of change, when it was made, the note.
+    assert re.fullmatch(
+        rf"{proposal_id(made)}  proposed  library  add      "
+        r"\d{4}-\d\d-\d\d \d\d:\d\d  essays are books",
+        listed.text,
+    )
     assert run(context, "list_proposals", status="accepted").text == "No proposals."
     waiting = run(context, "show_proposal", proposal=proposal_id(made))
-    assert waiting.text.endswith("Not decided yet.")
+    assert waiting.text.endswith("\n\nNot decided yet. It can be accepted as it is.")
 
 
 def test_propose_remove_needs_cascade_for_a_thing_that_is_used(context: ToolContext) -> None:
