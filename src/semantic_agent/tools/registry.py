@@ -28,6 +28,11 @@ A tool is run for one of two readers, and the registry has a method for each:
 * ``run_for_a_person``, for someone at the terminal. The result is as the
   tool gave it: full paths, however long.
 
+Most of what a tool says is the same for both. Where it is not, the tool
+writes the words twice and ``ToolContext.words`` picks the ones for the
+reader: advice after an error names a command to a person and a tool to a
+model.
+
 This file defines the pieces:
 
 * ``Tool``          one tool
@@ -44,7 +49,7 @@ from __future__ import annotations
 import json
 import logging
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from time import monotonic
 from typing import TYPE_CHECKING, Any, Literal
@@ -119,6 +124,27 @@ class ToolContext:
     # Who is calling: "command line", or an agent and its run. It is
     # written into the records the tool creates (blocks, proposals).
     caller: str = "command line"
+
+    # Who reads what the tool gives: a person at the terminal (True), or a
+    # language model (False). The registry sets it when it runs the tool
+    # (``run_for_a_person`` and ``run``); whoever makes a context leaves it.
+    read_by_a_person: bool = False
+
+    def words(self, *, for_a_person: str, for_a_model: str) -> str:
+        """Return the words meant for whoever reads what the tool gives.
+
+        For the few places where a person and a model need different words:
+        a person is told a command to type, a model a tool to call.
+
+        Example::
+
+            advice = context.words(
+                for_a_person="try 'inspect library'",
+                for_a_model="Use search_entities to find the right name",
+            )
+        """
+
+        return for_a_person if self.read_by_a_person else for_a_model
 
 
 @dataclass(frozen=True)
@@ -249,6 +275,9 @@ class ToolRegistry:
         """
 
         started = monotonic()
+        # Tell the tool who will read what it gives (see ``ToolContext.words``).
+        # (`replace` makes a copy of the context with that one field changed.)
+        context = replace(context, read_by_a_person=not for_a_model)
         # Where an error of the tool came from is written at the less
         # detailed level for a person, whose command it ends, and at the
         # detailed level for a model, which often has to try twice.

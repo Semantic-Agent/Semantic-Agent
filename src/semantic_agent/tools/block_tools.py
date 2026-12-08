@@ -114,7 +114,7 @@ def _entity_block(
     graph, fingerprint = context.workspace.load_graph(arguments.ontology)
     # The records are only needed to find the thing by its name or label.
     records = read_records(graph, fingerprint)
-    iri = find_one_thing(records, arguments.entity, arguments.ontology)
+    iri = find_one_thing(context, records, arguments.entity, arguments.ontology)
 
     selector = Selector(kind=kind, iri=iri)
     text = _fetch_as_text(context, arguments.ontology, graph, fingerprint, selector, arguments.note)
@@ -347,7 +347,9 @@ def write_block_tool(context: ToolContext, arguments: WriteBlockArguments) -> st
         graph, fingerprint = workspace.load_graph(arguments.ontology)
         # Turn each name into the IRI of the one thing it names.
         records = read_records(graph, fingerprint)
-        about = [find_one_thing(records, name, arguments.ontology) for name in arguments.about]
+        about = [
+            find_one_thing(context, records, name, arguments.ontology) for name in arguments.about
+        ]
     elif about:
         msg = "to say what a block is about, also name the ontology those things belong to"
         raise ToolError(msg)

@@ -144,7 +144,9 @@ def test_get_query_prints_a_table(workspace: Path) -> None:
             id="two-ways-chosen",
         ),
         pytest.param(
-            ["get", "library", "--about", "Unicorn"], "nothing called 'Unicorn'", id="unknown-thing"
+            ["get", "library", "--about", "Unicorn"],
+            "nothing is called 'Unicorn'",
+            id="unknown-thing",
         ),
         pytest.param(
             ["get", "papers", "--about", "Author"], "no ontology named 'papers'", id="no-ontology"

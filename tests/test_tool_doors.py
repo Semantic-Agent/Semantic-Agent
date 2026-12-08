@@ -22,6 +22,7 @@ from semantic_agent.blocks import (
     block_id,
     fetch_block,
     form_in_words,
+    write_block,
 )
 from semantic_agent.cli import app
 from semantic_agent.endpoints import EndpointDriver
@@ -34,7 +35,7 @@ from semantic_agent.proposals import (
 from semantic_agent.settings import SettingsTables, layer_settings
 from semantic_agent.state import add_ontology
 from semantic_agent.system import load_system_config
-from semantic_agent.tools import ToolContext, default_registry
+from semantic_agent.tools import ToolContext, ToolResult, default_registry
 from semantic_agent.workspace import Workspace, config_as_text, create_manifest, write_manifest
 
 runner = CliRunner()
@@ -147,6 +148,11 @@ DOORS: list[tuple[list[str], str, dict[str, object]]] = [
     (["block", "list", "--ontology", "library"], "list_blocks", {"ontology": "library"}),
     (["block", "list", "--about", BOOK], "list_blocks", {"about": BOOK}),
     (["block", "show", BOOK_BLOCK], "show_block", {"block": BOOK_BLOCK}),
+    (
+        ["block", "get", "library", "--about", "Book"],
+        "get_block_about",
+        {"ontology": "library", "entity": "Book"},
+    ),
 ]
 
 
@@ -854,6 +860,199 @@ def test_block_list_says_so_when_no_block_is_kept(tmp_path: Path) -> None:
 
     assert typed.output == expected == "No blocks.\n"
     assert typed.exit_code == 0
+
+
+# ----- block get --------------------------------------------------------------------------
+
+# The four ways of `block get`, each with the tool it runs and the tool's
+# arguments. (`--about Book` is also a row of DOORS: the project holds that
+# block already. The others are taken for the first time here.)
+WAYS_OF_BLOCK_GET: list[tuple[list[str], str, dict[str, object]]] = [
+    (["--about", "Novel"], "get_block_about", {"ontology": "library", "entity": "Novel"}),
+    (
+        ["--about", "Novel", "--note", "to read it"],
+        "get_block_about",
+        {"ontology": "library", "entity": "Novel", "note": "to read it"},
+    ),
+    (["--mentions", "Book"], "get_block_mentions", {"ontology": "library", "entity": "Book"}),
+    (
+        ["--lines", "5-6"],
+        "get_block_lines",
+        {"ontology": "library", "first_line": 5, "last_line": 6},
+    ),
+    (
+        ["--query", "SELECT ?s WHERE { ?s a <http://www.w3.org/2002/07/owl#Class> }"],
+        "get_block_query",
+        {
+            "ontology": "library",
+            "query": "SELECT ?s WHERE { ?s a <http://www.w3.org/2002/07/owl#Class> }",
+        },
+    ),
+]
+
+
+@pytest.mark.parametrize(("words", "tool", "arguments"), WAYS_OF_BLOCK_GET)
+def test_block_get_takes_a_block_and_prints_what_its_tool_gives(
+    project: Workspace, words: list[str], tool: str, arguments: dict[str, object]
+) -> None:
+    typed = runner.invoke(app, ["block", "get", "library", *words, "--project", str(project.root)])
+
+    # The command took the block for the first time ...
+    assert typed.exit_code == 0
+    assert typed.output.splitlines()[0].endswith("  (new)")
+    # ... so the tool, asked for the same, finds it there, and gives the same text.
+    expected = what_the_command_should_print(project, tool, arguments)
+    assert expected.splitlines()[0].endswith("  (unchanged)")
+    assert typed.output.replace("  (new)\n", "  (unchanged)\n", 1) == expected
+
+
+def test_block_get_about_a_thing_names_what_was_written_about_it(project: Workspace) -> None:
+    graph, _fingerprint = project.load_graph("library")
+    written = write_block(
+        BlockStore(project.blocks_dir),
+        about=[BOOK],
+        text="Books are works.",
+        ontology="library",
+        graph=graph,
+    )
+    arguments: dict[str, object] = {"ontology": "library", "entity": "Book"}
+    expected = what_the_command_should_print(project, "get_block_about", arguments)
+
+    typed = runner.invoke(
+        app, ["block", "get", "library", "--about", "Book", "--project", str(project.root)]
+    )
+
+    assert typed.exit_code == 0
+    assert typed.output == expected
+    # A person is told the command that reads the written block ...
+    assert typed.output.endswith(
+        "\n\nWritten about this (read one with 'semantic-agent block show ID'):\n"
+        f"  {written.id}  not verified  Books are works.\n"
+    )
+    # ... and a model the tool.
+    context = ToolContext(workspace=Workspace.load(project.root))
+    for_a_model = default_registry().run(context, "get_block_about", arguments)
+    assert for_a_model.text.endswith(
+        "\n\nWritten about this (read one with show_block):\n"
+        f"  {written.id}  not verified  Books are works."
+    )
+
+
+def test_block_get_of_a_name_that_nothing_has_says_what_to_try(project: Workspace) -> None:
+    arguments: dict[str, object] = {"ontology": "library", "entity": "Poem"}
+    expected = what_the_command_should_print(project, "get_block_about", arguments)
+
+    typed = runner.invoke(
+        app, ["block", "get", "library", "--about", "Poem", "--project", str(project.root)]
+    )
+
+    assert typed.exit_code == 1
+    assert typed.output == expected
+    # What is wrong is said in the same words to a person and to a model.
+    # What to do about it differs: a person is told a command ...
+    assert typed.output == (
+        "Error: nothing is called 'Poem' in ontology 'library'; try 'inspect library'\n"
+    )
+    # ... and a model a tool.
+    context = ToolContext(workspace=Workspace.load(project.root))
+    for_a_model = default_registry().run(context, "get_block_about", arguments)
+    assert for_a_model == ToolResult(
+        ok=False,
+        text=(
+            "nothing is called 'Poem' in ontology 'library'. "
+            "Use search_entities to find the right name"
+        ),
+    )
+
+
+def test_block_get_of_a_name_that_several_things_have_lists_them(project: Workspace) -> None:
+    # A property called "book", beside the class "Book": names are compared
+    # without regard to upper and lower case.
+    added = propose_add(project, "library", ":book a owl:ObjectProperty .")
+    accept_proposal(project, added.id)
+    arguments: dict[str, object] = {"ontology": "library", "entity": "book"}
+    expected = what_the_command_should_print(project, "get_block_mentions", arguments)
+
+    typed = runner.invoke(
+        app, ["block", "get", "library", "--mentions", "book", "--project", str(project.root)]
+    )
+
+    assert typed.exit_code == 1
+    assert typed.output == expected
+    assert typed.output == (
+        "Error: 'book' names several things; use one of these IRIs: "
+        "http://example.org/lib#Book, http://example.org/lib#book\n"
+    )
+
+
+# What `block get library --lines SPAN` answers to a span that cannot be.
+# The command says it in the words that were typed; the tool is not asked.
+@pytest.mark.parametrize(
+    ("span", "message"),
+    [
+        ("abc", "--lines must look like 480-512, not 'abc'"),
+        ("6", "--lines must look like 480-512, not '6'"),
+        ("0-3", "--lines 0-3: lines are counted from 1"),
+        ("6-5", "--lines 6-5: the last line must not be smaller than the first"),
+    ],
+)
+def test_block_get_checks_the_span_of_lines_as_it_was_typed(
+    project: Workspace, span: str, message: str
+) -> None:
+    typed = runner.invoke(
+        app, ["block", "get", "library", "--lines", span, "--project", str(project.root)]
+    )
+
+    assert typed.exit_code == 1
+    assert typed.output == f"Error: {message}\n"
+
+
+def test_block_get_of_lines_the_file_does_not_have_prints_the_error_of_its_tool(
+    project: Workspace,
+) -> None:
+    arguments: dict[str, object] = {"ontology": "library", "first_line": 5, "last_line": 99}
+    expected = what_the_command_should_print(project, "get_block_lines", arguments)
+
+    typed = runner.invoke(
+        app, ["block", "get", "library", "--lines", "5-99", "--project", str(project.root)]
+    )
+
+    assert typed.exit_code == 1
+    assert typed.output == expected
+    assert typed.output.startswith("Error: lines 5 to 99 are not in ")
+    assert typed.output.endswith(", which has 6 lines\n")
+
+
+def test_block_get_from_a_name_that_is_no_ontology_prints_the_error_of_its_tool(
+    project: Workspace,
+) -> None:
+    arguments: dict[str, object] = {"ontology": "papers", "entity": "Book"}
+    expected = what_the_command_should_print(project, "get_block_about", arguments)
+
+    typed = runner.invoke(
+        app, ["block", "get", "papers", "--about", "Book", "--project", str(project.root)]
+    )
+
+    assert typed.exit_code == 1
+    assert typed.output == expected
+    assert typed.output.startswith("Error: no ontology named 'papers'")
+
+
+def test_block_get_wants_exactly_one_of_its_four_ways(project: Workspace) -> None:
+    none = runner.invoke(app, ["block", "get", "library", "--project", str(project.root)])
+    two = runner.invoke(
+        app,
+        [
+            *["block", "get", "library", "--about", "Book", "--lines", "5-6", "--project"],
+            str(project.root),
+        ],
+    )
+
+    for typed in (none, two):
+        assert typed.exit_code == 1
+        assert typed.output == (
+            "Error: give exactly one of --about, --mentions, --lines and --query\n"
+        )
 
 
 # ----- the debug mode ---------------------------------------------------------------------

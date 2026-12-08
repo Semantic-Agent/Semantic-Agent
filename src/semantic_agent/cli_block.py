@@ -17,11 +17,13 @@ list them, and check whether they are still up to date::
     semantic-agent block verify ID                    keep a version in long-term memory
     semantic-agent block unverify ID                  take it out of long-term memory again
 
-``block show`` and ``block list`` do no work of their own: each runs its
-tool, ``show_block`` and ``list_blocks`` (``tools/block_tools.py``), and
-prints what it gives (``run_tool`` in ``cli_common.py``), so a command and
-its tool cannot come to differ. The other commands are still written out
-here.
+``block get``, ``block show`` and ``block list`` do no work of their own:
+each runs its tool (``tools/block_tools.py``) and prints what it gives
+(``run_tool`` in ``cli_common.py``), so a command and its tool cannot come
+to differ. ``block get`` stands for four tools, one for each of its ways.
+What such a command still does itself is to read what was typed: that
+exactly one way is chosen, and that "480-512" is a span of lines. The
+other commands are still written out here.
 
 Every block that is taken is kept, as a file in the workspace's ``blocks/``
 folder. Blocks are working material: the short-term memory of the workspace.
@@ -43,7 +45,6 @@ from semantic_agent.blocks import (
     Selector,
     block_as_text,
     fetch_block,
-    lines_selector,
     revise_block,
     unverify_block,
     verify_block,
@@ -118,20 +119,32 @@ def block_get(
     if len(chosen) != 1:
         fail("give exactly one of --about, --mentions, --lines and --query")
 
+    # A span of lines is typed as one word, "480-512"; the tool takes two
+    # numbers. What is wrong with the word is said here, in the words typed.
+    first_line, last_line = 0, 0
+    if lines is not None:
+        first_line, last_line = _span_of_lines(lines)
+
     ws = load_workspace(workspace)
-    graph, fingerprint, records = _load_ontology(ws, name)
 
-    # Turn the chosen option into a recipe (a Selector).
+    # The work is the tool's: each of the four ways has a tool of its own
+    # (see tools/block_tools.py). An ontology, a thing or a line that is not
+    # there is printed as an error and ends the command with status 1.
     if about is not None:
-        selector = Selector(kind="entity", iri=_find_one_thing(records, about, name))
+        run_tool(ws, "get_block_about", ontology=name, entity=about, note=note)
     elif mentions is not None:
-        selector = Selector(kind="mentions", iri=_find_one_thing(records, mentions, name))
+        run_tool(ws, "get_block_mentions", ontology=name, entity=mentions, note=note)
     elif lines is not None:
-        selector = _lines_selector(ws, name, lines)
+        run_tool(
+            ws,
+            "get_block_lines",
+            ontology=name,
+            first_line=first_line,
+            last_line=last_line,
+            note=note,
+        )
     else:
-        selector = Selector(kind="query", query=query or "")
-
-    _fetch_and_print(ws, name, graph, fingerprint, selector, note)
+        run_tool(ws, "get_block_query", ontology=name, query=query, note=note)
 
 
 @block_app.command("combine")
@@ -453,16 +466,22 @@ def _find_one_thing(records: Ontology, text: str, name: str) -> str:
     return matches[0]
 
 
-def _lines_selector(workspace: Workspace, name: str, span: str) -> Selector:
-    """Build the recipe for a span of lines of the ontology's own file."""
+def _span_of_lines(span: str) -> tuple[int, int]:
+    """Read a span such as "480-512" as its first and its last line.
+
+    Stops with a readable error if the word is not a span, or is one that
+    no file can have. Whether the file has these lines, the tool finds out.
+    """
 
     match = _LINE_SPAN.match(span)
     if match is None:
         fail(f"--lines must look like 480-512, not '{span}'")
-    try:
-        return lines_selector(workspace, name, int(match.group(1)), int(match.group(2)))
-    except BlockError as error:
-        fail(str(error))
+    first_line, last_line = int(match.group(1)), int(match.group(2))
+    if first_line < 1:
+        fail(f"--lines {span}: lines are counted from 1")
+    if last_line < first_line:
+        fail(f"--lines {span}: the last line must not be smaller than the first")
+    return first_line, last_line
 
 
 def _fetch_and_print(

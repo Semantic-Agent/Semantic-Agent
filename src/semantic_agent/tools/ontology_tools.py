@@ -47,7 +47,7 @@ Record = ClassRecord | PropertyRecord | IndividualRecord
 # ---------------------------------------------------------------------------
 
 
-def find_one_thing(ontology: Ontology, text: str, ontology_name: str) -> str:
+def find_one_thing(context: ToolContext, ontology: Ontology, text: str, ontology_name: str) -> str:
     """Return the IRI of the one thing that ``text`` names.
 
     ``text`` may be an IRI, the last part of an IRI, or a label.
@@ -58,10 +58,13 @@ def find_one_thing(ontology: Ontology, text: str, ontology_name: str) -> str:
 
     matches = ontology.find_iris(text)
     if not matches:
-        msg = (
-            f"nothing is called '{text}' in ontology '{ontology_name}'. "
-            "Use search_entities to find the right name"
+        # What is wrong is the same for every reader; what to do about it
+        # is a command for a person and a tool for a model.
+        advice = context.words(
+            for_a_person=f"; try 'inspect {ontology_name}'",
+            for_a_model=". Use search_entities to find the right name",
         )
+        msg = f"nothing is called '{text}' in ontology '{ontology_name}'" + advice
         raise ToolError(msg)
     if len(matches) > 1:
         msg = f"'{text}' names several things; use one of these IRIs: " + ", ".join(matches)
@@ -180,7 +183,7 @@ def describe_entity(context: ToolContext, arguments: DescribeEntityArguments) ->
     """Say what the ontology's records hold about one class, property or individual."""
 
     ontology = context.workspace.load_snapshot(arguments.ontology).ontology
-    iri = find_one_thing(ontology, arguments.entity, arguments.ontology)
+    iri = find_one_thing(context, ontology, arguments.entity, arguments.ontology)
 
     if iri in ontology.classes:
         text = _describe_class(ontology.classes[iri], ontology)
@@ -204,7 +207,11 @@ def notes_about(context: ToolContext, iri: str) -> str:
     if not blocks:
         return ""
 
-    lines = ["Written about this (read one with show_block):"]
+    # How to read one of them: a command for a person, a tool for a model.
+    how_to_read = context.words(
+        for_a_person="'semantic-agent block show ID'", for_a_model="show_block"
+    )
+    lines = [f"Written about this (read one with {how_to_read}):"]
     for block in blocks:
         mark = "verified" if any(version.verified for version in block.versions) else "not verified"
         lines.append(f"  {block.id}  {mark}  {block.title}")
@@ -354,7 +361,7 @@ def class_tree_tool(context: ToolContext, arguments: ClassTreeArguments) -> str:
 
     roots = None
     if arguments.root:
-        iri = find_one_thing(ontology, arguments.root, arguments.ontology)
+        iri = find_one_thing(context, ontology, arguments.root, arguments.ontology)
         if iri not in ontology.classes:
             msg = f"<{iri}> is not a class, so it has no place in the class hierarchy"
             raise ToolError(msg)
@@ -414,7 +421,7 @@ def class_schema(context: ToolContext, arguments: ClassSchemaArguments) -> str:
     """Return the JSON Schema of the Python class that is built for an ontology class."""
 
     snapshot = context.workspace.load_snapshot(arguments.ontology)
-    iri = find_one_thing(snapshot.ontology, arguments.class_name, arguments.ontology)
+    iri = find_one_thing(context, snapshot.ontology, arguments.class_name, arguments.ontology)
     if iri not in snapshot.classes.models:
         msg = f"<{iri}> is not a class, so it has no schema"
         raise ToolError(msg)
