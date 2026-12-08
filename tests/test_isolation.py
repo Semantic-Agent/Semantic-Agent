@@ -6,6 +6,9 @@ for each of these, given to every test without asking. The tests here look
 at what those fixtures leave behind, so that a fixture which is removed or
 weakened by mistake is noticed.
 
+A test must not leave anything behind either: a server it started is
+stopped when the test is over. The last tests here look at the guard for that.
+
 To see one of them fail, run it with a made-up key in the shell and the
 fixture switched off:
 
@@ -17,11 +20,15 @@ import pwd
 import re
 import shutil
 import socket
+import sys
 from pathlib import Path
 
 import anthropic
 import openai
 import pytest
+
+from conftest import servers_started_so_far, stop_servers_left_running
+from semantic_agent.endpoints.process import ManagedProcess
 
 # The variables in which the developer's shell may hold a key for a model
 # service, or the address requests are sent to.
@@ -138,3 +145,40 @@ def test_the_terminal_of_a_test_is_80_columns_wide() -> None:
     # Whatever the window the tests are started in: text that a command wraps
     # to the width of the terminal comes out the same everywhere.
     assert shutil.get_terminal_size() == (80, 24)
+
+
+# ----- no server left running ------------------------------------------------------------
+
+
+def test_a_server_that_a_test_leaves_running_is_stopped_and_named(tmp_path: Path) -> None:
+    # A server is started as the tool starts one, and its pid file is taken
+    # away: nothing can find the server by it any more, and nothing stops it.
+    started_before = servers_started_so_far()
+    managed = ManagedProcess(
+        pid_file=tmp_path / "server.pid", log_file=tmp_path / "server.log", marker="left-behind"
+    )
+    pid = managed.start([sys.executable, "-c", "import time; time.sleep(60)", "left-behind"])
+    managed.pid_file.unlink()
+    assert managed.running_pid() is None
+
+    left = stop_servers_left_running(started_before)
+
+    # It is named with its pid and its command line, and it is gone.
+    assert len(left) == 1
+    assert left[0].startswith(f"pid {pid}: ")
+    assert left[0].endswith("left-behind")
+    with pytest.raises(ProcessLookupError):
+        os.kill(pid, 0)  # signal 0 only asks whether the process exists
+    # Asked again, nothing is left to stop.
+    assert stop_servers_left_running(started_before) == []
+
+
+def test_a_server_that_a_test_stops_itself_is_not_named(tmp_path: Path) -> None:
+    started_before = servers_started_so_far()
+    managed = ManagedProcess(
+        pid_file=tmp_path / "server.pid", log_file=tmp_path / "server.log", marker="stopped"
+    )
+    managed.start([sys.executable, "-c", "import time; time.sleep(60)", "stopped"])
+    managed.stop(timeout_s=5)
+
+    assert stop_servers_left_running(started_before) == []

@@ -25,11 +25,69 @@ from semantic_agent import debug
 from semantic_agent.agents import program_provider
 from semantic_agent.endpoints import EndpointDriver, driver_for
 from semantic_agent.endpoints import oxigraph as oxigraph_module
+from semantic_agent.endpoints import process as process_module
 from semantic_agent.system import HOME_VARIABLE
 from semantic_agent.workspace import MANAGED_HOST, Workspace, write_manifest
 
 
+def servers_started_so_far() -> set[int]:
+    """Return the pids of every server this run of the tests has started so far."""
+
+    # The tool keeps each server it starts, by its pid, for as long as the
+    # program runs (see ``endpoints/process.py``).
+    return set(process_module._started_by_this_program)
+
+
+def stop_servers_left_running(started_before: set[int]) -> list[str]:
+    """Stop every server started since ``started_before`` that is still running.
+
+    Returns one line for each: its pid and its command line.
+    """
+
+    left = []
+    for pid, server in list(process_module._started_by_this_program.items()):
+        if pid in started_before:
+            continue
+        # `poll` returns None while the program still runs.
+        if server.poll() is not None:
+            continue
+        # The command it was started with: the tool hands it over as a list of words.
+        words = server.args
+        command = " ".join(str(word) for word in words) if isinstance(words, list) else str(words)
+        left.append(f"pid {pid}: {command}")
+        server.kill()  # stops it at once; it cannot refuse
+        server.wait(timeout=10)
+    return left
+
+
 # `autouse=True` means: every test gets this fixture, without asking for it.
+@pytest.fixture(autouse=True)
+def no_server_left_running() -> Iterator[None]:
+    """After every test: no server that the test started is still running.
+
+    A test that starts a server stops it, or asks for a fixture that does
+    (``driver``). Should one still run when the test is over, it would go
+    on running after the tests have ended, for as long as the machine is
+    on. That happened once, on 8 December 2026, with a stand-in server of
+    ``tests/test_endpoints.py``; why it was not stopped is not known. So
+    this fixture looks after every test. It stops what is left, and fails
+    the test with the server's pid and command line: the next time, the
+    test and the server are known.
+
+    It is the first fixture in this file, and given to every test: pytest
+    sets such a fixture up before the others and ends it after them, so it
+    looks when every other fixture has stopped what it started.
+    """
+
+    started_before = servers_started_so_far()
+    yield
+    left = stop_servers_left_running(started_before)
+    if left:
+        pytest.fail(
+            "this test left a server running, which was stopped now:\n  " + "\n  ".join(left)
+        )
+
+
 @pytest.fixture(autouse=True)
 def system_home(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> Path:
     """An empty system workspace, different for every test.
