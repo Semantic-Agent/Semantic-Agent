@@ -35,6 +35,7 @@ Commands defined here::
                                          (see cli_agent.py)
     semantic-agent run ...               read the records of agent runs (see cli_agent.py)
     semantic-agent chat                  talk with the assistant (see cli_chat.py)
+    semantic-agent -p "..."              give the assistant one task (see cli_p.py)
     semantic-agent config                show the settings in use (see cli_config.py)
     semantic-agent chatgpt login         connect your ChatGPT plan (see cli_login.py)
     semantic-agent chatgpt logout        disconnect it on this computer
@@ -68,6 +69,7 @@ from semantic_agent.cli_common import (
 from semantic_agent.cli_config import config
 from semantic_agent.cli_login import chatgpt_app
 from semantic_agent.cli_memory import memory_app
+from semantic_agent.cli_p import p_mode
 from semantic_agent.cli_proposal import proposal_app, propose_app
 from semantic_agent.cli_tool import tool_app
 from semantic_agent.endpoints import (
@@ -116,7 +118,29 @@ class _CommandsThatKeepTheWords(TyperGroup):
     def parse_args(self, ctx: Any, args: list[str]) -> list[str]:
         # `ctx.meta` is a place the library offers for a program's own notes.
         ctx.meta[_WORDS_TYPED] = list(args)
+
+        # "-p" is a command of the program: `semantic-agent -p "..."` (see
+        # cli_p.py). It looks like an option, and would be read as one. So
+        # if "-p" is the first word after the program's own options, "--"
+        # is put in front of it: the sign that no option follows, and that
+        # the next word names a command.
+        position = _where_the_command_begins(args)
+        if args[position : position + 1] == ["-p"]:
+            args = [*args[:position], "--", *args[position:]]
         return super().parse_args(ctx, args)
+
+
+def _where_the_command_begins(words: list[str]) -> int:
+    """Return the place of the first word after the options of the program itself.
+
+    The program's own options, such as --debug, stand before the command
+    and take no value. "-p" is not one of them: it is a command.
+    """
+
+    position = 0
+    while position < len(words) and words[position].startswith("-") and words[position] != "-p":
+        position += 1
+    return position
 
 
 # The main application. Commands are attached to it with `@app.command()`.
@@ -159,6 +183,10 @@ app.add_typer(run_app, name="run")
 
 # "semantic-agent chat" is defined in cli_chat.py.
 app.command()(chat)
+
+# "semantic-agent -p" is defined in cli_p.py. Its name looks like an option:
+# the group of commands above tells the two apart.
+app.command("-p")(p_mode)
 
 # "semantic-agent config" is defined in cli_config.py.
 app.command()(config)
@@ -227,9 +255,7 @@ def _command_typed(ctx: typer.Context, words: list[str]) -> tuple[str, list[str]
     """
 
     # Options of the program itself, such as --debug, stand before the command.
-    start = 0
-    while start < len(words) and words[start].startswith("-"):
-        start += 1
+    start = _where_the_command_begins(words)
 
     # Follow the words down the groups of commands: "block" is a group,
     # "verify" a command in it, and what comes after are its arguments.
@@ -244,7 +270,8 @@ def _command_typed(ctx: typer.Context, words: list[str]) -> tuple[str, list[str]
         names.append(word)
         command = found
 
-    return "-".join(names) or "semantic-agent", words[start:]
+    # (The command "-p" is named "p" in a log file's name.)
+    return "-".join(names).lstrip("-") or "semantic-agent", words[start:]
 
 
 # A "callback" in Typer is a function that runs before any command. We use it
@@ -303,7 +330,9 @@ def main(
         name, words = _command_typed(ctx, ctx.meta.get(_WORDS_TYPED, []))
         # In a chat the lines go to the log file only: on the screen they
         # would tear the display of the conversation.
-        debug.start(words, name, on_screen=ctx.invoked_subcommand != "chat", detailed=level == 2)
+        # The same holds for a run in -p mode, whose output is the result.
+        in_a_conversation = ctx.invoked_subcommand in ("chat", "-p")
+        debug.start(words, name, on_screen=not in_a_conversation, detailed=level == 2)
     # Typer calls this when the command is over, however it ended. It is
     # asked for every command: a chat can switch the mode on while it runs
     # (/debug on). While the mode is off, `debug.end` does nothing.

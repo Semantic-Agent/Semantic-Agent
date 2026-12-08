@@ -86,6 +86,7 @@ COMMANDS_WITHOUT_A_TOOL = (
     # A person's alone: making a project, starting a program, the sign-in.
     "init",
     "chat",
+    "-p",  # the mode in which the assistant is given one task and works by itself
     "mcp",
     "chatgpt login",
     "chatgpt logout",

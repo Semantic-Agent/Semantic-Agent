@@ -79,6 +79,7 @@ _NOT_IN_A_CHAT = {
     "chat": "it would start a second chat on this terminal",
     "mcp": "it would take this terminal for a conversation with another program",
     "init": "it could replace the manifest of the project this chat is working on",
+    "-p": "it would start a run of the assistant beside this chat",
 }
 
 # The commands that have no tool and only look. (Whether a command that has
@@ -248,9 +249,9 @@ def chat(
     """
 
     ws = load_workspace(workspace)
-    earlier = _chat_to_reopen(ws, continue_, resume)
+    earlier = chat_to_reopen(ws, continue_, resume)
     read_line = _line_reader(ws.cache_dir / "chat-history")
-    io = _terminal(plain, read_line)
+    io = terminal_io(plain, read_line)
 
     try:
         session = ChatSession(
@@ -316,7 +317,7 @@ def chat(
 # ---------------------------------------------------------------------------
 
 
-def _chat_to_reopen(workspace: Workspace, continue_: bool, resume: str | None) -> Run | None:
+def chat_to_reopen(workspace: Workspace, continue_: bool, resume: str | None) -> Run | None:
     """Return the record of the chat to go on with, or None for a fresh chat."""
 
     if continue_ and resume is not None:
@@ -348,7 +349,7 @@ def _chat_to_reopen(workspace: Workspace, continue_: bool, resume: str | None) -
 # ---------------------------------------------------------------------------
 
 
-def _terminal(plain: bool, read_line: Callable[[str], str]) -> ChatIO:
+def terminal_io(plain: bool, read_line: Callable[[str], str]) -> ChatIO:
     """Return the functions with which the session writes to the terminal.
 
     ``read_line`` reads the answer to a question (see ``_line_reader``).

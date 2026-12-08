@@ -199,3 +199,28 @@ def test_the_history_is_kept_in_a_file_where_one_can_be_made(tmp_path: Path) -> 
     history = _history(tmp_path / "in-the-way" / "chat-history")
 
     assert isinstance(history, InMemoryHistory)
+
+
+# ----- the -p mode at a terminal ------------------------------------------------------------
+
+
+def test_a_run_in_p_mode_is_shown_at_a_terminal_as_a_chat_shows_a_turn(
+    server: StandIn, project: Path
+) -> None:
+    server.answer_json(openai_answer(ANSWER))
+    # The command is started in a pseudo-terminal: somebody is watching.
+    child, terminal = pty.fork()
+    if child == 0:
+        words = ["-m", "semantic_agent", "-p", "What is the record?", "--project", str(project)]
+        os.execvp(sys.executable, [sys.executable, *words])
+
+    # Everything the program prints, until it ends by itself: nobody types.
+    screen = read_until(terminal, None)
+    _pid, status = os.waitpid(child, 0)
+
+    assert os.waitstatus_to_exitcode(status) == 0
+    # Which model the task goes to, the answer rendered, and where it is kept.
+    assert "Semantic Agent -p · model 'local'" in screen
+    assert "coin" in screen
+    assert "**coin**" not in screen  # rendered, not raw Markdown
+    assert "Kept as r-" in screen

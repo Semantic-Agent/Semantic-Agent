@@ -65,6 +65,7 @@ from semantic_agent.errors import SemanticAgentError
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
 
+    from semantic_agent.tools.levels import Mode
     from semantic_agent.workspace import Workspace
 
 # What a tool does to the workspace:
@@ -125,6 +126,11 @@ class ToolContext:
     # Who is calling: "command line", or an agent and its run. It is
     # written into the records the tool creates (blocks, proposals).
     caller: str = "command line"
+
+    # The mode the assistant works in, if it works in one: "manual", "auto"
+    # or "-p" (see tools/levels.py). It decides whether a model may call a
+    # tool by itself. None: no level is applied, and every tool runs.
+    mode: Mode | None = None
 
     # Who reads what the tool gives: a person at the terminal (True), or a
     # language model (False). The registry sets it when it runs the tool
@@ -317,6 +323,13 @@ class ToolRegistry:
             known = ", ".join(sorted(self._tools))
             return ToolResult(ok=False, text=f"there is no tool called '{name}'. Tools: {known}")
 
+        # In a mode, a model may not call every tool by itself. A person is
+        # never held back by a level: the terminal commands are theirs.
+        if context.mode is not None and not context.read_by_a_person:
+            refusal = _refusal_in_the_mode(tool, context.mode)
+            if refusal is not None:
+                return ToolResult(ok=False, text=refusal)
+
         # Check the arguments against the tool's pydantic model. `strict=True`
         # means that a value must have the type the schema names. Without it
         # pydantic bends what it is given into that type: it would take
@@ -350,6 +363,27 @@ class ToolRegistry:
             text, problem = returned
             return ToolResult(ok=True, text=text, problem=problem or "")
         return ToolResult(ok=True, text=returned)
+
+
+def _refusal_in_the_mode(tool: Tool, mode: Mode) -> str | None:
+    """Return why a model may not call ``tool`` in this mode, or None if it may.
+
+    So far one level holds a tool back: "never", which is the level of a
+    tool that decides, or reaches outside the project, in -p mode, where
+    nobody is there to ask. The levels "ask" and "judge" are not applied
+    yet: no tool has them, and the modes they belong to are not built.
+    """
+
+    # Imported here, not at the top: `levels.py` reads this file for the
+    # words "Effect" and "Tool".
+    from semantic_agent.tools.levels import level_of
+
+    if level_of(tool, mode) != "never":
+        return None
+    refusal = f"{tool.name} is not run in {mode} mode: nobody is there to ask."
+    if tool.command:
+        refusal += f" A person can do it with 'semantic-agent {tool.command}'"
+    return refusal
 
 
 def _for_a_model(result: ToolResult, context: ToolContext) -> ToolResult:

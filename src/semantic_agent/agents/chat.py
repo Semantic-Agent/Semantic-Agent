@@ -60,7 +60,7 @@ from semantic_agent import debug
 from semantic_agent.agents.chatgpt_provider import plan_models
 from semantic_agent.agents.context import briefing, instructions_for
 from semantic_agent.agents.history import history_of
-from semantic_agent.agents.loop import Limits, take_turn
+from semantic_agent.agents.loop import Limits, Turn, take_turn
 from semantic_agent.agents.provider import Exchange, ProviderError, ToolAnswer, ToolSpec
 from semantic_agent.agents.providers import names_offered, provider_for
 from semantic_agent.agents.record import RunStore, cost_as_text, new_run
@@ -91,6 +91,7 @@ if TYPE_CHECKING:
     from semantic_agent.agents.catalog import Agent
     from semantic_agent.agents.provider import Conversation, Provider
     from semantic_agent.agents.record import CallRecord, Run, StepRecord
+    from semantic_agent.tools.levels import Mode
 
 # What this file writes down in debug mode (see debug.py).
 log = logging.getLogger(__name__)
@@ -162,6 +163,10 @@ MOST_NAMES = 12
 
 
 # `frozen=True` makes the object read-only after it is created.
+class ChatError(SemanticAgentError):
+    """Something the person asked of a chat cannot be done, such as attaching a file."""
+
+
 @dataclass(frozen=True)
 class CommandRun:
     """What became of a terminal command that was run inside a chat."""
@@ -221,6 +226,9 @@ class ChatSession:
         limits: Limits | None = None,
         resume: Run | None = None,
         run_command: RunCommand | None = None,
+        ending: str = "chat",
+        mode: Mode | None = None,
+        effort: str | None = None,
     ) -> None:
         """Start a chat, or reopen one.
 
@@ -233,6 +241,14 @@ class ChatSession:
         scripted one). ``resume`` is the record of an earlier chat to go on
         with. ``run_command`` runs a terminal command that the person types
         after "/"; without it, only the chat's own commands are known.
+
+        Three things are for a session that is not a chat at a keyboard (the
+        -p mode, see ``p_mode.py``). ``ending`` names the prompt file that
+        says how the work goes and ends. ``mode`` is the mode the assistant
+        works in, which decides which tools it may call by itself (see
+        ``tools/levels.py``); without it, every tool it has runs.
+        ``effort`` sets how hard the model thinks, in place of what its
+        settings say.
 
         Raises:
             ManifestError: if there is no model of that name.
@@ -268,6 +284,9 @@ class ChatSession:
             model_name = workspace.usual_model_name()
         if model_name is not None:
             self.model_name, self.config = workspace.model(model_name)
+            if effort is not None:
+                # `model_copy(update=...)` makes a copy with one setting replaced.
+                self.config = self.config.model_copy(update={"effort": effort})
             self.provider = self.make_provider(self.config)
 
         # The agent may only use the tools it names.
@@ -277,7 +296,8 @@ class ChatSession:
         self.specs = [
             ToolSpec(tool.name, tool.description, tool.schema()) for tool in self.tools.all()
         ]
-        self.instructions = instructions_for(agent.name, ending="chat")
+        self.instructions = instructions_for(agent.name, ending=ending)
+        self.mode = mode
         self.store = RunStore(workspace.runs_dir)
 
         # Set by `_begin`, again on /clear and /resume.
@@ -328,7 +348,7 @@ class ChatSession:
             self.pending_text = self._reopening_note()
 
         self.pending_answers = []
-        self.context = ToolContext(workspace=self.workspace, caller=self.record.caller)
+        self.context = self._context_for_the_tools()
         # Without a model there is nobody to talk with yet: the conversation
         # starts when the person has chosen one (see ``_switch``).
         self.conversation = None
@@ -356,6 +376,11 @@ class ChatSession:
                 len(self.record.steps),
                 len(history),
             )
+
+    def _context_for_the_tools(self) -> ToolContext:
+        """Return what every tool of this session is handed: the project, who calls, the mode."""
+
+        return ToolContext(workspace=self.workspace, caller=self.record.caller, mode=self.mode)
 
     def how_to_choose_a_model(self) -> str:
         """Return the sentence that says no model is chosen yet, and how to choose one."""
@@ -442,13 +467,30 @@ class ChatSession:
         return True
 
     def _talk(self, line: str) -> None:
-        """Send what the person said, and let the assistant take its turn."""
+        """Send what the person said, let the assistant take its turn, and say how it ended."""
 
+        turn = self.take_a_turn(line)
         # Without a model, nothing is sent anywhere. What waits to go in
         # front of the person's next message (the briefing) keeps waiting.
-        if self.conversation is None:
+        if turn is None:
             self.io.show(f"Your message was not sent. {self.how_to_choose_a_model()}")
             return
+        self._say_how_the_turn_ended(turn)
+
+    def take_a_turn(self, line: str) -> Turn | None:
+        """Send ``line``, and let the assistant work until it answers or is stopped.
+
+        A turn is everything the assistant does between a message and its
+        answer: as many steps as it needs, each a request to the model and
+        the tools the model calls. The turn is shown while it happens, and
+        the record is kept. How it ended is for the caller to act on.
+
+        Returns:
+            The turn, or ``None`` if no model is chosen, so nothing was sent.
+        """
+
+        if self.conversation is None:
+            return None
 
         # What goes in front of the person's words: the briefing at first,
         # later notes about what they decided.
@@ -494,6 +536,10 @@ class ChatSession:
             self.record.problem = turn.problem  # the record keeps the last error
         if self.record.steps:
             self.store.save(self.record)
+        return turn
+
+    def _say_how_the_turn_ended(self, turn: Turn) -> None:
+        """Tell the person at the keyboard if a turn ended in another way than with an answer."""
 
         if turn.ended == "error":
             self.io.show(f"Error: {turn.problem}")
@@ -852,7 +898,7 @@ class ChatSession:
         except SemanticAgentError as error:
             self.io.show(f"Error: {error}")
             return
-        self.context = ToolContext(workspace=self.workspace, caller=self.record.caller)
+        self.context = self._context_for_the_tools()
 
         # Tell the assistant, unless the command failed or only looked.
         if ran.status == 0 and not ran.only_looked:
@@ -1290,7 +1336,7 @@ class ChatSession:
         except SemanticAgentError as error:
             self.io.show(f"Error: {error}")
             return
-        self.context = ToolContext(workspace=self.workspace, caller=self.record.caller)
+        self.context = self._context_for_the_tools()
         self.io.show(
             f"Saved to {saved_to}: model '{self.model_name}', "
             f"{self.limits.max_steps} steps per turn."
@@ -1331,28 +1377,39 @@ class ChatSession:
 
         path = Path(path_text).expanduser()
         try:
+            characters = self.attach_file(path)
+        except ChatError as error:
+            self.io.show(f"Error: {error}")
+            return
+        self.io.show(
+            f"Attached {path.name} ({characters} characters). It goes with your next message."
+        )
+
+    def attach_file(self, path: Path) -> int:
+        """Put the text of a file in front of the next message. Returns how many characters.
+
+        Raises:
+            ChatError: if the file cannot be read, is not text, or is too long.
+        """
+
+        try:
             text = path.read_text(encoding="utf-8")
         except OSError as error:
-            self.io.show(f"Error: cannot read {path}: {error.strerror or error}")
-            return
-        except UnicodeDecodeError:
-            self.io.show(f"Error: {path} is not a text file.")
-            return
+            msg = f"cannot read {path}: {error.strerror or error}"
+            raise ChatError(msg) from error
+        except UnicodeDecodeError as error:
+            msg = f"{path} is not a text file."
+            raise ChatError(msg) from error
         if len(text) > _FILE_LIMIT:
-            self.io.show(
-                f"Error: {path.name} has {len(text)} characters; "
-                f"at most {_FILE_LIMIT} can be attached."
-            )
-            return
+            msg = f"{path.name} has {len(text)} characters; at most {_FILE_LIMIT} can be attached."
+            raise ChatError(msg)
 
         # Only the file's name is passed on, not where it is on this machine.
         self._add_to_next_message(
             f"[The person attached the file '{path.name}'. Its content:]\n"
             f"{text.rstrip()}\n[End of the file '{path.name}'.]"
         )
-        self.io.show(
-            f"Attached {path.name} ({len(text)} characters). It goes with your next message."
-        )
+        return len(text)
 
     def _list_chats(self) -> None:
         """Print the earlier chats of the workspace, most recent first."""

@@ -558,7 +558,7 @@ def test_the_chat_s_own_word_wins_over_a_terminal_command_of_the_same_name(
     assert "Settings files" not in person.screen
 
 
-@pytest.mark.parametrize("command", ["/chat", "/mcp", "/init", "/init --force"])
+@pytest.mark.parametrize("command", ["/chat", "/mcp", "/init", "/init --force", "/-p Look."])
 def test_three_commands_cannot_be_run_inside_a_chat(workspace: Workspace, command: str) -> None:
     manifest_before = workspace.manifest.read_text(encoding="utf-8")
     person = Person()

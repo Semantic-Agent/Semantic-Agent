@@ -4,10 +4,21 @@ The table of levels is in ``tools/levels.py``. These tests hold it to what
 was agreed: the level follows from what a tool touches (its effect).
 """
 
+from dataclasses import replace
+from pathlib import Path
 from typing import get_args
 
-from semantic_agent.tools import Arguments, Effect, Tool, ToolContext, default_registry
+from semantic_agent.tools import (
+    Arguments,
+    Effect,
+    Tool,
+    ToolContext,
+    ToolRegistry,
+    ToolResult,
+    default_registry,
+)
 from semantic_agent.tools.levels import LEVELS, MODES, level_of
+from semantic_agent.workspace import Workspace, create_manifest
 
 
 class NoArguments(Arguments):
@@ -75,3 +86,80 @@ def test_every_tool_of_today_is_free_in_every_mode() -> None:
     for tool in default_registry().all():
         for mode in MODES:
             assert level_of(tool, mode) == "free", f"{tool.name} in {mode} mode"
+
+
+# ----- the level of a tool, applied when a model calls it ------------------------------------
+#
+# A tool's context says in which mode the assistant works. In -p mode nobody
+# is there to ask, so a tool whose level is "never" is not run.
+
+
+def a_project(folder: Path) -> ToolContext:
+    """The context of a tool in an empty project, with no mode set."""
+
+    create_manifest(folder)
+    return ToolContext(workspace=Workspace.load(folder))
+
+
+def test_in_p_mode_a_tool_that_decides_is_not_run_for_a_model(tmp_path: Path) -> None:
+    context = a_project(tmp_path)
+    decides = replace(a_tool_with_the_effect("decide"), command="proposal accept")
+    registry = ToolRegistry([decides])
+
+    refused = registry.run(replace(context, mode="-p"), "example", {})
+
+    assert refused == ToolResult(
+        ok=False,
+        text=(
+            "example is not run in -p mode: nobody is there to ask. "
+            "A person can do it with 'semantic-agent proposal accept'"
+        ),
+    )
+
+
+def test_a_refusal_in_p_mode_names_no_command_where_the_tool_has_none(tmp_path: Path) -> None:
+    context = a_project(tmp_path)
+    registry = ToolRegistry([a_tool_with_the_effect("outside")])
+
+    refused = registry.run(replace(context, mode="-p"), "example", {})
+
+    assert refused == ToolResult(
+        ok=False, text="example is not run in -p mode: nobody is there to ask."
+    )
+
+
+def test_without_a_mode_no_level_is_applied(tmp_path: Path) -> None:
+    # A tool run by hand, by an agent's run or over MCP has no mode yet.
+    context = a_project(tmp_path)
+    registry = ToolRegistry([a_tool_with_the_effect("decide")])
+
+    assert registry.run(context, "example", {}) == ToolResult(ok=True, text="done")
+
+
+def test_a_person_is_never_refused_by_a_level(tmp_path: Path) -> None:
+    # A terminal command runs its tool for a person, whatever the mode says.
+    context = a_project(tmp_path)
+    registry = ToolRegistry([a_tool_with_the_effect("decide")])
+
+    result = registry.run_for_a_person(replace(context, mode="-p"), "example", {})
+
+    assert result == ToolResult(ok=True, text="done")
+
+
+def test_in_p_mode_a_free_tool_runs(tmp_path: Path) -> None:
+    context = a_project(tmp_path)
+    registry = ToolRegistry([a_tool_with_the_effect("propose")])
+
+    assert registry.run(replace(context, mode="-p"), "example", {}) == ToolResult(
+        ok=True, text="done"
+    )
+
+
+def test_no_tool_of_today_is_refused_in_p_mode(tmp_path: Path) -> None:
+    context = replace(a_project(tmp_path), mode="-p")
+
+    for tool in default_registry().all():
+        # (Without arguments most tools answer that one is missing; none
+        # answers that it is not run in this mode.)
+        result = default_registry().run(context, tool.name, {})
+        assert "is not run in -p mode" not in result.text, tool.name

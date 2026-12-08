@@ -569,6 +569,37 @@ A bug in a tool does not end the chat. If a tool fails through a fault of the pr
 the assistant is told that the tool failed, the traceback is printed, and the chat goes on. The
 traceback is kept with the call in the chat's record, where `run show ID` prints it again.
 
+## One task, without a chat: `-p`
+
+`semantic-agent -p` gives the assistant one task. It works on it by itself, taking as many
+steps as the task needs, and ends with one result; then the program ends. Nobody has to be at
+the keyboard, so it can be run from a script, from another program, or in a pipe.
+
+```bash
+uv run semantic-agent -p "Which classes of people describe authors?"
+cat request.txt | uv run semantic-agent -p
+cat notes.txt | uv run semantic-agent -p "Summarise this"
+uv run semantic-agent -p "Add a class for essays" --json
+```
+
+- **The task** is the message in quotes, or what is piped in, or both: the message, then the
+  piped text. Text is piped in through a pipe or from a file (`< notes.txt`).
+- **What is printed.** At a terminal you watch the run as you watch a turn of a chat. In a
+  pipe or into a file, the answer alone is on standard output; every other line (which model
+  the task goes to, a proposal that waits, an error) is on standard error. With `--json`
+  standard output holds one JSON object: `run`, `ok`, `answer`, `model`, `tools`, `proposals`,
+  `blocks`, `tokens`, and `error` if the assistant could not end.
+- **Nothing is decided.** A proposal the assistant makes waits for you; its id is printed.
+  A tool that would decide something, or reach outside the project, is not run in this mode.
+- **The run is kept** as a chat is, in `.semantic-space/runs/r-ID.json`, and its answer alone in
+  `r-ID.answer.md` beside it. `--continue` and `--resume ID` go on with an earlier run or chat.
+- **For one run** you can set `--model NAME`, `--effort LEVEL`, `--steps N`, `--seconds N`, and
+  attach text files with `--file PATH`. Left out, the settings hold.
+- **The exit status** is 0 if the assistant ended with an answer, and 1 if it could not. If it
+  used all its steps, the last line says how to let it go on.
+
+`-p` is only this mode. It is not a short form of `--project`, which has none.
+
 ## Chat in Claude Code
 
 The tools can be used from a chat program through MCP, the standard by which Claude Code and
