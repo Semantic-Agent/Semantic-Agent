@@ -47,12 +47,21 @@ _NOTE = "Why you propose this change. The person who reviews the proposal reads 
 
 
 def _made(context: ToolContext, proposal: Proposal) -> str:
-    """Write a proposal that was just made as text, and say what happens next."""
+    """Write a proposal that was just made as text, and say what happens next.
 
-    return (
-        proposal_as_text(context.workspace, proposal)
-        + "\n\nNothing has been changed. A person has to accept this proposal first."
+    What happens next is a person's decision. A person is told the two
+    commands that make it; a model is told that it is not its own to make.
+    """
+
+    what_next = context.words(
+        for_a_person=(
+            "Nothing has been changed yet.\n"
+            f"  to accept: semantic-agent proposal accept {proposal.id}\n"
+            f"  to reject: semantic-agent proposal reject {proposal.id}"
+        ),
+        for_a_model="Nothing has been changed. A person has to accept this proposal first.",
     )
+    return proposal_as_text(context.workspace, proposal) + "\n\n" + what_next
 
 
 # ---------------------------------------------------------------------------

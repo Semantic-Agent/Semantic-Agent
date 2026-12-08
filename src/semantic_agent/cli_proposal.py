@@ -21,6 +21,12 @@ Looking at proposals and deciding::
 FILE is a Turtle file; write ``-`` to read the text from standard input.
 Only ``proposal accept`` changes an ontology, and even then the original
 file is never modified.
+
+The three ``propose`` commands and ``proposal history`` do no work of their
+own: each runs its tool (``tools/proposal_tools.py``) and prints what it
+gives (``run_tool`` in ``cli_common.py``), so a command and its tool cannot
+come to differ. What a ``propose`` command adds is to read FILE: the tool
+takes the statements as text.
 """
 
 from __future__ import annotations
@@ -43,15 +49,11 @@ from semantic_agent.errors import SemanticAgentError
 from semantic_agent.memory import refresh_running_endpoints
 from semantic_agent.ontology.formats import NOT_UTF_8
 from semantic_agent.proposals import (
-    Proposal,
     ProposalError,
     ProposalStore,
     accept_proposal,
     check_proposal,
     proposal_as_text,
-    propose_add,
-    propose_remove,
-    propose_replace,
     reject_proposal,
 )
 
@@ -108,12 +110,11 @@ def propose_add_command(
     """
 
     ws = load_workspace(workspace)
-    turtle = _read_text(file)
-    try:
-        proposal = propose_add(ws, name, turtle, note=note)
-    except _ERRORS as error:
-        fail(str(error))
-    _print_new_proposal(ws, proposal)
+
+    # The work is the tool's (see tools/proposal_tools.py). What the command
+    # adds is a person's convenience: the statements are given as a file,
+    # which is read here, where the tool takes them as text.
+    run_tool(ws, "propose_add", ontology=name, turtle=_read_text(file), note=note)
 
 
 @propose_app.command("remove")
@@ -137,11 +138,9 @@ def propose_remove_command(
     """
 
     ws = load_workspace(workspace)
-    try:
-        proposal = propose_remove(ws, block, cascade=cascade, note=note)
-    except _ERRORS as error:
-        fail(str(error))
-    _print_new_proposal(ws, proposal)
+
+    # The work is the tool's (see tools/proposal_tools.py).
+    run_tool(ws, "propose_remove", block=block, cascade=cascade, note=note)
 
 
 @propose_app.command("replace")
@@ -159,12 +158,10 @@ def propose_replace_command(
     """
 
     ws = load_workspace(workspace)
-    turtle = _read_text(file)
-    try:
-        proposal = propose_replace(ws, block, turtle, note=note)
-    except _ERRORS as error:
-        fail(str(error))
-    _print_new_proposal(ws, proposal)
+
+    # The work is the tool's (see tools/proposal_tools.py). As for "propose
+    # add", the rewritten statements are read from the file here.
+    run_tool(ws, "propose_replace", block=block, turtle=_read_text(file), note=note)
 
 
 # ---------------------------------------------------------------------------
@@ -340,13 +337,3 @@ def _read_text(file: str) -> str:
         fail(f"cannot read {file}: {error.strerror or error}")
     except UnicodeDecodeError:
         fail(f"cannot read {file}: {NOT_UTF_8}")
-
-
-def _print_new_proposal(workspace: Workspace, proposal: Proposal) -> None:
-    """Print a proposal that was just made, and say how to decide on it."""
-
-    typer.echo(proposal_as_text(workspace, proposal))
-    typer.echo("")
-    typer.echo("Nothing has been changed yet.")
-    typer.echo(f"  to accept: semantic-agent proposal accept {proposal.id}")
-    typer.echo(f"  to reject: semantic-agent proposal reject {proposal.id}")

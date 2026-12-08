@@ -1461,6 +1461,260 @@ def test_block_revise_with_the_same_content_prints_the_error_of_its_tool(
     )
 
 
+# ----- propose add, propose remove, propose replace ---------------------------------------
+
+
+def without_what_differs_between_two_proposals(text: str) -> str:
+    """Return ``text`` with every proposal's id and the minute it was made replaced.
+
+    A proposal gets an id made by chance, so the proposal a command made
+    and the one its tool made differ in their id, and may differ in the
+    minute; in nothing else.
+    """
+
+    text = re.sub(r"p-[0-9a-f]{10}", "p-ID", text)
+    return re.sub(r", \d{4}-\d\d-\d\d \d\d:\d\d\n", ", TIME\n", text)
+
+
+def the_last_lines_for_a_person(output: str) -> str:
+    """Return what a command prints below a new proposal, with the id replaced."""
+
+    return without_what_differs_between_two_proposals(output).partition("\n\nNothing has")[2]
+
+
+POEM = ":Poem a owl:Class ; rdfs:subClassOf :Book .\n"
+
+
+def test_propose_add_reads_the_file_and_prints_what_its_tool_gives(project: Workspace) -> None:
+    file = project.root / "poem.ttl"
+    file.write_text(POEM, encoding="utf-8")
+    arguments: dict[str, object] = {"ontology": "library", "turtle": POEM, "note": "a poem"}
+
+    typed = runner.invoke(
+        app,
+        [
+            "propose",
+            "add",
+            "library",
+            str(file),
+            "--note",
+            "a poem",
+            "--project",
+            str(project.root),
+        ],
+    )
+    expected = what_the_command_should_print(project, "propose_add", arguments)
+
+    assert typed.exit_code == 0
+    assert typed.output.startswith("Proposal p-")
+    assert without_what_differs_between_two_proposals(typed.output) == (
+        without_what_differs_between_two_proposals(expected)
+    )
+    # Below the proposal a person is told the two commands that decide on it.
+    assert the_last_lines_for_a_person(typed.output) == (
+        " been changed yet.\n"
+        "  to accept: semantic-agent proposal accept p-ID\n"
+        "  to reject: semantic-agent proposal reject p-ID\n"
+    )
+
+
+def test_propose_add_reads_the_turtle_that_is_piped_in(project: Workspace) -> None:
+    arguments: dict[str, object] = {"ontology": "library", "turtle": POEM}
+
+    typed = runner.invoke(
+        app, ["propose", "add", "library", "-", "--project", str(project.root)], input=POEM
+    )
+    expected = what_the_command_should_print(project, "propose_add", arguments)
+
+    assert typed.exit_code == 0
+    assert without_what_differs_between_two_proposals(typed.output) == (
+        without_what_differs_between_two_proposals(expected)
+    )
+
+
+def test_propose_add_says_so_when_the_file_cannot_be_read(project: Workspace) -> None:
+    missing = project.root / "no-such-file.ttl"
+
+    typed = runner.invoke(
+        app, ["propose", "add", "library", str(missing), "--project", str(project.root)]
+    )
+
+    assert typed.exit_code == 1
+    assert typed.output == f"Error: cannot read {missing}: No such file or directory\n"
+
+
+def test_propose_add_of_what_is_there_already_prints_the_error_of_its_tool(
+    project: Workspace,
+) -> None:
+    file = project.root / "book.ttl"
+    file.write_text(":Book a owl:Class .\n", encoding="utf-8")
+    arguments: dict[str, object] = {"ontology": "library", "turtle": ":Book a owl:Class .\n"}
+    expected = what_the_command_should_print(project, "propose_add", arguments)
+
+    typed = runner.invoke(
+        app, ["propose", "add", "library", str(file), "--project", str(project.root)]
+    )
+
+    assert typed.exit_code == 1
+    assert typed.output == expected
+    assert typed.output == ("Error: nothing to add: ontology 'library' already says all of this\n")
+
+
+def test_a_model_is_told_after_a_proposal_that_a_person_decides(project: Workspace) -> None:
+    context = ToolContext(workspace=Workspace.load(project.root))
+
+    for_a_model = default_registry().run(
+        context, "propose_add", {"ontology": "library", "turtle": POEM}
+    )
+
+    assert for_a_model.ok
+    assert for_a_model.text.endswith(
+        "\n\nNothing has been changed. A person has to accept this proposal first."
+    )
+    assert "semantic-agent proposal accept" not in for_a_model.text
+
+
+def test_propose_remove_prints_what_its_tool_gives(project: Workspace) -> None:
+    # Nothing else refers to Novel, so its block can be taken out as it is.
+    take_the_block_about_novel(project)
+    arguments: dict[str, object] = {"block": NOVEL_BLOCK, "note": "not needed"}
+
+    typed = runner.invoke(
+        app,
+        ["propose", "remove", NOVEL_BLOCK, "--note", "not needed", "--project", str(project.root)],
+    )
+    expected = what_the_command_should_print(project, "propose_remove", arguments)
+
+    assert typed.exit_code == 0
+    assert "  change:   remove the statements of a block\n" in typed.output
+    assert without_what_differs_between_two_proposals(typed.output) == (
+        without_what_differs_between_two_proposals(expected)
+    )
+
+
+def test_propose_remove_of_a_thing_others_refer_to_says_what_to_do(project: Workspace) -> None:
+    # Novel is a subclass of Book: one statement elsewhere refers to Book.
+    arguments: dict[str, object] = {"block": BOOK_BLOCK}
+    expected = what_the_command_should_print(project, "propose_remove", arguments)
+
+    typed = runner.invoke(app, ["propose", "remove", BOOK_BLOCK, "--project", str(project.root)])
+
+    assert typed.exit_code == 1
+    assert typed.output == expected
+    # What is wrong is said in the same words to a person and to a model.
+    # A person is told a command and an option ...
+    what_is_wrong = f"1 statements elsewhere still refer to <{BOOK}>. "
+    assert typed.output == (
+        f"Error: {what_is_wrong}See them with 'block get library --mentions {BOOK}', "
+        "or pass --cascade to remove them as well\n"
+    )
+    # ... and a model a tool and an argument.
+    context = ToolContext(workspace=Workspace.load(project.root))
+    for_a_model = default_registry().run(context, "propose_remove", arguments)
+    assert for_a_model == ToolResult(
+        ok=False,
+        text=(
+            f"{what_is_wrong}See them with get_block_mentions, "
+            "or set cascade to true to remove them as well"
+        ),
+    )
+
+
+def test_propose_remove_with_cascade_prints_what_its_tool_gives(project: Workspace) -> None:
+    arguments: dict[str, object] = {"block": BOOK_BLOCK, "cascade": True}
+
+    typed = runner.invoke(
+        app, ["propose", "remove", BOOK_BLOCK, "--cascade", "--project", str(project.root)]
+    )
+    expected = what_the_command_should_print(project, "propose_remove", arguments)
+
+    assert typed.exit_code == 0
+    assert without_what_differs_between_two_proposals(typed.output) == (
+        without_what_differs_between_two_proposals(expected)
+    )
+
+
+def test_cascade_for_a_block_that_is_not_about_one_thing_is_refused_in_the_readers_words(
+    project: Workspace,
+) -> None:
+    # A block of two lines of the file: it holds statements, not one thing.
+    context = ToolContext(workspace=Workspace.load(project.root))
+    taken = default_registry().run_for_a_person(
+        context, "get_block_lines", {"ontology": "library", "first_line": 5, "last_line": 6}
+    )
+    assert taken.ok, taken.text
+    lines_block = taken.text.split()[1].partition("@")[0]
+    arguments: dict[str, object] = {"block": lines_block, "cascade": True}
+    expected = what_the_command_should_print(project, "propose_remove", arguments)
+
+    typed = runner.invoke(
+        app, ["propose", "remove", lines_block, "--cascade", "--project", str(project.root)]
+    )
+
+    assert typed.exit_code == 1
+    assert typed.output == expected
+    only_applies = "only applies to a block that holds everything about one thing"
+    assert typed.output == f"Error: --cascade {only_applies}\n"
+    for_a_model = default_registry().run(context, "propose_remove", arguments)
+    assert for_a_model == ToolResult(ok=False, text=f"cascade {only_applies}")
+
+
+def test_propose_replace_reads_the_file_and_prints_what_its_tool_gives(
+    project: Workspace,
+) -> None:
+    rewrite = ':Book a owl:Class ; rdfs:label "Book"@en .\n'
+    file = project.root / "book.ttl"
+    file.write_text(rewrite, encoding="utf-8")
+    arguments: dict[str, object] = {"block": BOOK_BLOCK, "turtle": rewrite}
+
+    typed = runner.invoke(
+        app, ["propose", "replace", BOOK_BLOCK, str(file), "--project", str(project.root)]
+    )
+    expected = what_the_command_should_print(project, "propose_replace", arguments)
+
+    assert typed.exit_code == 0
+    assert "  change:   replace a block by a rewritten version\n" in typed.output
+    assert without_what_differs_between_two_proposals(typed.output) == (
+        without_what_differs_between_two_proposals(expected)
+    )
+
+
+def test_a_proposal_from_a_block_that_is_out_of_date_says_how_to_take_it_again(
+    project: Workspace,
+) -> None:
+    # The ontology says more about Book now than the version of its block
+    # that was read before, and that the proposal names.
+    version = take_the_block_about_book(project).latest.version
+    changed = propose_add(project, "library", ':Book rdfs:label "Book"@en .')
+    accept_proposal(project, changed.id)
+    as_read = f"{BOOK_BLOCK}@{version}"
+    arguments: dict[str, object] = {"block": as_read, "cascade": True}
+    expected = what_the_command_should_print(project, "propose_remove", arguments)
+
+    typed = runner.invoke(
+        app, ["propose", "remove", as_read, "--cascade", "--project", str(project.root)]
+    )
+
+    assert typed.exit_code == 1
+    assert typed.output == expected
+    what_is_wrong = (
+        f"block {BOOK_BLOCK} is not at version {version} any more: the ontology has changed since. "
+    )
+    assert typed.output == (
+        f"Error: {what_is_wrong}Take it again with 'block refresh {BOOK_BLOCK}' "
+        "and make the proposal from what it says now\n"
+    )
+    context = ToolContext(workspace=Workspace.load(project.root))
+    for_a_model = default_registry().run(context, "propose_remove", arguments)
+    assert for_a_model == ToolResult(
+        ok=False,
+        text=(
+            f"{what_is_wrong}Take it again with refresh_block "
+            "and make the proposal from what it says now"
+        ),
+    )
+
+
 # ----- the debug mode ---------------------------------------------------------------------
 
 

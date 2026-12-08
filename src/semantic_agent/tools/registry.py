@@ -31,7 +31,8 @@ A tool is run for one of two readers, and the registry has a method for each:
 Most of what a tool says is the same for both. Where it is not, the tool
 writes the words twice and ``ToolContext.words`` picks the ones for the
 reader: advice after an error names a command to a person and a tool to a
-model.
+model. An error raised deeper in the program, which knows nothing of the
+reader, carries its message twice (``for_a_model`` in ``errors.py``).
 
 This file defines the pieces:
 
@@ -337,6 +338,10 @@ class ToolRegistry:
             # Whoever reads the result has only the error's words.)
             if log.isEnabledFor(origin_level):
                 log.log(origin_level, "%s raised:\n%s", name, traceback_of(error).rstrip())
+            # An error whose advice names a command has the same message in
+            # words for a model (see errors.py): a model is given those.
+            if error.for_a_model and not context.read_by_a_person:
+                return ToolResult(ok=False, text=error.for_a_model)
             return ToolResult(ok=False, text=str(error))
 
         # A tool that looks whether something is in order returns two

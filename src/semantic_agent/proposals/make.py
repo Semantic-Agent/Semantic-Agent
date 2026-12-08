@@ -118,8 +118,10 @@ def propose_remove(
     block, graph, fingerprint = _open_block(workspace, block_ref)
     is_entity_block = block.selector.kind == "entity"
     if cascade and not is_entity_block:
-        msg = "--cascade only applies to a block that holds everything about one thing"
-        raise ProposalError(msg)
+        # (Said twice: a person typed the option --cascade, a model set the
+        # argument "cascade". See errors.py.)
+        msg = "only applies to a block that holds everything about one thing"
+        raise ProposalError(f"--cascade {msg}", for_a_model=f"cascade {msg}")
 
     # The block's content is its statements, written as Turtle.
     statements = read_turtle(block.latest.content, graph)
@@ -131,12 +133,16 @@ def propose_remove(
         mentions = mentions_of(graph, thing)
 
         if len(mentions) > 0 and not cascade:
-            msg = (
-                f"{len(mentions)} statements elsewhere still refer to <{thing}>. "
-                f"See them with 'block get {block.ontology} --mentions {thing}', "
-                "or pass --cascade to remove them as well"
+            # What is wrong is said once. What to do about it is said twice:
+            # a command and an option for a person, a tool and an argument
+            # for a model (see errors.py).
+            msg = f"{len(mentions)} statements elsewhere still refer to <{thing}>. "
+            raise ProposalError(
+                msg + f"See them with 'block get {block.ontology} --mentions {thing}', "
+                "or pass --cascade to remove them as well",
+                for_a_model=msg + "See them with get_block_mentions, "
+                "or set cascade to true to remove them as well",
             )
-            raise ProposalError(msg)
 
         if len(mentions) > 0:
             # Record what refers to the thing as a block of its own, so that
@@ -289,12 +295,17 @@ def fresh_block(
             block.latest.version,
             version,
         )
+        # What is wrong is said once; how to take the block again is a
+        # command for a person and a tool for a model (see errors.py).
         msg = (
             f"block {block_id} is not at version {version} any more: the ontology "
-            f"has changed since. Take it again with 'block refresh {block_id}' "
-            "and make the proposal from what it says now"
+            "has changed since. Take it again with "
         )
-        raise ProposalError(msg)
+        rest = " and make the proposal from what it says now"
+        raise ProposalError(
+            msg + f"'block refresh {block_id}'" + rest,
+            for_a_model=msg + "refresh_block" + rest,
+        )
     log.log(DETAIL, "the block %s still says what its version %s says", block_id, version)
     return block
 
