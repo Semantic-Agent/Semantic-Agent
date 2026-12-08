@@ -17,14 +17,16 @@ list them, and check whether they are still up to date::
     semantic-agent block verify ID                    keep a version in long-term memory
     semantic-agent block unverify ID                  take it out of long-term memory again
 
-``block get``, ``block combine``, ``block show``, ``block list`` and ``block
-refresh`` do no work of their own: each runs its tool
-(``tools/block_tools.py``) and prints what it gives (``run_tool`` in
-``cli_common.py``), so a command and its tool cannot come to differ.
+All of these commands but the last two do no work of their own: each runs
+its tool (``tools/block_tools.py``) and prints what it gives (``run_tool``
+in ``cli_common.py``), so a command and its tool cannot come to differ.
 ``block get`` stands for four tools, one for each of its ways. What such a
 command still does itself is to read what was typed: that exactly one way
 is chosen, that "480-512" is a span of lines, that there are two blocks to
-join. The other commands are still written out here.
+join; and to read a file of facts, which the tool takes as text.
+
+``block verify`` and ``block unverify`` have no tool: putting something
+into long-term memory is a person's decision. They are written out here.
 
 Every block that is taken is kept, as a file in the workspace's ``blocks/``
 folder. Blocks are working material: the short-term memory of the workspace.
@@ -43,11 +45,8 @@ import typer
 from semantic_agent.blocks import (
     BlockError,
     BlockStore,
-    block_as_text,
-    revise_block,
     unverify_block,
     verify_block,
-    write_block,
 )
 from semantic_agent.cli_common import (
     ByName,
@@ -60,14 +59,11 @@ from semantic_agent.cli_common import (
 from semantic_agent.errors import SemanticAgentError
 from semantic_agent.lock import LockError, project_lock
 from semantic_agent.memory import refresh_running_endpoints
-from semantic_agent.ontology import Ontology, read_records
 from semantic_agent.ontology.formats import NOT_UTF_8
 
 # Imports under TYPE_CHECKING are only used by the type checker (mypy), not
 # when the program runs.
 if TYPE_CHECKING:
-    from rdflib import Graph
-
     from semantic_agent.workspace import Workspace
 
 # The group of sub-commands. `cli.py` attaches it to the main application.
@@ -290,29 +286,25 @@ def block_write(
 
     ws = load_workspace(workspace)
 
-    # With an ontology, each --about name is turned into the IRI it names.
-    graph = None
+    # A thing is named within an ontology. (The tool would say so too, in
+    # words about its arguments; here it is said in the words of the command.)
     things = list(about or [])
-    if ontology is not None:
-        graph, _fingerprint, records = _load_ontology(ws, ontology)
-        things = [_find_one_thing(records, name, ontology) for name in things]
-    elif things:
+    if things and ontology is None:
         fail("--about needs --ontology: say which ontology those things belong to")
 
-    try:
-        block = write_block(
-            BlockStore(ws.blocks_dir),
-            about=things,
-            text=text or "",
-            statements=_read_file(statements),
-            ontology=ontology or "",
-            graph=graph,
-            based_on=based_on or [],
-            note=note,
-        )
-    except (BlockError, LockError) as error:
-        fail(str(error))
-    typer.echo(block_as_text(block, block.latest, "written"))
+    # The work is the tool's (see tools/block_tools.py). What the command
+    # adds is a person's convenience: facts are given as a file, which is
+    # read here, where the tool takes them as text.
+    run_tool(
+        ws,
+        "write_block",
+        text=text or "",
+        statements=_read_file(statements),
+        ontology=ontology or "",
+        about=things,
+        based_on=list(based_on or []),
+        note=note,
+    )
 
 
 @block_app.command("revise")
@@ -325,18 +317,10 @@ def block_revise(
     """Give a written block a new version. The earlier versions are kept."""
 
     ws = load_workspace(workspace)
-    store = BlockStore(ws.blocks_dir)
-    try:
-        stored = store.get(block_id.partition("@")[0])
-        graph = None
-        if stored.ontology:
-            graph, _fingerprint, _records = _load_ontology(ws, stored.ontology)
-        block = revise_block(
-            store, block_id, text=text or "", statements=_read_file(statements), graph=graph
-        )
-    except (BlockError, LockError) as error:
-        fail(str(error))
-    typer.echo(block_as_text(block, block.latest, "new version"))
+
+    # The work is the tool's (see tools/block_tools.py). As for "block
+    # write", a file of facts is read here and given to the tool as text.
+    run_tool(ws, "revise_block", block=block_id, text=text or "", statements=_read_file(statements))
 
 
 @block_app.command("verify")
@@ -426,38 +410,6 @@ def _sync_and_report(workspace: Workspace) -> None:
         typer.echo("No endpoint is running; long-term memory is updated by 'endpoint up'.")
     for name, report in reports.items():
         typer.echo(f"Endpoint '{name}' now holds {report.verified} verified block version(s).")
-
-
-def _load_ontology(workspace: Workspace, name: str) -> tuple[Graph, str, Ontology]:
-    """Read the ontology called ``name``: its statements, fingerprint and records.
-
-    The statements (an rdflib graph) are what blocks are taken from. The
-    records are only used to find a thing by its short name or label.
-
-    Stops with a readable error if the ontology is not declared or cannot be read.
-    """
-
-    try:
-        graph, fingerprint = workspace.load_graph(name)
-    except SemanticAgentError as error:
-        # The ontology is not declared, or its file cannot be read.
-        fail(str(error))
-    return graph, fingerprint, read_records(graph, fingerprint)
-
-
-def _find_one_thing(records: Ontology, text: str, name: str) -> str:
-    """Return the IRI of the one thing that ``text`` names.
-
-    ``text`` may be an IRI, a short name or a label. Stops with a readable
-    error if nothing, or more than one thing, matches.
-    """
-
-    matches = records.find_iris(text)
-    if not matches:
-        fail(f"nothing called '{text}' in ontology '{name}'; try 'inspect {name}'")
-    if len(matches) > 1:
-        fail(f"'{text}' matches several things; use one of these IRIs: " + ", ".join(matches))
-    return matches[0]
 
 
 def _span_of_lines(span: str) -> tuple[int, int]:

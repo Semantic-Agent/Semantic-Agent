@@ -8,6 +8,7 @@ the same project and compare the two, character for character.
 Whoever makes a command a door to a tool adds a row to ``DOORS``.
 """
 
+import re
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -1180,6 +1181,284 @@ def test_block_refresh_of_a_block_that_is_not_there_prints_the_error_of_its_tool
     assert typed.exit_code == 1
     assert typed.output == expected
     assert typed.output == f"Error: no block 'b-0000000000' in {project.blocks_dir}\n"
+
+
+# ----- block write, block revise ----------------------------------------------------------
+
+# What a model is told after it wrote or revised a block, and a person is not.
+HOW_IT_IS_KEPT = (
+    "This is working material. It is kept in long-term memory only if a person verifies it."
+)
+
+
+def without_the_ids_of_written_blocks(text: str, project: Workspace) -> str:
+    """Return ``text`` with the id of every written block of the project replaced by "b-ID".
+
+    A written block gets an id made by chance, so the block a command wrote
+    and the block its tool wrote have different ids, and nothing else that
+    differs.
+    """
+
+    for block in BlockStore(project.blocks_dir).all():
+        if block.selector.kind == "written":
+            text = text.replace(block.id, "b-ID")
+    return text
+
+
+# Ways of `block write`, each with the arguments of the tool that say the
+# same. "FACTS" stands for a Turtle file that the test writes.
+FACTS = ':Book rdfs:comment "Printed and bound."@en .\n'
+WAYS_OF_BLOCK_WRITE: list[tuple[list[str], dict[str, object]]] = [
+    (["--text", "Books are works."], {"text": "Books are works."}),
+    (
+        [
+            "--text",
+            "Books are works.",
+            "--ontology",
+            "library",
+            "--about",
+            "Book",
+            "--about",
+            "Novel",
+            "--note",
+            "from the talk",
+        ],
+        {
+            "text": "Books are works.",
+            "ontology": "library",
+            "about": ["Book", "Novel"],
+            "note": "from the talk",
+        },
+    ),
+    (
+        ["--statements", "FACTS", "--ontology", "library"],
+        {"statements": FACTS, "ontology": "library"},
+    ),
+    (
+        ["--text", "Books are works.", "--based-on", BOOK_BLOCK],
+        {"text": "Books are works.", "based_on": [BOOK_BLOCK]},
+    ),
+]
+
+
+@pytest.mark.parametrize(("words", "arguments"), WAYS_OF_BLOCK_WRITE)
+def test_block_write_writes_a_block_and_prints_what_its_tool_gives(
+    project: Workspace, words: list[str], arguments: dict[str, object]
+) -> None:
+    facts = project.root / "facts.ttl"
+    facts.write_text(FACTS, encoding="utf-8")
+    typed_words = [str(facts) if word == "FACTS" else word for word in words]
+
+    typed = runner.invoke(app, ["block", "write", *typed_words, "--project", str(project.root)])
+    expected = what_the_command_should_print(project, "write_block", arguments)
+
+    # The command wrote one block and the tool another: two blocks that
+    # differ in their id alone.
+    assert typed.exit_code == 0
+    assert re.match(r"Block b-[0-9a-f]{10}@[0-9a-f]{8}  \(written\)\n", typed.output)
+    assert without_the_ids_of_written_blocks(typed.output, project) == (
+        without_the_ids_of_written_blocks(expected, project)
+    )
+    # A person is not told what a model is told at the end.
+    assert HOW_IT_IS_KEPT not in typed.output
+
+
+def test_write_block_tells_a_model_how_the_block_is_kept_and_a_person_nothing(
+    project: Workspace,
+) -> None:
+    context = ToolContext(workspace=Workspace.load(project.root))
+    arguments: dict[str, object] = {"text": "Books are works."}
+
+    for_a_model = default_registry().run(context, "write_block", arguments)
+    for_a_person = default_registry().run_for_a_person(context, "write_block", arguments)
+
+    assert for_a_model.text.endswith(f"\n\nBooks are works.\n\n{HOW_IT_IS_KEPT}")
+    assert for_a_person.text.endswith("\n\nBooks are works.")
+
+
+def test_block_write_about_a_thing_wants_its_ontology_named(project: Workspace) -> None:
+    typed = runner.invoke(
+        app,
+        [
+            "block",
+            "write",
+            "--text",
+            "Books are works.",
+            "--about",
+            "Book",
+            "--project",
+            str(project.root),
+        ],
+    )
+
+    assert typed.exit_code == 1
+    assert typed.output == (
+        "Error: --about needs --ontology: say which ontology those things belong to\n"
+    )
+
+
+def test_block_write_about_a_name_that_nothing_has_says_what_to_try(project: Workspace) -> None:
+    arguments: dict[str, object] = {"text": "Poems.", "ontology": "library", "about": ["Poem"]}
+    expected = what_the_command_should_print(project, "write_block", arguments)
+
+    typed = runner.invoke(
+        app,
+        [
+            "block",
+            "write",
+            "--text",
+            "Poems.",
+            "--ontology",
+            "library",
+            "--about",
+            "Poem",
+            "--project",
+            str(project.root),
+        ],
+    )
+
+    assert typed.exit_code == 1
+    assert typed.output == expected
+    assert typed.output == (
+        "Error: nothing is called 'Poem' in ontology 'library'; try 'inspect library'\n"
+    )
+
+
+def test_block_write_says_so_when_the_file_of_statements_cannot_be_read(
+    project: Workspace,
+) -> None:
+    missing = project.root / "no-such-file.ttl"
+
+    typed = runner.invoke(
+        app, ["block", "write", "--statements", str(missing), "--project", str(project.root)]
+    )
+
+    assert typed.exit_code == 1
+    assert typed.output == f"Error: cannot read {missing}: No such file or directory\n"
+
+
+def test_block_write_with_nothing_to_write_prints_the_error_of_its_tool(
+    project: Workspace,
+) -> None:
+    expected = what_the_command_should_print(project, "write_block", {})
+
+    typed = runner.invoke(app, ["block", "write", "--project", str(project.root)])
+
+    assert typed.exit_code == 1
+    assert typed.output == expected
+    assert typed.output == (
+        "Error: give either text or statements for a written block, and not both\n"
+    )
+
+
+def a_written_block(project: Workspace) -> Block:
+    """Write a block that says "Books are works." and return it."""
+
+    return write_block(BlockStore(project.blocks_dir), text="Books are works.")
+
+
+def test_block_revise_gives_a_new_version_and_prints_what_its_tool_gives(
+    project: Workspace,
+) -> None:
+    # Two blocks that say the same: one for the command, one for the tool.
+    for_the_command = a_written_block(project)
+    for_the_tool = a_written_block(project)
+    better = "Books are works, and so are poems."
+
+    typed = runner.invoke(
+        app,
+        ["block", "revise", for_the_command.id, "--text", better, "--project", str(project.root)],
+    )
+    expected = what_the_command_should_print(
+        project, "revise_block", {"block": for_the_tool.id, "text": better}
+    )
+
+    assert typed.exit_code == 0
+    assert typed.output.splitlines()[0].endswith("  (new version)")
+    assert without_the_ids_of_written_blocks(typed.output, project) == (
+        without_the_ids_of_written_blocks(expected, project)
+    )
+    assert HOW_IT_IS_KEPT not in typed.output
+    # The earlier version is kept beside the new one.
+    assert len(BlockStore(project.blocks_dir).get(for_the_command.id).versions) == 2
+
+
+def test_block_revise_reads_the_new_statements_from_a_file(project: Workspace) -> None:
+    graph, _fingerprint = project.load_graph("library")
+    store = BlockStore(project.blocks_dir)
+    written = write_block(
+        store, statements=':Book rdfs:comment "Printed."@en .', ontology="library", graph=graph
+    )
+    facts = project.root / "facts.ttl"
+    facts.write_text(FACTS, encoding="utf-8")
+
+    typed = runner.invoke(
+        app,
+        ["block", "revise", written.id, "--statements", str(facts), "--project", str(project.root)],
+    )
+
+    assert typed.exit_code == 0
+    assert typed.output.splitlines()[0].endswith("  (new version)")
+    assert "Printed and bound." in typed.output
+
+
+def test_revise_block_tells_a_model_how_the_block_is_kept(project: Workspace) -> None:
+    written = a_written_block(project)
+    context = ToolContext(workspace=Workspace.load(project.root))
+
+    for_a_model = default_registry().run(
+        context, "revise_block", {"block": written.id, "text": "Books are bound works."}
+    )
+
+    assert for_a_model.ok
+    assert for_a_model.text.endswith(f"\n\nBooks are bound works.\n\n{HOW_IT_IS_KEPT}")
+
+
+# What `block revise` answers when it cannot give the block a new version:
+# the words typed after "block revise", and the tool's arguments that say the same.
+def test_block_revise_of_a_block_taken_from_an_ontology_prints_the_error_of_its_tool(
+    project: Workspace,
+) -> None:
+    arguments: dict[str, object] = {"block": BOOK_BLOCK, "text": "Books."}
+    expected = what_the_command_should_print(project, "revise_block", arguments)
+
+    typed = runner.invoke(
+        app, ["block", "revise", BOOK_BLOCK, "--text", "Books.", "--project", str(project.root)]
+    )
+
+    assert typed.exit_code == 1
+    assert typed.output == expected
+    assert typed.output == (
+        f"Error: block {BOOK_BLOCK} was taken from an ontology, so it cannot be revised; "
+        "it changes when the ontology changes\n"
+    )
+
+
+def test_block_revise_with_the_same_content_prints_the_error_of_its_tool(
+    project: Workspace,
+) -> None:
+    written = a_written_block(project)
+    arguments: dict[str, object] = {"block": written.id, "text": "Books are works."}
+    expected = what_the_command_should_print(project, "revise_block", arguments)
+
+    typed = runner.invoke(
+        app,
+        [
+            "block",
+            "revise",
+            written.id,
+            "--text",
+            "Books are works.",
+            "--project",
+            str(project.root),
+        ],
+    )
+
+    assert typed.exit_code == 1
+    assert typed.output == expected
+    assert typed.output == (
+        f"Error: the new content says the same as block {written.id} already does\n"
+    )
 
 
 # ----- the debug mode ---------------------------------------------------------------------

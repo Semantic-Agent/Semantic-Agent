@@ -300,11 +300,18 @@ def list_blocks(context: ToolContext, arguments: ListBlocksArguments) -> str:
 # ---------------------------------------------------------------------------
 
 
-# Added to what the two tools return, so that the model knows where its
-# writing stands.
+# Added to what the two tools return to a model, so that it knows where its
+# writing stands. A person at the terminal is not told: it is their own
+# decision that the sentence speaks of.
 _HOW_IT_IS_KEPT = (
     "\n\nThis is working material. It is kept in long-term memory only if a person verifies it."
 )
+
+
+def _how_it_is_kept(context: ToolContext) -> str:
+    """Return the last lines of a block that was just written, for whoever reads them."""
+
+    return context.words(for_a_person="", for_a_model=_HOW_IT_IS_KEPT)
 
 
 class WriteBlockArguments(Arguments):
@@ -365,7 +372,7 @@ def write_block_tool(context: ToolContext, arguments: WriteBlockArguments) -> st
         created_by=context.caller,
         note=arguments.note,
     )
-    return block_as_text(block, block.latest, "written") + _HOW_IT_IS_KEPT
+    return block_as_text(block, block.latest, "written") + _how_it_is_kept(context)
 
 
 class ReviseBlockArguments(Arguments):
@@ -393,7 +400,7 @@ def revise_block_tool(context: ToolContext, arguments: ReviseBlockArguments) -> 
     block = revise_block(
         store, arguments.block, text=arguments.text, statements=arguments.statements, graph=graph
     )
-    return block_as_text(block, block.latest, "new version") + _HOW_IT_IS_KEPT
+    return block_as_text(block, block.latest, "new version") + _how_it_is_kept(context)
 
 
 # ---------------------------------------------------------------------------

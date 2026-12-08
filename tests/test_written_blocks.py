@@ -417,4 +417,4 @@ def test_block_write_reports_problems(workspace: Workspace) -> None:
         workspace, "write", "--ontology", "library", "--about", "Poem", "--text", LESSON
     )
     assert code == 1
-    assert "nothing called 'Poem'" in output
+    assert "nothing is called 'Poem'" in output
