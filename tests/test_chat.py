@@ -572,9 +572,7 @@ def test_three_commands_cannot_be_run_inside_a_chat(workspace: Workspace, comman
     assert workspace.manifest.read_text(encoding="utf-8") == manifest_before
 
 
-@pytest.mark.parametrize(
-    "command", ["/inspect library --project .", "/inspect library -p .", "/inspect --project=. x"]
-)
+@pytest.mark.parametrize("command", ["/inspect library --project .", "/inspect --project=. x"])
 def test_a_command_in_a_chat_is_for_the_chat_s_project(workspace: Workspace, command: str) -> None:
     person = Person()
     chat = start_chat(workspace, ScriptedProvider([]), person)

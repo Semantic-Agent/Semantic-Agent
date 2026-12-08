@@ -12,6 +12,7 @@ from importlib.metadata import version
 from pathlib import Path
 
 import pytest
+import typer
 from typer.testing import CliRunner
 
 from semantic_agent import __version__
@@ -141,6 +142,44 @@ def test_a_named_folder_must_itself_be_a_project(tmp_path: Path) -> None:
 
     assert result.exit_code == 1
     assert "is not a project" in result.output
+
+
+def test_the_project_is_named_with_project_and_not_with_p(tmp_path: Path) -> None:
+    write_manifest(tmp_path, "")
+
+    in_full = runner.invoke(app, ["status", "--project", str(tmp_path)])
+    in_short = runner.invoke(app, ["status", "-p", str(tmp_path)])
+
+    assert in_full.exit_code == 0
+    # "-p" is not an option of the command: it is told so, as for any
+    # option it does not have, and ends with status 2.
+    assert in_short.exit_code == 2
+    assert "No such option: -p" in in_short.output
+
+
+def test_no_command_has_p_as_an_option() -> None:
+    # "-p" is kept for one thing only: the mode in which the program is
+    # given one message and ends. No command may take it for anything else.
+    with_p: list[str] = []
+
+    def look_into(command: object, words: tuple[str, ...]) -> None:
+        for parameter in getattr(command, "params", []):
+            if "-p" in [*parameter.opts, *parameter.secondary_opts]:
+                with_p.append(" ".join(words))
+        # A group, such as "block", holds commands of its own.
+        for name, inner in getattr(command, "commands", {}).items():
+            look_into(inner, (*words, name))
+
+    # `get_command` gives the program's commands as Typer has put them
+    # together. The program itself, the first of them, is not looked at.
+    program: object = typer.main.get_command(app)
+    for name, command in getattr(program, "commands", {}).items():
+        look_into(command, (name,))
+
+    assert with_p == []
+    # (The test did look: the program has commands, and "status" has --project.)
+    status = getattr(program, "commands", {})["status"]
+    assert [parameter.opts for parameter in status.params] == [["--project"]]
 
 
 def test_a_suggested_command_names_the_project_only_if_you_did() -> None:

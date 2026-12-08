@@ -119,7 +119,7 @@ is invalid or an ontology file is missing.
 
 **Commands find the project.** A command looks for `.semantic-space/` in the folder you are in
 and then in each folder above it, as `git` does, so it works from anywhere inside a project. To
-work on a project from elsewhere, name its folder with `--project FOLDER` (or `-p`). The
+work on a project from elsewhere, name its folder with `--project FOLDER`. The
 examples below are run inside the project.
 
 List the classes and properties found in a declared ontology (no endpoint needed):

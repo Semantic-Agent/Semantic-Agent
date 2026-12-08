@@ -130,7 +130,7 @@ def run_command_in_chat(
 
     if name in _NOT_IN_A_CHAT:
         return refused(f"/{name} cannot be run inside a chat: {_NOT_IN_A_CHAT[name]}")
-    if any(word in ("--project", "-p") or word.startswith("--project=") for word in rest):
+    if any(word == "--project" or word.startswith("--project=") for word in rest):
         return refused("a command typed in a chat is for the chat's project; leave --project out")
 
     # The command is told which project, and who the person is, if it has

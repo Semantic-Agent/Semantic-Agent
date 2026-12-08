@@ -43,14 +43,17 @@ settings_log = logging.getLogger("semantic_agent.settings")
 # In Typer, `Annotated[<type>, typer.Option(...)]` describes a command-line
 # option: its Python type first, then how it appears on the command line.
 #
-# --project / -p : which project to work on. Used by every command. The
-# value is None when the option is not given; the project is then found from
-# the folder the command is run in (see `load_workspace`).
+# --project : which project to work on. Used by every command. The value is
+# None when the option is not given; the project is then found from the
+# folder the command is run in (see `load_workspace`).
+#
+# The option has no short form. "-p" is kept for one thing only, the mode
+# in which the program is given one message and ends, and no command may
+# take it for anything else.
 ProjectDir = Annotated[
     Path | None,
     typer.Option(
         "--project",
-        "-p",
         file_okay=False,  # it must be a folder, not a file
         help="The project folder (the one holding .semantic-space/). "
         "Without it: the folder you are in, or the nearest folder above it that is a project.",
@@ -105,7 +108,7 @@ def load_workspace(folder: Path | None, *, state_must_be_readable: bool = True) 
             fail(
                 f"{here} is not inside a project: there is no {SPACE_DIR_NAME}/ here "
                 "or in any folder above. Run 'semantic-agent init' to make this folder "
-                "a project, or name one with --project FOLDER (or -p)"
+                "a project, or name one with --project FOLDER"
             )
 
     try:
