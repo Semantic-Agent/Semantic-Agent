@@ -25,6 +25,9 @@ paper/
 # Design documents and the build plan, kept locally and not committed
 semantic-agent-*-design.md
 semantic-agent-build-plan.md
+CLAUDE.md
+evaluation/
+system_prompt_for_small_models.md
 
 # Editors and operating systems
 .idea/
