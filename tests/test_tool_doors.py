@@ -172,6 +172,11 @@ DOORS: list[tuple[list[str], str, dict[str, object]]] = [
         {"ontology": "library", "class_name": "Novel"},
     ),
     (["schema", "library", BOOK], "class_schema", {"ontology": "library", "class_name": BOOK}),
+    (["ontologies"], "list_ontologies", {}),
+    (["search", "library", "book"], "search_entities", {"ontology": "library", "text": "book"}),
+    (["describe", "library", "Book"], "describe_entity", {"ontology": "library", "entity": "Book"}),
+    (["tree", "library"], "class_tree", {"ontology": "library"}),
+    (["tree", "library", "--root", "Book"], "class_tree", {"ontology": "library", "root": "Book"}),
 ]
 
 
@@ -2143,6 +2148,203 @@ def test_schema_of_a_name_that_is_no_ontology_prints_the_error_of_its_tool(
     assert typed.exit_code == 1
     assert typed.output == expected
     assert typed.output.startswith("Error: no ontology named 'papers'")
+
+
+# ----- ontologies, search, describe, tree -------------------------------------------------
+
+
+def test_ontologies_says_so_in_a_project_that_has_none(tmp_path: Path) -> None:
+    create_manifest(tmp_path)
+    empty = Workspace.load(tmp_path)
+    expected = what_the_command_should_print(empty, "list_ontologies", {})
+
+    typed = runner.invoke(app, ["ontologies", "--project", str(tmp_path)])
+
+    assert typed.exit_code == 0
+    assert typed.output == expected == "The workspace has no ontologies.\n"
+
+
+def test_ontologies_gives_each_ontology_a_line_with_its_size(project: Workspace) -> None:
+    typed = runner.invoke(app, ["ontologies", "--project", str(project.root)])
+
+    assert typed.exit_code == 0
+    # Book, Novel, and Essay, which an accepted proposal added.
+    assert typed.output == "library: 3 classes, 0 properties, 0 individuals  <no IRI>\n"
+
+
+def test_search_takes_every_word_after_the_ontology_as_a_search_word(project: Workspace) -> None:
+    arguments: dict[str, object] = {"ontology": "library", "text": "no vel"}
+    expected = what_the_command_should_print(project, "search_entities", arguments)
+
+    # Two words, typed without quotes: a thing is found if both occur in its name.
+    typed = runner.invoke(app, ["search", "library", "no", "vel", "--project", str(project.root)])
+
+    assert typed.exit_code == 0
+    assert typed.output == expected
+    assert typed.output == f"class  Novel  <{NOVEL}>\n"
+
+
+def test_search_says_how_to_see_more_in_the_readers_words(project: Workspace) -> None:
+    # "o" occurs in Book and in Novel; one of the two is shown.
+    arguments: dict[str, object] = {"ontology": "library", "text": "o", "limit": 1}
+    expected = what_the_command_should_print(project, "search_entities", arguments)
+
+    typed = runner.invoke(
+        app, ["search", "library", "o", "--limit", "1", "--project", str(project.root)]
+    )
+
+    assert typed.exit_code == 0
+    assert typed.output == expected
+    # A person is told the option ...
+    assert typed.output == (f"class  Book  <{BOOK}>\n... and 1 more; raise --limit to see them\n")
+    # ... and a model the argument.
+    context = ToolContext(workspace=Workspace.load(project.root))
+    for_a_model = default_registry().run(context, "search_entities", arguments)
+    assert for_a_model.text == (f"class  Book  <{BOOK}>\n... and 1 more; raise 'limit' to see them")
+
+
+def test_search_says_so_when_nothing_matches(project: Workspace) -> None:
+    arguments: dict[str, object] = {"ontology": "library", "text": "zebra"}
+    expected = what_the_command_should_print(project, "search_entities", arguments)
+
+    typed = runner.invoke(app, ["search", "library", "zebra", "--project", str(project.root)])
+
+    assert typed.exit_code == 0
+    assert typed.output == expected == "Nothing in 'library' matches 'zebra'.\n"
+
+
+@pytest.mark.parametrize("limit", ["0", "201"])
+def test_search_wants_a_limit_the_tool_takes(project: Workspace, limit: str) -> None:
+    typed = runner.invoke(
+        app, ["search", "library", "book", "--limit", limit, "--project", str(project.root)]
+    )
+
+    assert typed.exit_code == 1
+    assert typed.output == "Error: --limit must be between 1 and 200\n"
+
+
+def test_describe_names_what_was_written_about_the_thing(project: Workspace) -> None:
+    graph, _fingerprint = project.load_graph("library")
+    written = write_block(
+        BlockStore(project.blocks_dir),
+        about=[BOOK],
+        text="Books are works.",
+        ontology="library",
+        graph=graph,
+    )
+    arguments: dict[str, object] = {"ontology": "library", "entity": "Book"}
+    expected = what_the_command_should_print(project, "describe_entity", arguments)
+
+    typed = runner.invoke(app, ["describe", "library", "Book", "--project", str(project.root)])
+
+    assert typed.exit_code == 0
+    assert typed.output == expected
+    assert typed.output.startswith(f"class Book  <{BOOK}>\n")
+    assert "  children: Novel\n" in typed.output
+    assert typed.output.endswith(
+        "\n\nWritten about this (read one with 'semantic-agent block show ID'):\n"
+        f"  {written.id}  not verified  Books are works.\n"
+    )
+
+
+def test_describe_of_a_name_that_nothing_has_says_what_to_try(project: Workspace) -> None:
+    arguments: dict[str, object] = {"ontology": "library", "entity": "Poem"}
+    expected = what_the_command_should_print(project, "describe_entity", arguments)
+
+    typed = runner.invoke(app, ["describe", "library", "Poem", "--project", str(project.root)])
+
+    assert typed.exit_code == 1
+    assert typed.output == expected
+    assert typed.output == (
+        "Error: nothing is called 'Poem' in ontology 'library'; try 'inspect library'\n"
+    )
+
+
+def test_tree_draws_the_hierarchy_and_names_the_classes_that_stand_alone(
+    project: Workspace,
+) -> None:
+    typed = runner.invoke(app, ["tree", "library", "--project", str(project.root)])
+
+    assert typed.exit_code == 0
+    assert typed.output == (
+        "Book\n  Novel\n\nClasses with no parent and nothing below them (1): Essay\n"
+    )
+
+
+def test_tree_says_how_to_see_more_levels_in_the_readers_words(project: Workspace) -> None:
+    arguments: dict[str, object] = {"ontology": "library", "levels": 1}
+    expected = what_the_command_should_print(project, "class_tree", arguments)
+
+    typed = runner.invoke(app, ["tree", "library", "--levels", "1", "--project", str(project.root)])
+
+    assert typed.exit_code == 0
+    assert typed.output == expected
+    shown = "Shown: the first 1 of 2 levels, 1 of 2 classes. To see more, "
+    # A person is told the options ...
+    assert f"\n\n{shown}name a class with --root, or raise --levels or --limit.\n" in typed.output
+    # ... and a model the arguments.
+    context = ToolContext(workspace=Workspace.load(project.root))
+    for_a_model = default_registry().run(context, "class_tree", arguments)
+    assert f"\n\n{shown}name a class as 'root', or raise 'levels' or 'limit'." in for_a_model.text
+
+
+def test_tree_says_how_to_find_the_classes_it_does_not_name(project: Workspace) -> None:
+    # Two more classes that stand alone, beside Essay.
+    added = propose_add(project, "library", ":Play a owl:Class . :Poem a owl:Class .")
+    accept_proposal(project, added.id)
+    arguments: dict[str, object] = {"ontology": "library", "limit": 1}
+    expected = what_the_command_should_print(project, "class_tree", arguments)
+
+    typed = runner.invoke(app, ["tree", "library", "--limit", "1", "--project", str(project.root)])
+
+    assert typed.exit_code == 0
+    assert typed.output == expected
+    alone = "Classes with no parent and nothing below them (3): Essay, and 2 more; "
+    # A person is told the command that finds them ...
+    assert typed.output.endswith(
+        f"{alone}'semantic-agent search library WORDS' finds any of them\n"
+    )
+    # ... and a model the tool.
+    context = ToolContext(workspace=Workspace.load(project.root))
+    for_a_model = default_registry().run(context, "class_tree", arguments)
+    assert for_a_model.text.endswith(f"{alone}search_entities finds any of them")
+
+
+def test_tree_under_a_thing_that_is_not_a_class_prints_the_error_of_its_tool(
+    project: Workspace,
+) -> None:
+    added = propose_add(project, "library", ":writtenBy a owl:ObjectProperty .")
+    accept_proposal(project, added.id)
+    arguments: dict[str, object] = {"ontology": "library", "root": "writtenBy"}
+    expected = what_the_command_should_print(project, "class_tree", arguments)
+
+    typed = runner.invoke(
+        app, ["tree", "library", "--root", "writtenBy", "--project", str(project.root)]
+    )
+
+    assert typed.exit_code == 1
+    assert typed.output == expected
+    assert typed.output == (
+        "Error: <http://example.org/lib#writtenBy> is not a class, "
+        "so it has no place in the class hierarchy\n"
+    )
+
+
+@pytest.mark.parametrize(
+    ("option", "value", "message"),
+    [
+        ("--levels", "0", "--levels must be 1 or more"),
+        ("--limit", "0", "--limit must be between 1 and 3000"),
+        ("--limit", "3001", "--limit must be between 1 and 3000"),
+    ],
+)
+def test_tree_wants_numbers_the_tool_takes(
+    project: Workspace, option: str, value: str, message: str
+) -> None:
+    typed = runner.invoke(app, ["tree", "library", option, value, "--project", str(project.root)])
+
+    assert typed.exit_code == 1
+    assert typed.output == f"Error: {message}\n"
 
 
 # ----- the debug mode ---------------------------------------------------------------------

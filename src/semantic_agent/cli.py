@@ -15,7 +15,11 @@ Commands defined here::
     semantic-agent add FILE              take an ontology file of yours into the project
     semantic-agent status                check the manifest and list its contents
     semantic-agent check                 check that the files say what the records say
+    semantic-agent ontologies            list the ontologies of the project
     semantic-agent inspect NAME          list the classes and properties of an ontology
+    semantic-agent search NAME WORD...   find things by words in their names and labels
+    semantic-agent describe NAME THING   say what an ontology holds about one thing
+    semantic-agent tree NAME             draw the class hierarchy
     semantic-agent schema NAME CLASS     show the JSON Schema generated for one class
     semantic-agent export NAME --to FILE write an ontology and its accepted changes as one file
     semantic-agent endpoint up [NAME]    start endpoints and load the ontologies
@@ -438,6 +442,114 @@ def schema(
     # class has, or that several have, is printed as an error and ends the
     # command with status 1.
     run_tool(ws, "class_schema", ontology=name, class_name=class_name)
+
+
+@app.command()
+def ontologies(workspace: ProjectDir = None) -> None:
+    """List the ontologies of the project, one per line, with their size."""
+
+    ws = load_workspace(workspace)
+
+    # The work is the tool's (see tools/ontology_tools.py).
+    run_tool(ws, "list_ontologies")
+
+
+@app.command()
+def search(
+    name: Annotated[str, typer.Argument(help="Name of an ontology declared in the manifest.")],
+    words: Annotated[
+        list[str],
+        typer.Argument(
+            metavar="WORD...",
+            help="One or more words. A thing is found if every word occurs in its name or a label.",
+        ),
+    ],
+    limit: Annotated[int, typer.Option("--limit", help="At most this many results.")] = 20,
+    workspace: ProjectDir = None,
+) -> None:
+    """Find the classes, properties and individuals whose name or label holds the words.
+
+    Every word after the ontology's name is a search word; no quotes are
+    needed. Upper and lower case do not matter.
+    """
+
+    # (The tool would refuse it too, in words about its argument; here it
+    # is said in the words of the command.)
+    if not 1 <= limit <= 200:
+        fail("--limit must be between 1 and 200")
+
+    ws = load_workspace(workspace)
+
+    # The work is the tool's (see tools/ontology_tools.py), which takes the
+    # words as one text.
+    run_tool(ws, "search_entities", ontology=name, text=" ".join(words), limit=limit)
+
+
+@app.command()
+def describe(
+    name: Annotated[str, typer.Argument(help="Name of an ontology declared in the manifest.")],
+    thing: Annotated[
+        str,
+        typer.Argument(
+            metavar="THING",
+            help="A class, property or individual: its IRI, short name or label.",
+        ),
+    ],
+    workspace: ProjectDir = None,
+) -> None:
+    """Say what an ontology holds about one class, property or individual.
+
+    Below it stand the blocks that were written about the thing, if any.
+    """
+
+    ws = load_workspace(workspace)
+
+    # The work is the tool's (see tools/ontology_tools.py). A name that
+    # nothing has, or that several things have, is printed as an error and
+    # ends the command with status 1.
+    run_tool(ws, "describe_entity", ontology=name, entity=thing)
+
+
+@app.command()
+def tree(
+    name: Annotated[str, typer.Argument(help="Name of an ontology declared in the manifest.")],
+    root: Annotated[
+        str | None,
+        typer.Option(
+            "--root",
+            metavar="CLASS",
+            help="Only the part under this class: its IRI, short name or label.",
+        ),
+    ] = None,
+    levels: Annotated[
+        int | None, typer.Option("--levels", help="At most this many levels. Left out: all.")
+    ] = None,
+    limit: Annotated[
+        int,
+        typer.Option(
+            "--limit",
+            help="At most this many lines of tree, and names of classes that stand alone.",
+        ),
+    ] = 300,
+    workspace: ProjectDir = None,
+) -> None:
+    """Draw the class hierarchy of an ontology, or the part under one class, as a tree.
+
+    Classes with no parent and nothing below them have no line in the tree;
+    they are named below it.
+    """
+
+    # (The tool would refuse these too, in words about its arguments; here
+    # it is said in the words of the command.)
+    if levels is not None and levels < 1:
+        fail("--levels must be 1 or more")
+    if not 1 <= limit <= 3000:
+        fail("--limit must be between 1 and 3000")
+
+    ws = load_workspace(workspace)
+
+    # The work is the tool's (see tools/ontology_tools.py).
+    run_tool(ws, "class_tree", ontology=name, root=root or "", levels=levels, limit=limit)
 
 
 @app.command()

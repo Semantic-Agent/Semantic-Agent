@@ -128,6 +128,16 @@ List the classes and properties found in a declared ontology (no endpoint needed
 uv run semantic-agent inspect people
 ```
 
+List the ontologies of the project, find a thing by words in its names and labels, see what an
+ontology holds about one thing, and draw the class hierarchy:
+
+```bash
+uv run semantic-agent ontologies
+uv run semantic-agent search people author
+uv run semantic-agent describe people Author
+uv run semantic-agent tree people
+```
+
 Show the JSON Schema of the Python class that is generated for one ontology class:
 
 ```bash
@@ -695,13 +705,14 @@ uv run semantic-agent tool run search_entities \
 `tool list` shows every tool with its group and effect. The effect is `read` (it only looks),
 `write` (it writes working material) or `propose` (it writes a proposal for you to accept or
 reject); no tool changes an ontology. Beside them stand the terminal command that does the same
-as the tool (`block get --about` for `get_block_about`; `-` where there is none yet), and the
+as the tool (`block get --about` for `get_block_about`; `-` where there is none), and the
 tool's level in each of three modes, `manual`, `auto` and `-p`: whether an assistant may call it
 by itself. Every tool of today is `free` in all three. `tool show` prints what a language model
 is told about a tool: its description and the JSON Schema of its arguments, under two lines
-with the command and the levels. Eight commands that only look do their work by running their
-tool, so that you and an assistant get the same text: `status`, `check`, `config`, `inspect`,
-`proposal history`, `run list`, `run show` and `endpoint status`. One tool has no command:
+with the command and the levels. Every command that has a tool does its work by running it,
+so that you and an assistant get the same text. Where the two need different words, each gets
+their own: after an error you are told a command to type, a model a tool to call. One tool has
+no command:
 `show_cost` tells an assistant how many tokens its chat has used so far, which `/cost` tells
 you in a chat; a chat program on the MCP server is not offered it. A result that is given to a
 model is cut after 40,000 characters, with a last line that says so; at the terminal you get

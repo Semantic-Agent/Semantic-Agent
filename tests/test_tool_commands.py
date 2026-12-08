@@ -13,10 +13,6 @@ from semantic_agent.cli import app
 from semantic_agent.tools import default_registry
 from semantic_agent.tools.levels import COMMANDS_WITH_NO_TOOL_YET, COMMANDS_WITHOUT_A_TOOL
 
-# The tools that no terminal command matches yet. Each is to get a command
-# of its own; this list is then empty, and is deleted.
-NO_COMMAND_YET = {"list_ontologies", "search_entities", "describe_entity", "class_tree"}
-
 # The tools that are to have no terminal command. `show_cost` counts the
 # tokens of the chat it is called in, and at the terminal there is no chat;
 # in a chat the person has /cost.
@@ -60,7 +56,7 @@ def test_every_tool_names_a_command_that_the_program_has() -> None:
     commands = commands_of_the_program()
 
     for tool in default_registry().all():
-        if tool.name in NO_COMMAND_YET | NO_COMMAND:
+        if tool.name in NO_COMMAND:
             assert tool.command == "", tool.name
             continue
         # "block get --about" is the command "block get", used with --about.
@@ -118,7 +114,7 @@ def test_how_many_commands_are_in_each_place_today() -> None:
         tool.command.partition(" --")[0] for tool in default_registry().all() if tool.command
     }
 
-    assert len(commands_of_the_program()) == 42
-    assert len(of_a_tool) == 22
+    assert len(commands_of_the_program()) == 46
+    assert len(of_a_tool) == 26
     assert len(COMMANDS_WITHOUT_A_TOOL) == 8
     assert len(COMMANDS_WITH_NO_TOOL_YET) == 12

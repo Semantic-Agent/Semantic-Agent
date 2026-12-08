@@ -161,7 +161,9 @@ def search_entities(context: ToolContext, arguments: SearchEntitiesArguments) ->
     found.sort()  # by rank, then by name
     lines = [line for _rank, _name, line in found[: arguments.limit]]
     if len(found) > arguments.limit:
-        lines.append(f"... and {len(found) - arguments.limit} more; raise 'limit' to see them")
+        # How to see the rest: an option for a person, an argument for a model.
+        raise_it = context.words(for_a_person="raise --limit", for_a_model="raise 'limit'")
+        lines.append(f"... and {len(found) - arguments.limit} more; {raise_it} to see them")
     return "\n".join(lines)
 
 
@@ -374,10 +376,14 @@ def class_tree_tool(context: ToolContext, arguments: ClassTreeArguments) -> str:
     if tree.lines:
         parts.append("\n".join(tree.lines))
         if not tree.complete:
+            # How to see more: options for a person, arguments for a model.
+            how = context.words(
+                for_a_person="name a class with --root, or raise --levels or --limit.",
+                for_a_model="name a class as 'root', or raise 'levels' or 'limit'.",
+            )
             parts.append(
                 f"Shown: the first {tree.levels} of {tree.all_levels} levels, "
-                f"{tree.shown} of {tree.total} classes. To see more, name a class as 'root', "
-                "or raise 'levels' or 'limit'."
+                f"{tree.shown} of {tree.total} classes. To see more, {how}"
             )
 
     # A class with no parent and nothing below it has no line in the tree.
@@ -387,15 +393,24 @@ def class_tree_tool(context: ToolContext, arguments: ClassTreeArguments) -> str:
     if roots is None:
         alone = classes_standing_alone(ontology)
         if alone:
-            parts.append(_classes_alone_line(alone, arguments.limit))
+            # What finds the classes that are not named: a command for a
+            # person, a tool for a model.
+            finds_them = context.words(
+                for_a_person=f"'semantic-agent search {arguments.ontology} WORDS'",
+                for_a_model="search_entities",
+            )
+            parts.append(_classes_alone_line(alone, arguments.limit, finds_them))
 
     if not parts:
         return f"The classes of '{arguments.ontology}' have no parents: there is no hierarchy."
     return "\n\n".join(parts)
 
 
-def _classes_alone_line(alone: list[str], limit: int) -> str:
+def _classes_alone_line(alone: list[str], limit: int, finds_them: str) -> str:
     """Name the classes that stand alone in one line, at most ``limit`` of them.
+
+    ``finds_them`` is what finds the classes the line does not name: the
+    tool "search_entities" for a model, the command for a person.
 
     Example: "Classes with no parent and nothing below them (3): Apple, Bread, Cheese".
     """
@@ -403,7 +418,7 @@ def _classes_alone_line(alone: list[str], limit: int) -> str:
     names = [short_name(iri) for iri in alone[:limit]]
     line = f"Classes with no parent and nothing below them ({len(alone)}): " + ", ".join(names)
     if len(alone) > limit:
-        line += f", and {len(alone) - limit} more; search_entities finds any of them"
+        line += f", and {len(alone) - limit} more; {finds_them} finds any of them"
     return line
 
 
@@ -555,6 +570,7 @@ TOOLS = [
         name="list_ontologies",
         group="ontology",
         effect="read",
+        command="ontologies",
         description=(
             "List the ontologies of the workspace: the name of each, how many "
             "classes, properties and individuals it has, and its IRI. "
@@ -567,6 +583,7 @@ TOOLS = [
         name="search_entities",
         group="ontology",
         effect="read",
+        command="search",
         description=(
             "Find classes, properties and individuals of an ontology by words "
             "in their name or labels. Returns one line per match: its sort, "
@@ -580,6 +597,7 @@ TOOLS = [
         name="describe_entity",
         group="ontology",
         effect="read",
+        command="describe",
         description=(
             "Describe one class, property or individual: its labels, "
             "definition, parents and children, the formulas it is a subclass "
@@ -595,6 +613,7 @@ TOOLS = [
         name="class_tree",
         group="ontology",
         effect="read",
+        command="tree",
         description=(
             "Show the class hierarchy of an ontology as an indented tree, each "
             "class under its parent. Give 'root' to see only the part under one "
