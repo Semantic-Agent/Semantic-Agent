@@ -166,6 +166,12 @@ DOORS: list[tuple[list[str], str, dict[str, object]]] = [
     (["proposal", "list", "--status", "accepted"], "list_proposals", {"status": "accepted"}),
     (["proposal", "list", "--status", "rejected"], "list_proposals", {"status": "rejected"}),
     (["proposal", "list", "--ontology", "library"], "list_proposals", {"ontology": "library"}),
+    (
+        ["schema", "library", "Novel"],
+        "class_schema",
+        {"ontology": "library", "class_name": "Novel"},
+    ),
+    (["schema", "library", BOOK], "class_schema", {"ontology": "library", "class_name": BOOK}),
 ]
 
 
@@ -2043,6 +2049,100 @@ def test_query_memory_takes_a_limit_as_large_as_a_person_may_type(
 
     # The limit is taken: what is wrong is that the endpoint is not running.
     assert result.text.startswith("endpoint 'main' is not running")
+
+
+# ----- schema -----------------------------------------------------------------------------
+
+
+def test_schema_finds_a_class_whose_name_a_property_has_as_well(project: Workspace) -> None:
+    # A property called "book", beside the class "Book": names are compared
+    # without regard to upper and lower case. A schema is of a class, so
+    # the property is not in the way.
+    added = propose_add(project, "library", ":book a owl:ObjectProperty .")
+    accept_proposal(project, added.id)
+    arguments: dict[str, object] = {"ontology": "library", "class_name": "book"}
+    expected = what_the_command_should_print(project, "class_schema", arguments)
+
+    typed = runner.invoke(app, ["schema", "library", "book", "--project", str(project.root)])
+
+    assert typed.exit_code == 0
+    assert typed.output == expected
+    assert f'"iri": "{BOOK}"' in typed.output
+    # A model gets the same schema.
+    context = ToolContext(workspace=Workspace.load(project.root))
+    for_a_model = default_registry().run(context, "class_schema", arguments)
+    assert for_a_model.ok
+    assert for_a_model.text + "\n" == typed.output
+
+
+def test_schema_of_a_name_that_no_class_has_says_what_to_try(project: Workspace) -> None:
+    arguments: dict[str, object] = {"ontology": "library", "class_name": "Poem"}
+    expected = what_the_command_should_print(project, "class_schema", arguments)
+
+    typed = runner.invoke(app, ["schema", "library", "Poem", "--project", str(project.root)])
+
+    assert typed.exit_code == 1
+    assert typed.output == expected
+    # What is wrong is said in the same words to a person and to a model.
+    # What to do about it differs: a person is told a command ...
+    assert typed.output == (
+        "Error: no class is called 'Poem' in ontology 'library'; "
+        "run 'inspect library' to list them\n"
+    )
+    # ... and a model a tool.
+    context = ToolContext(workspace=Workspace.load(project.root))
+    for_a_model = default_registry().run(context, "class_schema", arguments)
+    assert for_a_model == ToolResult(
+        ok=False,
+        text=(
+            "no class is called 'Poem' in ontology 'library'. "
+            "Use search_entities to find the right name"
+        ),
+    )
+
+
+def test_schema_of_a_property_says_that_no_class_is_called_that(project: Workspace) -> None:
+    added = propose_add(project, "library", ":writtenBy a owl:ObjectProperty .")
+    accept_proposal(project, added.id)
+
+    typed = runner.invoke(app, ["schema", "library", "writtenBy", "--project", str(project.root)])
+
+    assert typed.exit_code == 1
+    assert typed.output == (
+        "Error: no class is called 'writtenBy' in ontology 'library'; "
+        "run 'inspect library' to list them\n"
+    )
+
+
+def test_schema_of_a_name_that_several_classes_have_lists_them(project: Workspace) -> None:
+    # A second class with the label "Book", in another namespace.
+    added = propose_add(
+        project, "library", '<http://example.org/shop#Volume> a owl:Class ; rdfs:label "Book" .'
+    )
+    accept_proposal(project, added.id)
+    arguments: dict[str, object] = {"ontology": "library", "class_name": "Book"}
+    expected = what_the_command_should_print(project, "class_schema", arguments)
+
+    typed = runner.invoke(app, ["schema", "library", "Book", "--project", str(project.root)])
+
+    assert typed.exit_code == 1
+    assert typed.output == expected
+    assert typed.output.startswith("Error: 'Book' names several classes; use one of these IRIs: ")
+    assert BOOK in typed.output
+    assert "http://example.org/shop#Volume" in typed.output
+
+
+def test_schema_of_a_name_that_is_no_ontology_prints_the_error_of_its_tool(
+    project: Workspace,
+) -> None:
+    arguments: dict[str, object] = {"ontology": "papers", "class_name": "Book"}
+    expected = what_the_command_should_print(project, "class_schema", arguments)
+
+    typed = runner.invoke(app, ["schema", "papers", "Book", "--project", str(project.root)])
+
+    assert typed.exit_code == 1
+    assert typed.output == expected
+    assert typed.output.startswith("Error: no ontology named 'papers'")
 
 
 # ----- the debug mode ---------------------------------------------------------------------

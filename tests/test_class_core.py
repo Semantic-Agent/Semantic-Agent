@@ -533,4 +533,4 @@ def test_schema_command_rejects_an_unknown_class(tmp_path: Path) -> None:
     result = runner.invoke(app, ["schema", "library", "Unicorn", "--project", str(tmp_path)])
 
     assert result.exit_code == 1
-    assert "no class 'Unicorn'" in result.output
+    assert "no class is called 'Unicorn'" in result.output

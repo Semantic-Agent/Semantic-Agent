@@ -473,7 +473,13 @@ def test_class_schema_gives_the_fields_of_a_class(context: ToolContext) -> None:
 def test_class_schema_refuses_what_is_not_a_class(context: ToolContext) -> None:
     result = run(context, "class_schema", ontology="library", class_name="writes")
 
-    assert result == ToolResult(ok=False, text=f"<{NS}writes> is not a class, so it has no schema")
+    assert result == ToolResult(
+        ok=False,
+        text=(
+            "no class is called 'writes' in ontology 'library'. "
+            "Use search_entities to find the right name"
+        ),
+    )
 
 
 # ----- show_cost: the tokens of the chat or run a tool is called in ------------------

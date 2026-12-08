@@ -43,7 +43,6 @@ Exit codes: 0 means success, 1 means something went wrong.
 
 from __future__ import annotations
 
-import json
 import os
 from pathlib import Path
 from typing import Annotated, Any
@@ -79,7 +78,6 @@ from semantic_agent.lock import project_lock
 from semantic_agent.memory import load_ontology_graph, sync_memory
 from semantic_agent.ontology import (
     OntologyError,
-    Snapshot,
     export_ontology,
 )
 from semantic_agent.state import StateError, add_ontology, shown_path
@@ -180,23 +178,6 @@ EndpointName = Annotated[
 # ---------------------------------------------------------------------------
 # Small helpers
 # ---------------------------------------------------------------------------
-
-
-def _load_declared_snapshot(workspace: Workspace, name: str) -> Snapshot:
-    """Load the ontology called ``name`` in the manifest into a snapshot.
-
-    A snapshot holds the ontology's records and Python classes together (see
-    ``ontology/snapshot.py``). The ontology's overlay file, with accepted
-    changes, is read as well if it exists.
-
-    Stops with a readable error if there is no such ontology or its file
-    cannot be read.
-    """
-
-    try:
-        return workspace.load_snapshot(name)
-    except (ManifestError, OntologyError) as error:
-        fail(str(error))
 
 
 def _drivers(workspace: Workspace, name: str | None) -> list[EndpointDriver]:
@@ -451,23 +432,12 @@ def schema(
     right shape.
     """
 
-    snapshot = _load_declared_snapshot(load_workspace(workspace), name)
+    ws = load_workspace(workspace)
 
-    # Find the class the user means. We need exactly one match.
-    matches = snapshot.ontology.find_classes(class_name)
-    if not matches:
-        fail(f"no class '{class_name}' in ontology '{name}'; run 'inspect {name}' to list them")
-    if len(matches) > 1:
-        candidates = ", ".join(record.iri for record in matches)
-        fail(f"'{class_name}' matches several classes; use one of these IRIs: {candidates}")
-    record = matches[0]
-
-    # The snapshot already holds a Python class for every ontology class.
-    model = snapshot.classes.models[record.iri]
-
-    # indent=2 makes the JSON readable; ensure_ascii=False keeps non-English
-    # text (for example Chinese labels) as it is instead of \\u codes.
-    typer.echo(json.dumps(model.model_json_schema(), indent=2, ensure_ascii=False))
+    # The work is the tool's (see tools/ontology_tools.py). A name that no
+    # class has, or that several have, is printed as an error and ends the
+    # command with status 1.
+    run_tool(ws, "class_schema", ontology=name, class_name=class_name)
 
 
 @app.command()

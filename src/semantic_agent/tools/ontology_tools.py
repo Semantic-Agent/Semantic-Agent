@@ -418,17 +418,36 @@ class ClassSchemaArguments(Arguments):
 
 
 def class_schema(context: ToolContext, arguments: ClassSchemaArguments) -> str:
-    """Return the JSON Schema of the Python class that is built for an ontology class."""
+    """Return the JSON Schema of the Python class that is built for an ontology class.
 
-    snapshot = context.workspace.load_snapshot(arguments.ontology)
-    iri = find_one_thing(context, snapshot.ontology, arguments.class_name, arguments.ontology)
-    if iri not in snapshot.classes.models:
-        msg = f"<{iri}> is not a class, so it has no schema"
+    The name is looked for among the classes only. A property or an
+    individual of the same name is not in the way: a schema is of a class.
+    """
+
+    name = arguments.ontology
+    snapshot = context.workspace.load_snapshot(name)
+
+    # Find the class that is meant. There must be exactly one.
+    matches = snapshot.ontology.find_classes(arguments.class_name)
+    if not matches:
+        # What is wrong is the same for every reader; what to do about it
+        # is a command for a person and a tool for a model.
+        advice = context.words(
+            for_a_person=f"; run 'inspect {name}' to list them",
+            for_a_model=". Use search_entities to find the right name",
+        )
+        msg = f"no class is called '{arguments.class_name}' in ontology '{name}'" + advice
         raise ToolError(msg)
+    if len(matches) > 1:
+        candidates = ", ".join(record.iri for record in matches)
+        msg = f"'{arguments.class_name}' names several classes; use one of these IRIs: {candidates}"
+        raise ToolError(msg)
+    record = matches[0]
 
+    # The snapshot already holds a Python class for every ontology class.
     # indent=2 makes the JSON readable; ensure_ascii=False keeps non-English
     # text (for example Chinese labels) as it is instead of \\u codes.
-    schema = snapshot.classes.models[iri].model_json_schema()
+    schema = snapshot.classes.models[record.iri].model_json_schema()
     return json.dumps(schema, indent=2, ensure_ascii=False)
 
 
