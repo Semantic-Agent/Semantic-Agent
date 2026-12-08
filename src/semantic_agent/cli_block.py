@@ -17,13 +17,14 @@ list them, and check whether they are still up to date::
     semantic-agent block verify ID                    keep a version in long-term memory
     semantic-agent block unverify ID                  take it out of long-term memory again
 
-``block get``, ``block show`` and ``block list`` do no work of their own:
-each runs its tool (``tools/block_tools.py``) and prints what it gives
-(``run_tool`` in ``cli_common.py``), so a command and its tool cannot come
-to differ. ``block get`` stands for four tools, one for each of its ways.
-What such a command still does itself is to read what was typed: that
-exactly one way is chosen, and that "480-512" is a span of lines. The
-other commands are still written out here.
+``block get``, ``block combine``, ``block show``, ``block list`` and ``block
+refresh`` do no work of their own: each runs its tool
+(``tools/block_tools.py``) and prints what it gives (``run_tool`` in
+``cli_common.py``), so a command and its tool cannot come to differ.
+``block get`` stands for four tools, one for each of its ways. What such a
+command still does itself is to read what was typed: that exactly one way
+is chosen, that "480-512" is a span of lines, that there are two blocks to
+join. The other commands are still written out here.
 
 Every block that is taken is kept, as a file in the workspace's ``blocks/``
 folder. Blocks are working material: the short-term memory of the workspace.
@@ -42,9 +43,7 @@ import typer
 from semantic_agent.blocks import (
     BlockError,
     BlockStore,
-    Selector,
     block_as_text,
-    fetch_block,
     revise_block,
     unverify_block,
     verify_block,
@@ -149,31 +148,26 @@ def block_get(
 
 @block_app.command("combine")
 def block_combine(
-    block_ids: Annotated[list[str], typer.Argument(help="The ids of the blocks to join.")],
+    block_ids: Annotated[
+        list[str],
+        typer.Argument(help="The ids of the blocks to join, two or more; id@version will do."),
+    ],
     note: Annotated[str, typer.Option("--note", help="Why this block is taken.")] = "",
     workspace: ProjectDir = None,
 ) -> None:
     """Join several blocks of the same ontology into one new block."""
 
+    # One block alone is nothing to join. (The tool would refuse it too, in
+    # words about its argument; here it is said in the words of the command.)
+    if len(block_ids) < 2:
+        fail("give at least two blocks to combine")
+
     ws = load_workspace(workspace)
-    store = BlockStore(ws.blocks_dir)
 
-    try:
-        blocks = [store.get(block_id) for block_id in block_ids]
-    except BlockError as error:
-        fail(str(error))
-
-    # All parts must come from the same ontology.
-    ontologies = sorted({block.ontology for block in blocks})
-    if len(ontologies) != 1:
-        fail("blocks of different ontologies cannot be combined: " + ", ".join(ontologies))
-    name = ontologies[0]
-
-    # The recipe of the new block is simply the recipes of its parts.
-    selector = Selector(kind="union", parts=tuple(block.selector for block in blocks))
-
-    graph, fingerprint, _records = _load_ontology(ws, name)
-    _fetch_and_print(ws, name, graph, fingerprint, selector, note)
+    # The work is the tool's (see tools/block_tools.py). A block that is not
+    # there, and blocks of different ontologies, are printed as an error and
+    # end the command with status 1.
+    run_tool(ws, "combine_blocks", blocks=block_ids, note=note)
 
 
 @block_app.command("show")
@@ -234,7 +228,9 @@ def block_list(
 
 @block_app.command("refresh")
 def block_refresh(
-    block_id: Annotated[str, typer.Argument(help="The id of a block, such as b-0d0162bffa.")],
+    block: Annotated[
+        str, typer.Argument(help="The id of a block, such as b-0d0162bffa; id@version will do.")
+    ],
     workspace: ProjectDir = None,
 ) -> None:
     """Fetch a block again, to see whether the ontology still says the same.
@@ -247,13 +243,11 @@ def block_refresh(
     """
 
     ws = load_workspace(workspace)
-    try:
-        block = BlockStore(ws.blocks_dir).get(block_id)
-    except BlockError as error:
-        fail(str(error))
 
-    graph, fingerprint, _records = _load_ontology(ws, block.ontology)
-    _fetch_and_print(ws, block.ontology, graph, fingerprint, block.selector, note="")
+    # The work is the tool's (see tools/block_tools.py). A block that is not
+    # there, and a written block, which cannot be fetched again, are printed
+    # as an error and end the command with status 1.
+    run_tool(ws, "refresh_block", block=block)
 
 
 # Options shared by "block write" and "block revise".
@@ -482,24 +476,3 @@ def _span_of_lines(span: str) -> tuple[int, int]:
     if last_line < first_line:
         fail(f"--lines {span}: the last line must not be smaller than the first")
     return first_line, last_line
-
-
-def _fetch_and_print(
-    workspace: Workspace,
-    name: str,
-    graph: Graph,
-    fingerprint: str,
-    selector: Selector,
-    note: str,
-) -> None:
-    """Carry out a recipe, keep the block, and print it."""
-
-    store = BlockStore(workspace.blocks_dir)
-    try:
-        block, outcome = fetch_block(
-            store, name, graph, fingerprint, selector, workspace.root, note=note
-        )
-    except (BlockError, LockError) as error:
-        fail(str(error))
-
-    typer.echo(block_as_text(block, block.latest, outcome))

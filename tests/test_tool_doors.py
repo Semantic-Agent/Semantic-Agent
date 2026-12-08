@@ -55,6 +55,11 @@ LIBRARY_TTL = """\
 BOOK = "http://example.org/lib#Book"
 BOOK_BLOCK = block_id("library", Selector(kind="entity", iri=BOOK))
 
+# The same for the class Novel. The project does not hold this block: a
+# test that needs it takes it.
+NOVEL = "http://example.org/lib#Novel"
+NOVEL_BLOCK = block_id("library", Selector(kind="entity", iri=NOVEL))
+
 # The id of the run the project holds. It is fixed here so that the rows of
 # DOORS can name it: the loop makes a run's id from the moment it starts.
 RUN = "r-0123456789"
@@ -153,6 +158,7 @@ DOORS: list[tuple[list[str], str, dict[str, object]]] = [
         "get_block_about",
         {"ontology": "library", "entity": "Book"},
     ),
+    (["block", "refresh", BOOK_BLOCK], "refresh_block", {"block": BOOK_BLOCK}),
 ]
 
 
@@ -1053,6 +1059,127 @@ def test_block_get_wants_exactly_one_of_its_four_ways(project: Workspace) -> Non
         assert typed.output == (
             "Error: give exactly one of --about, --mentions, --lines and --query\n"
         )
+
+
+# ----- block combine, block refresh -------------------------------------------------------
+
+
+def take_the_block_about_novel(project: Workspace) -> None:
+    """Take the block of everything the library says about Novel."""
+
+    context = ToolContext(workspace=Workspace.load(project.root))
+    arguments: dict[str, object] = {"ontology": "library", "entity": "Novel"}
+    taken = default_registry().run_for_a_person(context, "get_block_about", arguments)
+    assert taken.ok, taken.text
+
+
+def test_block_combine_joins_two_blocks_and_prints_what_its_tool_gives(
+    project: Workspace,
+) -> None:
+    take_the_block_about_novel(project)
+
+    typed = runner.invoke(
+        app, ["block", "combine", BOOK_BLOCK, NOVEL_BLOCK, "--project", str(project.root)]
+    )
+
+    # The command made the joined block ...
+    assert typed.exit_code == 0
+    assert typed.output.splitlines()[0].endswith("  (new)")
+    assert "  title:    About Book + About Novel\n" in typed.output
+    # ... so the tool, asked for the same, finds it there, and gives the same text.
+    arguments: dict[str, object] = {"blocks": [BOOK_BLOCK, NOVEL_BLOCK]}
+    expected = what_the_command_should_print(project, "combine_blocks", arguments)
+    assert expected.splitlines()[0].endswith("  (unchanged)")
+    assert typed.output.replace("  (new)\n", "  (unchanged)\n", 1) == expected
+
+
+def test_block_combine_takes_a_block_as_block_list_prints_it(project: Workspace) -> None:
+    take_the_block_about_novel(project)
+    version = take_the_block_about_book(project).latest.version
+    arguments: dict[str, object] = {"blocks": [BOOK_BLOCK, NOVEL_BLOCK]}
+    # The two are joined once, so that the joined block is there; asked
+    # again, the tool says "(unchanged)", and so should the command.
+    what_the_command_should_print(project, "combine_blocks", arguments)
+    expected = what_the_command_should_print(project, "combine_blocks", arguments)
+
+    # The first block is named with its version. The version is not used:
+    # the joined block is made of the recipes of its parts.
+    as_listed = f"{BOOK_BLOCK}@{version}"
+    typed = runner.invoke(
+        app, ["block", "combine", as_listed, NOVEL_BLOCK, "--project", str(project.root)]
+    )
+
+    assert typed.exit_code == 0
+    assert typed.output == expected
+
+
+def test_block_combine_wants_at_least_two_blocks(project: Workspace) -> None:
+    kept_before = len(BlockStore(project.blocks_dir).all())
+
+    typed = runner.invoke(app, ["block", "combine", BOOK_BLOCK, "--project", str(project.root)])
+
+    assert typed.exit_code == 1
+    assert typed.output == "Error: give at least two blocks to combine\n"
+    # No copy of the one block was made.
+    assert len(BlockStore(project.blocks_dir).all()) == kept_before
+
+
+def test_block_combine_with_a_block_that_is_not_there_prints_the_error_of_its_tool(
+    project: Workspace,
+) -> None:
+    arguments: dict[str, object] = {"blocks": [BOOK_BLOCK, "b-0000000000"]}
+    expected = what_the_command_should_print(project, "combine_blocks", arguments)
+
+    typed = runner.invoke(
+        app, ["block", "combine", BOOK_BLOCK, "b-0000000000", "--project", str(project.root)]
+    )
+
+    assert typed.exit_code == 1
+    assert typed.output == expected
+    assert typed.output == f"Error: no block 'b-0000000000' in {project.blocks_dir}\n"
+
+
+def test_block_refresh_takes_a_block_as_block_list_prints_it(project: Workspace) -> None:
+    version = take_the_block_about_book(project).latest.version
+    expected = what_the_command_should_print(project, "refresh_block", {"block": BOOK_BLOCK})
+
+    # The version is not used: a refresh is of the block, as it is now.
+    typed = runner.invoke(
+        app, ["block", "refresh", f"{BOOK_BLOCK}@{version}", "--project", str(project.root)]
+    )
+
+    assert typed.exit_code == 0
+    assert typed.output == expected
+    assert typed.output.splitlines()[0] == f"Block {BOOK_BLOCK}@{version}  (unchanged)"
+
+
+def test_block_refresh_keeps_a_new_version_when_the_ontology_has_changed(
+    project: Workspace,
+) -> None:
+    changed = propose_add(project, "library", ':Book rdfs:label "Book"@en .')
+    accept_proposal(project, changed.id)
+
+    typed = runner.invoke(app, ["block", "refresh", BOOK_BLOCK, "--project", str(project.root)])
+
+    # The command kept the new version ...
+    assert typed.exit_code == 0
+    assert typed.output.splitlines()[0].endswith("  (new version)")
+    # ... so the tool, asked for the same, finds nothing new, and gives the same text.
+    expected = what_the_command_should_print(project, "refresh_block", {"block": BOOK_BLOCK})
+    assert expected.splitlines()[0].endswith("  (unchanged)")
+    assert typed.output.replace("  (new version)\n", "  (unchanged)\n", 1) == expected
+
+
+def test_block_refresh_of_a_block_that_is_not_there_prints_the_error_of_its_tool(
+    project: Workspace,
+) -> None:
+    expected = what_the_command_should_print(project, "refresh_block", {"block": "b-0000000000"})
+
+    typed = runner.invoke(app, ["block", "refresh", "b-0000000000", "--project", str(project.root)])
+
+    assert typed.exit_code == 1
+    assert typed.output == expected
+    assert typed.output == f"Error: no block 'b-0000000000' in {project.blocks_dir}\n"
 
 
 # ----- the debug mode ---------------------------------------------------------------------
