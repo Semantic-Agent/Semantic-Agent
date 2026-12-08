@@ -441,10 +441,13 @@ class OxigraphDriver:
         """Raise EndpointError unless the server is running, at the port the manifest names."""
 
         if self._server_pid() is None:
-            msg = (
-                f"endpoint '{self.name}' is not running; start it with 'semantic-agent endpoint up'"
+            # A person starts the server. A model that uses a tool cannot,
+            # and is told who does (see errors.py).
+            msg = f"endpoint '{self.name}' is not running; "
+            how = "'semantic-agent endpoint up'"
+            raise EndpointError(
+                msg + f"start it with {how}", for_a_model=msg + f"a person starts it with {how}"
             )
-            raise EndpointError(msg)
         self._require_the_port_of_the_manifest()
 
     def _running_port(self) -> int | None:

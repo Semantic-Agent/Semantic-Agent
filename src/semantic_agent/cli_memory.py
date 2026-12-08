@@ -8,6 +8,11 @@ up to date and ask it questions::
     semantic-agent memory query "SELECT ..." ask the memory a question, in SPARQL
 
 A block is put into long-term memory with ``semantic-agent block verify``.
+
+``memory query`` does no work of its own: it runs its tool, ``query_memory``
+(``tools/memory_tools.py``), and prints what it gives (``run_tool`` in
+``cli_common.py``), so the command and its tool cannot come to differ.
+``memory sync`` has no tool yet, and is written out here.
 """
 
 from __future__ import annotations
@@ -16,10 +21,10 @@ from typing import Annotated
 
 import typer
 
-from semantic_agent.cli_common import ProjectDir, fail, load_workspace
+from semantic_agent.cli_common import ProjectDir, fail, load_workspace, run_tool
 from semantic_agent.endpoints import the_driver
 from semantic_agent.errors import SemanticAgentError
-from semantic_agent.memory import ask_memory, sync_memory
+from semantic_agent.memory import sync_memory
 
 # The group of sub-commands. `cli.py` attaches it to the main application.
 memory_app = typer.Typer(
@@ -67,11 +72,14 @@ def memory_query(
     used without declaring them.
     """
 
+    # (The tool would refuse it too, in words about its argument; here it
+    # is said in the words of the command.)
+    if limit < 1:
+        fail("--limit must be 1 or more")
+
     ws = load_workspace(workspace)
-    try:
-        driver = the_driver(ws, endpoint)
-        sync_memory(ws, driver)
-        answer = ask_memory(driver, query, limit=limit)
-    except SemanticAgentError as error:
-        fail(str(error))
-    typer.echo(answer)
+
+    # The work is the tool's (see tools/memory_tools.py). An endpoint that
+    # is not running, and a query that is refused, are printed as an error
+    # and end the command with status 1.
+    run_tool(ws, "query_memory", query=query, limit=limit, endpoint=endpoint)

@@ -86,8 +86,13 @@ def the_driver(workspace: Workspace, name: str | None = None) -> EndpointDriver:
         msg = f"{workspace.manifest} declares no endpoints"
         raise EndpointError(msg)
     if len(names) > 1:
-        msg = "the workspace has several endpoints; say which with --endpoint: " + ", ".join(names)
-        raise EndpointError(msg)
+        # Which one is meant is said with an option by a person, and with an
+        # argument by a model that uses a tool (see errors.py).
+        msg = "the workspace has several endpoints; say which with "
+        listed = ": " + ", ".join(names)
+        raise EndpointError(
+            msg + "--endpoint" + listed, for_a_model=msg + "the argument endpoint" + listed
+        )
     return driver_for(workspace, names[0])
 
 

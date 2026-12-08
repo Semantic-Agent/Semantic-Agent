@@ -30,7 +30,14 @@ class QueryMemoryArguments(Arguments):
         )
     )
     limit: int = Field(
-        default=200, ge=1, le=2000, description="At most this many rows of a SELECT are returned."
+        default=200, ge=1, description="At most this many rows of a SELECT are returned."
+    )
+    endpoint: str | None = Field(
+        default=None,
+        description=(
+            "The name of the endpoint to ask, in a project that has several. "
+            "Leave out in a project with one endpoint."
+        ),
     )
 
 
@@ -38,7 +45,7 @@ def query_memory(context: ToolContext, arguments: QueryMemoryArguments) -> str:
     """Ask the long-term memory a question and return the answer as text."""
 
     workspace = context.workspace
-    driver = the_driver(workspace)
+    driver = the_driver(workspace, arguments.endpoint)
     # Bring the memory up to date first, so that the answer reflects what is
     # verified right now.
     sync_memory(workspace, driver)

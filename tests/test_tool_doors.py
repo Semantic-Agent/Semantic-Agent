@@ -1880,6 +1880,171 @@ def test_proposal_show_of_a_proposal_that_is_not_there_prints_the_error_of_its_t
     assert typed.output.startswith("Error: no proposal 'p-0000000000'")
 
 
+# ----- memory query -----------------------------------------------------------------------
+#
+# The fixtures ``driver``, ``endpoint_workspace`` (one endpoint, called "main")
+# and ``oxigraph_installed`` come from ``conftest.py``.
+
+# A question the memory can always answer: is anything in it?
+IS_ANYTHING_THERE = "ASK { GRAPH ?g { ?s ?p ?o } }"
+
+
+@pytest.mark.usefixtures("oxigraph_installed")
+def test_memory_query_asks_the_running_endpoint_and_prints_what_its_tool_gives(
+    driver: EndpointDriver, endpoint_workspace: Workspace
+) -> None:
+    driver.start()  # the fixture stops it again after the test
+    arguments: dict[str, object] = {"query": IS_ANYTHING_THERE}
+    expected = what_the_command_should_print(endpoint_workspace, "query_memory", arguments)
+
+    typed = runner.invoke(
+        app, ["memory", "query", IS_ANYTHING_THERE, "--project", str(endpoint_workspace.root)]
+    )
+
+    assert typed.exit_code == 0
+    assert typed.output == expected
+
+
+@pytest.mark.usefixtures("oxigraph_installed")
+def test_memory_query_hands_the_endpoint_and_the_limit_to_its_tool(
+    driver: EndpointDriver, endpoint_workspace: Workspace
+) -> None:
+    driver.start()
+    every_graph = "SELECT DISTINCT ?g WHERE { GRAPH ?g { ?s ?p ?o } }"
+    arguments: dict[str, object] = {"query": every_graph, "limit": 1, "endpoint": "main"}
+    expected = what_the_command_should_print(endpoint_workspace, "query_memory", arguments)
+
+    typed = runner.invoke(
+        app,
+        [
+            "memory",
+            "query",
+            every_graph,
+            "--limit",
+            "1",
+            "--endpoint",
+            "main",
+            "--project",
+            str(endpoint_workspace.root),
+        ],
+    )
+
+    assert typed.exit_code == 0
+    assert typed.output == expected
+
+
+def test_memory_query_of_an_endpoint_that_is_not_running_says_who_starts_it(
+    endpoint_workspace: Workspace,
+) -> None:
+    arguments: dict[str, object] = {"query": IS_ANYTHING_THERE}
+    expected = what_the_command_should_print(endpoint_workspace, "query_memory", arguments)
+
+    typed = runner.invoke(
+        app, ["memory", "query", IS_ANYTHING_THERE, "--project", str(endpoint_workspace.root)]
+    )
+
+    assert typed.exit_code == 1
+    assert typed.output == expected
+    # A person is told the command that starts it ...
+    assert typed.output == (
+        "Error: endpoint 'main' is not running; start it with 'semantic-agent endpoint up'\n"
+    )
+    # ... and a model that this is for a person to do.
+    context = ToolContext(workspace=Workspace.load(endpoint_workspace.root))
+    for_a_model = default_registry().run(context, "query_memory", arguments)
+    assert for_a_model == ToolResult(
+        ok=False,
+        text=(
+            "endpoint 'main' is not running; a person starts it with 'semantic-agent endpoint up'"
+        ),
+    )
+
+
+def test_memory_query_in_a_project_with_several_endpoints_wants_one_named(
+    tmp_path: Path,
+) -> None:
+    write_manifest(
+        tmp_path,
+        '[endpoints.zeta]\nkind = "managed"\nport = 9001\n'
+        '[endpoints.alpha]\nkind = "managed"\nport = 9002\n',
+    )
+    several = Workspace.load(tmp_path)
+    arguments: dict[str, object] = {"query": IS_ANYTHING_THERE}
+    expected = what_the_command_should_print(several, "query_memory", arguments)
+
+    typed = runner.invoke(app, ["memory", "query", IS_ANYTHING_THERE, "--project", str(tmp_path)])
+
+    assert typed.exit_code == 1
+    assert typed.output == expected
+    # A person names it with an option, a model with an argument.
+    several_endpoints = "the workspace has several endpoints; say which with "
+    assert typed.output == f"Error: {several_endpoints}--endpoint: alpha, zeta\n"
+    for_a_model = default_registry().run(ToolContext(workspace=several), "query_memory", arguments)
+    assert for_a_model == ToolResult(
+        ok=False, text=f"{several_endpoints}the argument endpoint: alpha, zeta"
+    )
+    # Named, the endpoint is found: what is wrong now is that it is not running.
+    named = default_registry().run(
+        ToolContext(workspace=several), "query_memory", {**arguments, "endpoint": "alpha"}
+    )
+    assert named.text.startswith("endpoint 'alpha' is not running")
+
+
+def test_memory_query_of_a_name_that_is_no_endpoint_prints_the_error_of_its_tool(
+    endpoint_workspace: Workspace,
+) -> None:
+    arguments: dict[str, object] = {"query": IS_ANYTHING_THERE, "endpoint": "other"}
+    expected = what_the_command_should_print(endpoint_workspace, "query_memory", arguments)
+
+    typed = runner.invoke(
+        app,
+        [
+            "memory",
+            "query",
+            IS_ANYTHING_THERE,
+            "--endpoint",
+            "other",
+            "--project",
+            str(endpoint_workspace.root),
+        ],
+    )
+
+    assert typed.exit_code == 1
+    assert typed.output == expected
+    assert "other" in typed.output
+
+
+def test_memory_query_wants_a_limit_of_one_or_more(endpoint_workspace: Workspace) -> None:
+    typed = runner.invoke(
+        app,
+        [
+            "memory",
+            "query",
+            IS_ANYTHING_THERE,
+            "--limit",
+            "0",
+            "--project",
+            str(endpoint_workspace.root),
+        ],
+    )
+
+    assert typed.exit_code == 1
+    assert typed.output == "Error: --limit must be 1 or more\n"
+
+
+def test_query_memory_takes_a_limit_as_large_as_a_person_may_type(
+    endpoint_workspace: Workspace,
+) -> None:
+    context = ToolContext(workspace=Workspace.load(endpoint_workspace.root))
+
+    result = default_registry().run(
+        context, "query_memory", {"query": IS_ANYTHING_THERE, "limit": 5000}
+    )
+
+    # The limit is taken: what is wrong is that the endpoint is not running.
+    assert result.text.startswith("endpoint 'main' is not running")
+
+
 # ----- the debug mode ---------------------------------------------------------------------
 
 
