@@ -991,7 +991,6 @@ def test_an_openai_style_model_goes_on_from_an_earlier_conversation() -> None:
 # ----- a send that is interrupted while its words are shown ------------------------------------
 
 
-@pytest.mark.xfail(strict=True, reason="a fault that piece 6d of tool design mends: step 4")
 def test_ctrl_c_while_the_words_are_shown_leaves_the_conversation_as_it_was() -> None:
     client = FakeOpenAI([openai_reply("Hello.")])
     conversation = OpenAIProvider(LOCAL, client).start("Be useful.", TOOLS)

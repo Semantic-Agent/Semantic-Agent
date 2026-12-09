@@ -262,6 +262,13 @@ class OpenAIConversation:
             # ``_reply_from``) is a failed send, and is taken back like one.
             choice = response.choices[0]
             reply = _reply_from(response, choice, choice.message)
+            # The words are shown inside the "try" as well, and before the
+            # exchange is kept: a person may press Ctrl-C while they are
+            # printed, and that send is taken back like any other that did
+            # not end well. Whoever goes on sends the same message again,
+            # and it must not be in the conversation twice.
+            if on_text is not None and reply.text:
+                on_text(reply.text)
         except BaseException:
             # Anything at all went wrong, Ctrl-C included: take the send back
             # and pass the error on.
@@ -273,8 +280,6 @@ class OpenAIConversation:
             del self._messages[length_before:]
         else:
             self._messages.append(_as_history(choice.message))
-        if on_text is not None and reply.text:
-            on_text(reply.text)
         return reply
 
 
