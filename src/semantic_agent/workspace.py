@@ -29,9 +29,11 @@ The file ``config.toml`` in the workspace (the "manifest") says:
 
 * which ontology files belong to the project,
 * which SPARQL endpoints Semantic Agent should run for it, and
-* which language models agents may use, and how long a run may take.
+* which language models agents may use, and how long a run may take, and
+* which tools the assistant may call less freely here than it is built to
+  (the table ``[levels]``; see ``tools/levels.py``).
 
-The last of these can also be written once for all projects, in the system
+The third of these can also be written once for all projects, in the system
 settings file (see ``system.py``). A workspace reads both; where both say
 something, the manifest wins (``Workspace.settings``).
 
@@ -74,9 +76,9 @@ import logging
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Literal, Self
+from typing import Annotated, Any, Literal, Self
 
-from pydantic import Field, ValidationError, model_validator
+from pydantic import AfterValidator, Field, ValidationError, model_validator
 from rdflib import Graph
 
 from semantic_agent.debug import DETAIL
@@ -88,6 +90,7 @@ from semantic_agent.settings import (
     BUILT_IN,
     DEFAULT_MODEL_ID,
     PROGRAM_MODELS,
+    PROJECT,
     ModelConfig,
     Name,
     Settings,
@@ -177,6 +180,15 @@ port = {DEFAULT_MANAGED_PORT}
 # outline_classes = 150 # how much of each class hierarchy agents are shown up front
 # auto_memory = false   # true: the assistant may ask by itself to verify a block
 
+# A tool can be made stricter for this project, never looser. "ask": you
+# are asked in a chat before the assistant runs it. "never": the assistant
+# cannot run it. Your own commands are not held back. The names of the
+# tools: semantic-agent tool list
+#
+# [levels]
+# write_block = "ask"     # you are asked before the assistant writes a block
+# sync_memory = "never"   # the assistant cannot bring the memory up to date
+
 # Models, limits, your name and notes for the agents can also be written once
 # for all your projects, in ~/.semantic-agent/ (the system workspace). This
 # project reads them, and what is written here wins. To make the project
@@ -241,6 +253,43 @@ class SystemSwitch(StrictModel):
     system_workspace: bool = True
 
 
+def _the_name_of_a_tool(name: str) -> str:
+    """Check that ``name``, written in the table ``[levels]``, is the name of a tool."""
+
+    # Imported here, not at the top: the tools read this file for the word
+    # "Workspace".
+    from semantic_agent.tools import default_registry
+
+    if default_registry().find(name) is None:
+        msg = f"there is no tool called '{name}'; see 'semantic-agent tool list'"
+        raise ValueError(msg)
+    return name
+
+
+def _a_level_to_set(level: str) -> str:
+    """Check that ``level``, written in the table ``[levels]``, is "ask" or "never".
+
+    The settings can make a tool stricter than it is built, never looser:
+    "free" and "judge" are refused, like any other word.
+    """
+
+    # Imported here, not at the top: the tools read this file for the word
+    # "Workspace".
+    from semantic_agent.tools.levels import LEVELS_TO_SET
+
+    if level not in LEVELS_TO_SET:
+        msg = 'a level can only be made stricter: write "ask" or "never"'
+        raise ValueError(msg)
+    return level
+
+
+# One line of the table [levels]: the name of a tool, and the level it is
+# to have at least. `AfterValidator` adds a check of our own to a type:
+# pydantic runs the function on every value of that type.
+ToolName = Annotated[str, AfterValidator(_the_name_of_a_tool)]
+LevelToSet = Annotated[str, AfterValidator(_a_level_to_set)]
+
+
 class WorkspaceConfig(SettingsTables):
     """The whole manifest: ontologies and endpoints by name, and the settings tables.
 
@@ -251,6 +300,13 @@ class WorkspaceConfig(SettingsTables):
     ontologies: dict[Name, OntologyConfig] = Field(default_factory=dict)
     endpoints: dict[Name, ManagedEndpointConfig] = Field(default_factory=dict)
     system: SystemSwitch = Field(default_factory=SystemSwitch)
+
+    # The table [levels]: the tools that the assistant may call less freely
+    # in this project than it is built to. For example
+    # {"write_block": "ask"}: the user is asked before a block is written.
+    # It is read by ``level_of`` (tools/levels.py). Only a project has this
+    # table; the system settings file does not.
+    levels: dict[ToolName, LevelToSet] = Field(default_factory=dict)
 
     # A "model validator" is an extra check that pydantic runs after it has
     # checked every field on its own. We need it for a rule that involves
@@ -669,7 +725,12 @@ Row = tuple[str, str, str]
 
 
 def config_as_text(
-    settings: Settings, *, manifest: Path | None, uses_system: bool, folder: Path
+    settings: Settings,
+    *,
+    manifest: Path | None,
+    uses_system: bool,
+    folder: Path,
+    levels: dict[str, str] | None = None,
 ) -> str:
     """Write as text the settings in force, and which file each one comes from.
 
@@ -707,6 +768,12 @@ def config_as_text(
             turn it off; outside any project it always counts.
         folder: the project folder. Outside any project: the folder that is
             in none, which the listing then names.
+        levels: the table ``[levels]`` of the project: the tools it makes
+            stricter. If it holds a line, a fourth group follows, "Levels",
+            with a row for each tool::
+
+                Levels
+                  write_block      ask                                           project
     """
 
     # The two files.
@@ -730,6 +797,9 @@ def config_as_text(
         "Models": _rows_about_models(settings),
         "Agents": _rows_about_agents(settings),
     }
+    if levels:
+        # Only a project can set a level, so each row comes from the project.
+        groups["Levels"] = [(tool, level, PROJECT) for tool, level in levels.items()]
     # Every value is padded to the width of the longest one, so that the
     # sources line up in one column.
     width = max(len(value) for rows in groups.values() for _name, value, _origin in rows)

@@ -813,6 +813,32 @@ after `--args`, as a model writes them. It exits with status 1 if the
 tool could not do what was asked. What a tool returns goes to a model, so it never holds the
 full path of the project or of your home folder: they are written as `<workspace>` and `~`.
 
+### Making a tool stricter in one project
+
+A project can make a tool's level stricter than it is built, never looser. Write the table
+`[levels]` in the project's `.semantic-space/config.toml`, with one line for a tool:
+
+```toml
+[levels]
+write_block = "ask"      # you are asked before the assistant writes a block
+sync_memory = "never"    # the assistant cannot bring the memory up to date
+```
+
+| Level | In a chat | In `-p`, in a specialist's run, through the MCP server |
+|---|---|---|
+| `"ask"` | you are shown the tool and what the assistant gave it, and asked; only your yes runs it | the tool is not run, because nobody can be asked; the MCP server does not offer it |
+| `"never"` | the tool is not run for the assistant | the same |
+
+Any tool can be named, also one that only reads. Only `"ask"` and `"never"` can be written: a
+line with `"free"`, or with a name that is no tool, is refused when the project is read, and
+the message names the line. The table belongs to a project; the system settings file has
+none. It is read when a chat or a command starts.
+
+Your own commands are never held back: `semantic-agent block write` works whatever the table
+says. The assistant of a chat is told at the start which of its tools are stricter in the
+project. Run in a project, `tool list` and `tool show` print the project's levels and mark
+each one the project changed; `config` lists the table in a group `Levels`.
+
 ## Export
 
 To get the ontology and its accepted changes as one OWL file, for Protégé or to share:

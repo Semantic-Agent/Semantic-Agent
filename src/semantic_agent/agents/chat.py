@@ -82,6 +82,7 @@ from semantic_agent.proposals import (
 from semantic_agent.settings import PLAN_MODEL_NAME, ModelConfig, describe_model
 from semantic_agent.system import load_system_config, save_system_settings, system_config_path
 from semantic_agent.tools import ToolContext, ToolRegistry
+from semantic_agent.tools.levels import changed_by_project, level_of
 from semantic_agent.workspace import Workspace, save_settings, status_as_text
 
 # Imports under TYPE_CHECKING are only used by the type checker (mypy), not
@@ -109,6 +110,13 @@ _AUTO_MEMORY_IS_ON = (
     "the user to verify it with verify_block, in the same turn. Do not tell them to type "
     "/verify: the tool asks them, and they may say no."
 )
+
+# What the assistant is told at the start of a chat about the tools that
+# the project's settings make stricter (the table [levels]; see
+# ``ChatSession._about_the_levels``). Each sentence ends with the names of
+# the tools.
+_ASKED_BEFORE = "In this project the user is asked before each of these tools is run: "
+_NOT_RUN_HERE = "These are not run for you here: "
 
 HELP = """\
 Type a message to talk with the assistant. Text pasted with line breaks arrives as one
@@ -386,7 +394,9 @@ class ChatSession:
                 [spec.name for spec in self.specs],
             )
             self.record.kind = "chat"
-            self.owed = Owed(text=briefing(self.workspace) + self._about_auto_memory())
+            self.owed = Owed(
+                text=briefing(self.workspace) + self._about_auto_memory() + self._about_the_levels()
+            )
             # The record is first saved when the model has replied once: a
             # chat in which nothing was said is not worth keeping.
         else:
@@ -397,7 +407,9 @@ class ChatSession:
             if self.config is not None:
                 self.record.model = self.config.model
             history = history_of(resume)
-            self.owed = Owed(text=self._reopening_note() + self._about_auto_memory())
+            self.owed = Owed(
+                text=self._reopening_note() + self._about_auto_memory() + self._about_the_levels()
+            )
             # The chat may have ended while the model was still owed the
             # answers to its last tool calls. They go with the next message.
             self.owed.take_over(answers_owed(resume))
@@ -442,6 +454,39 @@ class ChatSession:
         if self.mode != "manual":
             return ""
         return "\n\n" + (_AUTO_MEMORY_IS_ON if self.auto_memory else _AUTO_MEMORY_IS_OFF)
+
+    def _about_the_levels(self) -> str:
+        """Return what the assistant is told at the start about tools the project made stricter.
+
+        A project's settings can say that the user is asked before a tool
+        is run, or that a tool is not run for the assistant at all (the
+        table ``[levels]``; see ``tools/levels.py``). The assistant is
+        told which of its tools that holds for, so that it knows before it
+        calls one. Two line breaks and one or two sentences; empty if the
+        project changes none of the assistant's tools, and outside a chat
+        (the -p mode), where a refusal says it at the call.
+        """
+
+        if self.mode != "manual":
+            return ""
+        set_by_project = self.workspace.config.levels
+        asked, not_run = [], []
+        for tool in self.tools.all():
+            if not changed_by_project(tool, self.mode, set_by_project):
+                continue
+            if level_of(tool, self.mode, set_by_project) == "ask":
+                asked.append(tool.name)
+            else:
+                not_run.append(tool.name)
+
+        sentences = []
+        if asked:
+            sentences.append(_ASKED_BEFORE + ", ".join(asked) + ".")
+        if not_run:
+            sentences.append(_NOT_RUN_HERE + ", ".join(not_run) + ".")
+        if not sentences:
+            return ""
+        return "\n\n" + " ".join(sentences)
 
     def _context_for_the_tools(self) -> ToolContext:
         """Return what every tool of this session is handed: the project, who calls, the mode."""

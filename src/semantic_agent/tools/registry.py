@@ -450,10 +450,16 @@ class ToolRegistry:
 def _refusal_in_the_mode(tool: Tool, context: ToolContext) -> str | None:
     """Return why a model may not call ``tool`` in the context's mode, or None if it may.
 
-    So far one level holds a tool back: "never", which is the level of a
-    tool that decides, or reaches outside the project, in -p mode, where
-    nobody is there to ask. The levels "ask" and "judge" are not applied
-    yet: no tool has them, and the modes they belong to are not built.
+    The level "never" holds a tool back. A tool has it in two cases:
+
+    * it decides, or reaches outside the project, and the mode is -p,
+      where nobody is there to ask. A tool that the project's settings
+      make "ask" is held back there in the same way;
+    * the project's settings say "never" for it (the table ``[levels]``):
+      then it is not run for a model in any mode.
+
+    The level "ask" is applied later, when the arguments are known (see
+    ``_the_users_answer``).
     """
 
     # Imported here, not at the top: `levels.py` reads this file for the
@@ -461,8 +467,15 @@ def _refusal_in_the_mode(tool: Tool, context: ToolContext) -> str | None:
     from semantic_agent.tools.levels import level_of
 
     assert context.mode is not None
-    if level_of(tool, context.mode) != "never":
+    if level_of(tool, context.mode, context.workspace.config.levels) != "never":
         return None
+    if context.mode != "-p":
+        # In a chat, with the user there, only the project's settings make
+        # a tool "never".
+        refusal = f"{tool.name} is not run in this project: its settings say never."
+        if tool.command:
+            refusal += f" The user can do it with 'semantic-agent {tool.command}'"
+        return refusal
     if context.treated_like_p:
         refusal = f"{tool.name} is not run here: user is not in the loop to authorize."
         if tool.command:
@@ -495,21 +508,26 @@ def _the_users_answer(tool: Tool, context: ToolContext, arguments: Any) -> str |
     from semantic_agent.tools.levels import level_of
 
     assert context.mode is not None
-    if level_of(tool, context.mode) != "ask":
+    if level_of(tool, context.mode, context.workspace.config.levels) != "ask":
         return None
 
-    if context.ask is None or tool.question is None:
+    if context.ask is None:
         nobody = f"{tool.name} needs the user's yes, and the user cannot be asked here."
         if tool.command:
             nobody += f" The user can do it with 'semantic-agent {tool.command}'"
         return nobody
 
-    try:
-        question = tool.question(context, arguments)
-    except SemanticAgentError as error:
-        # What the tool was asked to do cannot be said, so it cannot be
-        # done either: the proposal it names is not there, for example.
-        return error.for_a_model or str(error)
+    if tool.question is None:
+        # A tool that is built free, and asks because the project's
+        # settings say so: it has no question of its own.
+        question = _the_general_question(tool, arguments)
+    else:
+        try:
+            question = tool.question(context, arguments)
+        except SemanticAgentError as error:
+            # What the tool was asked to do cannot be said, so it cannot be
+            # done either: the proposal it names is not there, for example.
+            return error.for_a_model or str(error)
 
     typed = context.ask(question).strip()
     answer = typed.lower()  # "Yes" and "yes" are the same answer
@@ -529,11 +547,69 @@ def _as_a_sentence(text: str) -> str:
     What a tool says of something that was not done is written to follow a
     colon ("The user said no: the endpoint 'main' was not started."). An id
     at its start, such as p-3f9a1c0b72 or b-..., keeps its small letter: an
-    id is written the same everywhere.
+    id is written the same everywhere. So does the name of a tool, such as
+    write_block.
     """
 
     begins_with_an_id = len(text) > 1 and text[1] == "-"
-    return text if begins_with_an_id else text[:1].upper() + text[1:]
+    # (The first word, if the text has one.)
+    begins_with_a_tool = "_" in text.split(" ", maxsplit=1)[0]
+    if begins_with_an_id or begins_with_a_tool:
+        return text
+    return text[:1].upper() + text[1:]
+
+
+def _the_general_question(tool: Tool, arguments: BaseModel) -> Question:
+    """Write the question for a tool that has none of its own.
+
+    The user is shown the tool's name, and under it every argument the
+    model gave, each on a line of its own and in full::
+
+        write_block
+          ontology: library
+          about: Book
+          text: A Book has exactly one ISBN in this ontology.
+
+    An argument of several lines has its first line beside the name, and
+    the others indented under it.
+    """
+
+    lines = [tool.name]
+    # `model_fields_set` is pydantic's list of the arguments that were
+    # really given, as opposed to those left at their default. They are
+    # shown in the order the tool declares them.
+    for name in type(arguments).model_fields:
+        if name not in arguments.model_fields_set:
+            continue
+        first, *others = _argument_as_text(getattr(arguments, name)).split("\n")
+        lines.append(f"  {name}: {first}")
+        lines.extend(f"      {other}" for other in others)
+
+    not_run = f"{tool.name} was not run."
+    return Question(
+        shown="\n".join(lines),
+        line=f"The assistant asks to run {tool.name}.",
+        not_done=not_run,
+        undecided=not_run,
+    )
+
+
+def _argument_as_text(value: Any) -> str:
+    """Write one argument of a tool call for the user to read.
+
+    Text stands as it is. True and false are written as in JSON, a list
+    with ", " between its parts, and anything else as JSON.
+    """
+
+    if isinstance(value, str):
+        return value
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, list):
+        return ", ".join(_argument_as_text(part) for part in value)
+    if isinstance(value, BaseModel):
+        return json.dumps(value.model_dump(mode="json"), ensure_ascii=False)
+    return json.dumps(value, ensure_ascii=False)
 
 
 def _for_a_model(result: ToolResult, context: ToolContext) -> ToolResult:

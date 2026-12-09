@@ -73,10 +73,12 @@ def build_server(workspace: Workspace, registry: ToolRegistry | None = None) -> 
     # So the tools are run as in the -p mode, in which a tool that decides,
     # or reaches outside the project, is not run (see tools/levels.py). Such
     # a tool is not offered at all: a model is not shown what it can never use.
+    # The same goes for a tool that the project's settings make "ask" or
+    # "never" (the table [levels]).
     tools = ToolRegistry(
         tool
         for tool in every_tool.all()
-        if tool.name not in NOT_OFFERED and level_of(tool, "-p") != "never"
+        if tool.name not in NOT_OFFERED and level_of(tool, "-p", workspace.config.levels) != "never"
     )
     context = ToolContext(workspace=workspace, caller=CALLER, mode="-p", treated_like_p=True)
 

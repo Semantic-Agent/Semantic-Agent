@@ -25,10 +25,18 @@ The level of a tool follows from what it touches, which is its ``effect``
 row for each effect, and one function, ``level_of``, that looks a tool up
 in it.
 
-Nothing asks, judges or refuses yet: today every tool only looks, writes
-working material or proposes, and all of those are free in every mode. The
-table is what ``semantic-agent tool list`` shows, and what the modes will
-be built on.
+**A project can make a level stricter.** The table ``[levels]`` of a
+project's settings names a tool and the level it is to have at least::
+
+    [levels]
+    write_block = "ask"      # the user is asked before a block is written
+    sync_memory = "never"    # the assistant cannot bring the memory up to date
+
+Only ``ask`` and ``never`` can be written there, so a setting never takes
+a protection away: ``level_of`` returns the stricter of what is built in
+and what the project says. Where nobody can be asked, which is the -p mode
+(and what is treated like it: a specialist's run, the MCP server), a tool
+that would ask is not run at all.
 
 **The commands that have no tool.** Every tool names the terminal command
 that does the same (``Tool.command``). The other way round, a terminal
@@ -48,6 +56,8 @@ from typing import TYPE_CHECKING, Literal
 # Imports under TYPE_CHECKING are only used by the type checker (mypy), not
 # when the program runs.
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from semantic_agent.tools.registry import Effect, Tool
 
 # `Literal[...]` means the value must be exactly one of the listed strings.
@@ -72,10 +82,47 @@ LEVELS: dict[Effect, dict[Mode, Level]] = {
 }
 
 
-def level_of(tool: Tool, mode: Mode) -> Level:
-    """Return the level of ``tool`` in ``mode``: free, ask, judge or never."""
+# The levels from loose to strict. "judge" is looser than "ask": there the
+# assistant decides by itself, and here the user does.
+FROM_LOOSE_TO_STRICT: tuple[Level, ...] = ("free", "judge", "ask", "never")
 
-    return LEVELS[tool.effect][mode]
+# The levels a project's settings may give a tool. Neither can make a tool
+# looser than it is built.
+LEVELS_TO_SET: tuple[Level, ...] = ("ask", "never")
+
+
+def level_of(tool: Tool, mode: Mode, set_by_project: Mapping[str, str] | None = None) -> Level:
+    """Return the level of ``tool`` in ``mode``: free, ask, judge or never.
+
+    ``set_by_project`` is the table ``[levels]`` of a project's settings:
+    for the name of a tool, "ask" or "never" (``Workspace.config.levels``).
+    Without it, the level is the one built in.
+
+    Example: ``write_block`` is built free in every mode. In a project
+    whose settings say ``write_block = "ask"`` it is "ask" in manual and
+    auto mode, and "never" in -p mode.
+    """
+
+    built_in = LEVELS[tool.effect][mode]
+    if set_by_project is None or tool.name not in set_by_project:
+        return built_in
+
+    wanted = set_by_project[tool.name]
+    if wanted == "never" or mode == "-p":
+        # In -p mode nobody is there to ask, so a tool that would ask is
+        # not run.
+        return "never"
+    # What is left is "ask", in a mode with the user there. It holds unless
+    # the tool is built stricter still.
+    if FROM_LOOSE_TO_STRICT.index(built_in) > FROM_LOOSE_TO_STRICT.index("ask"):
+        return built_in
+    return "ask"
+
+
+def changed_by_project(tool: Tool, mode: Mode, set_by_project: Mapping[str, str] | None) -> bool:
+    """Say whether the project's settings make ``tool`` stricter in ``mode`` than it is built."""
+
+    return level_of(tool, mode, set_by_project) != level_of(tool, mode)
 
 
 # The terminal commands that get no tool, each as it is typed after

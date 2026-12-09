@@ -23,23 +23,32 @@ gives the same result: what a model would get.
 for a person, not for a model: the terminal command that does the same, and
 the tool's level in each mode, which is whether an assistant may call it by
 itself (see ``tools/levels.py``).
+
+A project's settings can make a level stricter (the table ``[levels]``).
+Run in a project, the two commands show the levels as they are there, and
+mark each one that the project changed. Outside any project they show what
+is built in.
 """
 
 from __future__ import annotations
 
 import json
 import re
+from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any
 
 import typer
 
 from semantic_agent.cli_common import ProjectDir, fail, load_workspace
 from semantic_agent.tools import ToolContext, default_registry
-from semantic_agent.tools.levels import MODES, level_of
+from semantic_agent.tools.levels import MODES, changed_by_project, level_of
+from semantic_agent.workspace import find_project
 
 # Imports under TYPE_CHECKING are only used by the type checker (mypy), not
 # when the program runs.
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from semantic_agent.tools import Tool
 
 # The group of sub-commands. `cli.py` attaches it to the main application.
@@ -51,14 +60,42 @@ tool_app = typer.Typer(
 ToolName = Annotated[str, typer.Argument(help="The name of a tool, such as search_entities.")]
 
 
+# What stands under the list of the tools when the project changed a level.
+_MADE_STRICTER = "made stricter by this project's settings"
+
+
+def _levels_set_by_the_project(folder: Path | None) -> Mapping[str, str] | None:
+    """Return the table ``[levels]`` of the project, or None outside any project.
+
+    ``folder`` is what ``--project`` named. Without it, the project is the
+    folder the command is run in, or the nearest folder above it that is a
+    project. In no project at all there is no table, and the levels are
+    those built in.
+
+    A project whose settings cannot be read stops the command with the
+    file's error, as it stops every other command: the levels shown must
+    not be wrong without the person knowing.
+    """
+
+    if folder is None and find_project(Path.cwd()) is None:
+        return None
+    return load_workspace(folder).config.levels
+
+
 @tool_app.command("list")
-def tool_list() -> None:
+def tool_list(workspace: ProjectDir = None) -> None:
     """List every tool: its name, group, effect, command, levels, and what it is for.
 
     The command is the terminal command that does the same as the tool. The
     three levels say whether an assistant may call the tool by itself, in
     manual, auto and -p mode: free, ask, judge or never.
+
+    In a project, the levels are those of the project: a level that its
+    settings made stricter (the table [levels]) is marked with *.
     """
+
+    set_by_project = _levels_set_by_the_project(workspace)
+    any_changed = False
 
     # One row for each tool, under a first row that names the columns.
     rows = [["tool", "group", "effect", "command", *MODES, "what it is for"]]
@@ -66,7 +103,13 @@ def tool_list() -> None:
         # The beginning of the description, up to the first full stop or
         # colon, is enough for a list.
         summary = re.split(r"[.:]", tool.description)[0]
-        levels = [level_of(tool, mode) for mode in MODES]
+        levels = []
+        for mode in MODES:
+            level: str = level_of(tool, mode, set_by_project)
+            if changed_by_project(tool, mode, set_by_project):
+                level += "*"
+                any_changed = True
+            levels.append(level)
         # ("-" stands where no command does what the tool does.)
         rows.append([tool.name, tool.group, tool.effect, tool.command or "-", *levels, summary])
 
@@ -78,24 +121,33 @@ def tool_list() -> None:
         cells = [f"{cell:<{width}}" for cell, width in zip(row[:-1], widths, strict=True)]
         typer.echo("  ".join([*cells, row[-1]]))
 
+    if any_changed:
+        typer.echo("")
+        typer.echo(f"* {_MADE_STRICTER}")
+
 
 @tool_app.command("show")
-def tool_show(name: ToolName) -> None:
+def tool_show(name: ToolName, workspace: ProjectDir = None) -> None:
     """Print what a language model is told about one tool.
 
     That is its description and the JSON Schema of its arguments. Above
     them, for a person: the terminal command that does the same, and the
-    tool's level in each mode.
+    tool's level in each mode. In a project, the levels are those of the
+    project, and the line says so if its settings made one stricter.
     """
 
     tool = default_registry().find(name)
     if tool is None:
         fail(f"there is no tool called '{name}'; see 'semantic-agent tool list'")
+    set_by_project = _levels_set_by_the_project(workspace)
 
     typer.echo(f"{tool.name}  (group: {tool.group}, effect: {tool.effect})")
     command = f"semantic-agent {tool.command}" if tool.command else "none"
     typer.echo(f"Command: {command}")
-    levels = ", ".join(f"{mode} {level_of(tool, mode)}" for mode in MODES)
+    levels = ", ".join(f"{mode} {level_of(tool, mode, set_by_project)}" for mode in MODES)
+    if any(changed_by_project(tool, mode, set_by_project) for mode in MODES):
+        built_in = ", ".join(level_of(tool, mode) for mode in MODES)
+        levels += f"  ({_MADE_STRICTER}; built in: {built_in})"
     typer.echo(f"Levels: {levels}")
     typer.echo("")
     typer.echo(tool.description)
