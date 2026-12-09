@@ -30,7 +30,6 @@ the terminal:
 from __future__ import annotations
 
 import contextlib
-import getpass
 import sys
 from typing import TYPE_CHECKING, Annotated, Any
 
@@ -259,8 +258,7 @@ def chat(
             AGENTS["assistant"],
             default_registry(),
             io,
-            # Without a name anywhere: the name the person is logged in with.
-            person=person_name(ws, by, otherwise=getpass.getuser()),
+            person=person_name(ws, by),
             model_name=model,
             limits=Limits(
                 max_steps=ws.settings.agents.max_steps,

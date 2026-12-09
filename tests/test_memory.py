@@ -452,7 +452,7 @@ def test_verify_without_a_running_endpoint_says_what_happens_next(workspace: Wor
     assert "No endpoint is running" in output
     # The list and the block itself show the mark.
     assert "[verified]" in run(workspace, "block", "list")[1]
-    assert "verified: by command line" in run(workspace, "block", "show", block.id)[1]
+    assert "verified: by User" in run(workspace, "block", "show", block.id)[1]
 
 
 def test_verifying_carries_your_name(workspace: Workspace, system_home: Path) -> None:

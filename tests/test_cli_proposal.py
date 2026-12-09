@@ -118,7 +118,8 @@ def test_add_from_a_file_then_accept(workspace: Path) -> None:
     assert (workspace / "library.ttl").read_text(encoding="utf-8") == LIBRARY_TTL
 
     # The proposal now shows what became of it, and the change log has a line.
-    assert "Accepted by command line" in run(workspace, "proposal", "show", proposal_id).output
+    # No name is set anywhere, so the decision is recorded as the user's.
+    assert "Accepted by User" in run(workspace, "proposal", "show", proposal_id).output
     history = run(workspace, "proposal", "history")
     assert f"{proposal_id}  accepted  library" in history.output
 
@@ -285,7 +286,7 @@ def test_reject_and_list(workspace: Path) -> None:
     assert second in only_open
 
     shown = run(workspace, "proposal", "show", first).output
-    assert "Rejected by command line" in shown
+    assert "Rejected by User" in shown
     assert "reason: not needed" in shown
     assert "(not needed)" in run(workspace, "proposal", "history").output
 

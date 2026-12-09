@@ -31,7 +31,6 @@ with status 1 if it could not.
 
 from __future__ import annotations
 
-import getpass
 import json
 import os
 import stat
@@ -166,8 +165,7 @@ def p_mode(
             ws,
             task,
             io=io,
-            # Without a name anywhere: the name the person is logged in with.
-            person=person_name(ws, by, otherwise=getpass.getuser()),
+            person=person_name(ws, by),
             model_name=model,
             resume=earlier,
             effort=effort,

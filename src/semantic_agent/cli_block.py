@@ -341,7 +341,7 @@ def block_verify(
 
     ws = load_workspace(workspace)
     try:
-        who = person_name(ws, by, otherwise="command line")
+        who = person_name(ws, by)
         # One program changes a project at a time (see lock.py).
         with project_lock(ws.space):
             verified, version = verify_block(BlockStore(ws.blocks_dir), block, by=who)

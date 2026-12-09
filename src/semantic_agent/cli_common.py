@@ -221,15 +221,21 @@ def project_option(folder: Path | None) -> str:
     return f" --project {folder}"
 
 
-def person_name(workspace: Workspace, by: str | None, otherwise: str) -> str:
+# The name a decision is recorded under when the user has set none.
+NO_NAME_SET = "User"
+
+
+def person_name(workspace: Workspace, by: str | None) -> str:
     """Return the name to record for the person at the keyboard.
 
     It is looked for in this order: what ``--by`` says; then ``[you] name``
     in the project's manifest; then ``[you] name`` in the system settings
-    file; then ``otherwise``, which each command chooses for itself.
+    file. If none of them is set, the name is "User". (The name the person
+    is logged in with is not used: it belongs to their machine, and a
+    record may be shared.)
     """
 
-    return by or workspace.settings.your_name or otherwise
+    return by or workspace.settings.your_name or NO_NAME_SET
 
 
 def require_declared_ontology(workspace: Workspace, name: str) -> None:

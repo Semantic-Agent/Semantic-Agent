@@ -216,7 +216,7 @@ def proposal_accept(
 
     ws = load_workspace(workspace)
     try:
-        who = person_name(ws, by, otherwise="command line")
+        who = person_name(ws, by)
         proposal = accept_proposal(ws, proposal_id, decided_by=who)
     except _ERRORS as error:
         fail(str(error))
@@ -243,7 +243,7 @@ def proposal_reject(
 
     ws = load_workspace(workspace)
     try:
-        who = person_name(ws, by, otherwise="command line")
+        who = person_name(ws, by)
         proposal = reject_proposal(ws, proposal_id, decided_by=who, reason=reason)
     except _ERRORS as error:
         fail(str(error))

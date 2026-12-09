@@ -560,8 +560,8 @@ state the ontologies are in now. What is not carried over is the model's private
 everything that was said and done is.
 
 Your name, written into what you accept and verify, is the one under `[you]` in
-`~/.semantic-agent/config.toml`; `--by NAME` says otherwise, and without either it is your
-login name. `run show ID` prints a chat step by step. A chat in which the model never replied
+`~/.semantic-agent/config.toml`; `--by NAME` says otherwise, and without either it is
+"User". `run show ID` prints a chat step by step. A chat in which the model never replied
 leaves no record. If the model cannot be reached in the middle of a conversation, or you stop a
 turn, nothing is lost: what the model was still owed goes with your next message.
 
