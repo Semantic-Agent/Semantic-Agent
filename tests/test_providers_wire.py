@@ -242,6 +242,28 @@ def test_a_claude_stream_that_breaks_off_is_explained_and_can_be_sent_again(
     ]
 
 
+def test_an_error_inside_a_reply_of_claude_is_told_in_anthropics_own_words(
+    server: StandIn, claude: AnthropicProvider
+) -> None:
+    # The request is taken, Claude begins to write, and then Anthropic
+    # sends an error in place of the rest.
+    overloaded = {"type": "error", "error": {"type": "overloaded_error", "message": "Overloaded"}}
+    server.answer_stream([*LOOKING[:3], overloaded])
+    server.answer_stream(claude_stream({"type": "text", "text": "Found it."}))
+    conversation = claude.start("Be useful.", TOOLS)
+
+    with pytest.raises(ProviderError) as problem:
+        conversation.send("Find x.")
+
+    # Anthropic's sentence, without the status 200 and without the event's braces.
+    assert str(problem.value) == "Anthropic broke off its reply with an error: Overloaded"
+    # The send left nothing behind, and can be made again.
+    assert conversation.send("Find x.").text == "Found it."
+    assert server.requests[1]["body"]["messages"] == [
+        {"role": "user", "content": [{"type": "text", "text": "Find x."}]}
+    ]
+
+
 def test_a_claude_stream_without_its_end_is_not_taken_for_a_reply(
     server: StandIn, claude: AnthropicProvider
 ) -> None:

@@ -340,6 +340,20 @@ class AnthropicConversation:
 # ---------------------------------------------------------------------------
 
 
+def _own_sentence(error: Any) -> str:
+    """Return Anthropic's own sentence about an error that arrived inside a reply.
+
+    The event is ``{"type": "error", "error": {"type": ..., "message": ...}}``,
+    and the library keeps it as the error's ``body``. If it has another
+    shape, the library's message is all there is.
+    """
+
+    body = error.body if isinstance(error.body, dict) else {}
+    details = body.get("error")
+    sentence = details.get("message") if isinstance(details, dict) else None
+    return sentence if isinstance(sentence, str) and sentence else str(error.message)
+
+
 def _our_content(text: str, answers: Sequence[ToolAnswer]) -> list[dict[str, Any]]:
     """Build the content of one message of ours: answers to tool calls, then any text."""
 
@@ -477,7 +491,14 @@ def _explained(ask: Any, config: ModelConfig) -> Any:
         msg = f"Anthropic refused the request: {error.message}"
     except anthropic.APIStatusError as error:
         cause = error
-        msg = f"Anthropic answered with an error ({error.status_code}): {error.message}"
+        if error.status_code == 200:
+            # The request was taken (that is the 200), and the error came
+            # inside the reply, while Claude was writing: for example when
+            # Anthropic is overloaded. The number says nothing then, and the
+            # library's message is the whole event as it arrived.
+            msg = f"Anthropic broke off its reply with an error: {_own_sentence(error)}"
+        else:
+            msg = f"Anthropic answered with an error ({error.status_code}): {error.message}"
     except anthropic.APIConnectionError as error:
         cause = error
         msg = "cannot reach Anthropic; check the network connection"
