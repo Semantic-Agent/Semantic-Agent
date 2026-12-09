@@ -499,7 +499,20 @@ def _the_users_answer(tool: Tool, context: ToolContext, arguments: Any) -> str |
         return f"The user said no: {question.not_done}"
     if not typed:
         return f"The user did not decide: {question.undecided}"
-    return f'The user did not say yes, and wrote: "{typed}". {question.not_done}'
+    return f'The user did not say yes, and wrote: "{typed}". {_as_a_sentence(question.not_done)}'
+
+
+def _as_a_sentence(text: str) -> str:
+    """Return ``text`` as it stands after a full stop: with a capital first letter.
+
+    What a tool says of something that was not done is written to follow a
+    colon ("The user said no: the endpoint 'main' was not started."). An id
+    at its start, such as p-3f9a1c0b72 or b-..., keeps its small letter: an
+    id is written the same everywhere.
+    """
+
+    begins_with_an_id = len(text) > 1 and text[1] == "-"
+    return text if begins_with_an_id else text[:1].upper() + text[1:]
 
 
 def _for_a_model(result: ToolResult, context: ToolContext) -> ToolResult:

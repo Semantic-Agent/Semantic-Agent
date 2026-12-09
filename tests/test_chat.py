@@ -2343,6 +2343,37 @@ def test_without_a_yes_the_block_stays_working_material(
     assert model.sent[1].answers[0].text == told.format(block=as_named)
 
 
+def test_the_assistant_asks_to_start_the_endpoint_and_the_user_says_no(tmp_path: Path) -> None:
+    # A project with an endpoint, which is stopped. (No server is started in
+    # this test: the user says no.)
+    (tmp_path / "library.ttl").write_text(LIBRARY_TTL, encoding="utf-8")
+    write_manifest(
+        tmp_path,
+        '[ontologies.library]\nsource = "library.ttl"\n'
+        '[endpoints.main]\nkind = "managed"\nport = 9003\n',
+    )
+    model = ScriptedProvider([calls(("start_endpoint", {})), says("Then I will not ask it.")])
+    person = Person(answers=["no"])
+    chat = start_chat(Workspace.load(tmp_path), model, person)
+
+    chat.handle("What does the memory hold?")
+
+    # The question stands alone: an empty line, and nothing to read above it.
+    assert person.questions == [
+        "The assistant asks to start the endpoint 'main', a SPARQL server on this machine. "
+        "[y]es / [n]o, or type what you want instead: "
+    ]
+    assert person.shown[0] == ""
+    assert "start_endpoint" in person.shown[1]  # the line about the call, after the answer
+    # The assistant is told, and goes on.
+    (answer,) = model.sent[1].answers
+    assert (answer.ok, answer.text) == (
+        False,
+        "The user said no: the endpoint 'main' was not started.",
+    )
+    assert person.shown[-1] == "Then I will not ask it."
+
+
 def test_the_assistant_asks_to_take_a_block_out_of_the_memory(workspace: Workspace) -> None:
     note = a_note_about_books(workspace)
     verify_block(BlockStore(workspace.blocks_dir), note.id, by="ann")

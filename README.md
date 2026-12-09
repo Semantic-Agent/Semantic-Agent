@@ -528,6 +528,11 @@ no conversation to choose in, so there it takes `--model NAME`.
   yes carries it out, and each yes holds for that one action. Anything else you type goes to
   the assistant as your answer, and nothing is decided. The record keeps who decided (you),
   that the assistant asked, and the mode.
+- **The assistant can ask to start or stop the endpoint.** When it needs the long-term memory
+  and the endpoint is stopped, it asks: `The assistant asks to start the endpoint 'workspace',
+  a SPARQL server on this machine. [y]es / [n]o, or type what you want instead:`. Only a yes
+  starts it. Bringing the long-term memory up to date (`memory sync`) it does by itself:
+  that changes nothing in the project.
 - **Ctrl-C stops the assistant's current turn**, and the chat goes on. Ctrl-D or `/quit` ends it.
 
 Lines that start with `/` are carried out by the program and never sent to the model:
@@ -748,13 +753,15 @@ uv run semantic-agent tool run search_entities \
 
 `tool list` shows every tool with its group and effect. The effect is `read` (it only looks),
 `write` (it writes working material), `propose` (it writes a proposal for you to accept or
-reject) or `decide` (it carries a decision out: `accept_proposal`, `reject_proposal`,
-`verify_block` and `unverify_block`). An
-assistant runs a tool that decides only after your yes, in a chat, and never where nobody can
-be asked. Beside them stand the terminal command that does the same
+reject), `decide` (it carries a decision out: `accept_proposal`, `reject_proposal`,
+`verify_block` and `unverify_block`) or `outside` (it reaches outside the project:
+`start_endpoint` and `stop_endpoint` start and stop a server on this machine). An
+assistant runs a tool that decides, or reaches outside, only after your yes, in a chat, and
+never where nobody can be asked. Beside them stand the terminal command that does the same
 as the tool (`block get --about` for `get_block_about`; `-` where there is none), and the
 tool's level in each of three modes, `manual`, `auto` and `-p`: whether an assistant may call it
-by itself. Every tool is `free` in all three but the four that decide, which are `ask` in
+by itself. Every tool is `free` in all three but the four that decide and the two that reach
+outside, which are `ask` in
 `manual` mode (a chat), `judge` in `auto` mode (not built yet) and `never` in `-p`. `tool show` prints what a language model
 is told about a tool: its description and the JSON Schema of its arguments, under two lines
 with the command and the levels. Every command that has a tool does its work by running it,

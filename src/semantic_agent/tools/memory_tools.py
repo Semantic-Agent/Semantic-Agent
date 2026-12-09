@@ -109,7 +109,8 @@ TOOLS = [
             "sa:putsIn, which name the graphs holding what it removed and added. "
             "SELECT gives a table, ASK gives yes or no, CONSTRUCT and DESCRIBE give "
             "Turtle. Only reading queries are accepted. The endpoint has to be "
-            "running; if it is not, a person starts it."
+            "running. If an endpoint is stopped, ask to start it with start_endpoint; "
+            "where you do not have that tool, the user starts it."
         ),
         parameters=QueryMemoryArguments,
         handler=query_memory,
@@ -129,7 +130,8 @@ TOOLS = [
             "versions the memory holds, and how many were added and removed. You "
             "rarely need it: the memory is brought up to date by itself when a block "
             "is verified or a proposal decided, and before every query_memory. The "
-            "endpoint has to be running; if it is not, a person starts it."
+            "endpoint has to be running. If an endpoint is stopped, ask to start it "
+            "with start_endpoint; where you do not have that tool, the user starts it."
         ),
         parameters=SyncMemoryArguments,
         handler=sync_memory_tool,

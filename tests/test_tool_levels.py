@@ -84,15 +84,19 @@ def test_a_tool_that_decides_is_asked_for_judged_or_not_run() -> None:
     assert level_of(tool, "-p") == "never"
 
 
-def test_the_tools_of_today_are_free_in_every_mode_but_the_four_that_decide() -> None:
+def test_the_tools_of_today_are_free_in_every_mode_but_the_six_that_ask() -> None:
     decide = {"accept_proposal", "reject_proposal", "verify_block", "unverify_block"}
+    # Starting and stopping a server on this machine.
+    reach_outside = {"start_endpoint", "stop_endpoint"}
 
     for tool in default_registry().all():
         if tool.name in decide:
             assert tool.effect == "decide"
             assert [level_of(tool, mode) for mode in MODES] == ["ask", "judge", "never"]
+        elif tool.name in reach_outside:
+            assert tool.effect == "outside"
+            assert [level_of(tool, mode) for mode in MODES] == ["ask", "judge", "never"]
         else:
-            # No tool reaches outside the project yet.
             for mode in MODES:
                 assert level_of(tool, mode) == "free", f"{tool.name} in {mode} mode"
 
@@ -184,7 +188,9 @@ def test_in_p_mode_a_free_tool_runs(tmp_path: Path) -> None:
     )
 
 
-def test_in_p_mode_only_the_tools_that_decide_are_refused(tmp_path: Path) -> None:
+def test_in_p_mode_only_the_tools_that_decide_or_reach_outside_are_refused(
+    tmp_path: Path,
+) -> None:
     context = replace(a_project(tmp_path), mode="-p")
 
     refused = {
@@ -195,7 +201,14 @@ def test_in_p_mode_only_the_tools_that_decide_are_refused(tmp_path: Path) -> Non
         if "is not run in -p mode" in default_registry().run(context, tool.name, {}).text
     }
 
-    assert refused == {"accept_proposal", "reject_proposal", "verify_block", "unverify_block"}
+    assert refused == {
+        "accept_proposal",
+        "reject_proposal",
+        "verify_block",
+        "unverify_block",
+        "start_endpoint",
+        "stop_endpoint",
+    }
 
 
 # ----- the level "ask": a tool that is run for a model only after the user's yes ----------------

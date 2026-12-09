@@ -283,6 +283,10 @@ ASSISTANT = Agent(
         "reject_proposal",
         "verify_block",
         "unverify_block",
+        # The two that start and stop a server on this machine: asked for
+        # in the same way.
+        "start_endpoint",
+        "stop_endpoint",
     ),
     result=NoResult,
     check=_talks,

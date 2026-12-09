@@ -468,7 +468,8 @@ class ChatSession:
         if question.subject:
             self.asked.add(question.subject)
         self.io.show("")
-        self.io.show(question.shown)
+        if question.shown:
+            self.io.show(question.shown)
         return self.io.ask(f"{question.line} [y]es / [n]o, or type what you want instead: ")
 
     def how_to_choose_a_model(self) -> str:

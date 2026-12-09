@@ -72,16 +72,6 @@ from semantic_agent.cli_memory import memory_app
 from semantic_agent.cli_p import p_mode
 from semantic_agent.cli_proposal import proposal_app, propose_app
 from semantic_agent.cli_tool import tool_app
-from semantic_agent.endpoints import (
-    EndpointDriver,
-    EndpointError,
-    EndpointStatus,
-    drivers_to_act_on,
-    status_line,
-)
-from semantic_agent.errors import SemanticAgentError
-from semantic_agent.lock import project_lock
-from semantic_agent.memory import load_ontology_graph, sync_memory
 from semantic_agent.ontology import (
     OntologyError,
     export_ontology,
@@ -89,9 +79,7 @@ from semantic_agent.ontology import (
 from semantic_agent.state import StateError, add_ontology, shown_path
 from semantic_agent.workspace import (
     ManifestError,
-    Workspace,
     create_manifest,
-    ontology_graph,
 )
 
 # Under this name the words typed after "semantic-agent" are kept for the
@@ -210,26 +198,6 @@ EndpointName = Annotated[
 # ---------------------------------------------------------------------------
 # Small helpers
 # ---------------------------------------------------------------------------
-
-
-def _drivers(workspace: Workspace, name: str | None) -> list[EndpointDriver]:
-    """Return the drivers for the endpoints a command should act on.
-
-    If the user named one endpoint, that is the only one. If not, we take
-    every endpoint in the manifest. (The choice is made by
-    ``drivers_to_act_on``, which the tool ``endpoint_status`` uses too.)
-    """
-
-    try:
-        return drivers_to_act_on(workspace, name)
-    except EndpointError as error:
-        fail(str(error))
-
-
-def _print_status(status: EndpointStatus) -> None:
-    """Print one line describing an endpoint (see ``status_line``)."""
-
-    typer.echo(status_line(status))
 
 
 def _print_version(requested: bool) -> None:
@@ -666,53 +634,18 @@ def endpoint_up(name: EndpointName = None, workspace: ProjectDir = None) -> None
     loaded there.
     """
 
-    ws = load_workspace(workspace)
-    drivers = _drivers(ws, name)
-
-    # Before starting anything, make sure every ontology file exists. It is
-    # better to stop now than to start a server and fail halfway through.
-    source_of = {}  # ontology name -> path of its file
-    missing = []
-    for ontology in sorted(ws.config.ontologies):
-        source = ws.ontology_source(ontology)
-        source_of[ontology] = source
-        if not source.is_file():
-            missing.append(str(source))
-    if missing:
-        fail("ontology file(s) not found: " + ", ".join(missing))
-
-    # Start each endpoint, then load each ontology into its own graph, then
-    # the long-term memory.
-    for driver in drivers:
-        try:
-            # One program starts a server at a time (see lock.py). Two that
-            # started it at the same moment would both find the port free
-            # and both start one; only one of the two servers gets the port,
-            # and the pid file may then name the one that gave up.
-            with project_lock(ws.space):
-                started = driver.start()
-            _print_status(started)
-            for ontology in source_of:
-                triples = load_ontology_graph(ws, driver, ontology)
-                typer.echo(
-                    f"  loaded {ontology}: {triples} triples in <{ontology_graph(ontology)}>"
-                )
-
-            report = sync_memory(ws, driver)
-            typer.echo(
-                f"  long-term memory: {report.verified} verified block version(s), "
-                f"{report.decided} decided proposal(s)"
-            )
-        except SemanticAgentError as error:
-            fail(str(error))
+    # The work is the tool's (see tools/endpoint_tools.py). If an endpoint
+    # cannot be started or loaded, what was done before is printed, then
+    # the error, and the command ends with status 1.
+    run_tool(load_workspace(workspace), "start_endpoint", endpoint=name)
 
 
 @endpoint_app.command("down")
 def endpoint_down(name: EndpointName = None, workspace: ProjectDir = None) -> None:
     """Stop managed endpoints. Their stored data is kept."""
 
-    for driver in _drivers(load_workspace(workspace), name):
-        _print_status(driver.stop())
+    # The work is the tool's (see tools/endpoint_tools.py).
+    run_tool(load_workspace(workspace), "stop_endpoint", endpoint=name)
 
 
 @endpoint_app.command("status")

@@ -105,8 +105,6 @@ COMMANDS_WITH_NO_TOOL_YET = (
     "agent list",
     "agent show",
     # They reach outside the project, or cost something.
-    "endpoint up",
-    "endpoint down",
     "agent run",
     "add",
     "export",

@@ -40,7 +40,7 @@ from semantic_agent.proposals import (
 from semantic_agent.settings import SettingsTables, layer_settings
 from semantic_agent.state import add_ontology
 from semantic_agent.system import load_system_config
-from semantic_agent.tools import ToolContext, ToolResult, default_registry
+from semantic_agent.tools import Question, ToolContext, ToolResult, default_registry
 from semantic_agent.tools.levels import MODES, level_of
 from semantic_agent.workspace import Workspace, config_as_text, create_manifest, write_manifest
 
@@ -514,6 +514,13 @@ def test_endpoint_status_as_a_tool_tells_a_model_the_names_and_no_full_path(
     assert str(endpoint_workspace.root) not in asked_for_another.text
 
 
+# What a model reads from a tool that needs the endpoint "main", which is stopped.
+NOT_RUNNING_FOR_A_MODEL = (
+    "endpoint 'main' is not running; ask to start it with start_endpoint, "
+    "or the user starts it with 'semantic-agent endpoint up'"
+)
+
+
 # ----- memory sync ------------------------------------------------------------------------
 
 
@@ -563,18 +570,215 @@ def test_memory_sync_of_an_endpoint_that_is_not_running_says_who_starts_it(
     assert typed.output == (
         "Error: endpoint 'main' is not running; start it with 'semantic-agent endpoint up'\n"
     )
-    # A model reads who starts it, in its own words.
+    # A model reads the tool with which it asks for that, and who else can.
     context = ToolContext(workspace=Workspace.load(endpoint_workspace.root))
     for_a_model = default_registry().run(context, "sync_memory", {})
-    assert not for_a_model.ok
-    assert for_a_model.text.startswith("endpoint 'main' is not running; ")
-    assert "semantic-agent endpoint up" in for_a_model.text
+    assert for_a_model == ToolResult(ok=False, text=NOT_RUNNING_FOR_A_MODEL)
 
 
 def test_only_the_assistant_has_sync_memory() -> None:
     assert [agent.name for agent in AGENTS.values() if "sync_memory" in agent.tools] == [
         "assistant"
     ]
+
+
+# ----- endpoint up and endpoint down ------------------------------------------------------
+#
+# Their tools, ``start_endpoint`` and ``stop_endpoint``, start and stop a
+# server on this machine. For a model they are run only after the user's yes.
+
+
+class User:
+    """Stands in for the user at the keyboard: answers each question with the next answer."""
+
+    def __init__(self, *answers: str) -> None:
+        self.answers = list(answers)
+        self.asked: list[Question] = []
+
+    def ask(self, question: Question) -> str:
+        self.asked.append(question)
+        return self.answers.pop(0)
+
+
+def in_a_chat(project: Workspace, user: User) -> ToolContext:
+    """The context of a tool that the assistant calls in a chat with this user."""
+
+    return ToolContext(workspace=Workspace.load(project.root), mode="manual", ask=user.ask)
+
+
+@pytest.mark.usefixtures("oxigraph_installed")
+def test_endpoint_up_and_down_print_what_their_tools_give(
+    driver: EndpointDriver, endpoint_workspace: Workspace
+) -> None:
+    project = ["--project", str(endpoint_workspace.root)]
+
+    # The tool starts the server; the command then finds it running, loads
+    # it again and prints the same lines.
+    expected = what_the_command_should_print(endpoint_workspace, "start_endpoint", {})
+    typed = runner.invoke(app, ["endpoint", "up", *project])
+    status = driver.status()
+    assert typed.output == expected
+    # The lines the command printed before it was a door to its tool. (The
+    # project has no ontology, so none is loaded.)
+    assert typed.output == (
+        f"main: running at {status.sparql_url} (pid {status.pid})\n"
+        "  long-term memory: 0 verified block version(s), 0 decided proposal(s)\n"
+    )
+    assert typed.exit_code == 0
+
+    expected = what_the_command_should_print(endpoint_workspace, "stop_endpoint", {})
+    typed = runner.invoke(app, ["endpoint", "down", "main", *project])
+    assert typed.output == expected == "main: stopped\n"
+    assert typed.exit_code == 0
+    assert not driver.status().running
+
+
+@pytest.mark.usefixtures("oxigraph_installed")
+def test_the_assistant_starts_and_stops_an_endpoint_only_after_the_users_yes(
+    driver: EndpointDriver, endpoint_workspace: Workspace
+) -> None:
+    user = User("yes", "yes")
+    context = in_a_chat(endpoint_workspace, user)
+
+    started = default_registry().run(context, "start_endpoint", {})
+    status = driver.status()
+    stopped = default_registry().run(context, "stop_endpoint", {"endpoint": "main"})
+
+    # The user was asked each time, with nothing to read above the question.
+    assert [(question.shown, question.line) for question in user.asked] == [
+        ("", "The assistant asks to start the endpoint 'main', a SPARQL server on this machine."),
+        ("", "The assistant asks to stop the endpoint 'main'. Its stored data is kept."),
+    ]
+    # After the yes the assistant reads what the command prints.
+    assert started == ToolResult(
+        ok=True,
+        text=(
+            f"main: running at {status.sparql_url} (pid {status.pid})\n"
+            "  long-term memory: 0 verified block version(s), 0 decided proposal(s)"
+        ),
+    )
+    assert status.running
+    assert stopped == ToolResult(ok=True, text="main: stopped")
+    assert not driver.status().running
+
+
+@pytest.mark.parametrize(
+    ("answer", "told"),
+    [
+        ("no", "The user said no: the endpoint 'main' was not started."),
+        ("", "The user did not decide: the endpoint 'main' was not started."),
+        (
+            "later, I am on battery",
+            'The user did not say yes, and wrote: "later, I am on battery". '
+            "The endpoint 'main' was not started.",
+        ),
+    ],
+)
+def test_without_a_yes_the_endpoint_is_not_started_and_the_assistant_is_told(
+    driver: EndpointDriver, endpoint_workspace: Workspace, answer: str, told: str
+) -> None:
+    context = in_a_chat(endpoint_workspace, User(answer))
+
+    result = default_registry().run(context, "start_endpoint", {})
+
+    assert result == ToolResult(ok=False, text=told)
+    assert not driver.status().running
+
+
+@pytest.mark.usefixtures("oxigraph_installed")
+def test_without_a_yes_a_running_endpoint_is_not_stopped(
+    driver: EndpointDriver, endpoint_workspace: Workspace
+) -> None:
+    driver.start()
+    context = in_a_chat(endpoint_workspace, User("no"))
+
+    result = default_registry().run(context, "stop_endpoint", {})
+
+    assert result == ToolResult(
+        ok=False,
+        text="The user said no: the endpoint 'main' was not stopped, and is still running.",
+    )
+    assert driver.status().running
+
+
+@pytest.mark.usefixtures("oxigraph_installed")
+def test_the_user_is_not_asked_when_nothing_would_be_started_or_stopped(
+    driver: EndpointDriver, endpoint_workspace: Workspace
+) -> None:
+    user = User()  # any question would find no answer, and fail the test
+    context = in_a_chat(endpoint_workspace, user)
+
+    # Stopped, and asked to stop.
+    assert default_registry().run(context, "stop_endpoint", {}) == ToolResult(
+        ok=False, text="The endpoint 'main' is stopped already."
+    )
+
+    # Running, and asked to start.
+    status = driver.start()
+    assert default_registry().run(context, "start_endpoint", {}) == ToolResult(
+        ok=False,
+        text=(
+            "The endpoint 'main' is running already: "
+            f"main: running at {status.sparql_url} (pid {status.pid})."
+        ),
+    )
+    assert user.asked == []
+
+
+def test_several_endpoints_are_asked_about_in_one_question(tmp_path: Path) -> None:
+    # Two endpoints, neither started: the ports are only written down.
+    write_manifest(
+        tmp_path,
+        '[endpoints.zeta]\nkind = "managed"\nport = 9001\n'
+        '[endpoints.alpha]\nkind = "managed"\nport = 9002\n',
+    )
+    user = User("no")
+    context = in_a_chat(Workspace.load(tmp_path), user)
+
+    not_started = default_registry().run(context, "start_endpoint", {})
+    stopped_already = default_registry().run(context, "stop_endpoint", {})
+
+    (question,) = user.asked
+    assert question.line == (
+        "The assistant asks to start the endpoints 'alpha' and 'zeta', "
+        "SPARQL servers on this machine."
+    )
+    assert not_started.text == (
+        "The user said no: the endpoints 'alpha' and 'zeta' were not started."
+    )
+    assert stopped_already.text == "The endpoints 'alpha' and 'zeta' are stopped already."
+
+
+def test_where_nobody_can_be_asked_an_endpoint_is_not_started_for_a_model(
+    endpoint_workspace: Workspace,
+) -> None:
+    in_p_mode = ToolContext(workspace=endpoint_workspace, mode="-p")
+    in_a_run = ToolContext(workspace=endpoint_workspace, mode="-p", treated_like_p=True)
+
+    assert default_registry().run(in_p_mode, "start_endpoint", {}).text == (
+        "start_endpoint is not run in -p mode: nobody is there to ask. "
+        "A person can do it with 'semantic-agent endpoint up'"
+    )
+    assert default_registry().run(in_a_run, "stop_endpoint", {}).text == (
+        "stop_endpoint is not run here: user is not in the loop to authorize. "
+        "User can do it with 'semantic-agent endpoint down'"
+    )
+
+
+def test_only_the_assistant_has_the_tools_that_start_and_stop_an_endpoint() -> None:
+    for name in ("start_endpoint", "stop_endpoint"):
+        assert [agent.name for agent in AGENTS.values() if name in agent.tools] == ["assistant"]
+
+
+def test_the_tools_that_need_an_endpoint_say_how_it_is_started() -> None:
+    how = (
+        "If an endpoint is stopped, ask to start it with start_endpoint; "
+        "where you do not have that tool, the user starts it."
+    )
+    for name in ("query_memory", "sync_memory", "endpoint_status"):
+        tool = default_registry().find(name)
+        assert tool is not None
+        assert tool.description.endswith(how), name
 
 
 # ----- inspect ----------------------------------------------------------------------------
@@ -2026,15 +2230,10 @@ def test_memory_query_of_an_endpoint_that_is_not_running_says_who_starts_it(
     assert typed.output == (
         "Error: endpoint 'main' is not running; start it with 'semantic-agent endpoint up'\n"
     )
-    # ... and a model that this is for a person to do.
+    # ... and a model the tool with which it asks for that, and who else can.
     context = ToolContext(workspace=Workspace.load(endpoint_workspace.root))
     for_a_model = default_registry().run(context, "query_memory", arguments)
-    assert for_a_model == ToolResult(
-        ok=False,
-        text=(
-            "endpoint 'main' is not running; a person starts it with 'semantic-agent endpoint up'"
-        ),
-    )
+    assert for_a_model == ToolResult(ok=False, text=NOT_RUNNING_FOR_A_MODEL)
 
 
 def test_memory_query_in_a_project_with_several_endpoints_wants_one_named(

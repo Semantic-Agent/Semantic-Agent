@@ -437,6 +437,10 @@ def test_proposal_problems_come_back_as_explanations(context: ToolContext) -> No
 # The tools that decide. Each is run for a model only after the user's yes.
 TOOLS_THAT_DECIDE = {"accept_proposal", "reject_proposal", "verify_block", "unverify_block"}
 
+# The tools that reach outside the project: they start and stop a server on
+# this machine. They decide nothing, and are asked for in the same way.
+TOOLS_THAT_REACH_OUTSIDE = {"start_endpoint", "stop_endpoint"}
+
 
 def test_four_tools_decide_and_they_say_so() -> None:
     # Changing an ontology, and putting something into long-term memory,
@@ -452,8 +456,17 @@ def test_four_tools_decide_and_they_say_so() -> None:
     by_effect = {tool.name for tool in registry.all() if tool.effect == "decide"}
 
     assert by_name == by_effect == TOOLS_THAT_DECIDE
-    # A tool reads, writes working material, proposes, or decides. None does more.
-    assert {tool.effect for tool in registry.all()} == {"read", "write", "propose", "decide"}
+    # A tool reads, writes working material, proposes, decides, or reaches
+    # outside the project. Those that reach outside are known by name.
+    assert {tool.effect for tool in registry.all()} == {
+        "read",
+        "write",
+        "propose",
+        "decide",
+        "outside",
+    }
+    outside = {tool.name for tool in registry.all() if tool.effect == "outside"}
+    assert outside == TOOLS_THAT_REACH_OUTSIDE
 
 
 # ----- no tool decides without the user's yes, whatever it is called ----------------------
@@ -543,6 +556,8 @@ def arguments_for_every_tool(
         # one, they are run in test_tool_doors.py.
         "endpoint_status": {},
         "sync_memory": {},
+        "start_endpoint": {},
+        "stop_endpoint": {},
     }
 
 
@@ -604,8 +619,9 @@ def test_no_tool_decides_without_the_users_yes(
             "endpoint_status",
             "show_cost",
         }
-        if tool.name in TOOLS_THAT_DECIDE:
-            # A tool that decides was not run: the model is told why.
+        if tool.name in TOOLS_THAT_DECIDE | TOOLS_THAT_REACH_OUTSIDE:
+            # A tool that decides, or reaches outside, was not run: the
+            # model is told why.
             assert not result.ok, f"{tool.name} was run without a yes"
         else:
             assert result.ok or nothing_to_look_at, f"{tool.name}: {result.text}"
