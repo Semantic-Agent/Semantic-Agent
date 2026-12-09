@@ -84,8 +84,8 @@ def test_a_tool_that_decides_is_asked_for_judged_or_not_run() -> None:
     assert level_of(tool, "-p") == "never"
 
 
-def test_the_tools_of_today_are_free_in_every_mode_but_the_two_that_decide() -> None:
-    decide = {"accept_proposal", "reject_proposal"}
+def test_the_tools_of_today_are_free_in_every_mode_but_the_four_that_decide() -> None:
+    decide = {"accept_proposal", "reject_proposal", "verify_block", "unverify_block"}
 
     for tool in default_registry().all():
         if tool.name in decide:
@@ -187,15 +187,15 @@ def test_in_p_mode_a_free_tool_runs(tmp_path: Path) -> None:
 def test_in_p_mode_only_the_tools_that_decide_are_refused(tmp_path: Path) -> None:
     context = replace(a_project(tmp_path), mode="-p")
 
-    refused = [
+    refused = {
         tool.name
         for tool in default_registry().all()
         # (Without arguments most tools answer that one is missing; these
         # answer that they are not run in this mode.)
         if "is not run in -p mode" in default_registry().run(context, tool.name, {}).text
-    ]
+    }
 
-    assert refused == ["accept_proposal", "reject_proposal"]
+    assert refused == {"accept_proposal", "reject_proposal", "verify_block", "unverify_block"}
 
 
 # ----- the level "ask": a tool that is run for a model only after the user's yes ----------------

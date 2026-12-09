@@ -191,6 +191,8 @@ def test_agent_settings_are_taken_one_by_one(tmp_path: Path, system_home: Path) 
     assert settings.agents.max_steps == 10  # the manifest's
     assert settings.agents.max_seconds == 900  # the system's
     assert settings.agents.outline_classes == 150  # nobody set it
+    assert settings.agents.auto_memory is False  # nobody set it: off
+    assert settings.origins["agents.auto_memory"] == BUILT_IN
     assert settings.origins["agents.max_steps"] == PROJECT
     assert settings.origins["agents.max_seconds"] == SYSTEM
     assert settings.origins["agents.outline_classes"] == BUILT_IN

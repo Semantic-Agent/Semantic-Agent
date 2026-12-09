@@ -127,6 +127,8 @@ def test_the_assistant_is_told_how_such_a_run_works(workspace: Workspace) -> Non
     assert "The run ends with the first message in which you call no tool" in model.instructions
     # It is not told that it is in a conversation.
     assert "How this conversation works" not in model.instructions
+    # Nor about auto memory: in such a run no block can be verified at all.
+    assert "Auto memory" not in model.sent[0].text
     assert "You are talking with a person in a terminal" not in model.instructions
 
 
@@ -190,6 +192,41 @@ def test_in_a_run_the_assistant_cannot_accept_its_own_proposal(workspace: Worksp
     assert model.sent[2].answers[0].text == (
         "accept_proposal is not run in -p mode: nobody is there to ask. "
         "A person can do it with 'semantic-agent proposal accept'"
+    )
+
+
+def test_in_a_run_a_note_is_not_followed_by_a_reminder_to_ask(workspace: Workspace) -> None:
+    # Auto memory is switched on in the settings. In a run nobody can be
+    # asked, so the assistant is not told to ask.
+    write_manifest(
+        workspace.root,
+        workspace.manifest.read_text(encoding="utf-8") + "\n[agents]\nauto_memory = true\n",
+    )
+    model = ScriptedProvider([calls(("write_block", {"text": "Books are bound."})), says("Ok.")])
+
+    run(Workspace.load(workspace.root), model, "Note that books are bound.")
+
+    told = model.sent[1].answers[0].text
+    assert told.endswith("It is kept in long-term memory only if a person verifies it.")
+    assert "Auto memory" not in told
+
+
+def test_in_a_run_the_assistant_cannot_verify_what_it_wrote(workspace: Workspace) -> None:
+    def verify_it() -> Reply:
+        (block,) = BlockStore(workspace.blocks_dir).all()
+        return calls(("verify_block", {"block": block.id}))
+
+    model = ScriptedProvider(
+        [calls(("write_block", {"text": "Books are bound."})), verify_it, says("Noted.")]
+    )
+
+    run(workspace, model, "Note that books are bound, and keep it.")
+
+    (block,) = BlockStore(workspace.blocks_dir).all()
+    assert not block.latest.verified
+    assert model.sent[2].answers[0].text == (
+        "verify_block is not run in -p mode: nobody is there to ask. "
+        "A person can do it with 'semantic-agent block verify'"
     )
 
 

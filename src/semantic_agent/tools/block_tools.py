@@ -14,11 +14,19 @@ fit in a prompt, with an id it can refer to later.
 * ``list_blocks``         list the blocks that are kept
 * ``write_block``         record something learned: a lesson, or facts
 * ``revise_block``        give a written block a new version
+* ``verify_block``        keep a version in long-term memory; for a model, only after the user's yes
+* ``unverify_block``      take it out again; for a model, only after the user's yes
 
 Taking a block keeps a record of it in the workspace, but changes no
 ontology, so it counts as reading. Writing a block adds working material of
-the caller's own. Blocks are the short-term memory; none of these tools
-puts anything into long-term memory, which only a person can do.
+the caller's own. Blocks are the short-term memory.
+
+The last two decide: they put a version into long-term memory, or take it
+out. That is the user's decision. A model that calls one of them is run
+only after the user's yes (the level "ask", see ``levels.py`` and
+``registry.py``), and where nobody can be asked it is not run at all. The
+user's own commands, ``block verify`` and ``block unverify``, run the same
+tools without a question: typing the command is the decision.
 """
 
 from __future__ import annotations
@@ -35,11 +43,19 @@ from semantic_agent.blocks import (
     form_in_words,
     lines_selector,
     revise_block,
+    unverify_block,
+    verify_block,
+    version_to_unverify,
+    version_to_verify,
     write_block,
 )
+from semantic_agent.errors import SemanticAgentError
+from semantic_agent.lock import project_lock
+from semantic_agent.memory import refresh_running_endpoints
 from semantic_agent.ontology import read_records
+from semantic_agent.settings import NO_NAME_SET
 from semantic_agent.tools.ontology_tools import find_one_thing, notes_about
-from semantic_agent.tools.registry import Arguments, Tool, ToolContext, ToolError
+from semantic_agent.tools.registry import Arguments, Question, Tool, ToolContext, ToolError
 
 # Imports under TYPE_CHECKING are only used by the type checker (mypy), not
 # when the program runs.
@@ -308,10 +324,17 @@ _HOW_IT_IS_KEPT = (
 )
 
 
+# The same place, while the user has auto memory switched on in a chat: the
+# assistant is reminded to ask, at the moment it decides what to do next.
+_ASK_NOW = "\n\nAuto memory is on: if this is worth verifying, ask the user now with verify_block."
+
+
 def _how_it_is_kept(context: ToolContext) -> str:
     """Return the last lines of a block that was just written, for whoever reads them."""
 
-    return context.words(for_a_person="", for_a_model=_HOW_IT_IS_KEPT)
+    return context.words(
+        for_a_person="", for_a_model=_ASK_NOW if context.auto_memory else _HOW_IT_IS_KEPT
+    )
 
 
 class WriteBlockArguments(Arguments):
@@ -401,6 +424,112 @@ def revise_block_tool(context: ToolContext, arguments: ReviseBlockArguments) -> 
         store, arguments.block, text=arguments.text, statements=arguments.statements, graph=graph
     )
     return block_as_text(block, block.latest, "new version") + _how_it_is_kept(context)
+
+
+# ---------------------------------------------------------------------------
+# verify_block and unverify_block
+# ---------------------------------------------------------------------------
+
+_BLOCK_OR_VERSION = (
+    "The id of a block, such as b-0d0162bffa. Add @version, as in "
+    "b-0d0162bffa@dac37eb2, for one version; without it the latest is meant."
+)
+
+
+class VerifyBlockArguments(Arguments):
+    block: str = Field(description=_BLOCK_OR_VERSION)
+
+
+class UnverifyBlockArguments(Arguments):
+    block: str = Field(description=_BLOCK_OR_VERSION)
+
+
+def _memory_brought_up_to_date(context: ToolContext) -> str:
+    """Bring every running endpoint up to date, and say in a few lines what happened."""
+
+    try:
+        reports = refresh_running_endpoints(context.workspace)
+    except SemanticAgentError as error:
+        # The mark is saved; only the copy in the endpoint is behind.
+        return f"The endpoint could not be updated ({error}); run 'memory sync' later."
+    if not reports:
+        return "No endpoint is running; long-term memory is updated by 'endpoint up'."
+    return "\n".join(
+        f"Endpoint '{name}' now holds {report.verified} verified block version(s)."
+        for name, report in reports.items()
+    )
+
+
+def _to_verify(context: ToolContext, arguments: VerifyBlockArguments) -> Question:
+    """Say what verifying the block would do, as a question for the user.
+
+    The user is shown the block whole: they verify what they have read.
+    """
+
+    store = BlockStore(context.workspace.blocks_dir)
+    block, version = version_to_verify(store, arguments.block)
+    named = f"{block.id}@{version.version}"
+    return Question(
+        shown=block_as_text(block, version),
+        line=f"The assistant asks to verify {named}, which keeps it in long-term memory.",
+        not_done=f"{named} was not verified, and is still working material.",
+        undecided=f"{named} is still working material.",
+    )
+
+
+def _to_unverify(context: ToolContext, arguments: UnverifyBlockArguments) -> Question:
+    """Say what taking the block out of long-term memory would do, as a question for the user."""
+
+    store = BlockStore(context.workspace.blocks_dir)
+    block, version = version_to_unverify(store, arguments.block)
+    named = f"{block.id}@{version.version}"
+    return Question(
+        shown=block_as_text(block, version),
+        line=f"The assistant asks to take {named} out of long-term memory.",
+        not_done=f"{named} was not taken out, and is still verified.",
+        undecided=f"{named} is still verified.",
+    )
+
+
+def verify_block_tool(context: ToolContext, arguments: VerifyBlockArguments) -> str:
+    """Verify a block: keep this version of it in long-term memory."""
+
+    workspace = context.workspace
+    asked_by, mode = context.who_asked()
+    # One program changes a project at a time (see lock.py).
+    with project_lock(workspace.space):
+        block, version = verify_block(
+            BlockStore(workspace.blocks_dir),
+            arguments.block,
+            by=context.person or NO_NAME_SET,
+            asked_by=asked_by,
+            mode=mode,
+        )
+    reached = _memory_brought_up_to_date(context)
+
+    named = f"{block.id}@{version.version}"
+    return context.words(
+        for_a_person=f"Verified {named}: {block.title}\n{reached}",
+        for_a_model=f"Verified {named}: it is kept in long-term memory.",
+    )
+
+
+def unverify_block_tool(context: ToolContext, arguments: UnverifyBlockArguments) -> str:
+    """Take a verified version of a block out of long-term memory again."""
+
+    workspace = context.workspace
+    # One program changes a project at a time (see lock.py). The endpoint
+    # is brought up to date inside the same lock: no other program gets in
+    # between while the endpoint still says "verified".
+    with project_lock(workspace.space):
+        block, version = unverify_block(BlockStore(workspace.blocks_dir), arguments.block)
+        reached = _memory_brought_up_to_date(context)
+
+    named = f"{block.id}@{version.version}"
+    return context.words(
+        for_a_person=f"No longer verified: {named}: {block.title}\n{reached}",
+        for_a_model=f"No longer verified: {named} is working material again.",
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -560,5 +689,40 @@ TOOLS = [
         ),
         parameters=ListBlocksArguments,
         handler=list_blocks,
+    ),
+    Tool(
+        name="verify_block",
+        group="blocks",
+        effect="decide",
+        command="block verify",
+        description=(
+            "Ask the user to verify a block, which keeps this version of it in long-term "
+            "memory. The user is shown the block whole and says yes or no; nothing is kept "
+            "without their yes, and each call is asked about by itself. Whether you may ask "
+            "by yourself, or only when the user has said that they want a block verified, "
+            "is the user's setting 'auto memory': you are told how it stands at the start "
+            "of the conversation, and when the user changes it. If the user says no, or "
+            "writes something else, the block stays working material and you are told what "
+            "they said."
+        ),
+        parameters=VerifyBlockArguments,
+        handler=verify_block_tool,
+        question=_to_verify,
+    ),
+    Tool(
+        name="unverify_block",
+        group="blocks",
+        effect="decide",
+        command="block unverify",
+        description=(
+            "Ask the user to take a verified version of a block out of long-term memory "
+            "again. The block itself stays, as working material. The user is shown the "
+            "block and says yes or no; nothing is taken out without their yes. If the user "
+            "says no, or writes something else, the block stays verified and you are told "
+            "what they said."
+        ),
+        parameters=UnverifyBlockArguments,
+        handler=unverify_block_tool,
+        question=_to_unverify,
     ),
 ]

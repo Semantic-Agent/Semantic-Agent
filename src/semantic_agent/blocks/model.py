@@ -159,6 +159,11 @@ class BlockVersion(_Record):
     # endpoint, see the ``memory/`` folder). Empty until then.
     verified_by: str = ""
     verified_at: datetime | None = None
+    # If an assistant asked for the verification: the assistant and its
+    # run, and the mode it worked in ("manual": the user said yes). Both are
+    # empty when the user verified unasked, by typing the command.
+    asked_by: str = ""
+    mode: str = ""
 
     @property
     def verified(self) -> bool:

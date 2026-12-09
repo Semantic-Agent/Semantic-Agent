@@ -175,6 +175,7 @@ port = {DEFAULT_MANAGED_PORT}
 # max_steps = 24
 # max_seconds = 600
 # outline_classes = 150 # how much of each class hierarchy agents are shown up front
+# auto_memory = false   # true: the assistant may ask by itself to verify a block
 
 # Models, limits, your name and notes for the agents can also be written once
 # for all your projects, in ~/.semantic-agent/ (the system workspace). This
@@ -778,6 +779,12 @@ def _rows_about_agents(settings: Settings) -> list[Row]:
             str(agents.outline_classes),
             settings.origins["agents.outline_classes"],
         ),
+        # Written as in the file: true or false.
+        (
+            "auto_memory",
+            "true" if agents.auto_memory else "false",
+            settings.origins["agents.auto_memory"],
+        ),
     ]
 
 
@@ -882,7 +889,7 @@ def create_manifest(root: Path, *, force: bool = False) -> Path:
 
 
 def save_settings(
-    workspace: Workspace, *, model_name: str, model: ModelConfig, max_steps: int
+    workspace: Workspace, *, model_name: str, model: ModelConfig, max_steps: int, auto_memory: bool
 ) -> None:
     """Write agent settings into the manifest, as this workspace's defaults.
 
@@ -929,6 +936,7 @@ def save_settings(
             model_name=model_name,
             model=model,
             max_steps=max_steps,
+            auto_memory=auto_memory,
             declare_model=not known_to_system,
         )
 

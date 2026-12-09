@@ -21,7 +21,7 @@ from semantic_agent.agents import AGENTS, FINISH, Limits, ProviderError, Reply, 
 from semantic_agent.agents.chat import EFFORTS, ChatIO, ChatSession, latest_chat
 from semantic_agent.agents.provider import Usage
 from semantic_agent.agents.scripted import ScriptedProvider, calls, says
-from semantic_agent.blocks import BlockStore
+from semantic_agent.blocks import Block, BlockStore, block_as_text, verify_block, write_block
 from semantic_agent.cli import app
 from semantic_agent.cli_chat import _TurnDisplay, run_command_in_chat
 from semantic_agent.proposals import Proposal, ProposalStore, proposal_as_text, read_change_log
@@ -1211,7 +1211,7 @@ def test_save_keeps_the_settings_for_all_your_work(
 
     # The system settings file was made, and holds what the chat used.
     assert person.shown[-1] == (
-        f"Saved to {system_config_path()}: model 'claude', 40 steps per turn."
+        f"Saved to {system_config_path()}: model 'claude', 40 steps per turn, auto memory off."
     )
     system = load_system_config()
     assert system.models["claude"].effort == "low"
@@ -1268,7 +1268,10 @@ def test_save_stays_in_a_project_that_does_not_use_the_system_workspace(
     chat.handle("/save")  # not "/save project": there is nowhere else to save to
 
     manifest_file = manifest_path(workspace.root).resolve()
-    assert person.shown[-1] == f"Saved to {manifest_file}: model 'claude', 40 steps per turn."
+    assert (
+        person.shown[-1]
+        == f"Saved to {manifest_file}: model 'claude', 40 steps per turn, auto memory off."
+    )
     assert not system_config_path().exists()  # nothing was written for all your work
     assert Workspace.load(workspace.root).settings.agents.max_steps == 40
 
@@ -1296,7 +1299,10 @@ def test_save_project_keeps_the_settings_in_the_manifest(two_models: Workspace) 
     chat.handle("/save project")
 
     manifest = manifest_path(two_models.root).resolve()
-    assert person.shown[-1] == f"Saved to {manifest}: model 'local', 40 steps per turn."
+    assert (
+        person.shown[-1]
+        == f"Saved to {manifest}: model 'local', 40 steps per turn, auto memory off."
+    )
     assert not system_config_path().exists()  # nothing was written for all your work
     saved = Workspace.load(two_models.root)
     assert saved.model()[0] == "local"
@@ -1376,7 +1382,9 @@ def test_save_says_which_model_of_the_same_name_it_replaced(
     chat.handle("/save")
 
     # The line after "Saved to ..." names what the file declared before.
-    saved_line = f"Saved to {system_config_path()}: model 'local', 16 steps per turn."
+    saved_line = (
+        f"Saved to {system_config_path()}: model 'local', 16 steps per turn, auto memory off."
+    )
     assert person.shown[person.shown.index(saved_line) + 1] == (
         "This replaced the model 'local' that the file declared before: "
         "anthropic, claude-a, at Anthropic."
@@ -2103,3 +2111,295 @@ def run_tool_for_a_person(workspace: Workspace, name: str, **arguments: object) 
     result = default_registry().run_for_a_person(context, name, arguments)
     assert result.ok, result.text
     return result.text
+
+
+# ----- the assistant asks to verify a block, or to take it out of the memory again -------------
+
+
+def a_note_about_books(workspace: Workspace) -> Block:
+    """Write a block that says "Books are bound." and return it."""
+
+    return write_block(BlockStore(workspace.blocks_dir), text="Books are bound.")
+
+
+def test_the_assistant_asks_to_verify_a_block_and_the_user_says_yes(workspace: Workspace) -> None:
+    note = a_note_about_books(workspace)
+    as_named = f"{note.id}@{note.latest.version}"
+    model = ScriptedProvider([calls(("verify_block", {"block": note.id})), says("It is kept.")])
+    person = Person(answers=["yes"])
+    chat = start_chat(workspace, model, person)
+
+    chat.handle("Keep the note about books.")
+
+    # The user was shown the block whole, and asked once.
+    assert block_as_text(note, note.latest) in person.shown
+    assert person.questions == [
+        f"The assistant asks to verify {as_named}, which keeps it in long-term memory. "
+        "[y]es / [n]o, or type what you want instead: "
+    ]
+    # It is verified, and the record says who verified, who asked, and in which mode.
+    version = BlockStore(workspace.blocks_dir).get(note.id).latest
+    assert version.verified
+    assert version.verified_by == "ann"
+    assert version.asked_by == chat.record.caller
+    assert version.mode == "manual"
+    assert model.sent[1].answers[0].text == (
+        f"Verified {as_named}: it is kept in long-term memory."
+    )
+
+
+@pytest.mark.parametrize(
+    ("answer", "told"),
+    [
+        ("no", "The user said no: {block} was not verified, and is still working material."),
+        ("", "The user did not decide: {block} is still working material."),
+        (
+            "let me read it tomorrow",
+            'The user did not say yes, and wrote: "let me read it tomorrow". '
+            "{block} was not verified, and is still working material.",
+        ),
+    ],
+)
+def test_without_a_yes_the_block_stays_working_material(
+    workspace: Workspace, answer: str, told: str
+) -> None:
+    note = a_note_about_books(workspace)
+    model = ScriptedProvider([calls(("verify_block", {"block": note.id})), says("Ok.")])
+    chat = start_chat(workspace, model, Person(answers=[answer]))
+
+    chat.handle("Keep the note about books.")
+
+    assert not BlockStore(workspace.blocks_dir).get(note.id).latest.verified
+    as_named = f"{note.id}@{note.latest.version}"
+    assert model.sent[1].answers[0].text == told.format(block=as_named)
+
+
+def test_the_assistant_asks_to_take_a_block_out_of_the_memory(workspace: Workspace) -> None:
+    note = a_note_about_books(workspace)
+    verify_block(BlockStore(workspace.blocks_dir), note.id, by="ann")
+    as_named = f"{note.id}@{note.latest.version}"
+    model = ScriptedProvider(
+        [
+            calls(("unverify_block", {"block": note.id})),
+            calls(("unverify_block", {"block": note.id})),
+            says("It is working material again."),
+        ]
+    )
+    person = Person(answers=["n", "y"])
+    chat = start_chat(workspace, model, person)
+
+    chat.handle("That note about books is wrong; take it out of the memory.")
+
+    # Asked twice: a no, then a yes. Each answer holds for its own call.
+    assert (
+        person.questions
+        == [
+            f"The assistant asks to take {as_named} out of long-term memory. "
+            "[y]es / [n]o, or type what you want instead: "
+        ]
+        * 2
+    )
+    assert model.sent[1].answers[0].text == (
+        f"The user said no: {as_named} was not taken out, and is still verified."
+    )
+    assert model.sent[2].answers[0].text == (
+        f"No longer verified: {as_named} is working material again."
+    )
+    version = BlockStore(workspace.blocks_dir).get(note.id).latest
+    assert not version.verified
+    # Nothing is kept of a verification that was taken back.
+    assert (version.verified_by, version.asked_by, version.mode) == ("", "", "")
+
+
+def test_a_verification_the_assistant_asked_for_says_so_when_shown(workspace: Workspace) -> None:
+    note = a_note_about_books(workspace)
+    model = ScriptedProvider([calls(("verify_block", {"block": note.id})), says("Kept.")])
+    chat = start_chat(workspace, model, Person(answers=["y"]))
+    chat.handle("Keep the note about books.")
+
+    shown = run_tool_for_a_person(workspace, "show_block", block=note.id)
+
+    version = BlockStore(workspace.blocks_dir).get(note.id).latest
+    assert version.verified_at is not None
+    day = version.verified_at.strftime("%Y-%m-%d")
+    assert (
+        f"\n  verified: by ann on {day}, asked for by the assistant; kept in long-term memory\n"
+    ) in shown
+
+
+def test_asking_to_verify_what_is_verified_already_puts_no_question(workspace: Workspace) -> None:
+    note = a_note_about_books(workspace)
+    verify_block(BlockStore(workspace.blocks_dir), note.id, by="ann")
+    model = ScriptedProvider([calls(("verify_block", {"block": note.id})), says("It is kept.")])
+    person = Person()
+    chat = start_chat(workspace, model, person)
+
+    chat.handle("Keep the note about books.")
+
+    # The assistant is told that there is nothing to decide; the user is not asked.
+    assert person.questions == []
+    as_named = f"{note.id}@{note.latest.version}"
+    assert model.sent[1].answers[0].text == f"block {as_named} is already verified (by ann)"
+
+
+# ----- auto memory: may the assistant ask to verify a block by itself? ----------------------------
+#
+# A switch of the user's. Off, the assistant asks to verify a block only when
+# the user has said so. On, it may ask whenever it finds a block worth it.
+# Either way the user is asked, and nothing is verified without a yes.
+
+AUTO_MEMORY_IS_OFF = (
+    "Auto memory is off: ask to verify a block only when the user has said that they want "
+    "it verified. Otherwise you may say that a block seems worth verifying, and leave it at that."
+)
+AUTO_MEMORY_IS_ON = (
+    "Auto memory is on: when you have written or found a block that is worth verifying, ask "
+    "the user to verify it with verify_block, in the same turn. Do not tell them to type "
+    "/verify: the tool asks them, and they may say no."
+)
+
+
+def test_auto_memory_is_off_unless_it_is_set_and_the_assistant_is_told(
+    workspace: Workspace,
+) -> None:
+    model = ScriptedProvider([says("Hello.")])
+    chat = start_chat(workspace, model, Person())
+
+    chat.handle("Hello.")
+
+    assert not chat.auto_memory
+    # It stands in front of the first message, after the briefing on the project.
+    assert AUTO_MEMORY_IS_OFF in model.sent[0].text
+    assert model.sent[0].text.endswith("Hello.")
+
+
+def test_auto_memory_can_be_set_in_the_settings(workspace: Workspace) -> None:
+    write_manifest(
+        workspace.root,
+        workspace.manifest.read_text(encoding="utf-8") + "\n[agents]\nauto_memory = true\n",
+    )
+    model = ScriptedProvider([says("Hello.")])
+    chat = start_chat(Workspace.load(workspace.root), model, Person())
+
+    chat.handle("Hello.")
+
+    assert chat.auto_memory
+    assert AUTO_MEMORY_IS_ON in model.sent[0].text
+
+
+def test_the_user_switches_auto_memory_in_a_chat_and_the_assistant_is_told(
+    workspace: Workspace,
+) -> None:
+    model = ScriptedProvider([says("Hello."), says("Understood."), says("Understood.")])
+    person = Person()
+    chat = start_chat(workspace, model, person)
+    chat.handle("Hello.")
+
+    chat.handle("/auto-memory")
+    chat.handle("/auto-memory on")
+    chat.handle("Go on.")
+    chat.handle("/auto-memory off")
+    chat.handle("Go on.")
+
+    assert person.shown[1:] == [
+        # /auto-memory alone says how it stands.
+        "Auto memory is off: the assistant asks to verify a block only when you have said so. "
+        "/auto-memory on lets it ask whenever it finds a block worth it.",
+        "Auto memory is now on: the assistant may ask to verify a block whenever it finds one "
+        "worth it. You are asked each time. /save keeps it for next time.",
+        "Understood.",
+        "Auto memory is now off: the assistant asks to verify a block only when you have said "
+        "so. /save keeps it for next time.",
+        "Understood.",
+    ]
+    # The assistant was told with the next message, each time, as a note from the program.
+    assert model.sent[1].text == (
+        f"[Note from the program: The user switched auto memory on. {AUTO_MEMORY_IS_ON}]\n\nGo on."
+    )
+    assert model.sent[2].text == (
+        f"[Note from the program: The user switched auto memory off. {AUTO_MEMORY_IS_OFF}]"
+        "\n\nGo on."
+    )
+    assert not chat.auto_memory
+
+
+def test_auto_memory_takes_on_or_off_and_nothing_else(workspace: Workspace) -> None:
+    person = Person()
+    chat = start_chat(workspace, ScriptedProvider([]), person)
+
+    chat.handle("/auto-memory maybe")
+    chat.handle("/auto-memory off")
+
+    assert person.shown == [
+        "Type /auto-memory on, or /auto-memory off.",
+        # It was off already: said so, and the assistant is told nothing.
+        "Auto memory is off already.",
+    ]
+    assert not chat.auto_memory
+
+
+def test_save_keeps_auto_memory_for_next_time(workspace: Workspace) -> None:
+    person = Person()
+    chat = start_chat(workspace, ScriptedProvider([]), person)
+
+    chat.handle("/auto-memory on")
+    chat.handle("/save project")
+
+    assert Workspace.load(workspace.root).settings.agents.auto_memory is True
+    assert "auto memory on" in person.shown[-1]
+    # A new chat in the project begins with it switched on.
+    assert start_chat(Workspace.load(workspace.root), ScriptedProvider([]), Person()).auto_memory
+
+
+def test_the_settings_of_a_chat_say_how_auto_memory_stands(workspace: Workspace) -> None:
+    person = Person()
+    chat = start_chat(workspace, ScriptedProvider([]), person)
+
+    chat.handle("/config")
+    chat.handle("/help")
+
+    assert "  auto memory: off (the assistant asks to verify a block only when you say so)" in (
+        person.shown
+    )
+    assert "/auto-memory on" in person.shown[-1]
+
+
+# What the assistant reads at the end of a note it has just written.
+STAYS_WORKING_MATERIAL = (
+    "This is working material. It is kept in long-term memory only if a person verifies it."
+)
+ASK_NOW = "Auto memory is on: if this is worth verifying, ask the user now with verify_block."
+
+
+def test_with_auto_memory_on_a_note_just_written_reminds_the_assistant_to_ask(
+    workspace: Workspace,
+) -> None:
+    write_a_note = calls(("write_block", {"text": "Books are bound."}))
+    model = ScriptedProvider([write_a_note, says("Noted."), write_a_note, says("Noted.")])
+    chat = start_chat(workspace, model, Person())
+
+    chat.handle("Note that books are bound.")
+    chat.handle("/auto-memory on")
+    chat.handle("Note it once more.")
+
+    # Off: the note is working material, and that is all the assistant reads.
+    off = model.sent[1].answers[0].text
+    assert off.endswith(f"\n\n{STAYS_WORKING_MATERIAL}")
+    assert "Auto memory" not in off
+    # On: the reminder stands where the assistant decides what to do next.
+    on = model.sent[3].answers[0].text
+    assert on.endswith(f"\n\n{ASK_NOW}")
+    assert STAYS_WORKING_MATERIAL not in on
+
+
+def test_the_reminder_follows_a_revised_note_as_well(workspace: Workspace) -> None:
+    note = a_note_about_books(workspace)
+    model = ScriptedProvider(
+        [calls(("revise_block", {"block": note.id, "text": "Books are bound works."})), says("Ok.")]
+    )
+    chat = start_chat(workspace, model, Person())
+
+    chat.handle("/auto-memory on")
+    chat.handle("Make the note about books more exact.")
+
+    assert model.sent[1].answers[0].text.endswith(f"\n\n{ASK_NOW}")

@@ -49,7 +49,11 @@ def block_as_text(block: Block, version: BlockVersion, outcome: str = "") -> str
     lines.append(f"  form:     {form_in_words(version)}")
     if version.verified_at is not None:
         day = version.verified_at.strftime("%Y-%m-%d")
-        lines.append(f"  verified: by {version.verified_by} on {day}; kept in long-term memory")
+        # (If an assistant asked the person to verify it, that is said too.)
+        asked = ", asked for by the assistant" if version.asked_by else ""
+        lines.append(
+            f"  verified: by {version.verified_by} on {day}{asked}; kept in long-term memory"
+        )
     if block.note:
         lines.append(f"  note:     {block.note}")
     lines.append("")

@@ -30,7 +30,12 @@ from semantic_agent.blocks.model import Block, BlockError, BlockVersion, Selecto
 from semantic_agent.blocks.select import file_fingerprint, mentions_of, uses_service
 from semantic_agent.blocks.show import block_as_text, form_in_words, lines_selector
 from semantic_agent.blocks.store import BlockStore
-from semantic_agent.blocks.verify import unverify_block, verify_block
+from semantic_agent.blocks.verify import (
+    unverify_block,
+    verify_block,
+    version_to_unverify,
+    version_to_verify,
+)
 from semantic_agent.blocks.write import revise_block, write_block, written_about
 
 # The names other parts of the program are meant to import from this package.
@@ -52,6 +57,8 @@ __all__ = [
     "unverify_block",
     "uses_service",
     "verify_block",
+    "version_to_unverify",
+    "version_to_verify",
     "write_block",
     "written_about",
 ]

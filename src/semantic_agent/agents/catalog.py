@@ -280,6 +280,8 @@ ASSISTANT = Agent(
         # person's yes; where nobody can be asked, it is not run.
         "accept_proposal",
         "reject_proposal",
+        "verify_block",
+        "unverify_block",
     ),
     result=NoResult,
     check=_talks,

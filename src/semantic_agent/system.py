@@ -108,6 +108,7 @@ DEFAULT_SYSTEM_CONFIG = f"""\
 # max_steps = 24
 # max_seconds = 600
 # outline_classes = 150 # how much of each class hierarchy agents are shown up front
+# auto_memory = false   # true: the assistant may ask by itself to verify a block
 """
 
 
@@ -216,7 +217,9 @@ def create_system_config() -> Path:
     return path
 
 
-def save_system_settings(*, model_name: str, model: ModelConfig, max_steps: int) -> Path:
+def save_system_settings(
+    *, model_name: str, model: ModelConfig, max_steps: int, auto_memory: bool
+) -> Path:
     """Write agent settings into the system settings file, as your defaults from now on.
 
     What is written is described at ``put_settings`` in ``settings.py``. A
@@ -235,7 +238,12 @@ def save_system_settings(*, model_name: str, model: ModelConfig, max_steps: int)
     path = system_config_path()
     with _edit_settings(path) as document:
         put_settings(
-            document, model_name=model_name, model=model, max_steps=max_steps, declare_model=True
+            document,
+            model_name=model_name,
+            model=model,
+            max_steps=max_steps,
+            auto_memory=auto_memory,
+            declare_model=True,
         )
     return path
 

@@ -400,6 +400,7 @@ def test_settings_are_saved_and_the_rest_of_the_manifest_is_kept(tmp_path: Path)
         model_name=name,
         model=model.model_copy(update={"effort": "high"}),
         max_steps=40,
+        auto_memory=True,
     )
 
     after = manifest_path(tmp_path).read_text(encoding="utf-8")
@@ -407,6 +408,7 @@ def test_settings_are_saved_and_the_rest_of_the_manifest_is_kept(tmp_path: Path)
     saved = Workspace.load(tmp_path)
     assert saved.config.agents.model == "claude"
     assert saved.config.agents.max_steps == 40
+    assert saved.config.agents.auto_memory is True
     assert saved.model()[1].effort == "high"
 
 
@@ -417,7 +419,9 @@ def test_settings_that_would_break_the_manifest_are_not_written(tmp_path: Path) 
     _name, model = workspace.model()
 
     with pytest.raises(ManifestError, match=r"would make .* invalid"):
-        save_settings(workspace, model_name="local", model=model, max_steps=100000)
+        save_settings(
+            workspace, model_name="local", model=model, max_steps=100000, auto_memory=False
+        )
 
     assert manifest_path(tmp_path).read_text(encoding="utf-8") == before
 
@@ -431,6 +435,6 @@ def test_settings_are_not_saved_into_a_manifest_in_another_encoding(tmp_path: Pa
     manifest_path(tmp_path).write_bytes(in_latin_1)
 
     with pytest.raises(ManifestError, match=r"config\.toml: it is not text in UTF-8"):
-        save_settings(workspace, model_name=name, model=model, max_steps=40)
+        save_settings(workspace, model_name=name, model=model, max_steps=40, auto_memory=False)
 
     assert manifest_path(tmp_path).read_bytes() == in_latin_1

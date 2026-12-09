@@ -435,16 +435,19 @@ def test_proposal_problems_come_back_as_explanations(context: ToolContext) -> No
 
 
 # The tools that decide. Each is run for a model only after the user's yes.
-TOOLS_THAT_DECIDE = {"accept_proposal", "reject_proposal"}
+TOOLS_THAT_DECIDE = {"accept_proposal", "reject_proposal", "verify_block", "unverify_block"}
 
 
-def test_two_tools_decide_and_they_say_so() -> None:
-    # Changing an ontology is for a person to decide. Two tools can carry
-    # the decision out, and each says what it is: its effect is "decide",
-    # from which its level in every mode follows (tools/levels.py).
+def test_four_tools_decide_and_they_say_so() -> None:
+    # Changing an ontology, and putting something into long-term memory,
+    # are for a person to decide. Four tools can carry such a decision out,
+    # and each says what it is: its effect is "decide", from which its
+    # level in every mode follows (tools/levels.py).
     registry = default_registry()
     by_name = {
-        tool.name for tool in registry.all() if "accept" in tool.name or "reject" in tool.name
+        tool.name
+        for tool in registry.all()
+        if any(word in tool.name for word in ("accept", "reject", "verif"))
     }
     by_effect = {tool.name for tool in registry.all() if tool.effect == "decide"}
 
@@ -520,6 +523,10 @@ def arguments_for_every_tool(
         # The two that decide: asked to decide on the open proposal.
         "accept_proposal": {"proposal": proposal},
         "reject_proposal": {"proposal": proposal, "reason": "not wanted"},
+        # ... and on the block: to keep it, and to take it out again. (It
+        # is not verified, so the second has nothing to take out.)
+        "verify_block": {"block": block},
+        "unverify_block": {"block": block},
         # Without a running endpoint this tool stops early. With one, it is
         # run in test_memory.py, which looks at the blocks afterwards as well.
         "query_memory": {"query": "ASK { ?s ?p ?o }"},

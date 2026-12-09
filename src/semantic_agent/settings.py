@@ -268,6 +268,12 @@ class AgentsConfig(StrictModel):
     # cut at the deepest level that fits. 0 shows no hierarchy at all.
     outline_classes: int = Field(default=150, ge=0, le=5000)
 
+    # Auto memory: may the assistant of a chat ask the user to verify a
+    # block by itself, whenever it finds one worth it? False: only when the
+    # user has said that they want it verified. Either way the user is
+    # asked, and nothing is verified without their yes.
+    auto_memory: bool = False
+
 
 # The model agents use when no file declares one: Claude, through Anthropic.
 # The name a decision is recorded under when the user has set none ([you]
@@ -470,7 +476,13 @@ def settings_in_force(settings: Settings) -> str:
 
 
 def put_settings(
-    document: Any, *, model_name: str, model: ModelConfig, max_steps: int, declare_model: bool
+    document: Any,
+    *,
+    model_name: str,
+    model: ModelConfig,
+    max_steps: int,
+    auto_memory: bool,
+    declare_model: bool,
 ) -> None:
     """Put agent settings into ``document``, a settings file read with tomlkit.
 
@@ -478,8 +490,10 @@ def put_settings(
     like nested dictionaries, and writes it back with every comment and the
     layout as they were. So only the values set here change in the file.
 
-    Three things are set: which model agents use (``[agents] model``), how
-    many steps they may take (``[agents] max_steps``), and the model's own
+    Four things are set: which model agents use (``[agents] model``), how
+    many steps they may take (``[agents] max_steps``), whether the assistant
+    may ask to verify a block by itself (``[agents] auto_memory``), and the
+    model's own
     table, whole, as the model is used now (a chat can have changed its
     effort, and its ID: a ChatGPT plan offers several models, and a chat
     can go on with another one of them).
@@ -529,6 +543,7 @@ def put_settings(
         document["agents"] = tomlkit.table()
     document["agents"]["model"] = model_name
     document["agents"]["max_steps"] = max_steps
+    document["agents"]["auto_memory"] = auto_memory
 
 
 def describe_problems(error: ValidationError, whole: str = "(whole file)") -> str:

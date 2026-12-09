@@ -17,7 +17,7 @@ import pytest
 from rdflib import RDF, RDFS, Graph, Literal, URIRef
 from typer.testing import CliRunner
 
-from semantic_agent import cli_block, lock
+from semantic_agent import lock
 from semantic_agent.blocks import (
     Block,
     BlockError,
@@ -44,7 +44,7 @@ from semantic_agent.memory import (
     version_iri,
     vocabulary_text,
 )
-from semantic_agent.tools import ToolContext, ToolResult, default_registry
+from semantic_agent.tools import ToolContext, ToolResult, block_tools, default_registry
 from semantic_agent.workspace import Workspace, write_manifest
 
 runner = CliRunner()
@@ -695,7 +695,8 @@ def test_unverify_updates_the_endpoint_inside_the_lock_it_writes_under(
         met.append(program.communicate()[0].strip())
         return {}
 
-    monkeypatch.setattr(cli_block, "refresh_running_endpoints", another_program_tries_the_lock)
+    # (The work of "block unverify" is done by its tool, in tools/block_tools.py.)
+    monkeypatch.setattr(block_tools, "refresh_running_endpoints", another_program_tries_the_lock)
 
     code, _output = run(workspace, "block", "unverify", block.id)
 
@@ -726,8 +727,13 @@ def test_an_agent_can_read_the_memory_but_not_write_it(
     assert read == ToolResult(ok=True, text="t\nAbout Author")
     assert not write.ok
     assert "only reading queries" in write.text
-    # There is no tool that verifies a block: that is for a person.
-    assert not [tool.name for tool in registry.all() if "verif" in tool.name]
+    # Verifying is for a person. The two tools that can carry it out are
+    # run for a model only after the user's yes, and this agent, which
+    # works in no chat, has nobody to ask (see test_tools_changes.py).
+    assert {tool.name for tool in registry.all() if "verif" in tool.name} == {
+        "verify_block",
+        "unverify_block",
+    }
     # And using the memory tool verified nothing: the block that was only
     # taken is still working material, and the answer above does not hold it.
     kept = BlockStore(workspace.blocks_dir).get(working_material.id)

@@ -521,12 +521,13 @@ no conversation to choose in, so there it takes `--model NAME`.
 - **Proposals are put to you at once.** When the assistant proposes a change, the chat shows it
   and asks: accept, reject (with an optional reason), or later. The assistant is told what you
   decided.
-- **The assistant can ask to carry a change out.** When you have said that you want it, the
-  assistant asks to accept (or reject) a proposal. You are shown the proposal and the question
+- **The assistant can ask to carry a decision out.** When you have said that you want it, the
+  assistant asks to accept or reject a proposal, or to verify a block (or take it out of the
+  long-term memory again). You are shown the proposal, or the block, and a question such as
   `The assistant asks to accept p-ID. [y]es / [n]o, or type what you want instead:`. Only a
   yes carries it out, and each yes holds for that one action. Anything else you type goes to
-  the assistant as your answer, and the proposal stays open. The record keeps who decided
-  (you), that the assistant asked, and the mode.
+  the assistant as your answer, and nothing is decided. The record keeps who decided (you),
+  that the assistant asked, and the mode.
 - **Ctrl-C stops the assistant's current turn**, and the chat goes on. Ctrl-D or `/quit` ends it.
 
 Lines that start with `/` are carried out by the program and never sent to the model:
@@ -544,8 +545,9 @@ Lines that start with `/` are carried out by the program and never sent to the m
 | `/model NAME MODEL-ID` | go on with another model that is reached the same way as `NAME`: another model of your ChatGPT plan, of the `codex` program, of the same server. `/model` lists the ones it can find out, under each model after `also:`: a plan's when you are signed in, a program's when it is installed, a server's and Anthropic's when they answer. For that, `/model` sends one small question to each server and, if a key is set, to Anthropic or OpenAI; none goes to a model |
 | `/effort LEVEL` | how hard Claude thinks: `low`, `medium`, `high`, `xhigh` or `max` |
 | `/steps N` | how many steps the assistant may take per turn |
+| `/auto-memory`, `/auto-memory on`, `/auto-memory off` | whether the assistant may ask to verify a block by itself: on, whenever it finds one worth it; off, only when you have said so. You are asked either way |
 | `/config` | show the settings in use |
-| `/save`, `/save project` | keep model, effort and steps as your defaults for all your work (`~/.semantic-agent/config.toml`); or for this project only (its manifest). If the file declared another model under the same name, a second line says which one was replaced |
+| `/save`, `/save project` | keep model, effort, steps and auto memory as your defaults for all your work (`~/.semantic-agent/config.toml`); or for this project only (its manifest). If the file declared another model under the same name, a second line says which one was replaced |
 | `/file PATH` | attach a text file to your next message |
 | `/debug`, `/debug on`, `/debug all`, `/debug off` | whether the debug mode is on; switch it on (a short account, or every detail) or off for the rest of the chat. Its lines go to a log file only; see [Debug mode](#debug-mode) |
 | `/cost`, `/clear` | tokens used so far; start a fresh conversation |
@@ -706,6 +708,7 @@ model = "local"        # the model agents use unless --model names another
 max_steps = 24
 max_seconds = 600
 outline_classes = 150  # how much of each class hierarchy agents are shown up front
+auto_memory = false    # true: the assistant may ask by itself to verify a block
 ```
 
 A vLLM server must be started with tool calling switched on, for example
@@ -745,12 +748,13 @@ uv run semantic-agent tool run search_entities \
 
 `tool list` shows every tool with its group and effect. The effect is `read` (it only looks),
 `write` (it writes working material), `propose` (it writes a proposal for you to accept or
-reject) or `decide` (it carries a decision out: `accept_proposal` and `reject_proposal`). An
+reject) or `decide` (it carries a decision out: `accept_proposal`, `reject_proposal`,
+`verify_block` and `unverify_block`). An
 assistant runs a tool that decides only after your yes, in a chat, and never where nobody can
 be asked. Beside them stand the terminal command that does the same
 as the tool (`block get --about` for `get_block_about`; `-` where there is none), and the
 tool's level in each of three modes, `manual`, `auto` and `-p`: whether an assistant may call it
-by itself. Every tool is `free` in all three but the two that decide, which are `ask` in
+by itself. Every tool is `free` in all three but the four that decide, which are `ask` in
 `manual` mode (a chat), `judge` in `auto` mode (not built yet) and `never` in `-p`. `tool show` prints what a language model
 is told about a tool: its description and the JSON Schema of its arguments, under two lines
 with the command and the levels. Every command that has a tool does its work by running it,

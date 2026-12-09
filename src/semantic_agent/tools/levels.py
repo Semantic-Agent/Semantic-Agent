@@ -106,9 +106,6 @@ COMMANDS_WITH_NO_TOOL_YET = (
     "agent show",
     # It brings the endpoint up to date: a copy that can be rebuilt.
     "memory sync",
-    # They decide.
-    "block verify",
-    "block unverify",
     # They reach outside the project, or cost something.
     "endpoint up",
     "endpoint down",

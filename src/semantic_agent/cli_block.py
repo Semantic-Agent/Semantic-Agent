@@ -17,16 +17,17 @@ list them, and check whether they are still up to date::
     semantic-agent block verify ID                    keep a version in long-term memory
     semantic-agent block unverify ID                  take it out of long-term memory again
 
-All of these commands but the last two do no work of their own: each runs
-its tool (``tools/block_tools.py``) and prints what it gives (``run_tool``
-in ``cli_common.py``), so a command and its tool cannot come to differ.
+None of these commands does work of its own: each runs its tool
+(``tools/block_tools.py``) and prints what it gives (``run_tool`` in
+``cli_common.py``), so a command and its tool cannot come to differ.
 ``block get`` stands for four tools, one for each of its ways. What such a
 command still does itself is to read what was typed: that exactly one way
 is chosen, that "480-512" is a span of lines, that there are two blocks to
 join; and to read a file of facts, which the tool takes as text.
 
-``block verify`` and ``block unverify`` have no tool: putting something
-into long-term memory is a person's decision. They are written out here.
+``block verify`` and ``block unverify`` decide. Typed here, they are the
+decision of whoever typed them. An assistant has the same two tools, and
+is run only after the user's yes.
 
 Every block that is taken is kept, as a file in the workspace's ``blocks/``
 folder. Blocks are working material: the short-term memory of the workspace.
@@ -38,16 +39,10 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated
+from typing import Annotated
 
 import typer
 
-from semantic_agent.blocks import (
-    BlockError,
-    BlockStore,
-    unverify_block,
-    verify_block,
-)
 from semantic_agent.cli_common import (
     ByName,
     ProjectDir,
@@ -55,16 +50,12 @@ from semantic_agent.cli_common import (
     load_workspace,
     person_name,
     run_tool,
+    run_tool_as,
 )
-from semantic_agent.errors import SemanticAgentError
-from semantic_agent.lock import LockError, project_lock
-from semantic_agent.memory import refresh_running_endpoints
 from semantic_agent.ontology.formats import NOT_UTF_8
 
 # Imports under TYPE_CHECKING are only used by the type checker (mypy), not
 # when the program runs.
-if TYPE_CHECKING:
-    from semantic_agent.workspace import Workspace
 
 # The group of sub-commands. `cli.py` attaches it to the main application.
 block_app = typer.Typer(
@@ -340,16 +331,11 @@ def block_verify(
     """
 
     ws = load_workspace(workspace)
-    try:
-        who = person_name(ws, by)
-        # One program changes a project at a time (see lock.py).
-        with project_lock(ws.space):
-            verified, version = verify_block(BlockStore(ws.blocks_dir), block, by=who)
-    except (BlockError, LockError) as error:
-        fail(str(error))
 
-    typer.echo(f"Verified {verified.id}@{version.version}: {verified.title}")
-    _sync_and_report(ws)
+    # The work is the tool's (see tools/block_tools.py). Typing the command
+    # is the decision: no question is asked, and the verification is
+    # recorded under the name of whoever typed it.
+    run_tool_as(person_name(ws, by), ws, "verify_block", block=block)
 
 
 @block_app.command("unverify")
@@ -366,16 +352,9 @@ def block_unverify(
     """
 
     ws = load_workspace(workspace)
-    try:
-        # One program changes a project at a time (see lock.py). The endpoint
-        # is brought up to date inside the same lock: no other program gets
-        # in between while the endpoint still says "verified".
-        with project_lock(ws.space):
-            unverified, version = unverify_block(BlockStore(ws.blocks_dir), block)
-            typer.echo(f"No longer verified: {unverified.id}@{version.version}: {unverified.title}")
-            _sync_and_report(ws)
-    except (BlockError, LockError) as error:
-        fail(str(error))
+
+    # The work is the tool's (see tools/block_tools.py), as for "block verify".
+    run_tool(ws, "unverify_block", block=block)
 
 
 # ---------------------------------------------------------------------------
@@ -394,22 +373,6 @@ def _read_file(path: Path | None) -> str:
         fail(f"cannot read {path}: {error.strerror or error}")
     except UnicodeDecodeError:
         fail(f"cannot read {path}: {NOT_UTF_8}")
-
-
-def _sync_and_report(workspace: Workspace) -> None:
-    """Bring every running endpoint up to date, and say what happened."""
-
-    try:
-        reports = refresh_running_endpoints(workspace)
-    except SemanticAgentError as error:
-        # The mark is saved; only the copy in the endpoint is behind.
-        typer.echo(f"The endpoint could not be updated ({error}); run 'memory sync' later.")
-        return
-
-    if not reports:
-        typer.echo("No endpoint is running; long-term memory is updated by 'endpoint up'.")
-    for name, report in reports.items():
-        typer.echo(f"Endpoint '{name}' now holds {report.verified} verified block version(s).")
 
 
 def _span_of_lines(span: str) -> tuple[int, int]:

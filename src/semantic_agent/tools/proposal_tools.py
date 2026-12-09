@@ -286,19 +286,6 @@ class RejectProposalArguments(Arguments):
     reason: str = Field(default="", description="Why it should be turned down. Kept with it.")
 
 
-def _who_asked(context: ToolContext) -> tuple[str, str]:
-    """Return who asked for the decision and in which mode, to be written down with it.
-
-    That is the assistant and its mode when an assistant called the tool,
-    and two empty texts when the user ran a command themselves:
-    ``proposal accept``, or ``tool run`` with the tool's name.
-    """
-
-    if context.read_by_a_person or context.mode is None:
-        return "", ""
-    return context.caller, context.mode
-
-
 def _reached_the_endpoints(context: ToolContext, changed_ontology: str | None = None) -> str:
     """Bring every running endpoint up to date after a decision, and say so in a few lines.
 
@@ -349,7 +336,7 @@ def accept_proposal_tool(context: ToolContext, arguments: AcceptProposalArgument
     """Accept a proposal: carry its change out on the ontology."""
 
     workspace = context.workspace
-    asked_by, mode = _who_asked(context)
+    asked_by, mode = context.who_asked()
     accepted = accept_proposal(
         workspace,
         arguments.proposal,
@@ -381,7 +368,7 @@ def accept_proposal_tool(context: ToolContext, arguments: AcceptProposalArgument
 def reject_proposal_tool(context: ToolContext, arguments: RejectProposalArguments) -> str:
     """Reject a proposal. The ontology is not touched."""
 
-    asked_by, mode = _who_asked(context)
+    asked_by, mode = context.who_asked()
     rejected = reject_proposal(
         context.workspace,
         arguments.proposal,

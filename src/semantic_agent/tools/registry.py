@@ -137,6 +137,10 @@ class ToolContext:
     # tool by itself. None: no level is applied, and every tool runs.
     mode: Mode | None = None
 
+    # Auto memory, a switch of the user's in a chat: True if the assistant
+    # is to ask by itself to verify a block that is worth it.
+    auto_memory: bool = False
+
     # True where the mode is "-p" without being the -p mode itself: a
     # specialist's run, and the MCP server. Nobody can be asked there
     # either, and a refusal says so without naming a mode.
@@ -151,6 +155,18 @@ class ToolContext:
     # language model (False). The registry sets it when it runs the tool
     # (``run_for_a_person`` and ``run``); whoever makes a context leaves it.
     read_by_a_person: bool = False
+
+    def who_asked(self) -> tuple[str, str]:
+        """Return who asked for a decision and in which mode, to be written down with it.
+
+        That is the assistant and its mode when an assistant called the
+        tool, and two empty texts when the user ran a command themselves:
+        ``proposal accept``, say, or ``tool run`` with the tool's name.
+        """
+
+        if self.read_by_a_person or self.mode is None:
+            return "", ""
+        return self.caller, self.mode
 
     def words(self, *, for_a_person: str, for_a_model: str) -> str:
         """Return the words meant for whoever reads what the tool gives.

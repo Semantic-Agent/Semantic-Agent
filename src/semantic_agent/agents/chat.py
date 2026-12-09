@@ -97,6 +97,18 @@ if TYPE_CHECKING:
 # What this file writes down in debug mode (see debug.py).
 log = logging.getLogger(__name__)
 
+# What the assistant is told about asking to verify a block, by how the
+# person has set auto memory (see ``ChatSession._set_auto_memory``).
+_AUTO_MEMORY_IS_OFF = (
+    "Auto memory is off: ask to verify a block only when the user has said that they want "
+    "it verified. Otherwise you may say that a block seems worth verifying, and leave it at that."
+)
+_AUTO_MEMORY_IS_ON = (
+    "Auto memory is on: when you have written or found a block that is worth verifying, ask "
+    "the user to verify it with verify_block, in the same turn. Do not tell them to type "
+    "/verify: the tool asks them, and they may say no."
+)
+
 HELP = """\
 Type a message to talk with the assistant. Text pasted with line breaks arrives as one
 message. Lines that start with / are for the program:
@@ -118,8 +130,12 @@ Settings
   /model NAME MODEL-ID   go on with another model of the same kind: /model lists which
   /effort LEVEL          how hard Claude thinks: low, medium, high, xhigh or max
   /steps N               how many steps the assistant may take per turn
+  /auto-memory           whether the assistant may ask to verify a block by itself
+  /auto-memory on        let it ask whenever it finds a block worth it; you are asked each time
+  /auto-memory off       let it ask only when you have said so
   /config                the settings in use
-  /save                  keep the model, effort and steps as your defaults, for all your work
+  /save                  keep the model, effort, steps and auto memory as your defaults, for all
+                         your work
   /save project          keep them as the defaults of this workspace only
 
 The conversation
@@ -273,6 +289,9 @@ class ChatSession:
         self.make_provider = make_provider
         # Per turn: how many steps the assistant may take, and for how long.
         self.limits = limits if limits is not None else Limits()
+        # Auto memory: may the assistant ask to verify a block by itself?
+        # As the settings say, until the person switches it (/auto-memory).
+        self.auto_memory = workspace.settings.agents.auto_memory
 
         # The model in use: its name in the settings, its settings, and the
         # provider that reaches it. All three are None while no model is
@@ -336,7 +355,7 @@ class ChatSession:
                 [spec.name for spec in self.specs],
             )
             self.record.kind = "chat"
-            self.pending_text = briefing(self.workspace)
+            self.pending_text = briefing(self.workspace) + self._about_auto_memory()
             # The record is first saved when the model has replied once: a
             # chat in which nothing was said is not worth keeping.
         else:
@@ -347,7 +366,7 @@ class ChatSession:
             if self.config is not None:
                 self.record.model = self.config.model
             history = history_of(resume)
-            self.pending_text = self._reopening_note()
+            self.pending_text = self._reopening_note() + self._about_auto_memory()
 
         self.pending_answers = []
         self.context = self._context_for_the_tools()
@@ -379,6 +398,18 @@ class ChatSession:
                 len(history),
             )
 
+    def _about_auto_memory(self) -> str:
+        """Return what the assistant is told at the start about asking to verify a block.
+
+        Two line breaks and one sentence, to follow what stands in front of
+        the person's first message. Empty outside a chat (the -p mode):
+        there no block can be verified, so there is nothing to say.
+        """
+
+        if self.mode != "manual":
+            return ""
+        return "\n\n" + (_AUTO_MEMORY_IS_ON if self.auto_memory else _AUTO_MEMORY_IS_OFF)
+
     def _context_for_the_tools(self) -> ToolContext:
         """Return what every tool of this session is handed: the project, who calls, the mode."""
 
@@ -388,6 +419,8 @@ class ChatSession:
             person=self.person,
             mode=self.mode,
             ask=self._ask_the_user,
+            # Only in a chat can the assistant ask to verify a block.
+            auto_memory=self.auto_memory and self.mode == "manual",
         )
 
     def _ask_the_user(self, question: Question) -> str:
@@ -859,6 +892,8 @@ class ChatSession:
             self._set_effort(rest)
         elif word == "steps" and rest:
             self._set_steps(rest)
+        elif word == "auto-memory":
+            self._set_auto_memory(rest)
         elif word == "config":
             self._show_config()
         elif word == "save":
@@ -1290,6 +1325,52 @@ class ChatSession:
         self.limits = Limits(max_steps=int(text), max_seconds=self.limits.max_seconds)
         self.io.show(f"The assistant may now take {text} steps per turn.")
 
+    def _set_auto_memory(self, word: str) -> None:
+        """Switch auto memory on or off, or say how it stands.
+
+        Only the person can: a line that starts with "/" is theirs, and the
+        assistant has no tool for it. What changes is what the assistant is
+        told about when it may ask to verify a block; the question to the
+        person stays, and nothing is verified without their yes.
+        """
+
+        if word == "":
+            if self.auto_memory:
+                self.io.show(
+                    "Auto memory is on: the assistant may ask to verify a block whenever it "
+                    "finds one worth it. You are asked each time. /auto-memory off ends that."
+                )
+            else:
+                self.io.show(
+                    "Auto memory is off: the assistant asks to verify a block only when you "
+                    "have said so. /auto-memory on lets it ask whenever it finds a block worth it."
+                )
+            return
+        if word not in ("on", "off"):
+            self.io.show("Type /auto-memory on, or /auto-memory off.")
+            return
+
+        switched_on = word == "on"
+        if switched_on == self.auto_memory:
+            self.io.show(f"Auto memory is {word} already.")
+            return
+        self.auto_memory = switched_on
+        # The tools are told too: a note that is written from now on ends
+        # with what holds now (see ``tools/block_tools.py``).
+        self.context = self._context_for_the_tools()
+        if switched_on:
+            self.io.show(
+                "Auto memory is now on: the assistant may ask to verify a block whenever it "
+                "finds one worth it. You are asked each time. /save keeps it for next time."
+            )
+            self._note(f"The user switched auto memory on. {_AUTO_MEMORY_IS_ON}")
+        else:
+            self.io.show(
+                "Auto memory is now off: the assistant asks to verify a block only when you "
+                "have said so. /save keeps it for next time."
+            )
+            self._note(f"The user switched auto memory off. {_AUTO_MEMORY_IS_OFF}")
+
     def _show_config(self) -> None:
         """Print the settings in use."""
 
@@ -1308,6 +1389,11 @@ class ChatSession:
             f"  limits:     {self.limits.max_steps} steps and "
             f"{self.limits.max_seconds:g} seconds per turn"
         )
+        if self.auto_memory:
+            how = "on (the assistant may ask to verify a block whenever it finds one worth it)"
+        else:
+            how = "off (the assistant asks to verify a block only when you say so)"
+        self.io.show(f"  auto memory: {how}")
         self.io.show(f"  you:        {self.person} (written into what you accept and verify)")
         ontologies = ", ".join(sorted(self.workspace.config.ontologies)) or "none"
         self.io.show(f"  ontologies: {ontologies}")
@@ -1349,6 +1435,7 @@ class ChatSession:
                     model_name=self.model_name,
                     model=self.config,
                     max_steps=self.limits.max_steps,
+                    auto_memory=self.auto_memory,
                 )
                 saved_to = self.workspace.manifest.resolve()
             else:
@@ -1357,6 +1444,7 @@ class ChatSession:
                     model_name=self.model_name,
                     model=self.config,
                     max_steps=self.limits.max_steps,
+                    auto_memory=self.auto_memory,
                 )
             # Read both files again, so that the session sees what it wrote.
             self.workspace = Workspace.load(self.workspace.root)
@@ -1366,7 +1454,8 @@ class ChatSession:
         self.context = self._context_for_the_tools()
         self.io.show(
             f"Saved to {saved_to}: model '{self.model_name}', "
-            f"{self.limits.max_steps} steps per turn."
+            f"{self.limits.max_steps} steps per turn, "
+            f"auto memory {'on' if self.auto_memory else 'off'}."
         )
 
         # The table of this name in the file may have been another model:
@@ -1389,6 +1478,8 @@ class ChatSession:
             differs.append("the model")
         if settings.agents.max_steps != self.limits.max_steps:
             differs.append("the steps")
+        if settings.agents.auto_memory != self.auto_memory:
+            differs.append("auto memory")
         if settings.models.get(self.model_name) != self.config:
             differs.append(f"the settings of '{self.model_name}'")
         if differs:

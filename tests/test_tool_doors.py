@@ -23,6 +23,7 @@ from semantic_agent.blocks import (
     block_id,
     fetch_block,
     form_in_words,
+    verify_block,
     write_block,
 )
 from semantic_agent.cli import app
@@ -2423,10 +2424,12 @@ def test_proposal_accept_of_a_proposal_that_is_not_there_prints_the_error_of_its
     assert typed.output.startswith("Error: no proposal 'p-0000000000'")
 
 
-def test_the_two_tools_that_decide_name_their_commands_and_their_levels() -> None:
+def test_the_tools_that_decide_name_their_commands_and_their_levels() -> None:
     for name, command in (
         ("accept_proposal", "proposal accept"),
         ("reject_proposal", "proposal reject"),
+        ("verify_block", "block verify"),
+        ("unverify_block", "block unverify"),
     ):
         tool = default_registry().find(name)
         assert tool is not None
@@ -2434,6 +2437,63 @@ def test_the_two_tools_that_decide_name_their_commands_and_their_levels() -> Non
         assert tool.command == command
         # Asked for in a chat, judged in auto mode, never run where nobody is.
         assert [level_of(tool, mode) for mode in MODES] == ["ask", "judge", "never"]
+
+
+# ----- block verify, block unverify -------------------------------------------------------
+#
+# The two commands run the tools verify_block and unverify_block. Typed by
+# the user, they are the user's decision: no question is asked.
+
+
+def test_block_verify_keeps_the_block_and_says_what_the_endpoint_holds(project: Workspace) -> None:
+    version = take_the_block_about_book(project).latest.version
+
+    typed = runner.invoke(app, ["block", "verify", BOOK_BLOCK, "--project", str(project.root)])
+
+    assert typed.exit_code == 0
+    assert typed.output == (
+        f"Verified {BOOK_BLOCK}@{version}: About Book\n"
+        "No endpoint is running; long-term memory is updated by 'endpoint up'.\n"
+    )
+    # No name is set, so it is the user's; nobody asked for it.
+    verified = BlockStore(project.blocks_dir).get(BOOK_BLOCK).latest
+    assert verified.verified
+    assert (verified.verified_by, verified.asked_by, verified.mode) == ("User", "", "")
+
+
+def test_block_verify_records_the_name_given_with_by(project: Workspace) -> None:
+    typed = runner.invoke(
+        app, ["block", "verify", BOOK_BLOCK, "--by", "ann", "--project", str(project.root)]
+    )
+
+    assert typed.exit_code == 0
+    assert BlockStore(project.blocks_dir).get(BOOK_BLOCK).latest.verified_by == "ann"
+
+
+def test_block_unverify_takes_the_block_out_again(project: Workspace) -> None:
+    version = take_the_block_about_book(project).latest.version
+    verify_block(BlockStore(project.blocks_dir), BOOK_BLOCK, by="ann")
+
+    typed = runner.invoke(app, ["block", "unverify", BOOK_BLOCK, "--project", str(project.root)])
+
+    assert typed.exit_code == 0
+    assert typed.output == (
+        f"No longer verified: {BOOK_BLOCK}@{version}: About Book\n"
+        "No endpoint is running; long-term memory is updated by 'endpoint up'.\n"
+    )
+    assert not BlockStore(project.blocks_dir).get(BOOK_BLOCK).latest.verified
+
+
+def test_block_verify_of_what_is_verified_already_prints_the_error_of_its_tool(
+    project: Workspace,
+) -> None:
+    version = take_the_block_about_book(project).latest.version
+    verify_block(BlockStore(project.blocks_dir), BOOK_BLOCK, by="ann")
+
+    typed = runner.invoke(app, ["block", "verify", BOOK_BLOCK, "--project", str(project.root)])
+
+    assert typed.exit_code == 1
+    assert typed.output == (f"Error: block {BOOK_BLOCK}@{version} is already verified (by ann)\n")
 
 
 # ----- the debug mode ---------------------------------------------------------------------
