@@ -150,7 +150,7 @@ The conversation
   /debug all             the same, with every detail
   /debug off             stop writing it down; the log is kept
   /help                  this text
-  /quit                  end the chat (Ctrl-D does the same)
+  /quit                  end the chat (/exit, /q and Ctrl-D do the same)
 
 Any other command of the terminal works here too: type it after / in place of
 "semantic-agent". It is run for this project, and the assistant is told if it

@@ -552,7 +552,7 @@ Lines that start with `/` are carried out by the program and never sent to the m
 | `/debug`, `/debug on`, `/debug all`, `/debug off` | whether the debug mode is on; switch it on (a short account, or every detail) or off for the rest of the chat. Its lines go to a log file only; see [Debug mode](#debug-mode) |
 | `/cost`, `/clear` | tokens used so far; start a fresh conversation |
 | `/resume`, `/resume ID` | list the earlier chats; reopen one |
-| `/help`, `/quit` | |
+| `/help`, `/quit` | `/exit` and `/q` end the chat too |
 | `/` and any other terminal command | `/block list`, `/proposal accept ID`, `/run show ID`, `/tool list`: the command is run for the chat's project and prints what it prints at the terminal. The words above are tried first. If the command changed something, the assistant is told at your next message. `/chat`, `/mcp` and `/init` are refused, and so is `--project` |
 
 **Continuing a conversation.** Every chat is kept in `.semantic-space/runs/`, and can be reopened:

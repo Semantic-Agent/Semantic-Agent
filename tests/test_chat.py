@@ -682,6 +682,18 @@ def test_a_command_typed_without_what_it_needs_says_how_it_is_typed(
     assert person.shown == [answer]
 
 
+@pytest.mark.parametrize("word", ["/quit", "/exit", "/q"])
+def test_every_word_that_ends_the_chat_is_in_the_help(workspace: Workspace, word: str) -> None:
+    person = Person()
+    chat = start_chat(workspace, ScriptedProvider([]), person)
+
+    chat.handle("/help")
+
+    assert "/quit                  end the chat (/exit, /q and Ctrl-D do the same)" in person.screen
+    # And the word does end the chat: ``handle`` says so by returning False.
+    assert chat.handle(word) is False
+
+
 def test_help_says_that_any_terminal_command_can_follow_a_slash(workspace: Workspace) -> None:
     person = Person()
     chat = start_chat(workspace, ScriptedProvider([]), person)
