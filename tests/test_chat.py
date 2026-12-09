@@ -1616,6 +1616,29 @@ def test_a_file_is_attached_to_the_next_message(workspace: Workspace, tmp_path: 
     assert chat.record.steps[-1].person == "What is this?"
 
 
+@pytest.mark.parametrize("ending", ["\n", ""], ids=["with a last line break", "without one"])
+def test_an_attached_file_keeps_the_tab_at_its_end(
+    workspace: Workspace, tmp_path: Path, ending: str
+) -> None:
+    # A table of three columns. The last row's third column is empty, which
+    # only the tab at its end says.
+    table = tmp_path / "coins.tsv"
+    table.write_text("Title\tMaterial\tYear\nModern coin\tsilver\t" + ending, encoding="utf-8")
+    model = ScriptedProvider([says("Two columns are filled.")])
+    chat = start_chat(workspace, model, Person())
+
+    chat.handle(f"/file {table}")
+    chat.handle("What is this?")
+
+    # The file is sent as it is, and the line about its end stands on its own.
+    assert (
+        "[The person attached the file 'coins.tsv'. Its content:]\n"
+        "Title\tMaterial\tYear\n"
+        "Modern coin\tsilver\t\n"
+        "[End of the file 'coins.tsv'.]"
+    ) in model.sent[0].text
+
+
 def test_a_file_that_cannot_be_attached_is_explained(workspace: Workspace, tmp_path: Path) -> None:
     person = Person()
     chat = start_chat(workspace, ScriptedProvider([]), person)

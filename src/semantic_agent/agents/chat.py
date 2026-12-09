@@ -1540,10 +1540,16 @@ class ChatSession:
             msg = f"{path.name} has {len(text)} characters; at most {_FILE_LIMIT} can be attached."
             raise ChatError(msg)
 
+        # The text goes on as it is: a space or a tab at its end may be
+        # part of what it says (the empty last column of a table's last
+        # row). Only a line break is added if the file ends without one, so
+        # that the line about the file's end stands on its own.
+        ends_its_last_line = text.endswith("\n") or not text
+        line_break = "" if ends_its_last_line else "\n"
         # Only the file's name is passed on, not where it is on this machine.
         self._add_to_next_message(
             f"[The person attached the file '{path.name}'. Its content:]\n"
-            f"{text.rstrip()}\n[End of the file '{path.name}'.]"
+            f"{text}{line_break}[End of the file '{path.name}'.]"
         )
         return len(text)
 
