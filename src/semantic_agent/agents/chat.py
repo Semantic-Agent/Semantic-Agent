@@ -655,10 +655,18 @@ class ChatSession:
             # The model ended its turn without a word. Nothing was printed
             # for it, so the person is told, and not left to wonder.
             self.io.show("(The model answered nothing. Ask again, or put it another way.)")
-        elif turn.ended in ("step_limit", "time_limit"):
+        elif turn.ended == "step_limit":
             self.io.show(
                 f"(The assistant used all {self.limits.max_steps} steps of this turn. "
                 "Type 'continue' to let it go on, or raise the limit with /steps.)"
+            )
+        elif turn.ended == "time_limit":
+            # The other limit of a turn. The chat has no command for it: it
+            # is set in the settings.
+            self.io.show(
+                f"(The assistant worked for the {self.limits.max_seconds:g} seconds a turn "
+                "may take. Type 'continue' to let it go on. The limit is max_seconds in "
+                "[agents] of your settings.)"
             )
 
     # ----- showing a turn while it happens -----------------------------------

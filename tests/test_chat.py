@@ -1210,6 +1210,22 @@ def test_every_effort_the_chat_offers_is_one_the_manifest_allows() -> None:
         ModelConfig(provider="anthropic", model="claude-opus-5-5", effort=level)
 
 
+def test_a_turn_stopped_by_the_limit_on_its_time_says_so(workspace: Workspace) -> None:
+    search = calls(("search_entities", {"ontology": "library", "text": "book"}))
+    model = ScriptedProvider([search, says("Done.")])
+    person = Person()
+    # No time at all: it has run out when the model's first reply is there.
+    chat = start_chat(workspace, model, person, limits=Limits(max_steps=16, max_seconds=0))
+
+    chat.handle("Search a lot.")
+
+    # It was the time, not the steps, and /steps would not help.
+    assert person.shown[-1] == (
+        "(The assistant worked for the 0 seconds a turn may take. Type 'continue' to let it "
+        "go on. The limit is max_seconds in [agents] of your settings.)"
+    )
+
+
 def test_the_steps_per_turn_can_be_changed(workspace: Workspace) -> None:
     search = calls(("search_entities", {"ontology": "library", "text": "book"}))
     model = ScriptedProvider([search, search, says("Done.")])
