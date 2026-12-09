@@ -61,7 +61,8 @@ from semantic_agent.agents.chatgpt_provider import plan_models
 from semantic_agent.agents.context import briefing, instructions_for
 from semantic_agent.agents.history import history_of
 from semantic_agent.agents.loop import Limits, Turn, take_turn
-from semantic_agent.agents.provider import Exchange, ProviderError, ToolAnswer, ToolSpec
+from semantic_agent.agents.owed import Owed
+from semantic_agent.agents.provider import Exchange, ProviderError, ToolSpec
 from semantic_agent.agents.providers import names_offered, provider_for
 from semantic_agent.agents.record import RunStore, cost_as_text, new_run
 from semantic_agent.blocks import BlockStore, block_as_text, unverify_block, verify_block
@@ -325,11 +326,11 @@ class ChatSession:
         self.record: Run
         self.conversation: Conversation | None  # None while no model is chosen
         self.context: ToolContext
-        # What goes in front of the person's next message: the briefing at
-        # first, later notes about decisions and attached files.
-        self.pending_text = ""
-        # Answers the model is still owed, after a turn was stopped.
-        self.pending_answers: list[ToolAnswer] = []
+        # What the model is still owed: the text that goes in front of the
+        # person's next message (the briefing at first, later notes about
+        # decisions and attached files), and answers to tool calls of a
+        # turn that was stopped. It is kept in one place (see ``owed.py``).
+        self.owed = Owed()
         # While a step is under way: have any of its words been shown as they
         # were written, and is their display still open? (See ``_write``.)
         self._words_written = False
@@ -355,7 +356,7 @@ class ChatSession:
                 [spec.name for spec in self.specs],
             )
             self.record.kind = "chat"
-            self.pending_text = briefing(self.workspace) + self._about_auto_memory()
+            self.owed = Owed(text=briefing(self.workspace) + self._about_auto_memory())
             # The record is first saved when the model has replied once: a
             # chat in which nothing was said is not worth keeping.
         else:
@@ -366,9 +367,8 @@ class ChatSession:
             if self.config is not None:
                 self.record.model = self.config.model
             history = history_of(resume)
-            self.pending_text = self._reopening_note() + self._about_auto_memory()
+            self.owed = Owed(text=self._reopening_note() + self._about_auto_memory())
 
-        self.pending_answers = []
         self.context = self._context_for_the_tools()
         # Without a model there is nobody to talk with yet: the conversation
         # starts when the person has chosen one (see ``_switch``).
@@ -554,8 +554,7 @@ class ChatSession:
 
         # What goes in front of the person's words: the briefing at first,
         # later notes about what they decided.
-        prefix = self.pending_text
-        text = f"{prefix}\n\n{line}" if prefix else line
+        text = self.owed.with_words(line)
         first_new_step = len(self.record.steps)
 
         working = self.io.working or nullcontext
@@ -566,7 +565,7 @@ class ChatSession:
                 self.context,
                 self.record,
                 text=text,
-                answers=self.pending_answers,
+                answers=self.owed.answers,
                 max_steps=len(self.record.steps) + self.limits.max_steps,
                 deadline=monotonic() + self.limits.max_seconds,
                 on_step=self._show_step,
@@ -584,10 +583,7 @@ class ChatSession:
             self._words_written = False
 
         # Whatever the model has not received yet goes with the next message.
-        self.pending_answers = list(turn.unsent)
-        # If the person's message never arrived, the prefix is still to be
-        # sent; their own words are not repeated, they will type again.
-        self.pending_text = prefix if turn.unsent_text else ""
+        self.owed.settle(turn)
 
         # Keep what the person typed with the step it was sent in.
         if len(self.record.steps) > first_new_step:
@@ -839,12 +835,12 @@ class ChatSession:
     def _note(self, text: str) -> None:
         """Add a note for the model, sent in front of the person's next message."""
 
-        self._add_to_next_message(f"[Note from the program: {text}]")
+        self.owed.note(text)
 
     def _add_to_next_message(self, text: str) -> None:
         """Put ``text`` in front of the person's next message."""
 
-        self.pending_text = f"{self.pending_text}\n{text}" if self.pending_text else text
+        self.owed.add(text)
 
     # ----- the person's commands ------------------------------------------------
 
@@ -1300,10 +1296,10 @@ class ChatSession:
             self.io.show(f"Error: {error}")  # the chat goes on as it was
             return False
 
-        if self.pending_answers:
+        if self.owed.answers:
             # The rebuilt conversation ends where nothing is owed, so the
             # tool calls these answers belonged to are not in it.
-            self.pending_answers = []
+            self.owed.answers = []
             self._note("The tool calls you made last were not carried over; make them again.")
         self.model_name, self.config = name, config
         self.provider, self.conversation = provider, conversation

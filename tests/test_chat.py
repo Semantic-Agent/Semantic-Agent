@@ -680,7 +680,7 @@ def test_verify_and_show_a_block(workspace: Workspace) -> None:
     assert f"Block {block.id}@{block.latest.version}" in person.screen
     assert f"Verified {block.id}@{block.latest.version}" in person.screen
     assert BlockStore(workspace.blocks_dir).get(block.id).latest.verified_by == "ann"
-    assert chat.pending_text.startswith(
+    assert chat.owed.text.startswith(
         f"[Note from the program: The person verified block {block.id}"
     )
 
@@ -700,7 +700,7 @@ def test_unverify_takes_a_block_out_of_long_term_memory_again(workspace: Workspa
     # The mark is gone, the block is still there, and the model will be told.
     assert f"No longer verified: {block.id}@{block.latest.version}" in person.screen
     assert not BlockStore(workspace.blocks_dir).get(block.id).latest.verified
-    assert chat.pending_text.endswith(
+    assert chat.owed.text.endswith(
         f"[Note from the program: The person took block {block.id}@{block.latest.version} "
         "out of long-term memory; it is no longer verified.]"
     )
@@ -718,7 +718,7 @@ def test_unverify_says_when_a_block_is_not_verified(workspace: Workspace) -> Non
     chat.handle(f"/unverify {block.id}")
 
     assert f"Error: block {block.id}@{block.latest.version} is not verified" in person.screen
-    assert chat.pending_text == ""
+    assert chat.owed.text == ""
 
 
 def test_problems_with_commands_are_explained(workspace: Workspace) -> None:
@@ -1613,7 +1613,7 @@ def test_a_file_that_cannot_be_attached_is_explained(workspace: Workspace, tmp_p
 
     assert person.shown[0].startswith("Error: cannot read")
     assert person.shown[1].endswith("is not a text file.")
-    assert chat.pending_text.count("attached") == 0
+    assert chat.owed.text.count("attached") == 0
 
 
 # ----- reopening a chat ---------------------------------------------------------------------
