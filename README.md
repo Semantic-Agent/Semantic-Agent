@@ -537,6 +537,10 @@ no conversation to choose in, so there it takes `--model NAME`.
   `The assistant asks to export 'library' to /home/ann/library.ttl. [y]es / [n]o, or type what
   you want instead:`. If a file is there, the question says that it is replaced. Only a yes
   writes it.
+- **The assistant can ask to add an ontology.** `The assistant asks to add the file
+  /home/ann/papers.ttl to the project, as the ontology 'papers'. [y]es / [n]o, or type what
+  you want instead:`. After a yes the file is copied into the project, as `add` does, and the
+  assistant can work on it at once. Your file is only read.
 - **Ctrl-C stops the assistant's current turn**, and the chat goes on. Ctrl-D or `/quit` ends it.
 
 Lines that start with `/` are carried out by the program and never sent to the model:
@@ -759,13 +763,14 @@ uv run semantic-agent tool run search_entities \
 `write` (it writes working material), `propose` (it writes a proposal for you to accept or
 reject), `decide` (it carries a decision out: `accept_proposal`, `reject_proposal`,
 `verify_block` and `unverify_block`) or `outside` (it reaches outside the project:
-`start_endpoint` and `stop_endpoint` start and stop a server on this machine, and
-`export_ontology` writes a file where it is told to). An
+`start_endpoint` and `stop_endpoint` start and stop a server on this machine,
+`export_ontology` writes a file where it is told to, and `add_ontology` takes an ontology
+file from anywhere on your disk into the project). An
 assistant runs a tool that decides, or reaches outside, only after your yes, in a chat, and
 never where nobody can be asked. Beside them stand the terminal command that does the same
 as the tool (`block get --about` for `get_block_about`; `-` where there is none), and the
 tool's level in each of three modes, `manual`, `auto` and `-p`: whether an assistant may call it
-by itself. Every tool is `free` in all three but the four that decide and the three that reach
+by itself. Every tool is `free` in all three but the four that decide and the four that reach
 outside, which are `ask` in
 `manual` mode (a chat), `judge` in `auto` mode (not built yet) and `never` in `-p`. `tool show` prints what a language model
 is told about a tool: its description and the JSON Schema of its arguments, under two lines

@@ -12,6 +12,7 @@ import pytest
 from typer.testing import CliRunner
 
 from semantic_agent import state as state_module
+from semantic_agent.agents import AGENTS
 from semantic_agent.blocks import BlockStore, Selector, fetch_block
 from semantic_agent.cli import app
 from semantic_agent.ontology import OntologyError
@@ -24,6 +25,7 @@ from semantic_agent.state import (
     read_state,
     state_problems,
 )
+from semantic_agent.tools import Question, ToolContext, ToolResult, default_registry
 from semantic_agent.workspace import (
     ManifestError,
     Workspace,
@@ -727,3 +729,163 @@ def test_a_newer_version_is_named_even_if_it_writes_things_this_one_does_not_kno
     message = str(raised.value)
     assert "written by a newer version of Semantic Agent (layout 2;" in message
     assert "not valid" not in message
+
+
+# ----- the tool: the assistant asks to add an ontology, and is run only after a yes ---------
+#
+# ``add_ontology`` does what the command does. It reads a file from anywhere
+# on the user's disk, which reaches outside the project, so for a model it is
+# run only after the user's yes.
+
+
+class User:
+    """Stands in for the user at the keyboard: answers each question with the next answer."""
+
+    def __init__(self, *answers: str) -> None:
+        self.answers = list(answers)
+        self.asked: list[Question] = []
+
+    def ask(self, question: Question) -> str:
+        self.asked.append(question)
+        return self.answers.pop(0)
+
+
+def in_a_chat(project: Workspace, user: User) -> ToolContext:
+    """The context of a tool that the assistant calls in a chat with this user."""
+
+    return ToolContext(workspace=Workspace.load(project.root), mode="manual", ask=user.ask)
+
+
+def test_the_add_command_prints_what_its_tool_gives(
+    project: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(project.root)
+    (project.root / "shelf.ttl").write_text(LIBRARY_TTL, encoding="utf-8")
+
+    by_the_tool = default_registry().run_for_a_person(
+        ToolContext(workspace=project), "add_ontology", {"file": "library.ttl", "name": "books"}
+    )
+    typed = runner.invoke(app, ["add", "shelf.ttl", "--name", "shelf"])
+
+    # The same three lines, each about its own ontology.
+    assert by_the_tool == ToolResult(
+        ok=True,
+        text=(
+            "Added ontology 'books': 2 classes, 0 properties, 0 individuals.\n"
+            "  the tool's copy: .semantic-space/ontologies/books/base.ttl\n"
+            "  your file:       library.ttl  (only read, never changed)"
+        ),
+    )
+    assert typed.output == (
+        by_the_tool.text.replace("books", "shelf").replace("library.ttl", "shelf.ttl") + "\n"
+    )
+
+
+def test_the_assistant_adds_an_ontology_only_after_the_users_yes(
+    project: Workspace, tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The program runs in another folder than the project's.
+    monkeypatch.chdir(tmp_path_factory.mktemp("elsewhere"))
+    user = User("yes")
+
+    result = default_registry().run(
+        in_a_chat(project, user), "add_ontology", {"file": "library.ttl"}
+    )
+
+    # A path without a folder in front is counted from the project folder.
+    # The user is shown the file with its full path, the name the ontology
+    # would get, and nothing above the question.
+    (question,) = user.asked
+    assert question.shown == ""
+    assert question.line == (
+        f"The assistant asks to add the file {project.root / 'library.ttl'} to the project, "
+        "as the ontology 'library'."
+    )
+    # After the yes the assistant reads the command's three lines. The path
+    # of the user's file is written for a model: without the project's folder.
+    assert result.ok
+    assert result.text == (
+        "Added ontology 'library': 2 classes, 0 properties, 0 individuals.\n"
+        "  the tool's copy: .semantic-space/ontologies/library/base.ttl\n"
+        "  your file:       library.ttl  (only read, never changed)"
+    )
+    assert "library" in Workspace.load(project.root).config.ontologies
+
+
+@pytest.mark.parametrize(
+    ("answer", "told"),
+    [
+        ("no", "The user said no: the file 'library.ttl' was not added."),
+        ("", "The user did not decide: the file 'library.ttl' was not added."),
+        (
+            "call it books",
+            'The user did not say yes, and wrote: "call it books". '
+            "The file 'library.ttl' was not added.",
+        ),
+    ],
+)
+def test_without_a_yes_nothing_is_added_and_the_assistant_is_told(
+    project: Workspace, answer: str, told: str
+) -> None:
+    result = default_registry().run(
+        in_a_chat(project, User(answer)), "add_ontology", {"file": "library.ttl"}
+    )
+
+    assert result == ToolResult(ok=False, text=told)
+    assert Workspace.load(project.root).config.ontologies == {}
+    assert not project.ontology_dir("library").exists()
+
+
+def test_what_cannot_be_added_is_refused_before_the_user_is_asked(project: Workspace) -> None:
+    add_ontology(project, project.root / "library.ttl")
+    (project.root / "notes.ttl").write_text("This is not an ontology.", encoding="utf-8")
+    user = User()  # any question would find no answer, and fail the test
+    context = in_a_chat(project, user)
+
+    # The name is taken. A model is told the argument, not an option of the command.
+    taken = default_registry().run(context, "add_ontology", {"file": "library.ttl"})
+    assert taken == ToolResult(
+        ok=False,
+        text=(
+            "the project already has an ontology named 'library'; "
+            "choose another name with the argument name"
+        ),
+    )
+    # The file is not an ontology, or is not there.
+    not_one = default_registry().run(context, "add_ontology", {"file": "notes.ttl"})
+    missing = default_registry().run(context, "add_ontology", {"file": "nothing.owl"})
+    assert not not_one.ok
+    assert not missing.ok
+    assert "cannot read" in missing.text
+    assert user.asked == []
+    assert sorted(Workspace.load(project.root).config.ontologies) == ["library"]
+
+
+def test_a_person_is_still_told_the_option_for_a_name_that_is_taken(project: Workspace) -> None:
+    add_ontology(project, project.root / "library.ttl")
+
+    with pytest.raises(StateError) as taken:
+        add_ontology(Workspace.load(project.root), project.root / "library.ttl")
+
+    assert str(taken.value) == (
+        "the project already has an ontology named 'library'; choose another name with --name"
+    )
+    assert taken.value.for_a_model.endswith("choose another name with the argument name")
+
+
+def test_where_nobody_can_be_asked_nothing_is_added_for_a_model(project: Workspace) -> None:
+    context = ToolContext(workspace=project, mode="-p")
+
+    result = default_registry().run(context, "add_ontology", {"file": "library.ttl"})
+
+    assert result.text == (
+        "add_ontology is not run in -p mode: nobody is there to ask. "
+        "A person can do it with 'semantic-agent add'"
+    )
+    assert Workspace.load(project.root).config.ontologies == {}
+
+
+def test_only_the_assistant_has_add_ontology() -> None:
+    assert [agent.name for agent in AGENTS.values() if "add_ontology" in agent.tools] == [
+        "assistant"
+    ]

@@ -71,10 +71,6 @@ from semantic_agent.cli_memory import memory_app
 from semantic_agent.cli_p import p_mode
 from semantic_agent.cli_proposal import proposal_app, propose_app
 from semantic_agent.cli_tool import tool_app
-from semantic_agent.ontology import (
-    OntologyError,
-)
-from semantic_agent.state import StateError, add_ontology, shown_path
 from semantic_agent.workspace import (
     ManifestError,
     create_manifest,
@@ -344,21 +340,9 @@ def add(
     move or delete it without changing the project.
     """
 
-    ws = load_workspace(workspace)
-    try:
-        ws, name = add_ontology(ws, file, name)
-        ontology = ws.load_snapshot(name).ontology
-    except (StateError, OntologyError) as error:
-        fail(str(error))
-
-    typer.echo(
-        f"Added ontology '{name}': {len(ontology.classes)} classes, "
-        f"{len(ontology.properties)} properties, {len(ontology.individuals)} individuals."
-    )
-    typer.echo(f"  the tool's copy: {shown_path(ws.ontology_base(name), ws)}")
-    typer.echo(
-        f"  your file:       {shown_path(ws.ontology_origin(name), ws)}  (only read, never changed)"
-    )
+    # The work is the tool's (see tools/ontology_tools.py). The file is read
+    # as the terminal reads it, from the folder you are in.
+    run_tool(load_workspace(workspace), "add_ontology", file=str(file), name=name)
 
 
 @app.command()

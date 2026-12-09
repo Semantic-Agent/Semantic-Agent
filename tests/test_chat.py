@@ -2343,6 +2343,41 @@ def test_without_a_yes_the_block_stays_working_material(
     assert model.sent[1].answers[0].text == told.format(block=as_named)
 
 
+def test_an_ontology_the_assistant_added_is_known_to_its_other_tools_at_once(
+    workspace: Workspace,
+) -> None:
+    (workspace.root / "papers.ttl").write_text(
+        "@prefix : <http://example.org/papers#> .\n"
+        "@prefix owl: <http://www.w3.org/2002/07/owl#> .\n"
+        ":Paper a owl:Class .\n",
+        encoding="utf-8",
+    )
+    # In one turn: the assistant asks to add the file, and then looks at
+    # the new ontology with another tool.
+    model = ScriptedProvider(
+        [
+            calls(("add_ontology", {"file": "papers.ttl"})),
+            calls(("search_entities", {"ontology": "papers", "text": "paper"})),
+            says("It has one class, Paper."),
+        ]
+    )
+    person = Person(answers=["yes"])
+    chat = start_chat(workspace, model, person)
+
+    chat.handle("Add papers.ttl and tell me what is in it.")
+
+    assert person.questions == [
+        f"The assistant asks to add the file {workspace.root / 'papers.ttl'} to the project, "
+        "as the ontology 'papers'. [y]es / [n]o, or type what you want instead: "
+    ]
+    # The chat read the project again after the add, so the second tool
+    # found the ontology that had just been added.
+    (found,) = model.sent[2].answers
+    assert found.ok, found.text
+    assert "Paper" in found.text
+    assert "papers" in chat.workspace.config.ontologies
+
+
 def test_the_assistant_asks_to_start_the_endpoint_and_the_user_says_no(tmp_path: Path) -> None:
     # A project with an endpoint, which is stopped. (No server is started in
     # this test: the user says no.)

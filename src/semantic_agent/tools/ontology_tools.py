@@ -1,4 +1,4 @@
-"""Tools for looking at an ontology, and for writing one out as a file.
+"""Tools for looking at an ontology, for writing one out as a file, and for taking one in.
 
 * ``list_ontologies``   which ontologies the workspace has
 * ``search_entities``   find classes, properties and individuals by name
@@ -7,6 +7,7 @@
 * ``class_schema``      the JSON Schema of the Python class built for a class
 * ``inspect_ontology``  one ontology whole: a summary, then everything in it
 * ``export_ontology``   one ontology, with its accepted changes, as one file
+* ``add_ontology``      take an ontology file of the user's into the project
 
 The first six only read. They work on the records (``ontology/records.py``);
 no endpoint has to be running.
@@ -19,10 +20,16 @@ the file with its full path. What makes an export impossible (a file that
 is there and is not to be replaced, a file of an ontology, an ending that
 names no format) is found before the user is asked.
 
-``inspect_ontology`` writes the text that ``semantic-agent inspect`` shows,
-and ``export_ontology`` does the work of ``semantic-agent export``. Each
-command runs its tool and prints what it gives (``run_tool`` in
-``cli_common.py``), so a command and its tool cannot come to differ.
+``add_ontology`` reads a file from anywhere on this machine and copies it
+into the project: it reaches outside the project too, and is asked for in
+the same way. The file is only read. A file that is no ontology, and a name
+that is taken, are found before the user is asked.
+
+``inspect_ontology`` writes the text that ``semantic-agent inspect`` shows;
+``export_ontology`` and ``add_ontology`` do the work of ``semantic-agent
+export`` and ``semantic-agent add``. Each command runs its tool and prints
+what it gives (``run_tool`` in ``cli_common.py``), so a command and its
+tool cannot come to differ.
 """
 
 from __future__ import annotations
@@ -45,6 +52,7 @@ from semantic_agent.ontology import (
 from semantic_agent.ontology.formats import rdflib_format_of
 from semantic_agent.ontology.records import short_name
 from semantic_agent.ontology.tree import class_tree, classes_standing_alone
+from semantic_agent.state import add_ontology, name_to_add_as, shown_path
 from semantic_agent.tools.registry import Arguments, Question, Tool, ToolContext, ToolError
 
 # Imports under TYPE_CHECKING are only used by the type checker (mypy), not
@@ -729,6 +737,83 @@ def _the_file(context: ToolContext, written: str) -> Path:
 
 
 # ---------------------------------------------------------------------------
+# add_ontology
+# ---------------------------------------------------------------------------
+
+
+class AddOntologyArguments(Arguments):
+    file: str = Field(
+        description=(
+            "The path of the ontology file to add, in any common OWL format. A path "
+            "without a folder in front is counted from the project folder."
+        )
+    )
+    name: str | None = Field(
+        default=None,
+        description=(
+            "What to call the ontology in the project: small letters, digits, '-' and "
+            "'_'. Left out, the name is made from the file's name."
+        ),
+    )
+
+
+def add_ontology_tool(context: ToolContext, arguments: AddOntologyArguments) -> str:
+    """Take an ontology file of the user's into the project.
+
+    The file is copied into the project's workspace, and the project works
+    from that copy. The user's file is only read (see ``state.py``).
+
+    Returns three lines: what the ontology holds, where the copy is, and
+    which file it was made from.
+
+    Raises:
+        StateError: if the name is taken or cannot be used, or the manifest
+            or ``state.json`` cannot be written.
+        OntologyError: if the file cannot be read as an ontology.
+    """
+
+    file = _the_file(context, arguments.file)
+    # The project is loaded again by ``add_ontology``, with the new ontology in it.
+    workspace, name = add_ontology(context.workspace, file, arguments.name)
+    ontology = workspace.load_snapshot(name).ontology
+    lines = [
+        f"Added ontology '{name}': {len(ontology.classes)} classes, "
+        f"{len(ontology.properties)} properties, {len(ontology.individuals)} individuals.",
+        f"  the tool's copy: {shown_path(workspace.ontology_base(name), workspace)}",
+        f"  your file:       {shown_path(workspace.ontology_origin(name), workspace)}"
+        "  (only read, never changed)",
+    ]
+    return "\n".join(lines)
+
+
+def _to_add(context: ToolContext, arguments: AddOntologyArguments) -> Question:
+    """Say which file would be added, and under which name, as a question for the user.
+
+    The user is shown the file with its full path: the assistant may have
+    named it by a short one.
+
+    Raises:
+        StateError, OntologyError: if the file cannot be added. Then the
+            user is not asked, and the model reads the error.
+    """
+
+    file = _the_file(context, arguments.file)
+    # Everything that can be known without writing is looked at now: the
+    # file is read, and the name is made and compared with those in use.
+    name = name_to_add_as(context.workspace, file, arguments.name)
+    not_added = f"the file '{file.name}' was not added."
+    return Question(
+        shown="",  # there is nothing to read first: the question says it all
+        line=(
+            f"The assistant asks to add the file {file.resolve()} to the project, "
+            f"as the ontology '{name}'."
+        ),
+        not_done=not_added,
+        undecided=not_added,
+    )
+
+
+# ---------------------------------------------------------------------------
 # The tools of this file
 # ---------------------------------------------------------------------------
 
@@ -853,5 +938,28 @@ TOOLS = [
         parameters=ExportOntologyArguments,
         handler=export_ontology_tool,
         question=_to_export,
+    ),
+    Tool(
+        name="add_ontology",
+        group="ontology",
+        # A file is read from where the call says, which may be anywhere on
+        # this machine: that reaches outside the project.
+        effect="outside",
+        command="add",
+        description=(
+            "Ask to take an ontology file of the user's into the project. The user is "
+            "asked first, with the full path of the file and the name the ontology "
+            "would get, and it is done only if they say yes. The file is copied into "
+            "the project and the project works from the copy; the user's file is only "
+            "read. A path without a folder in front is counted from the project "
+            "folder. Give a name, or leave it out and it is made from the file's "
+            "name; a name that is in use is refused. The answer says how many "
+            "classes, properties and individuals the ontology has; its name then "
+            "works in every other tool. Use it when the user wants to work on an "
+            "ontology the project does not have yet."
+        ),
+        parameters=AddOntologyArguments,
+        handler=add_ontology_tool,
+        question=_to_add,
     ),
 ]

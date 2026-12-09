@@ -148,8 +148,12 @@ def load_workspace(folder: Path | None, *, state_must_be_readable: bool = True) 
     return workspace
 
 
-def run_tool(workspace: Workspace, name: str, **arguments: object) -> None:
+def run_tool(workspace: Workspace, name: str, /, **arguments: object) -> None:
     """Run the tool called ``name`` for the person at the terminal, and print what it gives.
+
+    (The "/" says that the project and the tool's name are given by their
+    place, never as ``name=...``. So a tool may have an argument that is
+    itself called ``name``, as ``add_ontology`` has.)
 
     A terminal command that has a tool does no work of its own. It turns
     what was typed into the tool's arguments and calls this function, as
@@ -172,7 +176,7 @@ def run_tool(workspace: Workspace, name: str, **arguments: object) -> None:
     _run_and_print(ToolContext(workspace=workspace), name, arguments)
 
 
-def run_tool_as(person: str, workspace: Workspace, name: str, **arguments: object) -> None:
+def run_tool_as(person: str, workspace: Workspace, name: str, /, **arguments: object) -> None:
     """Do what ``run_tool`` does, for a tool that records who decided.
 
     ``person`` is the name of whoever typed the command (see

@@ -161,6 +161,10 @@ changed something.
 
 Ctrl-C stops the assistant's current turn; the chat goes on."""
 
+# The tools after which the project declares something else than before, so
+# that the chat reads it again at once: a new ontology is in the manifest.
+_TOOLS_THAT_CHANGE_THE_PROJECT = ("add_ontology",)
+
 # The chat's own commands that are nothing without what follows them: an
 # id, a level, a number, a path. Typed alone, each is answered with how it
 # is typed (see ``_how_it_is_typed``).
@@ -603,6 +607,10 @@ class ChatSession:
             """
 
             keep_the_record()
+            if call.ok and call.name in _TOOLS_THAT_CHANGE_THE_PROJECT:
+                # The project is not what it was when the turn began: the
+                # tools called next in this turn must see it as it is now.
+                self._read_the_project_again()
             self._show_call(call)
 
         working = self.io.working or nullcontext
@@ -620,6 +628,9 @@ class ChatSession:
                 # Only if this chat's output can show words while they are written.
                 on_text=self._write if self.io.writing is not None else None,
                 on_call=after_a_call,
+                # The project may be read again in the middle of a turn
+                # (see ``after_a_call`` above): each tool gets what holds then.
+                context_now=lambda: self.context,
                 # The record in the file holds the reply before its tools
                 # run: a tool may read it (show_cost).
                 before_tools=keep_the_record,
@@ -1012,19 +1023,32 @@ class ChatSession:
             "the terminal command '%s' was run in the chat; exit status %d", ran.name, ran.status
         )
 
-        # Read the project again. (If it cannot be read now, the next
-        # command or message says so; the chat keeps what it had.)
-        try:
-            self.workspace = Workspace.load(self.workspace.root)
-        except SemanticAgentError as error:
-            self.io.show(f"Error: {error}")
+        # The command may have changed the project (a new ontology, other
+        # settings): the chat does not go on with what it had.
+        if not self._read_the_project_again():
             return
-        self.context = self._context_for_the_tools()
 
         # Tell the assistant, unless the command failed or only looked.
         if ran.status == 0 and not ran.only_looked:
             answered = f"It answered: {ran.first_line}" if ran.first_line else "It printed nothing."
             self._note(f"The person ran the command '{line[1:].strip()}'. {answered}")
+
+    def _read_the_project_again(self) -> bool:
+        """Load the project anew, and hand it to the tools. Returns False if that failed.
+
+        Done after something may have changed what the project declares: a
+        terminal command typed after "/", or a tool that adds an ontology.
+        If the project cannot be read now, the error is shown and the chat
+        keeps what it had; the next command or message says so again.
+        """
+
+        try:
+            self.workspace = Workspace.load(self.workspace.root)
+        except SemanticAgentError as error:
+            self.io.show(f"Error: {error}")
+            return False
+        self.context = self._context_for_the_tools()
+        return True
 
     # -- deciding and looking --
 

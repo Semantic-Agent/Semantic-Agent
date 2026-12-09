@@ -167,6 +167,7 @@ def take_turn(
     on_text: Callable[[str], None] | None = None,
     on_call: Callable[[CallRecord], None] | None = None,
     before_tools: Callable[[], None] | None = None,
+    context_now: Callable[[], ToolContext] | None = None,
 ) -> Turn:
     """Send one message, and run tools until the model answers in words.
 
@@ -187,6 +188,13 @@ def take_turn(
     its reply is in ``record`` and before the first tool is run. Whoever
     keeps the record in a file saves it there, so that a tool which reads
     the record of its own run (``show_cost``) finds it up to date.
+
+    ``context_now`` gives the context that holds at this moment. A tool can
+    change the project in the middle of a turn (``add_ontology`` declares a
+    new ontology), and the tools called after it must see the project as it
+    is then. Whoever loads the project again after such a tool, as a chat
+    does, passes this function; it is asked before every tool call, and
+    ``context`` is what the turn begins with.
 
     This function does not raise when the model cannot be reached or a
     person presses Ctrl-C: the returned ``Turn`` says so, and says what the
@@ -333,6 +341,10 @@ def take_turn(
                     "Make the call again, with its arguments as one JSON object."
                 )
             else:
+                if context_now is not None:
+                    # The project as it is now: an earlier call of this
+                    # turn may have changed it.
+                    context = context_now()
                 try:
                     result = registry.run(context, call.name, call.arguments)
                     ok, answer = result.ok, result.text

@@ -44,6 +44,7 @@ from __future__ import annotations
 import logging
 import os
 import re
+from dataclasses import dataclass
 from time import monotonic
 from typing import TYPE_CHECKING, Any
 
@@ -139,63 +140,23 @@ def add_ontology(
 
     # One program changes a project at a time (see lock.py).
     with project_lock(workspace.space):
-        # Step 1: the name.
-        if name is None:
-            name = name_from(file)
-        log.debug("taking the file %s into the project as the ontology '%s'", file, name)
         # Read the manifest again: another program may have changed it since
         # `workspace` was loaded.
         workspace = Workspace.load(workspace.root)
-        if name in workspace.config.ontologies:
-            if _stopped_before_the_summary(workspace, name, file):
-                # An earlier 'add' of this file left its copy and its entry
-                # in the manifest. Only the last step is missing: do it now.
-                log.debug("an earlier 'add' of '%s' stopped before state.json: finishing it", name)
-                record_state(workspace, name, changes=0)
-                return workspace, name
-            msg = (
-                f"the project already has an ontology named '{name}'; "
-                "choose another name with --name"
-            )
-            raise StateError(msg)
 
-        # Step 2: make sure the file is an ontology we can read, before anything
-        # is written. (This raises OntologyError if it is not.)
-        load_graph(file)
-
-        # Step 3: how the manifest names your file. A file inside the project
-        # folder is named relative to it, so that the project can be moved. A
-        # file elsewhere keeps its full path; it only says where the ontology
-        # came from, and the tool works from its copy.
+        # Steps 1 to 4 look and write nothing (see ``_what_to_add``).
+        planned = _what_to_add(workspace, file, name)
+        name = planned.name
+        log.debug("taking the file %s into the project as the ontology '%s'", file, name)
+        if planned.manifest is None:
+            # An earlier 'add' of this file left its copy and its entry
+            # in the manifest. Only the last step is missing: do it now.
+            log.debug("an earlier 'add' of '%s' stopped before state.json: finishing it", name)
+            record_state(workspace, name, changes=0)
+            return workspace, name
+        document = planned.manifest
+        recorded = planned.recorded
         full_path = file.resolve()
-        project = workspace.root.resolve()
-        if full_path.is_relative_to(project):
-            # `as_posix()` writes the path with "/" on every system.
-            recorded = full_path.relative_to(project).as_posix()
-        else:
-            recorded = full_path.as_posix()
-
-        # Step 4: declare the ontology in the manifest, in memory first.
-        document = _manifest_with(workspace, name, recorded)
-
-        # A name stands for one ontology. If the folder of this name still
-        # holds an overlay or a removed list, an ontology of this name was
-        # here before (and left the manifest by 'init --force' or by hand).
-        # Its accepted changes would silently become changes of the new one.
-        left_over = [
-            path.name
-            for path in (workspace.ontology_overlay(name), workspace.ontology_removed(name))
-            if path.exists()
-        ]
-        if left_over:
-            folder = shown_path(workspace.ontology_dir(name), workspace)
-            msg = (
-                f"the folder {folder} is left from an earlier ontology named '{name}' "
-                f"and holds its accepted changes ({', '.join(left_over)}). "
-                "Move the folder away and add the file again, "
-                "or choose another name with --name"
-            )
-            raise StateError(msg)
 
         # Step 5: copy your file into the workspace, then write the manifest,
         # then the summary.
@@ -225,6 +186,97 @@ def add_ontology(
         workspace = Workspace.load(workspace.root)
         record_state(workspace, name, changes=0)  # nothing has been accepted on it yet
         return workspace, name
+
+
+def name_to_add_as(workspace: Workspace, file: Path, name: str | None = None) -> str:
+    """Return the name under which ``file`` would be added, and write nothing.
+
+    Everything ``add_ontology`` refuses is refused here in the same words.
+    Whoever asks a person first whether to add the file (the tool
+    ``add_ontology``) looks here before asking.
+
+    Raises:
+        StateError, OntologyError: as ``add_ontology``, for what can be
+            known without writing.
+    """
+
+    return _what_to_add(Workspace.load(workspace.root), file, name).name
+
+
+# `frozen=True` makes the object read-only after it is created.
+@dataclass(frozen=True)
+class _Planned:
+    """What an ``add`` would do, found out without writing anything."""
+
+    name: str  # what the ontology is called in the project
+    recorded: str  # how the manifest names the user's file
+    # The text of the manifest with the ontology declared in it. ``None`` if
+    # an earlier ``add`` of this file wrote it already and stopped before its
+    # last step: then only that step is left to do.
+    manifest: str | None
+
+
+def _what_to_add(workspace: Workspace, file: Path, name: str | None) -> _Planned:
+    """Look at everything an ``add`` depends on, and say what it would do.
+
+    These are steps 1 to 4 of ``add_ontology``. Nothing is written.
+
+    Raises:
+        StateError: if the name is taken or cannot be used, or the folder of
+            that name still holds the accepted changes of an earlier ontology.
+        OntologyError: if the file cannot be read as an ontology.
+    """
+
+    # Step 1: the name.
+    if name is None:
+        name = name_from(file)
+    if name in workspace.config.ontologies:
+        if _stopped_before_the_summary(workspace, name, file):
+            return _Planned(name=name, recorded="", manifest=None)
+        # A person chooses a name with an option of the command; a model
+        # that uses the tool, with an argument (see errors.py).
+        msg = f"the project already has an ontology named '{name}'; choose another name with "
+        raise StateError(msg + "--name", for_a_model=msg + "the argument name")
+
+    # Step 2: make sure the file is an ontology we can read, before anything
+    # is written. (This raises OntologyError if it is not.)
+    load_graph(file)
+
+    # Step 3: how the manifest names your file. A file inside the project
+    # folder is named relative to it, so that the project can be moved. A
+    # file elsewhere keeps its full path; it only says where the ontology
+    # came from, and the tool works from its copy.
+    full_path = file.resolve()
+    project = workspace.root.resolve()
+    if full_path.is_relative_to(project):
+        # `as_posix()` writes the path with "/" on every system.
+        recorded = full_path.relative_to(project).as_posix()
+    else:
+        recorded = full_path.as_posix()
+
+    # Step 4: declare the ontology in the manifest, in memory first.
+    document = _manifest_with(workspace, name, recorded)
+
+    # A name stands for one ontology. If the folder of this name still
+    # holds an overlay or a removed list, an ontology of this name was
+    # here before (and left the manifest by 'init --force' or by hand).
+    # Its accepted changes would silently become changes of the new one.
+    left_over = [
+        path.name
+        for path in (workspace.ontology_overlay(name), workspace.ontology_removed(name))
+        if path.exists()
+    ]
+    if left_over:
+        folder = shown_path(workspace.ontology_dir(name), workspace)
+        msg = (
+            f"the folder {folder} is left from an earlier ontology named '{name}' "
+            f"and holds its accepted changes ({', '.join(left_over)}). "
+            "Move the folder away and add the file again, "
+            "or choose another name with "
+        )
+        raise StateError(msg + "--name", for_a_model=msg + "the argument name")
+
+    return _Planned(name=name, recorded=recorded, manifest=document)
 
 
 def _stopped_before_the_summary(workspace: Workspace, name: str, file: Path) -> bool:
@@ -266,8 +318,8 @@ def name_from(file: Path) -> str:
     # and "_" are kept; everything else becomes "-".
     name = re.sub(r"[^a-z0-9_]+", "-", file.stem.lower()).strip("-")
     if not name:
-        msg = f"cannot make a name from '{file.name}'; give one with --name"
-        raise StateError(msg)
+        msg = f"cannot make a name from '{file.name}'; give one with "
+        raise StateError(msg + "--name", for_a_model=msg + "the argument name")
     return name
 
 

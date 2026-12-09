@@ -438,9 +438,10 @@ def test_proposal_problems_come_back_as_explanations(context: ToolContext) -> No
 TOOLS_THAT_DECIDE = {"accept_proposal", "reject_proposal", "verify_block", "unverify_block"}
 
 # The tools that reach outside the project: two start and stop a server on
-# this machine, one writes a file where it is told to. They decide nothing,
-# and are asked for in the same way.
-TOOLS_THAT_REACH_OUTSIDE = {"start_endpoint", "stop_endpoint", "export_ontology"}
+# this machine, one writes a file where it is told to, one reads a file from
+# anywhere into the project. They decide nothing, and are asked for in the
+# same way.
+TOOLS_THAT_REACH_OUTSIDE = {"start_endpoint", "stop_endpoint", "export_ontology", "add_ontology"}
 
 
 def test_four_tools_decide_and_they_say_so() -> None:
@@ -561,6 +562,8 @@ def arguments_for_every_tool(
         "stop_endpoint": {},
         # Never run here, for want of a yes: no file is written.
         "export_ontology": {"ontology": "library", "to": "exported.ttl"},
+        # Never run here either: no ontology is added.
+        "add_ontology": {"file": "library.ttl", "name": "books"},
     }
 
 

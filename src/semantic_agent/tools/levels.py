@@ -106,5 +106,4 @@ COMMANDS_WITH_NO_TOOL_YET = (
     "agent show",
     # They reach outside the project, or cost something.
     "agent run",
-    "add",
 )
