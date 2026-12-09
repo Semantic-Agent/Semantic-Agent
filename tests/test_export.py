@@ -10,9 +10,11 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
+from semantic_agent.agents import AGENTS
 from semantic_agent.cli import app
 from semantic_agent.ontology import OntologyError, export_ontology, load_graph, load_ontology
 from semantic_agent.ontology.formulas import say_the_same
+from semantic_agent.tools import Question, ToolContext, ToolResult, default_registry
 from semantic_agent.workspace import Workspace, write_manifest
 
 runner = CliRunner()
@@ -306,3 +308,193 @@ def test_export_command_never_writes_over_a_file_of_another_ontology(
     assert "of 'papers'" in result.output
     assert "export to another file" in result.output
     assert target.read_text(encoding="utf-8") == before
+
+
+# ----- the tool: the assistant asks to export, and is run only after the user's yes --------
+#
+# ``export_ontology`` does what the command does. It writes a file, which
+# reaches outside the project, so for a model it is run only after a yes.
+
+
+class User:
+    """Stands in for the user at the keyboard: answers each question with the next answer."""
+
+    def __init__(self, *answers: str) -> None:
+        self.answers = list(answers)
+        self.asked: list[Question] = []
+
+    def ask(self, question: Question) -> str:
+        self.asked.append(question)
+        return self.answers.pop(0)
+
+
+def in_a_chat(folder: Path, user: User) -> ToolContext:
+    """The context of a tool that the assistant calls in a chat with this user."""
+
+    return ToolContext(workspace=Workspace.load(folder), mode="manual", ask=user.ask)
+
+
+def test_the_command_prints_what_the_tool_gives(tmp_path: Path) -> None:
+    make_workspace(tmp_path)
+    target = tmp_path / "out.ttl"
+    context = ToolContext(workspace=Workspace.load(tmp_path))
+
+    by_the_tool = default_registry().run_for_a_person(
+        context, "export_ontology", {"ontology": "library", "to": str(target)}
+    )
+    target.unlink()
+    typed = runner.invoke(
+        app, ["export", "library", "--to", str(target), "--project", str(tmp_path)]
+    )
+
+    assert by_the_tool.ok
+    assert typed.output == f"{by_the_tool.text}\n"
+    assert typed.output == f"Exported library: 14 statements to {target}\n"
+
+
+def test_the_assistant_exports_only_after_the_users_yes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project = tmp_path / "project"
+    project.mkdir()
+    make_workspace(project)
+    # The program runs in another folder than the project's.
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.chdir(elsewhere)
+    user = User("yes")
+
+    result = default_registry().run(
+        in_a_chat(project, user), "export_ontology", {"ontology": "library", "to": "out.ttl"}
+    )
+
+    # A path without a folder in front is counted from the project folder,
+    # and the user is shown the file with its full path, and nothing above.
+    (question,) = user.asked
+    assert question.shown == ""
+    assert question.line == f"The assistant asks to export 'library' to {project / 'out.ttl'}."
+    # After the yes the assistant reads the command's line.
+    assert result == ToolResult(ok=True, text="Exported library: 14 statements to out.ttl")
+    assert NS + "Novel" in load_ontology(project / "out.ttl").classes
+    assert not (elsewhere / "out.ttl").exists()
+
+
+@pytest.mark.parametrize(
+    ("answer", "told"),
+    [
+        ("no", "The user said no: 'library' was not exported."),
+        ("", "The user did not decide: 'library' was not exported."),
+        (
+            "as N-Triples please",
+            'The user did not say yes, and wrote: "as N-Triples please". '
+            "'library' was not exported.",
+        ),
+    ],
+)
+def test_without_a_yes_nothing_is_exported_and_the_assistant_is_told(
+    tmp_path: Path, answer: str, told: str
+) -> None:
+    make_workspace(tmp_path)
+
+    result = default_registry().run(
+        in_a_chat(tmp_path, User(answer)),
+        "export_ontology",
+        {"ontology": "library", "to": "out.ttl"},
+    )
+
+    assert result == ToolResult(ok=False, text=told)
+    assert not (tmp_path / "out.ttl").exists()
+
+
+def test_a_file_that_exists_is_replaced_only_with_force_and_the_question_says_so(
+    tmp_path: Path,
+) -> None:
+    make_workspace(tmp_path)
+    target = write(tmp_path / "out.ttl", "# an earlier export\n")
+    user = User("yes")
+    context = in_a_chat(tmp_path, user)
+    arguments = {"ontology": "library", "to": "out.ttl"}
+
+    # Without force the assistant reads at once that the file is there.
+    # The user is not asked, and the file is as it was.
+    without = default_registry().run(context, "export_ontology", arguments)
+    assert without == ToolResult(
+        ok=False,
+        text="out.ttl already exists; set force to true to ask the user to replace it",
+    )
+    assert user.asked == []
+    assert target.read_text(encoding="utf-8") == "# an earlier export\n"
+
+    # With force the user is asked, and told that a file is replaced.
+    replaced = default_registry().run(context, "export_ontology", {**arguments, "force": True})
+    (question,) = user.asked
+    assert question.line == (
+        f"The assistant asks to export 'library' to {target}, replacing the file that is there."
+    )
+    assert replaced.ok
+    assert NS + "Novel" in load_ontology(target).classes
+
+
+@pytest.mark.parametrize(
+    ("to", "why"),
+    [
+        ("library.ttl", "library.ttl is your own file of 'library'; export to another file"),
+        ("out.pdf", "out.pdf: not an RDF file ending"),
+    ],
+)
+def test_an_export_that_cannot_be_made_is_refused_before_the_user_is_asked(
+    tmp_path: Path, to: str, why: str
+) -> None:
+    make_workspace(tmp_path)
+    user = User()  # any question would find no answer, and fail the test
+    before = (tmp_path / "library.ttl").read_text(encoding="utf-8")
+
+    result = default_registry().run(
+        in_a_chat(tmp_path, user),
+        "export_ontology",
+        {"ontology": "library", "to": to, "force": True},
+    )
+
+    assert not result.ok
+    assert result.text.startswith(why)
+    assert user.asked == []
+    assert (tmp_path / "library.ttl").read_text(encoding="utf-8") == before
+
+
+def test_a_path_as_a_tool_writes_it_for_a_model_is_read_back(tmp_path: Path) -> None:
+    # What a model reads never holds the full path of the project: a tool
+    # writes it as <workspace>. A model may hand such a path back.
+    make_workspace(tmp_path)
+    user = User("no")
+
+    default_registry().run(
+        in_a_chat(tmp_path, user),
+        "export_ontology",
+        {"ontology": "library", "to": "<workspace>/exports/out.ttl"},
+    )
+
+    (question,) = user.asked
+    assert question.line == (
+        f"The assistant asks to export 'library' to {tmp_path / 'exports' / 'out.ttl'}."
+    )
+
+
+def test_where_nobody_can_be_asked_nothing_is_exported_for_a_model(tmp_path: Path) -> None:
+    make_workspace(tmp_path)
+    context = ToolContext(workspace=Workspace.load(tmp_path), mode="-p")
+
+    result = default_registry().run(
+        context, "export_ontology", {"ontology": "library", "to": "out.ttl"}
+    )
+
+    assert result.text == (
+        "export_ontology is not run in -p mode: nobody is there to ask. "
+        "A person can do it with 'semantic-agent export'"
+    )
+    assert not (tmp_path / "out.ttl").exists()
+
+
+def test_only_the_assistant_has_export_ontology() -> None:
+    assert [agent.name for agent in AGENTS.values() if "export_ontology" in agent.tools] == [
+        "assistant"
+    ]

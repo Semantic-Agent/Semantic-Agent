@@ -287,6 +287,8 @@ ASSISTANT = Agent(
         # in the same way.
         "start_endpoint",
         "stop_endpoint",
+        # The one that writes a file where it is told to: asked for too.
+        "export_ontology",
     ),
     result=NoResult,
     check=_talks,

@@ -1,4 +1,4 @@
-"""Tools for looking at an ontology.
+"""Tools for looking at an ontology, and for writing one out as a file.
 
 * ``list_ontologies``   which ontologies the workspace has
 * ``search_entities``   find classes, properties and individuals by name
@@ -6,18 +6,29 @@
 * ``class_tree``        the class hierarchy, or a part of it, as an indented tree
 * ``class_schema``      the JSON Schema of the Python class built for a class
 * ``inspect_ontology``  one ontology whole: a summary, then everything in it
+* ``export_ontology``   one ontology, with its accepted changes, as one file
 
-All six only read. They work on the records (``ontology/records.py``); no
-endpoint has to be running.
+The first six only read. They work on the records (``ontology/records.py``);
+no endpoint has to be running.
 
-``inspect_ontology`` writes the text that ``semantic-agent inspect`` shows.
-That command runs this tool and prints what it gives (``run_tool`` in
-``cli_common.py``), so the command and the tool cannot come to differ.
+``export_ontology`` writes a file where it is told to, which may be anywhere
+on this machine: that reaches outside the project, so its effect is
+"outside". For a model it is run only after the user's yes in a chat, and
+not at all where nobody can be asked (see ``levels.py``). The user is shown
+the file with its full path. What makes an export impossible (a file that
+is there and is not to be replaced, a file of an ontology, an ending that
+names no format) is found before the user is asked.
+
+``inspect_ontology`` writes the text that ``semantic-agent inspect`` shows,
+and ``export_ontology`` does the work of ``semantic-agent export``. Each
+command runs its tool and prints what it gives (``run_tool`` in
+``cli_common.py``), so a command and its tool cannot come to differ.
 """
 
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from pydantic import Field
@@ -27,11 +38,14 @@ from semantic_agent.ontology import (
     ClassRecord,
     IndividualRecord,
     Ontology,
+    OntologyError,
     PropertyRecord,
+    export_ontology,
 )
+from semantic_agent.ontology.formats import rdflib_format_of
 from semantic_agent.ontology.records import short_name
 from semantic_agent.ontology.tree import class_tree, classes_standing_alone
-from semantic_agent.tools.registry import Arguments, Tool, ToolContext, ToolError
+from semantic_agent.tools.registry import Arguments, Question, Tool, ToolContext, ToolError
 
 # Imports under TYPE_CHECKING are only used by the type checker (mypy), not
 # when the program runs.
@@ -562,6 +576,159 @@ def _add_detail(lines: list[str], title: str, items: list[str]) -> None:
 
 
 # ---------------------------------------------------------------------------
+# export_ontology
+# ---------------------------------------------------------------------------
+
+
+class ExportOntologyArguments(Arguments):
+    ontology: str = Field(description="The name of the ontology to export, as the manifest has it.")
+    to: str = Field(
+        description=(
+            "The file to write. Its ending names the format: .ttl (Turtle), .owl, .rdf "
+            "or .xml (RDF/XML), .nt (N-Triples) or .jsonld. A path without a folder in "
+            "front is counted from the project folder."
+        )
+    )
+    force: bool = Field(
+        default=False,
+        description=(
+            "Replace the file if it exists. Left out, an export to a file that exists is refused."
+        ),
+    )
+
+
+def export_ontology_tool(context: ToolContext, arguments: ExportOntologyArguments) -> str:
+    """Write an ontology, together with its accepted changes, as one file.
+
+    The original ontology file is never changed; the export goes to another
+    file. What is written is read back and compared before it is kept (see
+    ``ontology/export.py``).
+
+    Raises:
+        ManifestError: if the project has no ontology of that name.
+        OntologyError: if the export cannot be made (see ``_where_to_export``),
+            or what was written does not read back as the ontology.
+    """
+
+    workspace = context.workspace
+    name = arguments.ontology
+    # Looked at again here, though the user may just have been asked: the
+    # files may have changed since, and a person is not asked at all.
+    target, _replaces = _where_to_export(context, arguments)
+    statements = export_ontology(
+        workspace.ontology_source(name),
+        workspace.ontology_overlay(name),
+        target,
+        removed=workspace.ontology_removed(name),
+        overwrite=arguments.force,
+    )
+    return f"Exported {name}: {statements} statements to {arguments.to}"
+
+
+def _to_export(context: ToolContext, arguments: ExportOntologyArguments) -> Question:
+    """Say what the export would write, as a question for the user.
+
+    The user is shown the file with its full path: the assistant may have
+    named it by a short one, and they say yes to a place on their disk.
+
+    Raises:
+        ManifestError, OntologyError: if the export cannot be made. Then the
+            user is not asked, and the model reads the error.
+    """
+
+    target, replaces = _where_to_export(context, arguments)
+    replacing = ", replacing the file that is there" if replaces else ""
+    not_exported = f"'{arguments.ontology}' was not exported."
+    return Question(
+        shown="",  # there is nothing to read first: the question says it all
+        line=(
+            f"The assistant asks to export '{arguments.ontology}' to {target.resolve()}{replacing}."
+        ),
+        not_done=not_exported,
+        undecided=not_exported,
+    )
+
+
+def _where_to_export(context: ToolContext, arguments: ExportOntologyArguments) -> tuple[Path, bool]:
+    """Return the file an export would write, and whether it would replace one.
+
+    Everything that makes the export impossible is looked for here, before
+    the user is asked and before anything is written.
+
+    Raises:
+        ManifestError: if the project has no ontology of that name.
+        OntologyError: if the ending of the file names no RDF format, the
+            file is your own file of an ontology or one the project keeps
+            of an ontology, it is a folder, or it exists and is not to be
+            replaced.
+    """
+
+    workspace = context.workspace
+    workspace.require_ontology(arguments.ontology)
+    to = arguments.to  # the file as it was written: every message names it so
+    target = _the_file(context, to)
+
+    # The ending chooses the format; one that names none is refused here.
+    # (The message is made from the path as it was written.)
+    rdflib_format_of(Path(to))
+
+    # Your own file of an ontology is never written to, by an export
+    # either; nor is a file that the project keeps for an ontology. That
+    # holds for every ontology of the project, not only the one exported:
+    # with force, the export would otherwise replace another one's file.
+    # (`resolve()` gives the full path, so "./a.owl" and "a.owl" compare equal.)
+    # The removed lists and the manifest are not looked for: their endings
+    # are not those of an RDF format, so an export to one of them is refused
+    # in any case.
+    for other in workspace.config.ontologies:
+        origin = workspace.ontology_origin(other)
+        if origin.exists() and target.resolve() == origin.resolve():
+            msg = f"{to} is your own file of '{other}'; export to another file"
+            raise OntologyError(msg)
+        kept = [workspace.ontology_base(other), workspace.ontology_overlay(other)]
+        if target.resolve() in [path.resolve() for path in kept]:
+            msg = f"{to} is a file that the project keeps of '{other}'; export to another file"
+            raise OntologyError(msg)
+
+    if target.is_dir():
+        msg = f"{to} is a folder; name a file to write"
+        raise OntologyError(msg)
+
+    replaces = target.exists()
+    if replaces and not arguments.force:
+        # A person replaces a file with an option of the command; a model
+        # with an argument of the tool, and then the user is asked.
+        msg = f"{to} already exists; "
+        raise OntologyError(
+            msg + "pass --force to replace it",
+            for_a_model=msg + "set force to true to ask the user to replace it",
+        )
+    return target, replaces
+
+
+def _the_file(context: ToolContext, written: str) -> Path:
+    """Return the file that a path names, as its reader means it.
+
+    A person types a path at the terminal, and it is read as the terminal
+    reads it: from the folder they are in.
+
+    A model does not know where the program runs, so its path is counted
+    from the project folder. It may also hand back a path as a tool wrote
+    it for a model: with ``<workspace>`` for the project folder and ``~``
+    for the home folder (see ``_without_full_paths`` in ``registry.py``).
+    """
+
+    if context.read_by_a_person:
+        return Path(written)
+
+    root = context.workspace.root
+    if written == "<workspace>" or written.startswith("<workspace>/"):
+        return root / written.removeprefix("<workspace>").lstrip("/")
+    path = Path(written).expanduser()  # "~" becomes the home folder
+    return path if path.is_absolute() else root / path
+
+
+# ---------------------------------------------------------------------------
 # The tools of this file
 # ---------------------------------------------------------------------------
 
@@ -664,5 +831,27 @@ TOOLS = [
         ),
         parameters=InspectOntologyArguments,
         handler=inspect_ontology,
+    ),
+    Tool(
+        name="export_ontology",
+        group="ontology",
+        # A file is written where the call says, which may be anywhere on
+        # this machine: that reaches outside the project.
+        effect="outside",
+        command="export",
+        description=(
+            "Ask to write one ontology, together with its accepted changes, as one "
+            "file. The user is asked first, with the full path of the file, and it is "
+            "done only if they say yes. The ending of the file names the format: .ttl "
+            "(Turtle), .owl, .rdf or .xml (RDF/XML), .nt (N-Triples) or .jsonld. A path "
+            "without a folder in front is counted from the project folder. A file that "
+            "exists is replaced only if you set force to true, and the user is then "
+            "told that it is replaced. An export is never written over a file of an "
+            "ontology. The original ontology file is not changed. Use it when the user "
+            "wants an ontology as a file, for another program or to pass it on."
+        ),
+        parameters=ExportOntologyArguments,
+        handler=export_ontology_tool,
+        question=_to_export,
     ),
 ]

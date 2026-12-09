@@ -115,6 +115,6 @@ def test_how_many_commands_are_in_each_place_today() -> None:
     }
 
     assert len(commands_of_the_program()) == 47
-    assert len(of_a_tool) == 33
+    assert len(of_a_tool) == 34
     assert len(COMMANDS_WITHOUT_A_TOOL) == 9
-    assert len(COMMANDS_WITH_NO_TOOL_YET) == 5
+    assert len(COMMANDS_WITH_NO_TOOL_YET) == 4

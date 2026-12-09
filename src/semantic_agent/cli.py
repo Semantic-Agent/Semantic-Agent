@@ -63,7 +63,6 @@ from semantic_agent.cli_common import (
     ProjectDir,
     fail,
     load_workspace,
-    require_declared_ontology,
     run_tool,
 )
 from semantic_agent.cli_config import config
@@ -74,7 +73,6 @@ from semantic_agent.cli_proposal import proposal_app, propose_app
 from semantic_agent.cli_tool import tool_app
 from semantic_agent.ontology import (
     OntologyError,
-    export_ontology,
 )
 from semantic_agent.state import StateError, add_ontology, shown_path
 from semantic_agent.workspace import (
@@ -568,36 +566,11 @@ def export(
     The original ontology file is never changed; the export goes to a new file.
     """
 
-    ws = load_workspace(workspace)
-    require_declared_ontology(ws, name)
-
-    # Your own file of an ontology is never written to, by this command
-    # either; nor is a file that the project keeps for an ontology. That
-    # holds for every ontology of the project, not only the one exported:
-    # with --force, the export would otherwise replace another one's file.
-    # (`resolve()` gives the full path, so "./a.owl" and "a.owl" compare equal.)
-    # The removed lists and the manifest are not looked for: their endings
-    # are not those of an RDF format, so an export to one of them is refused
-    # in any case.
-    for other in ws.config.ontologies:
-        origin = ws.ontology_origin(other)
-        if origin.exists() and to.resolve() == origin.resolve():
-            fail(f"{to} is your own file of '{other}'; export to another file")
-        kept = [ws.ontology_base(other), ws.ontology_overlay(other)]
-        if to.resolve() in [path.resolve() for path in kept]:
-            fail(f"{to} is a file that the project keeps of '{other}'; export to another file")
-
-    try:
-        statements = export_ontology(
-            ws.ontology_source(name),
-            ws.ontology_overlay(name),
-            to,
-            removed=ws.ontology_removed(name),
-            overwrite=force,
-        )
-    except OntologyError as error:
-        fail(str(error))
-    typer.echo(f"Exported {name}: {statements} statements to {to}")
+    # The work is the tool's (see tools/ontology_tools.py): the refusals
+    # (your own file of an ontology, a file that exists and is not to be
+    # replaced, an ending that names no format) and the export itself. The
+    # file is read as the terminal reads it, from the folder you are in.
+    run_tool(load_workspace(workspace), "export_ontology", ontology=name, to=str(to), force=force)
 
 
 @app.command()
