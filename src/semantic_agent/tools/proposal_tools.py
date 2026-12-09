@@ -9,6 +9,8 @@ reading proposals, and none for accepting one.
 * ``propose_remove``   take the statements of a block out
 * ``propose_replace``  replace a block by a rewritten version of itself
 * ``show_proposal``    read a proposal, and what became of it
+* ``accept_proposal``  carry a proposal out; for a model, only after the user's yes
+* ``reject_proposal``  close a proposal; for a model, only after the user's yes
 * ``list_proposals``   list the proposals that are kept
 * ``show_history``     read the change log: every proposal accepted or rejected
 
@@ -26,9 +28,11 @@ from typing import Literal
 from pydantic import Field
 
 from semantic_agent.errors import SemanticAgentError
+from semantic_agent.memory import refresh_running_endpoints
 from semantic_agent.proposals import (
     Proposal,
     ProposalStore,
+    accept_proposal,
     check_proposal,
     history_as_text,
     proposal_as_text,
@@ -36,8 +40,10 @@ from semantic_agent.proposals import (
     propose_remove,
     propose_replace,
     read_change_log,
+    reject_proposal,
 )
-from semantic_agent.tools.registry import Arguments, Tool, ToolContext
+from semantic_agent.settings import NO_NAME_SET
+from semantic_agent.tools.registry import Arguments, Question, Tool, ToolContext
 
 # Descriptions that several arguments share.
 _BLOCK = (
@@ -189,7 +195,11 @@ def show_proposal(context: ToolContext, arguments: ShowProposalArguments) -> str
     decided = ""
     if proposal.decided_at is not None:
         decided = proposal.decided_at.strftime("%Y-%m-%d %H:%M")
-    lines.append(f"{proposal.status.capitalize()} by {proposal.decided_by}, {decided}")
+    line = f"{proposal.status.capitalize()} by {proposal.decided_by}, {decided}"
+    if proposal.asked_by:
+        # The user decided, at an assistant's asking.
+        line += ", asked for by the assistant"
+    lines.append(line)
     if proposal.reason:
         lines.append(f"  reason: {proposal.reason}")
     if proposal.status == "accepted":
@@ -254,6 +264,139 @@ def list_proposals(context: ToolContext, arguments: ListProposalsArguments) -> s
     if not lines:
         return "No proposals."
     return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------
+# accept_proposal and reject_proposal
+# ---------------------------------------------------------------------------
+#
+# These two decide. Deciding is the user's: a model that calls one of them
+# is run only after the user's yes (the level "ask", see ``levels.py`` and
+# ``registry.py``), and where nobody can be asked it is not run at all. The
+# user's own commands, ``proposal accept`` and ``proposal reject``, run the
+# same tools without a question: typing the command is the decision.
+
+
+class AcceptProposalArguments(Arguments):
+    proposal: str = Field(description="The id of the proposal, such as p-3f9a1c0b72.")
+
+
+class RejectProposalArguments(Arguments):
+    proposal: str = Field(description="The id of the proposal, such as p-3f9a1c0b72.")
+    reason: str = Field(default="", description="Why it should be turned down. Kept with it.")
+
+
+def _who_asked(context: ToolContext) -> tuple[str, str]:
+    """Return who asked for the decision and in which mode, to be written down with it.
+
+    That is the assistant and its mode when an assistant called the tool,
+    and two empty texts when the user ran a command themselves:
+    ``proposal accept``, or ``tool run`` with the tool's name.
+    """
+
+    if context.read_by_a_person or context.mode is None:
+        return "", ""
+    return context.caller, context.mode
+
+
+def _reached_the_endpoints(context: ToolContext, changed_ontology: str | None = None) -> str:
+    """Bring every running endpoint up to date after a decision, and say so in a few lines.
+
+    A decided proposal is long-term memory, and an accepted one has changed
+    an ontology, so both have to reach the endpoint.
+    """
+
+    try:
+        reports = refresh_running_endpoints(context.workspace, changed_ontology)
+    except SemanticAgentError as error:
+        # The decision is saved; only the copy in the endpoint is behind.
+        return f"The endpoint could not be updated ({error}); run 'endpoint up' later."
+    if not reports:
+        return "No endpoint is running; it is brought up to date by 'endpoint up'."
+    return "\n".join(f"Endpoint '{name}' is up to date." for name in reports)
+
+
+def _to_accept(context: ToolContext, arguments: AcceptProposalArguments) -> Question:
+    """Say what accepting the proposal would do, as a question for the user."""
+
+    proposal = ProposalStore(context.workspace.proposals_dir).get(arguments.proposal)
+    return Question(
+        shown=proposal_as_text(context.workspace, proposal),
+        line=f"The assistant asks to accept {proposal.id}.",
+        not_done=f"{proposal.id} was not accepted, and is still open.",
+        undecided=f"{proposal.id} is still open.",
+        subject=proposal.id,
+    )
+
+
+def _to_reject(context: ToolContext, arguments: RejectProposalArguments) -> Question:
+    """Say what rejecting the proposal would do, as a question for the user."""
+
+    proposal = ProposalStore(context.workspace.proposals_dir).get(arguments.proposal)
+    shown = proposal_as_text(context.workspace, proposal)
+    if arguments.reason:
+        shown += f"\nIts reason: {arguments.reason}"
+    return Question(
+        shown=shown,
+        line=f"The assistant asks to reject {proposal.id}.",
+        not_done=f"{proposal.id} was not rejected, and is still open.",
+        undecided=f"{proposal.id} is still open.",
+        subject=proposal.id,
+    )
+
+
+def accept_proposal_tool(context: ToolContext, arguments: AcceptProposalArguments) -> str:
+    """Accept a proposal: carry its change out on the ontology."""
+
+    workspace = context.workspace
+    asked_by, mode = _who_asked(context)
+    accepted = accept_proposal(
+        workspace,
+        arguments.proposal,
+        decided_by=context.person or NO_NAME_SET,
+        asked_by=asked_by,
+        mode=mode,
+    )
+    reached = _reached_the_endpoints(context, accepted.ontology)
+
+    # A person is told where the change is; a model what to do next.
+    lines = [
+        f"Accepted {accepted.id}. Ontology '{accepted.ontology}' has changed:",
+        f"  fingerprint: {accepted.fingerprint_before[:12]} -> {accepted.fingerprint_after[:12]}",
+    ]
+    if accepted.removals:
+        lines.append(f"  removed statements: {workspace.ontology_removed(accepted.ontology)}")
+    if accepted.additions:
+        lines.append(f"  added statements:   {workspace.ontology_overlay(accepted.ontology)}")
+    lines.append(reached)
+    return context.words(
+        for_a_person="\n".join(lines),
+        for_a_model=(
+            f"Accepted {accepted.id}. Ontology '{accepted.ontology}' has changed: "
+            "take the blocks you need again before you rely on them."
+        ),
+    )
+
+
+def reject_proposal_tool(context: ToolContext, arguments: RejectProposalArguments) -> str:
+    """Reject a proposal. The ontology is not touched."""
+
+    asked_by, mode = _who_asked(context)
+    rejected = reject_proposal(
+        context.workspace,
+        arguments.proposal,
+        decided_by=context.person or NO_NAME_SET,
+        reason=arguments.reason,
+        asked_by=asked_by,
+        mode=mode,
+    )
+    reached = _reached_the_endpoints(context)
+    return context.words(
+        for_a_person=(
+            f"Rejected {rejected.id}. Ontology '{rejected.ontology}' is unchanged.\n{reached}"
+        ),
+        for_a_model=f"Rejected {rejected.id}. Nothing has changed.",
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -367,6 +510,42 @@ TOOLS = [
         ),
         parameters=ListProposalsArguments,
         handler=list_proposals,
+    ),
+    Tool(
+        name="accept_proposal",
+        group="proposals",
+        effect="decide",
+        command="proposal accept",
+        description=(
+            "Ask the user to accept a proposal, so that its change is carried out on the "
+            "ontology. The user is shown the proposal and says yes or no; nothing changes "
+            "without their yes, and each call is asked about by itself. Use it only when the "
+            "user has said that they want the change carried out, or has asked you to "
+            "decide. Otherwise make the proposal and leave it: the program puts it to the "
+            "user when your turn is over. After a yes the ontology has changed: take the "
+            "blocks you need again before you rely on them. If the user says no, or writes "
+            "something else, the proposal stays open and you are told what they said."
+        ),
+        parameters=AcceptProposalArguments,
+        handler=accept_proposal_tool,
+        question=_to_accept,
+    ),
+    Tool(
+        name="reject_proposal",
+        group="proposals",
+        effect="decide",
+        command="proposal reject",
+        description=(
+            "Ask the user to reject a proposal, so that it is closed without changing "
+            "anything. The user is shown the proposal and your reason, and says yes or no. "
+            "Use it only when the user has said that they do not want the change, or to "
+            "take back a proposal of your own that turned out to be wrong. If the user "
+            "says no, or writes something else, the proposal stays open and you are told "
+            "what they said."
+        ),
+        parameters=RejectProposalArguments,
+        handler=reject_proposal_tool,
+        question=_to_reject,
     ),
     Tool(
         name="show_history",

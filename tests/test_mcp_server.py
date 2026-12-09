@@ -68,8 +68,11 @@ def test_every_tool_of_the_registry_is_offered_but_the_one_about_our_own_chat(
     # program keeps its own conversation and its own count, so it is not
     # offered that tool.
     assert sorted(NOT_OFFERED) == ["show_cost"]
+    # The two tools that decide are not offered either: through MCP the
+    # user cannot be asked for their yes.
+    left_out = {*NOT_OFFERED, "accept_proposal", "reject_proposal"}
     every_tool = [tool.name for tool in default_registry().all()]
-    assert names == [name for name in every_tool if name not in NOT_OFFERED]
+    assert names == [name for name in every_tool if name not in left_out]
 
 
 def decides(context: ToolContext, arguments: Arguments) -> str:
@@ -248,5 +251,6 @@ def test_the_real_command_speaks_mcp(
 
     count, text = anyio.run(scenario)
 
-    assert count == len(default_registry().all()) - len(NOT_OFFERED)
+    # All but the one about our own chat, and the two that decide.
+    assert count == len(default_registry().all()) - len(NOT_OFFERED) - 2
     assert text.startswith("library: 2 classes")

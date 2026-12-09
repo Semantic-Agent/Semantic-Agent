@@ -276,6 +276,10 @@ ASSISTANT = Agent(
         "list_runs",
         "show_run",
         "show_cost",
+        # The two that decide. In a chat each is run only after the
+        # person's yes; where nobody can be asked, it is not run.
+        "accept_proposal",
+        "reject_proposal",
     ),
     result=NoResult,
     check=_talks,

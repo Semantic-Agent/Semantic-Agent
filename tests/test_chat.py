@@ -7,6 +7,7 @@ without a real model.
 """
 
 import io
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -23,7 +24,7 @@ from semantic_agent.agents.scripted import ScriptedProvider, calls, says
 from semantic_agent.blocks import BlockStore
 from semantic_agent.cli import app
 from semantic_agent.cli_chat import _TurnDisplay, run_command_in_chat
-from semantic_agent.proposals import ProposalStore, read_change_log
+from semantic_agent.proposals import Proposal, ProposalStore, proposal_as_text, read_change_log
 from semantic_agent.settings import ModelConfig
 from semantic_agent.system import load_system_config, system_config_path
 from semantic_agent.tools import Arguments, Tool, ToolContext, ToolRegistry, default_registry
@@ -1936,3 +1937,169 @@ def test_words_cut_short_stay_on_the_screen() -> None:
 
     assert "Novel is" in screen.getvalue()
     assert display.live is None and display.spinner is None
+
+
+# ----- the assistant asks to accept or reject a proposal ----------------------------------------
+#
+# The assistant has two tools that decide, accept_proposal and
+# reject_proposal. In a chat each is run only after the user's yes.
+
+
+def the_proposal(workspace: Workspace) -> Proposal:
+    """Return the one proposal of the workspace."""
+
+    (proposal,) = ProposalStore(workspace.proposals_dir).all()
+    return proposal
+
+
+def asks_to(tool: str, workspace: Workspace, **more: object) -> Callable[[], Reply]:
+    """A reply of the scripted model that calls ``tool`` for the one proposal there is.
+
+    The proposal is made in the step before, so its id is known only when
+    the reply is asked for.
+    """
+
+    return lambda: calls((tool, {"proposal": the_proposal(workspace).id, **more}))
+
+
+def test_the_assistant_asks_to_accept_and_the_user_says_yes(workspace: Workspace) -> None:
+    model = ScriptedProvider(
+        [calls(ADD_ESSAY), asks_to("accept_proposal", workspace), says("It is accepted.")]
+    )
+    person = Person(answers=["yes"])
+    chat = start_chat(workspace, model, person)
+
+    chat.handle("Add a class Essay, and carry it out.")
+
+    proposal = the_proposal(workspace)
+    # The user was shown the proposal, and asked once.
+    as_it_was = proposal.model_copy(update={"status": "proposed"})
+    assert proposal_as_text(workspace, as_it_was) in person.shown
+    assert person.questions == [
+        f"The assistant asks to accept {proposal.id}. [y]es / [n]o, or type what you want instead: "
+    ]
+    # It is accepted, and the record says who decided, who asked, and in which mode.
+    assert proposal.status == "accepted"
+    assert proposal.decided_by == "ann"
+    assert proposal.asked_by == chat.record.caller
+    assert proposal.mode == "manual"
+    assert NS + "Essay" in workspace.load_snapshot("library").ontology.classes
+    # The assistant was told, as the answer to its call.
+    told = model.sent[2].answers[0].text
+    assert told == (
+        f"Accepted {proposal.id}. Ontology 'library' has changed: "
+        "take the blocks you need again before you rely on them."
+    )
+
+
+def test_the_user_says_no_to_the_assistant(workspace: Workspace) -> None:
+    model = ScriptedProvider(
+        [calls(ADD_ESSAY), asks_to("accept_proposal", workspace), says("Then it stays open.")]
+    )
+    person = Person(answers=["n"])
+    chat = start_chat(workspace, model, person)
+
+    chat.handle("Add a class Essay, and carry it out.")
+
+    proposal = the_proposal(workspace)
+    assert proposal.status == "proposed"
+    assert model.sent[2].answers[0].text == (
+        f"The user said no: {proposal.id} was not accepted, and is still open."
+    )
+    # The proposal was asked about during the turn: it is not put to the
+    # user a second time when the turn is over.
+    assert len(person.questions) == 1
+
+
+def test_what_the_user_types_instead_of_yes_goes_to_the_assistant(workspace: Workspace) -> None:
+    model = ScriptedProvider(
+        [calls(ADD_ESSAY), asks_to("accept_proposal", workspace), says("I will rename it.")]
+    )
+    person = Person(answers=["call it Article first"])
+    chat = start_chat(workspace, model, person)
+
+    chat.handle("Add a class Essay, and carry it out.")
+
+    proposal = the_proposal(workspace)
+    assert proposal.status == "proposed"
+    assert model.sent[2].answers[0].text == (
+        'The user did not say yes, and wrote: "call it Article first". '
+        f"{proposal.id} was not accepted, and is still open."
+    )
+
+
+def test_enter_alone_at_the_assistants_question_decides_nothing(workspace: Workspace) -> None:
+    model = ScriptedProvider([calls(ADD_ESSAY), asks_to("accept_proposal", workspace), says("Ok.")])
+    chat = start_chat(workspace, model, Person(answers=[""]))
+
+    chat.handle("Add a class Essay, and carry it out.")
+
+    proposal = the_proposal(workspace)
+    assert proposal.status == "proposed"
+    assert model.sent[2].answers[0].text == (
+        f"The user did not decide: {proposal.id} is still open."
+    )
+
+
+def test_the_assistant_asks_to_reject_with_its_reason(workspace: Workspace) -> None:
+    model = ScriptedProvider(
+        [
+            calls(ADD_ESSAY),
+            asks_to("reject_proposal", workspace, reason="it was a mistake of mine"),
+            says("It is rejected."),
+        ]
+    )
+    person = Person(answers=["y"])
+    chat = start_chat(workspace, model, person)
+
+    chat.handle("Add a class Essay. No, take that back.")
+
+    proposal = the_proposal(workspace)
+    # Below the proposal, the assistant's reason.
+    assert any(shown.endswith("\nIts reason: it was a mistake of mine") for shown in person.shown)
+    assert person.questions == [
+        f"The assistant asks to reject {proposal.id}. [y]es / [n]o, or type what you want instead: "
+    ]
+    assert proposal.status == "rejected"
+    assert proposal.reason == "it was a mistake of mine"
+    assert proposal.decided_by == "ann"
+    assert proposal.asked_by == chat.record.caller
+    assert model.sent[2].answers[0].text == f"Rejected {proposal.id}. Nothing has changed."
+
+
+def test_a_decision_the_assistant_asked_for_says_so_when_shown(workspace: Workspace) -> None:
+    model = ScriptedProvider(
+        [calls(ADD_ESSAY), asks_to("accept_proposal", workspace), says("Done.")]
+    )
+    chat = start_chat(workspace, model, Person(answers=["yes"]))
+    chat.handle("Add a class Essay, and carry it out.")
+    proposal = the_proposal(workspace)
+    assert proposal.decided_at is not None
+
+    shown = run_tool_for_a_person(workspace, "show_proposal", proposal=proposal.id)
+
+    decided = proposal.decided_at.strftime("%Y-%m-%d %H:%M")
+    assert f"\nAccepted by ann, {decided}, asked for by the assistant\n" in shown
+
+
+def test_a_proposal_the_user_accepts_themselves_names_nobody_who_asked(
+    workspace: Workspace,
+) -> None:
+    model = ScriptedProvider([calls(ADD_ESSAY), says("Proposed.")])
+    chat = start_chat(workspace, model, Person(answers=["yes"]))
+
+    chat.handle("Add a class Essay.")
+
+    proposal = the_proposal(workspace)
+    assert proposal.status == "accepted"
+    assert proposal.asked_by == ""
+    assert proposal.mode == ""
+
+
+def run_tool_for_a_person(workspace: Workspace, name: str, **arguments: object) -> str:
+    """Run a tool as a terminal command does, and return its text."""
+
+    context = ToolContext(workspace=Workspace.load(workspace.root))
+    result = default_registry().run_for_a_person(context, name, arguments)
+    assert result.ok, result.text
+    return result.text

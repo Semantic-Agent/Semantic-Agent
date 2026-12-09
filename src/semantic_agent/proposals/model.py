@@ -65,6 +65,11 @@ class Proposal(BaseModel):
     decided_by: str = ""
     decided_at: datetime | None = None
     reason: str = ""  # why it was rejected, if a reason was given
+    # If an assistant asked for the decision: the assistant and its run, and
+    # the mode it worked in ("manual": the user said yes). Both are empty
+    # when the user decided unasked, by typing the command.
+    asked_by: str = ""
+    mode: str = ""
 
     # Accepted proposals only: the fingerprint of the ontology just before
     # and just after the change.
@@ -83,6 +88,8 @@ class Decision(BaseModel):
     decision: Literal["accepted", "rejected"]
     by: str
     reason: str = ""
+    asked_by: str = ""  # the assistant that asked for the decision, if one did
+    mode: str = ""  # the mode it worked in
     fingerprint_before: str = ""  # accepted only
     fingerprint_after: str = ""  # accepted only
 

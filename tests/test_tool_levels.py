@@ -84,11 +84,17 @@ def test_a_tool_that_decides_is_asked_for_judged_or_not_run() -> None:
     assert level_of(tool, "-p") == "never"
 
 
-def test_every_tool_of_today_is_free_in_every_mode() -> None:
-    # No tool decides or reaches outside the project yet.
+def test_the_tools_of_today_are_free_in_every_mode_but_the_two_that_decide() -> None:
+    decide = {"accept_proposal", "reject_proposal"}
+
     for tool in default_registry().all():
-        for mode in MODES:
-            assert level_of(tool, mode) == "free", f"{tool.name} in {mode} mode"
+        if tool.name in decide:
+            assert tool.effect == "decide"
+            assert [level_of(tool, mode) for mode in MODES] == ["ask", "judge", "never"]
+        else:
+            # No tool reaches outside the project yet.
+            for mode in MODES:
+                assert level_of(tool, mode) == "free", f"{tool.name} in {mode} mode"
 
 
 # ----- the level of a tool, applied when a model calls it ------------------------------------
@@ -178,14 +184,18 @@ def test_in_p_mode_a_free_tool_runs(tmp_path: Path) -> None:
     )
 
 
-def test_no_tool_of_today_is_refused_in_p_mode(tmp_path: Path) -> None:
+def test_in_p_mode_only_the_tools_that_decide_are_refused(tmp_path: Path) -> None:
     context = replace(a_project(tmp_path), mode="-p")
 
-    for tool in default_registry().all():
-        # (Without arguments most tools answer that one is missing; none
-        # answers that it is not run in this mode.)
-        result = default_registry().run(context, tool.name, {})
-        assert "is not run in -p mode" not in result.text, tool.name
+    refused = [
+        tool.name
+        for tool in default_registry().all()
+        # (Without arguments most tools answer that one is missing; these
+        # answer that they are not run in this mode.)
+        if "is not run in -p mode" in default_registry().run(context, tool.name, {}).text
+    ]
+
+    assert refused == ["accept_proposal", "reject_proposal"]
 
 
 # ----- the level "ask": a tool that is run for a model only after the user's yes ----------------
@@ -321,11 +331,9 @@ def test_a_free_tool_is_run_without_a_question(tmp_path: Path) -> None:
     assert user.asked == []
 
 
-def test_no_tool_of_today_asks_in_manual_mode(tmp_path: Path) -> None:
-    user = User()
-    context = replace(a_project(tmp_path), mode="manual", ask=user.ask)
-
+def test_a_tool_that_decides_cannot_be_declared_without_its_question() -> None:
+    # Every tool whose level in manual mode is "ask" says what it would do,
+    # so that the user can be asked. Without that it could never be run.
     for tool in default_registry().all():
-        default_registry().run(context, tool.name, {})
-
-    assert user.asked == []
+        if level_of(tool, "manual") == "ask":
+            assert tool.question is not None, tool.name

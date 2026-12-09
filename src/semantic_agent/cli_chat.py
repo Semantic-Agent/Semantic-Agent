@@ -353,7 +353,7 @@ def terminal_io(plain: bool, read_line: Callable[[str], str]) -> ChatIO:
     ``read_line`` reads the answer to a question (see ``_line_reader``).
     """
 
-    def ask(question: str) -> str:
+    def ask_plainly(question: str) -> str:
         try:
             return read_line(question)
         except EOFError:
@@ -368,7 +368,7 @@ def terminal_io(plain: bool, read_line: Callable[[str], str]) -> ChatIO:
         def end_the_line() -> None:
             typer.echo("")
 
-        return ChatIO(show=typer.echo, ask=ask, writing=write_plainly, written=end_the_line)
+        return ChatIO(show=typer.echo, ask=ask_plainly, writing=write_plainly, written=end_the_line)
 
     # `highlight=False`: rich would otherwise colour every number and quote.
     console = Console(highlight=False)
@@ -385,6 +385,16 @@ def terminal_io(plain: bool, read_line: Callable[[str], str]) -> ChatIO:
     def reply(text: str) -> None:
         # The assistant writes Markdown; `Markdown` lays it out for the terminal.
         console.print(Markdown(text))
+
+    def ask(question: str) -> str:
+        # A question may come in the middle of a turn, when the assistant
+        # wants to do something that needs a yes. The spinner gives way to
+        # it, and comes back when it is answered.
+        display.pause()
+        try:
+            return ask_plainly(question)
+        finally:
+            display.resume()
 
     def working() -> contextlib.AbstractContextManager[object]:
         # The display shows a spinner for as long as the "with" block lasts,
@@ -491,6 +501,18 @@ class _TurnDisplay:
             self.words = ""
         if self.in_a_turn:
             self._start_spinner()  # until the next words, or the end of the turn
+
+    def pause(self) -> None:
+        """Take the spinner and any growing words off the screen, for a question."""
+
+        self.written()  # words written so far are printed, to stay
+        self._stop_spinner()
+
+    def resume(self) -> None:
+        """Show the spinner again after a question, if the turn is still going on."""
+
+        if self.in_a_turn:
+            self._start_spinner()
 
     def _start_spinner(self) -> None:
         if self.spinner is None:

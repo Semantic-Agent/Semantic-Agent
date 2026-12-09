@@ -270,6 +270,10 @@ class AgentsConfig(StrictModel):
 
 
 # The model agents use when no file declares one: Claude, through Anthropic.
+# The name a decision is recorded under when the user has set none ([you]
+# name in a settings file, or --by).
+NO_NAME_SET = "User"
+
 DEFAULT_MODEL = ModelConfig(provider="anthropic", model=DEFAULT_MODEL_ID, effort="medium")
 
 # The models that are there without any settings, beside that one: for each

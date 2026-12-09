@@ -22,7 +22,7 @@ import typer
 
 from semantic_agent import debug
 from semantic_agent.debug import DETAIL
-from semantic_agent.settings import describe_model, settings_in_force
+from semantic_agent.settings import NO_NAME_SET, describe_model, settings_in_force
 from semantic_agent.state import StateError, state_problems
 from semantic_agent.system import SystemConfigError, system_config_path
 from semantic_agent.tools import ToolContext, default_registry
@@ -169,7 +169,22 @@ def run_tool(workspace: Workspace, name: str, **arguments: object) -> None:
       and exit code 1.
     """
 
-    context = ToolContext(workspace=workspace)
+    _run_and_print(ToolContext(workspace=workspace), name, arguments)
+
+
+def run_tool_as(person: str, workspace: Workspace, name: str, **arguments: object) -> None:
+    """Do what ``run_tool`` does, for a tool that records who decided.
+
+    ``person`` is the name of whoever typed the command (see
+    ``person_name``): the tool writes it into the decision.
+    """
+
+    _run_and_print(ToolContext(workspace=workspace, person=person), name, arguments)
+
+
+def _run_and_print(context: ToolContext, name: str, arguments: dict[str, object]) -> None:
+    """Run a tool for the person at the terminal, and print what it gives."""
+
     result = default_registry().run_for_a_person(context, name, arguments)
     if not result.ok:
         fail(result.text)
@@ -219,10 +234,6 @@ def project_option(folder: Path | None) -> str:
     if folder is None:
         return ""
     return f" --project {folder}"
-
-
-# The name a decision is recorded under when the user has set none.
-NO_NAME_SET = "User"
 
 
 def person_name(workspace: Workspace, by: str | None) -> str:

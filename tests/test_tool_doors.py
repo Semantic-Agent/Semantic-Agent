@@ -39,6 +39,7 @@ from semantic_agent.settings import SettingsTables, layer_settings
 from semantic_agent.state import add_ontology
 from semantic_agent.system import load_system_config
 from semantic_agent.tools import ToolContext, ToolResult, default_registry
+from semantic_agent.tools.levels import MODES, level_of
 from semantic_agent.workspace import Workspace, config_as_text, create_manifest, write_manifest
 
 runner = CliRunner()
@@ -2345,6 +2346,94 @@ def test_tree_wants_numbers_the_tool_takes(
 
     assert typed.exit_code == 1
     assert typed.output == f"Error: {message}\n"
+
+
+# ----- proposal accept, proposal reject -------------------------------------------------------
+#
+# The two commands run the tools accept_proposal and reject_proposal. Typed
+# by the user, they are the user's decision: no question is asked.
+
+
+def test_proposal_accept_carries_the_change_out_and_says_what_changed(project: Workspace) -> None:
+    waiting = propose_add(project, "library", POEM)
+
+    typed = runner.invoke(app, ["proposal", "accept", waiting.id, "--project", str(project.root)])
+
+    accepted = ProposalStore(project.proposals_dir).get(waiting.id)
+    assert typed.exit_code == 0
+    assert typed.output == (
+        f"Accepted {waiting.id}. Ontology 'library' has changed:\n"
+        f"  fingerprint: {accepted.fingerprint_before[:12]} -> {accepted.fingerprint_after[:12]}\n"
+        f"  added statements:   {project.ontology_overlay('library')}\n"
+        "No endpoint is running; it is brought up to date by 'endpoint up'.\n"
+    )
+    # No name is set, so it is recorded as the user's decision; nobody asked for it.
+    assert accepted.status == "accepted"
+    assert accepted.decided_by == "User"
+    assert accepted.asked_by == ""
+    assert accepted.mode == ""
+
+
+def test_proposal_accept_records_the_name_given_with_by(project: Workspace) -> None:
+    waiting = propose_add(project, "library", POEM)
+
+    typed = runner.invoke(
+        app, ["proposal", "accept", waiting.id, "--by", "ann", "--project", str(project.root)]
+    )
+
+    assert typed.exit_code == 0
+    assert ProposalStore(project.proposals_dir).get(waiting.id).decided_by == "ann"
+
+
+def test_proposal_reject_keeps_the_reason_and_says_that_nothing_changed(project: Workspace) -> None:
+    waiting = propose_add(project, "library", POEM)
+
+    typed = runner.invoke(
+        app,
+        [
+            "proposal",
+            "reject",
+            waiting.id,
+            "--reason",
+            "not a book",
+            "--project",
+            str(project.root),
+        ],
+    )
+
+    rejected = ProposalStore(project.proposals_dir).get(waiting.id)
+    assert typed.exit_code == 0
+    assert typed.output == (
+        f"Rejected {waiting.id}. Ontology 'library' is unchanged.\n"
+        "No endpoint is running; it is brought up to date by 'endpoint up'.\n"
+    )
+    assert rejected.status == "rejected"
+    assert rejected.reason == "not a book"
+    assert rejected.decided_by == "User"
+
+
+def test_proposal_accept_of_a_proposal_that_is_not_there_prints_the_error_of_its_tool(
+    project: Workspace,
+) -> None:
+    typed = runner.invoke(
+        app, ["proposal", "accept", "p-0000000000", "--project", str(project.root)]
+    )
+
+    assert typed.exit_code == 1
+    assert typed.output.startswith("Error: no proposal 'p-0000000000'")
+
+
+def test_the_two_tools_that_decide_name_their_commands_and_their_levels() -> None:
+    for name, command in (
+        ("accept_proposal", "proposal accept"),
+        ("reject_proposal", "proposal reject"),
+    ):
+        tool = default_registry().find(name)
+        assert tool is not None
+        assert tool.effect == "decide"
+        assert tool.command == command
+        # Asked for in a chat, judged in auto mode, never run where nobody is.
+        assert [level_of(tool, mode) for mode in MODES] == ["ask", "judge", "never"]
 
 
 # ----- the debug mode ---------------------------------------------------------------------

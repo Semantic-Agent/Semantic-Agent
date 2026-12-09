@@ -521,6 +521,12 @@ no conversation to choose in, so there it takes `--model NAME`.
 - **Proposals are put to you at once.** When the assistant proposes a change, the chat shows it
   and asks: accept, reject (with an optional reason), or later. The assistant is told what you
   decided.
+- **The assistant can ask to carry a change out.** When you have said that you want it, the
+  assistant asks to accept (or reject) a proposal. You are shown the proposal and the question
+  `The assistant asks to accept p-ID. [y]es / [n]o, or type what you want instead:`. Only a
+  yes carries it out, and each yes holds for that one action. Anything else you type goes to
+  the assistant as your answer, and the proposal stays open. The record keeps who decided
+  (you), that the assistant asked, and the mode.
 - **Ctrl-C stops the assistant's current turn**, and the chat goes on. Ctrl-D or `/quit` ends it.
 
 Lines that start with `/` are carried out by the program and never sent to the model:
@@ -615,9 +621,10 @@ claude mcp add semantic-agent -- uv run --project /full/path/to/semantic_agent \
 
 Then start Claude Code and ask, for example, "Using semantic-agent, which pizzas have a spicy
 topping?" or "Propose that Margherita uses parmesan instead of mozzarella." Claude looks things
-up with the tools and can make proposals. It cannot accept them: when it makes one, it gives
-you the command to run yourself, such as `semantic-agent proposal accept p-...`. The same goes
-for verifying a block.
+up with the tools and can make proposals. It cannot accept them: the tools that decide are not
+offered through MCP, because this program cannot ask you for your yes there. When Claude makes a
+proposal, it gives you the command to run yourself, such as `semantic-agent proposal accept
+p-...`. The same goes for verifying a block.
 
 `claude mcp list` shows whether the server is connected, and `claude mcp remove semantic-agent`
 takes it out again. The MCP library is installed by `uv sync`.
@@ -737,11 +744,14 @@ uv run semantic-agent tool run search_entities \
 ```
 
 `tool list` shows every tool with its group and effect. The effect is `read` (it only looks),
-`write` (it writes working material) or `propose` (it writes a proposal for you to accept or
-reject); no tool changes an ontology. Beside them stand the terminal command that does the same
+`write` (it writes working material), `propose` (it writes a proposal for you to accept or
+reject) or `decide` (it carries a decision out: `accept_proposal` and `reject_proposal`). An
+assistant runs a tool that decides only after your yes, in a chat, and never where nobody can
+be asked. Beside them stand the terminal command that does the same
 as the tool (`block get --about` for `get_block_about`; `-` where there is none), and the
 tool's level in each of three modes, `manual`, `auto` and `-p`: whether an assistant may call it
-by itself. Every tool of today is `free` in all three. `tool show` prints what a language model
+by itself. Every tool is `free` in all three but the two that decide, which are `ask` in
+`manual` mode (a chat), `judge` in `auto` mode (not built yet) and `never` in `-p`. `tool show` prints what a language model
 is told about a tool: its description and the JSON Schema of its arguments, under two lines
 with the command and the levels. Every command that has a tool does its work by running it,
 so that you and an assistant get the same text. Where the two need different words, each gets

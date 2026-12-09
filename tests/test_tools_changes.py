@@ -11,6 +11,7 @@ import os
 import re
 import subprocess
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -27,6 +28,7 @@ from semantic_agent.tools import (
     ToolResult,
     default_registry,
 )
+from semantic_agent.tools.levels import Mode
 from semantic_agent.workspace import Workspace, write_manifest
 
 NS = "http://example.org/lib#"  # every name in the test ontology starts with this
@@ -432,19 +434,30 @@ def test_proposal_problems_come_back_as_explanations(context: ToolContext) -> No
     assert "status:" in bad_status.text  # the argument that is wrong is named
 
 
-def test_no_tool_accepts_a_proposal() -> None:
-    # Changing an ontology is for a person to decide.
-    names = [tool.name for tool in default_registry().all()]
-
-    assert not [name for name in names if "accept" in name or "reject" in name]
-    # A tool reads, writes working material, or proposes. None does more.
-    assert {tool.effect for tool in default_registry().all()} == {"read", "write", "propose"}
+# The tools that decide. Each is run for a model only after the user's yes.
+TOOLS_THAT_DECIDE = {"accept_proposal", "reject_proposal"}
 
 
-# ----- no tool decides, whatever it is called -----------------------------------------
+def test_two_tools_decide_and_they_say_so() -> None:
+    # Changing an ontology is for a person to decide. Two tools can carry
+    # the decision out, and each says what it is: its effect is "decide",
+    # from which its level in every mode follows (tools/levels.py).
+    registry = default_registry()
+    by_name = {
+        tool.name for tool in registry.all() if "accept" in tool.name or "reject" in tool.name
+    }
+    by_effect = {tool.name for tool in registry.all() if tool.effect == "decide"}
+
+    assert by_name == by_effect == TOOLS_THAT_DECIDE
+    # A tool reads, writes working material, proposes, or decides. None does more.
+    assert {tool.effect for tool in registry.all()} == {"read", "write", "propose", "decide"}
+
+
+# ----- no tool decides without the user's yes, whatever it is called ----------------------
 #
 # The two tests by name (above, and in test_memory.py) would not notice a tool
-# that decides under another name. These run every tool and look at what it did.
+# that decides under another name. These run every tool as a model does, in
+# every way in which the user did not say yes, and look at what it did.
 
 
 def a_project_with_things_to_decide(context: ToolContext) -> tuple[str, str]:
@@ -504,6 +517,9 @@ def arguments_for_every_tool(
         "show_proposal": {"proposal": proposal},
         "list_proposals": {},
         "show_history": {},
+        # The two that decide: asked to decide on the open proposal.
+        "accept_proposal": {"proposal": proposal},
+        "reject_proposal": {"proposal": proposal, "reason": "not wanted"},
         # Without a running endpoint this tool stops early. With one, it is
         # run in test_memory.py, which looks at the blocks afterwards as well.
         "query_memory": {"query": "ASK { ?s ?p ?o }"},
@@ -538,8 +554,26 @@ def what_was_decided(workspace: Workspace) -> list[str]:
     return found
 
 
-def test_no_tool_decides(context: ToolContext) -> None:
+# The ways in which a model calls a tool and the user has not said yes: the
+# mode, and what the user answers when asked. "nobody" means that nobody can
+# be asked at all.
+WITHOUT_A_YES = [
+    pytest.param("-p", "nobody", id="in -p mode"),
+    pytest.param("manual", "nobody", id="in manual mode, with nobody to ask"),
+    pytest.param("manual", "no", id="the user says no"),
+    pytest.param("manual", "", id="the user presses Enter"),
+    pytest.param("manual", "wait, show it to me first", id="the user writes something else"),
+]
+
+
+@pytest.mark.parametrize(("mode", "answer"), WITHOUT_A_YES)
+def test_no_tool_decides_without_the_users_yes(
+    context: ToolContext, mode: Mode, answer: str
+) -> None:
     proposal, block = a_project_with_things_to_decide(context)
+    # The context of a model that works in this mode.
+    ask = None if answer == "nobody" else (lambda _question: answer)
+    context = replace(context, mode=mode, ask=ask)
     ontology_before = fingerprint_of(
         context.workspace.ontology_source("library"),
         context.workspace.ontology_overlay("library"),
@@ -557,7 +591,11 @@ def test_no_tool_decides(context: ToolContext) -> None:
         # here: the two that need an endpoint, because the project declares
         # none, and the one that counts the tokens of the chat it is called in.
         nothing_to_look_at = tool.name in {"query_memory", "endpoint_status", "show_cost"}
-        assert result.ok or nothing_to_look_at, f"{tool.name}: {result.text}"
+        if tool.name in TOOLS_THAT_DECIDE:
+            # A tool that decides was not run: the model is told why.
+            assert not result.ok, f"{tool.name} was run without a yes"
+        else:
+            assert result.ok or nothing_to_look_at, f"{tool.name}: {result.text}"
         assert what_was_decided(context.workspace) == [], f"after {tool.name}"
 
     # No ontology was changed either: accepting is the only thing that does that.
@@ -566,6 +604,26 @@ def test_no_tool_decides(context: ToolContext) -> None:
         context.workspace.ontology_overlay("library"),
         context.workspace.ontology_removed("library"),
     )
+
+
+def test_a_tool_that_decides_does_so_after_the_users_yes(context: ToolContext) -> None:
+    # The other side of the rule: with a yes, the decision is carried out,
+    # and it is written down who decided, who asked, and in which mode.
+    proposal, _block = a_project_with_things_to_decide(context)
+    context = replace(context, mode="manual", person="ann", ask=lambda _question: "yes")
+
+    result = default_registry().run(context, "accept_proposal", {"proposal": proposal})
+
+    assert result.ok
+    accepted = ProposalStore(context.workspace.proposals_dir).get(proposal)
+    assert accepted.status == "accepted"
+    assert (accepted.decided_by, accepted.asked_by, accepted.mode) == (
+        "ann",
+        context.caller,
+        "manual",
+    )
+    (line,) = read_change_log(context.workspace.change_log)
+    assert (line.by, line.asked_by, line.mode) == ("ann", context.caller, "manual")
 
 
 def test_a_tool_that_decides_under_another_name_is_noticed(context: ToolContext) -> None:
@@ -592,10 +650,10 @@ def test_a_tool_that_decides_under_another_name_is_noticed(context: ToolContext)
     registry = ToolRegistry([*default_registry().all(), settle_change])
     proposal, block = a_project_with_things_to_decide(context)
 
-    # The tests by name are content with it.
-    names = [tool.name for tool in registry.all()]
-    assert not [name for name in names if "accept" in name or "reject" in name or "verif" in name]
-    assert {tool.effect for tool in registry.all()} == {"read", "write", "propose"}
+    # The tests by name and by effect are content with it: its name says
+    # nothing of deciding, and it calls itself a tool that writes.
+    assert not [word for word in ("accept", "reject", "verif") if word in settle_change.name]
+    assert settle_change.effect == "write"
 
     # Running it shows what it does.
     result = registry.run(context, "settle_change", {"proposal": proposal, "block": block})

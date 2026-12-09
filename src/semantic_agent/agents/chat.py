@@ -91,6 +91,7 @@ if TYPE_CHECKING:
     from semantic_agent.agents.catalog import Agent
     from semantic_agent.agents.provider import Conversation, Provider
     from semantic_agent.agents.record import CallRecord, Run, StepRecord
+    from semantic_agent.tools import Question
     from semantic_agent.tools.levels import Mode
 
 # What this file writes down in debug mode (see debug.py).
@@ -227,7 +228,7 @@ class ChatSession:
         resume: Run | None = None,
         run_command: RunCommand | None = None,
         ending: str = "chat",
-        mode: Mode | None = None,
+        mode: Mode | None = "manual",
         effort: str | None = None,
     ) -> None:
         """Start a chat, or reopen one.
@@ -246,7 +247,8 @@ class ChatSession:
         -p mode, see ``p_mode.py``). ``ending`` names the prompt file that
         says how the work goes and ends. ``mode`` is the mode the assistant
         works in, which decides which tools it may call by itself (see
-        ``tools/levels.py``); without it, every tool it has runs.
+        ``tools/levels.py``). A chat is in manual mode: before a tool that
+        decides is run, the person is asked (``_ask_the_user``).
         ``effort`` sets how hard the model thinks, in place of what its
         settings say.
 
@@ -380,7 +382,32 @@ class ChatSession:
     def _context_for_the_tools(self) -> ToolContext:
         """Return what every tool of this session is handed: the project, who calls, the mode."""
 
-        return ToolContext(workspace=self.workspace, caller=self.record.caller, mode=self.mode)
+        return ToolContext(
+            workspace=self.workspace,
+            caller=self.record.caller,
+            person=self.person,
+            mode=self.mode,
+            ask=self._ask_the_user,
+        )
+
+    def _ask_the_user(self, question: Question) -> str:
+        """Put a question of a tool to the person, and return what they typed.
+
+        The assistant has called a tool that decides, such as
+        ``accept_proposal``. The person is shown what it would do, and
+        asked. What their answer means is the registry's to say
+        (``tools/registry.py``): only a yes runs the tool.
+        """
+
+        # Words of the assistant that are still being shown come first.
+        self._end_words()
+        # A proposal that is asked about now is not put to the person a
+        # second time when the turn is over (see ``_put_new_proposals``).
+        if question.subject:
+            self.asked.add(question.subject)
+        self.io.show("")
+        self.io.show(question.shown)
+        return self.io.ask(f"{question.line} [y]es / [n]o, or type what you want instead: ")
 
     def how_to_choose_a_model(self) -> str:
         """Return the sentence that says no model is chosen yet, and how to choose one."""

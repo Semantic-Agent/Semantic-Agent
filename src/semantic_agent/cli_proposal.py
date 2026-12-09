@@ -22,21 +22,22 @@ FILE is a Turtle file; write ``-`` to read the text from standard input.
 Only ``proposal accept`` changes an ontology, and even then the original
 file is never modified.
 
-All of these commands but ``proposal accept`` and ``proposal reject`` do no
-work of their own: each runs its tool (``tools/proposal_tools.py``) and
-prints what it gives (``run_tool`` in ``cli_common.py``), so a command and
-its tool cannot come to differ. What a ``propose`` command adds is to read
-FILE: the tool takes the statements as text.
+None of these commands does work of its own: each runs its tool
+(``tools/proposal_tools.py``) and prints what it gives (``run_tool`` in
+``cli_common.py``), so a command and its tool cannot come to differ. What a
+``propose`` command adds is to read FILE: the tool takes the statements as
+text.
 
-``proposal accept`` and ``proposal reject`` have no tool: deciding on a
-proposal is a person's. They are written out here.
+``proposal accept`` and ``proposal reject`` decide. Typed here, they are
+the decision of whoever typed them, recorded under their name. An assistant
+has the same two tools, and is run only after the user's yes.
 """
 
 from __future__ import annotations
 
 import sys
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated
+from typing import Annotated
 
 import typer
 
@@ -47,19 +48,13 @@ from semantic_agent.cli_common import (
     load_workspace,
     person_name,
     run_tool,
+    run_tool_as,
 )
 from semantic_agent.errors import SemanticAgentError
-from semantic_agent.memory import refresh_running_endpoints
 from semantic_agent.ontology.formats import NOT_UTF_8
-from semantic_agent.proposals import (
-    accept_proposal,
-    reject_proposal,
-)
 
 # Imports under TYPE_CHECKING are only used by the type checker (mypy), not
 # when the program runs.
-if TYPE_CHECKING:
-    from semantic_agent.workspace import Workspace
 
 # The two groups of sub-commands. `cli.py` attaches them to the main application.
 propose_app = typer.Typer(
@@ -215,21 +210,11 @@ def proposal_accept(
     """
 
     ws = load_workspace(workspace)
-    try:
-        who = person_name(ws, by)
-        proposal = accept_proposal(ws, proposal_id, decided_by=who)
-    except _ERRORS as error:
-        fail(str(error))
 
-    typer.echo(f"Accepted {proposal.id}. Ontology '{proposal.ontology}' has changed:")
-    typer.echo(
-        f"  fingerprint: {proposal.fingerprint_before[:12]} -> {proposal.fingerprint_after[:12]}"
-    )
-    if proposal.removals:
-        typer.echo(f"  removed statements: {ws.ontology_removed(proposal.ontology)}")
-    if proposal.additions:
-        typer.echo(f"  added statements:   {ws.ontology_overlay(proposal.ontology)}")
-    _refresh_and_report(ws, changed_ontology=proposal.ontology)
+    # The work is the tool's (see tools/proposal_tools.py). Typing the
+    # command is the decision: no question is asked, and the decision is
+    # recorded under the name of whoever typed it.
+    run_tool_as(person_name(ws, by), ws, "accept_proposal", proposal=proposal_id)
 
 
 @proposal_app.command("reject")
@@ -242,13 +227,9 @@ def proposal_reject(
     """Reject a proposal. The ontology is not touched."""
 
     ws = load_workspace(workspace)
-    try:
-        who = person_name(ws, by)
-        proposal = reject_proposal(ws, proposal_id, decided_by=who, reason=reason)
-    except _ERRORS as error:
-        fail(str(error))
-    typer.echo(f"Rejected {proposal.id}. Ontology '{proposal.ontology}' is unchanged.")
-    _refresh_and_report(ws)
+
+    # The work is the tool's (see tools/proposal_tools.py), as for "proposal accept".
+    run_tool_as(person_name(ws, by), ws, "reject_proposal", proposal=proposal_id, reason=reason)
 
 
 @proposal_app.command("history")
@@ -266,26 +247,6 @@ def proposal_history(workspace: ProjectDir = None) -> None:
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
-
-
-def _refresh_and_report(workspace: Workspace, changed_ontology: str | None = None) -> None:
-    """Bring every running endpoint up to date after a decision, and say so.
-
-    A decided proposal is long-term memory, and an accepted one has changed
-    an ontology, so both have to reach the endpoint.
-    """
-
-    try:
-        reports = refresh_running_endpoints(workspace, changed_ontology)
-    except SemanticAgentError as error:
-        # The decision is saved; only the copy in the endpoint is behind.
-        typer.echo(f"The endpoint could not be updated ({error}); run 'endpoint up' later.")
-        return
-
-    if not reports:
-        typer.echo("No endpoint is running; it is brought up to date by 'endpoint up'.")
-    for name in reports:
-        typer.echo(f"Endpoint '{name}' is up to date.")
 
 
 def _read_text(file: str) -> str:

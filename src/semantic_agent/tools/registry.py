@@ -128,6 +128,10 @@ class ToolContext:
     # written into the records the tool creates (blocks, proposals).
     caller: str = "command line"
 
+    # The name of the user, written into what they decide: accepting a
+    # proposal, say. Empty if no name is set; "User" is then written.
+    person: str = ""
+
     # The mode the assistant works in, if it works in one: "manual", "auto"
     # or "-p" (see tools/levels.py). It decides whether a model may call a
     # tool by itself. None: no level is applied, and every tool runs.

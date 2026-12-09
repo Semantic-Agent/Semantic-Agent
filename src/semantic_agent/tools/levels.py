@@ -107,8 +107,6 @@ COMMANDS_WITH_NO_TOOL_YET = (
     # It brings the endpoint up to date: a copy that can be rebuilt.
     "memory sync",
     # They decide.
-    "proposal accept",
-    "proposal reject",
     "block verify",
     "block unverify",
     # They reach outside the project, or cost something.

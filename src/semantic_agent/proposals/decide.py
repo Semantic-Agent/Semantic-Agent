@@ -73,9 +73,17 @@ def check_proposal(workspace: Workspace, proposal: Proposal) -> None:
 
 
 def accept_proposal(
-    workspace: Workspace, proposal_id: str, *, decided_by: str = "command line"
+    workspace: Workspace,
+    proposal_id: str,
+    *,
+    decided_by: str = "command line",
+    asked_by: str = "",
+    mode: str = "",
 ) -> Proposal:
     """Accept a proposal: carry its change out on the ontology.
+
+    ``decided_by`` is the person who decided. If an assistant asked them
+    for the decision, ``asked_by`` names it and ``mode`` the mode it works in.
 
     The change is made whole or not at all. If it cannot be written or
     recorded, whatever the error, the files written so far are put back:
@@ -159,6 +167,8 @@ def accept_proposal(
                 proposal,
                 "accepted",
                 decided_by,
+                asked_by=asked_by,
+                mode=mode,
                 fingerprint_before=fingerprint_before,
                 fingerprint_after=fingerprint_after,
             )
@@ -193,8 +203,12 @@ def reject_proposal(
     *,
     decided_by: str = "command line",
     reason: str = "",
+    asked_by: str = "",
+    mode: str = "",
 ) -> Proposal:
     """Reject a proposal. The ontology is not touched.
+
+    ``asked_by`` and ``mode`` are as for ``accept_proposal``.
 
     The rejection is recorded whole or not at all. If the change log cannot
     be written, the proposal is put back as it was: it does not say
@@ -227,7 +241,16 @@ def reject_proposal(
         written = [store.path_of(proposal.id), workspace.change_log]
         old_contents = {path: contents_of(path) for path in written}
         try:
-            return _record(workspace, store, proposal, "rejected", decided_by, reason=reason)
+            return _record(
+                workspace,
+                store,
+                proposal,
+                "rejected",
+                decided_by,
+                reason=reason,
+                asked_by=asked_by,
+                mode=mode,
+            )
         except BaseException:
             # A write failed, or the person pressed Ctrl-C.
             for path, contents in old_contents.items():
@@ -464,6 +487,8 @@ def _record(
     decided_by: str,
     *,
     reason: str = "",
+    asked_by: str = "",
+    mode: str = "",
     fingerprint_before: str = "",
     fingerprint_after: str = "",
 ) -> Proposal:
@@ -479,6 +504,8 @@ def _record(
             "decided_by": decided_by,
             "decided_at": now,
             "reason": reason,
+            "asked_by": asked_by,
+            "mode": mode,
             "fingerprint_before": fingerprint_before,
             "fingerprint_after": fingerprint_after,
         }
@@ -494,6 +521,8 @@ def _record(
             decision=decision,
             by=decided_by,
             reason=reason,
+            asked_by=asked_by,
+            mode=mode,
             fingerprint_before=fingerprint_before,
             fingerprint_after=fingerprint_after,
         ),

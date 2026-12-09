@@ -18,6 +18,7 @@ from typer.testing import CliRunner
 
 from semantic_agent.agents.chat import ChatError, ChatIO
 from semantic_agent.agents.p_mode import PModeError, Result, run_p_mode
+from semantic_agent.agents.provider import Reply
 from semantic_agent.agents.record import RunStore
 from semantic_agent.agents.scripted import ScriptedProvider, calls, says
 from semantic_agent.blocks import BlockStore
@@ -162,6 +163,34 @@ def test_a_proposal_made_in_a_run_waits_and_is_named(workspace: Workspace) -> No
     assert result.proposals == [proposal.id]
     assert proposal.status == "proposed"
     assert result.ok
+
+
+def test_in_a_run_the_assistant_cannot_accept_its_own_proposal(workspace: Workspace) -> None:
+    def accept_it() -> Reply:
+        (proposal,) = ProposalStore(workspace.proposals_dir).all()
+        return calls(("accept_proposal", {"proposal": proposal.id}))
+
+    model = ScriptedProvider(
+        [
+            calls(("propose_add", {"ontology": "library", "turtle": ":Essay a owl:Class ."})),
+            accept_it,
+            says("I proposed the class Essay; it waits for you."),
+        ]
+    )
+
+    result, _screen = run(workspace, model, "Add a class for essays, and accept it.")
+
+    (proposal,) = ProposalStore(workspace.proposals_dir).all()
+    # Nobody is there to ask: the tool is not run, and the model is told so.
+    assert proposal.status == "proposed"
+    assert result.tools == [
+        {"name": "propose_add", "ok": True},
+        {"name": "accept_proposal", "ok": False},
+    ]
+    assert model.sent[2].answers[0].text == (
+        "accept_proposal is not run in -p mode: nobody is there to ask. "
+        "A person can do it with 'semantic-agent proposal accept'"
+    )
 
 
 def test_a_block_written_in_a_run_is_named(workspace: Workspace) -> None:
