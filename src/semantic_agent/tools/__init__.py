@@ -45,6 +45,7 @@ from semantic_agent.tools import (
 from semantic_agent.tools.registry import (
     Arguments,
     Effect,
+    Question,
     Tool,
     ToolContext,
     ToolError,
@@ -73,6 +74,7 @@ def default_registry() -> ToolRegistry:
 __all__ = [
     "Arguments",
     "Effect",
+    "Question",
     "Tool",
     "ToolContext",
     "ToolError",

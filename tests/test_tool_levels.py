@@ -8,9 +8,12 @@ from dataclasses import replace
 from pathlib import Path
 from typing import get_args
 
+import pytest
+
 from semantic_agent.tools import (
     Arguments,
     Effect,
+    Question,
     Tool,
     ToolContext,
     ToolRegistry,
@@ -163,3 +166,146 @@ def test_no_tool_of_today_is_refused_in_p_mode(tmp_path: Path) -> None:
         # answers that it is not run in this mode.)
         result = default_registry().run(context, tool.name, {})
         assert "is not run in -p mode" not in result.text, tool.name
+
+
+# ----- the level "ask": a tool that is run for a model only after the user's yes ----------------
+#
+# In manual mode a tool that decides has the level "ask". Before it runs,
+# the user is shown what it would do and asked. Only a yes runs it.
+
+
+def what_would_be_done(context: ToolContext, arguments: NoArguments) -> Question:
+    """The question of the made-up tool: it would accept the proposal p-1."""
+
+    return Question(
+        shown="Proposal p-1 puts in one statement.",
+        line="The assistant asks to accept p-1.",
+        not_done="p-1 was not accepted, and is still open.",
+        undecided="p-1 is still open.",
+        subject="p-1",
+    )
+
+
+def a_tool_that_asks() -> ToolRegistry:
+    """A registry with one made-up tool that decides, and says what it would do."""
+
+    decides = replace(
+        a_tool_with_the_effect("decide"), command="proposal accept", question=what_would_be_done
+    )
+    return ToolRegistry([decides])
+
+
+class User:
+    """Stands in for the user at the keyboard: answers each question with the next answer."""
+
+    def __init__(self, *answers: str) -> None:
+        self.answers = list(answers)
+        self.asked: list[Question] = []
+
+    def ask(self, question: Question) -> str:
+        self.asked.append(question)
+        return self.answers.pop(0)
+
+
+@pytest.mark.parametrize("answer", ["y", "yes", "Y", " Yes "])
+def test_in_manual_mode_a_tool_that_decides_runs_after_a_yes(tmp_path: Path, answer: str) -> None:
+    user = User(answer)
+    context = replace(a_project(tmp_path), mode="manual", ask=user.ask)
+
+    result = a_tool_that_asks().run(context, "example", {})
+
+    assert result == ToolResult(ok=True, text="done")
+    # The user was asked once, and shown what would be done.
+    assert [question.line for question in user.asked] == ["The assistant asks to accept p-1."]
+
+
+@pytest.mark.parametrize("answer", ["n", "no", "No"])
+def test_after_a_no_the_tool_is_not_run_and_the_model_is_told(tmp_path: Path, answer: str) -> None:
+    context = replace(a_project(tmp_path), mode="manual", ask=User(answer).ask)
+
+    result = a_tool_that_asks().run(context, "example", {})
+
+    assert result == ToolResult(
+        ok=False, text="The user said no: p-1 was not accepted, and is still open."
+    )
+
+
+def test_anything_else_the_user_types_is_not_a_yes_and_goes_to_the_model(tmp_path: Path) -> None:
+    context = replace(a_project(tmp_path), mode="manual", ask=User("show me its block first").ask)
+
+    result = a_tool_that_asks().run(context, "example", {})
+
+    assert result == ToolResult(
+        ok=False,
+        text=(
+            'The user did not say yes, and wrote: "show me its block first". '
+            "p-1 was not accepted, and is still open."
+        ),
+    )
+
+
+def test_enter_alone_decides_nothing(tmp_path: Path) -> None:
+    context = replace(a_project(tmp_path), mode="manual", ask=User("").ask)
+
+    result = a_tool_that_asks().run(context, "example", {})
+
+    assert result == ToolResult(ok=False, text="The user did not decide: p-1 is still open.")
+
+
+def test_a_yes_holds_for_one_action_only(tmp_path: Path) -> None:
+    user = User("yes", "no")
+    context = replace(a_project(tmp_path), mode="manual", ask=user.ask)
+    registry = a_tool_that_asks()
+
+    first = registry.run(context, "example", {})
+    second = registry.run(context, "example", {})
+
+    # The second call is asked about again, and the user may say no to it.
+    assert first.ok
+    assert not second.ok
+    assert len(user.asked) == 2
+
+
+def test_where_nobody_can_be_asked_a_tool_that_asks_is_not_run(tmp_path: Path) -> None:
+    # Manual mode, and no way to put a question: the tool is not run.
+    context = replace(a_project(tmp_path), mode="manual")
+
+    result = a_tool_that_asks().run(context, "example", {})
+
+    assert result == ToolResult(
+        ok=False,
+        text=(
+            "example needs the user's yes, and the user cannot be asked here. "
+            "The user can do it with 'semantic-agent proposal accept'"
+        ),
+    )
+
+
+def test_the_user_is_not_asked_about_a_tool_they_run_themselves(tmp_path: Path) -> None:
+    # A terminal command runs its tool for the user: typing it is the decision.
+    user = User()
+    context = replace(a_project(tmp_path), mode="manual", ask=user.ask)
+
+    result = a_tool_that_asks().run_for_a_person(context, "example", {})
+
+    assert result == ToolResult(ok=True, text="done")
+    assert user.asked == []
+
+
+def test_a_free_tool_is_run_without_a_question(tmp_path: Path) -> None:
+    user = User()
+    context = replace(a_project(tmp_path), mode="manual", ask=user.ask)
+    registry = ToolRegistry([a_tool_with_the_effect("propose")])
+
+    assert registry.run(context, "example", {}) == ToolResult(ok=True, text="done")
+    assert user.asked == []
+
+
+def test_no_tool_of_today_asks_in_manual_mode(tmp_path: Path) -> None:
+    user = User()
+    context = replace(a_project(tmp_path), mode="manual", ask=user.ask)
+
+    for tool in default_registry().all():
+        default_registry().run(context, tool.name, {})
+
+    assert user.asked == []

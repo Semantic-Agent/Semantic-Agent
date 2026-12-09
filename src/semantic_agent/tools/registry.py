@@ -37,6 +37,7 @@ reader, carries its message twice (``for_a_model`` in ``errors.py``).
 This file defines the pieces:
 
 * ``Tool``          one tool
+* ``Question``      what the user is asked before a tool of the level "ask" is run
 * ``ToolContext``   what every tool is handed: the workspace, and who is calling
 * ``ToolResult``    what running a tool gives back: text, and whether it worked
 * ``ToolRegistry``  the collection of tools; finds and runs them
@@ -132,6 +133,11 @@ class ToolContext:
     # tool by itself. None: no level is applied, and every tool runs.
     mode: Mode | None = None
 
+    # How the user is asked before a tool of the level "ask" is run for a
+    # model: a function that shows the question and returns what the user
+    # typed. A chat gives one. None: nobody can be asked here.
+    ask: Callable[[Question], str] | None = None
+
     # Who reads what the tool gives: a person at the terminal (True), or a
     # language model (False). The registry sets it when it runs the tool
     # (``run_for_a_person`` and ``run``); whoever makes a context leaves it.
@@ -152,6 +158,23 @@ class ToolContext:
         """
 
         return for_a_person if self.read_by_a_person else for_a_model
+
+
+@dataclass(frozen=True)
+class Question:
+    """What the user is asked before a tool of the level "ask" is run for a model.
+
+    The tool says what it would do (``Tool.question``); whoever can reach
+    the user puts the question (``ToolContext.ask``); the registry acts on
+    the answer (``_the_users_answer``).
+    """
+
+    shown: str  # what the user is shown first, such as the proposal
+    line: str  # the question, without the choices: "The assistant asks to accept p-1."
+    # What holds if the user does not say yes: "p-1 was not accepted, and is still open."
+    not_done: str
+    undecided: str  # what holds if the user does not decide: "p-1 is still open."
+    subject: str = ""  # the id of what the question is about, such as p-1, if it has one
 
 
 @dataclass(frozen=True)
@@ -184,6 +207,11 @@ class Tool:
     # tools, the option that chooses this one follows: "block get --about".
     # Left empty if no command does what this tool does.
     command: str = ""
+
+    # For a tool that the user is asked about (the level "ask"): a function
+    # that says what the tool would do with these arguments, as a question
+    # for the user. None for a tool that is never asked about.
+    question: Callable[[ToolContext, Any], Question] | None = None
 
     def schema(self) -> dict[str, Any]:
         """Return the JSON Schema of the arguments.
@@ -342,6 +370,14 @@ class ToolRegistry:
                 ok=False, text=f"the arguments of '{name}' are not right:\n{problems}"
             )
 
+        # In manual mode a model may call a tool of the level "ask" only
+        # with the user's yes. Whatever else the user answers, the tool is
+        # not run, and the model is told what the user said.
+        if context.mode is not None and not context.read_by_a_person:
+            not_run = _the_users_answer(tool, context, checked)
+            if not_run is not None:
+                return ToolResult(ok=False, text=not_run)
+
         try:
             returned = tool.handler(context, checked)
         except SemanticAgentError as error:
@@ -384,6 +420,55 @@ def _refusal_in_the_mode(tool: Tool, mode: Mode) -> str | None:
     if tool.command:
         refusal += f" A person can do it with 'semantic-agent {tool.command}'"
     return refusal
+
+
+# What counts as the user's yes and no, in lower case.
+_YES = ("y", "yes")
+_NO = ("n", "no")
+
+
+def _the_users_answer(tool: Tool, context: ToolContext, arguments: Any) -> str | None:
+    """Ask the user about a tool of the level "ask". Return None if they said yes.
+
+    Otherwise the tool is not to be run, and what is returned is what the
+    model is told: that the user said no, did not decide, or wrote
+    something else, with their words.
+
+    A yes holds for this one call. The next call of the same tool is asked
+    about again.
+    """
+
+    # Imported here, not at the top: `levels.py` reads this file for the
+    # words "Effect" and "Tool".
+    from semantic_agent.tools.levels import level_of
+
+    assert context.mode is not None
+    if level_of(tool, context.mode) != "ask":
+        return None
+
+    if context.ask is None or tool.question is None:
+        nobody = f"{tool.name} needs the user's yes, and the user cannot be asked here."
+        if tool.command:
+            nobody += f" The user can do it with 'semantic-agent {tool.command}'"
+        return nobody
+
+    try:
+        question = tool.question(context, arguments)
+    except SemanticAgentError as error:
+        # What the tool was asked to do cannot be said, so it cannot be
+        # done either: the proposal it names is not there, for example.
+        return error.for_a_model or str(error)
+
+    typed = context.ask(question).strip()
+    answer = typed.lower()  # "Yes" and "yes" are the same answer
+    log.debug("asked the user about %s; the answer was '%s'", tool.name, typed)
+    if answer in _YES:
+        return None
+    if answer in _NO:
+        return f"The user said no: {question.not_done}"
+    if not typed:
+        return f"The user did not decide: {question.undecided}"
+    return f'The user did not say yes, and wrote: "{typed}". {question.not_done}'
 
 
 def _for_a_model(result: ToolResult, context: ToolContext) -> ToolResult:
