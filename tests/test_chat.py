@@ -1185,6 +1185,19 @@ def test_the_steps_per_turn_can_be_changed(workspace: Workspace) -> None:
     assert person.shown[-1] == "Give a number of steps between 1 and 500, such as /steps 40."
 
 
+def test_steps_with_a_character_that_only_looks_like_a_number_is_answered(
+    workspace: Workspace,
+) -> None:
+    person = Person()
+    chat = start_chat(workspace, ScriptedProvider([]), person)
+
+    # Python calls "²" a digit, and cannot make a number of it.
+    chat.handle("/steps ²")
+
+    assert person.shown[-1] == "Give a number of steps between 1 and 500, such as /steps 40."
+    assert chat.limits.max_steps == 16  # as it was
+
+
 def test_config_shows_the_settings_in_use(two_models: Workspace) -> None:
     person = Person()
     chat = chat_with(two_models, Models(claude=ScriptedProvider([])), person)

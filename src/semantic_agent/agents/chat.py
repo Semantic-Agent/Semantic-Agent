@@ -1333,7 +1333,11 @@ class ChatSession:
     def _set_steps(self, text: str) -> None:
         """Set how many steps the assistant may take per turn."""
 
-        if not text.isdigit() or not 1 <= int(text) <= 500:
+        # Only the plain digits 0 to 9 make a number here. Python's
+        # ``isdigit`` alone also says yes to characters such as "²", from
+        # which ``int`` cannot make a number.
+        is_a_number = text.isascii() and text.isdigit()
+        if not is_a_number or not 1 <= int(text) <= 500:
             self.io.show("Give a number of steps between 1 and 500, such as /steps 40.")
             return
         self.limits = Limits(max_steps=int(text), max_seconds=self.limits.max_seconds)
