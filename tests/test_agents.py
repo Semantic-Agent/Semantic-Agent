@@ -786,3 +786,34 @@ def test_the_briefing_outlines_each_ontology(workspace: Workspace) -> None:
     assert "    Book\n      Novel\n    Person\n      Author" in text
     assert "properties: writes (Author to Book)" in text
     assert "Short-term memory: 0 blocks" in text
+
+
+# ----- a specialist cannot ask the user ----------------------------------------------------
+
+
+def _decides(context: ToolContext, arguments: Arguments) -> str:
+    return "decided"
+
+
+def test_a_specialist_is_not_let_run_a_tool_that_decides(workspace: Workspace) -> None:
+    # A made-up tool that decides, as accepting a proposal does. Nobody can
+    # be asked during a run, so the run is treated like the -p mode.
+    decides = Tool(
+        name="search_entities",  # under a name the explorer has
+        group="test",
+        effect="decide",
+        description="Stands in for a tool that decides.",
+        parameters=Arguments,
+        handler=_decides,
+        command="proposal accept",
+    )
+    model = ScriptedProvider([calls(("search_entities", {})), calls((FINISH, GOOD_ANSWER))])
+
+    run = run_agent(AGENTS["explorer"], GOAL, model, ToolRegistry([decides]), workspace)
+
+    (call,) = run.steps[0].calls
+    assert call.ok is False
+    assert call.answer == (
+        "search_entities is not run here: user is not in the loop to authorize. "
+        "User can do it with 'semantic-agent proposal accept'"
+    )

@@ -394,7 +394,10 @@ def run_agent(
     instructions = instructions_for(agent.name)
     run = new_run(agent.name, goal, provider.model, instructions, [spec.name for spec in specs])
     store = RunStore(workspace.runs_dir)
-    context = ToolContext(workspace=workspace, caller=run.caller)
+    # Nobody can be asked during a run: its tools are run as in the -p
+    # mode, in which a tool that decides, or reaches outside the project,
+    # is not run (see tools/levels.py).
+    context = ToolContext(workspace=workspace, caller=run.caller, mode="-p", treated_like_p=True)
 
     def after_step(step: StepRecord) -> None:
         store.save(run)

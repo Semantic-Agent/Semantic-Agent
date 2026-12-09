@@ -15,7 +15,7 @@ import pytest
 from mcp import Client, StdioServerParameters
 
 from semantic_agent.mcp_server import CALLER, NOT_OFFERED, build_server, instructions_for
-from semantic_agent.tools import default_registry
+from semantic_agent.tools import Arguments, Tool, ToolContext, ToolRegistry, default_registry
 from semantic_agent.workspace import Workspace, write_manifest
 
 NS = "http://example.org/lib#"  # every name in the test ontology starts with this
@@ -70,6 +70,40 @@ def test_every_tool_of_the_registry_is_offered_but_the_one_about_our_own_chat(
     assert sorted(NOT_OFFERED) == ["show_cost"]
     every_tool = [tool.name for tool in default_registry().all()]
     assert names == [name for name in every_tool if name not in NOT_OFFERED]
+
+
+def decides(context: ToolContext, arguments: Arguments) -> str:
+    return "decided"
+
+
+# A made-up tool that decides, as accepting a proposal does. A chat program
+# cannot be asked for the user's yes, so it is treated like the -p mode.
+A_TOOL_THAT_DECIDES = Tool(
+    name="decide_something",
+    group="test",
+    effect="decide",
+    description="Stands in for a tool that decides.",
+    parameters=Arguments,
+    handler=decides,
+    command="proposal accept",
+)
+
+
+def test_a_tool_that_decides_is_not_offered_to_a_chat_program(workspace: Workspace) -> None:
+    registry = ToolRegistry([*default_registry().all(), A_TOOL_THAT_DECIDES])
+
+    async def scenario() -> tuple[list[str], bool, str]:
+        async with Client(build_server(workspace, registry)) as client:
+            listed = await client.list_tools()
+            called = await client.call_tool("decide_something", {})
+            return [tool.name for tool in listed.tools], called.is_error, text_of(called)
+
+    names, is_error, text = anyio.run(scenario)
+
+    # It is not shown, and a call to it is a call to a tool that is not there.
+    assert "decide_something" not in names
+    assert is_error
+    assert text.startswith("there is no tool called 'decide_something'.")
 
 
 def test_a_tool_that_is_not_offered_cannot_be_called_either(workspace: Workspace) -> None:

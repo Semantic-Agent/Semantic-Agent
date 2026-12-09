@@ -131,6 +131,26 @@ def test_a_refusal_in_p_mode_names_no_command_where_the_tool_has_none(tmp_path: 
     )
 
 
+def test_a_run_that_is_treated_like_p_mode_says_so_in_its_own_words(tmp_path: Path) -> None:
+    # A specialist's run and the MCP server are not the -p mode, and are
+    # treated like it: nobody can be asked there either.
+    context = replace(a_project(tmp_path), mode="-p", treated_like_p=True)
+    decides = replace(a_tool_with_the_effect("decide"), command="proposal accept")
+
+    refused = ToolRegistry([decides]).run(context, "example", {})
+
+    assert refused == ToolResult(
+        ok=False,
+        text=(
+            "example is not run here: user is not in the loop to authorize. "
+            "User can do it with 'semantic-agent proposal accept'"
+        ),
+    )
+    # A tool that has no command: the first sentence alone.
+    alone = ToolRegistry([a_tool_with_the_effect("outside")]).run(context, "example", {})
+    assert alone.text == "example is not run here: user is not in the loop to authorize."
+
+
 def test_without_a_mode_no_level_is_applied(tmp_path: Path) -> None:
     # A tool run by hand, by an agent's run or over MCP has no mode yet.
     context = a_project(tmp_path)

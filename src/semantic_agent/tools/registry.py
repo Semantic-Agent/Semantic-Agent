@@ -133,6 +133,11 @@ class ToolContext:
     # tool by itself. None: no level is applied, and every tool runs.
     mode: Mode | None = None
 
+    # True where the mode is "-p" without being the -p mode itself: a
+    # specialist's run, and the MCP server. Nobody can be asked there
+    # either, and a refusal says so without naming a mode.
+    treated_like_p: bool = False
+
     # How the user is asked before a tool of the level "ask" is run for a
     # model: a function that shows the question and returns what the user
     # typed. A chat gives one. None: nobody can be asked here.
@@ -354,7 +359,7 @@ class ToolRegistry:
         # In a mode, a model may not call every tool by itself. A person is
         # never held back by a level: the terminal commands are theirs.
         if context.mode is not None and not context.read_by_a_person:
-            refusal = _refusal_in_the_mode(tool, context.mode)
+            refusal = _refusal_in_the_mode(tool, context)
             if refusal is not None:
                 return ToolResult(ok=False, text=refusal)
 
@@ -401,8 +406,8 @@ class ToolRegistry:
         return ToolResult(ok=True, text=returned)
 
 
-def _refusal_in_the_mode(tool: Tool, mode: Mode) -> str | None:
-    """Return why a model may not call ``tool`` in this mode, or None if it may.
+def _refusal_in_the_mode(tool: Tool, context: ToolContext) -> str | None:
+    """Return why a model may not call ``tool`` in the context's mode, or None if it may.
 
     So far one level holds a tool back: "never", which is the level of a
     tool that decides, or reaches outside the project, in -p mode, where
@@ -414,9 +419,15 @@ def _refusal_in_the_mode(tool: Tool, mode: Mode) -> str | None:
     # words "Effect" and "Tool".
     from semantic_agent.tools.levels import level_of
 
-    if level_of(tool, mode) != "never":
+    assert context.mode is not None
+    if level_of(tool, context.mode) != "never":
         return None
-    refusal = f"{tool.name} is not run in {mode} mode: nobody is there to ask."
+    if context.treated_like_p:
+        refusal = f"{tool.name} is not run here: user is not in the loop to authorize."
+        if tool.command:
+            refusal += f" User can do it with 'semantic-agent {tool.command}'"
+        return refusal
+    refusal = f"{tool.name} is not run in {context.mode} mode: nobody is there to ask."
     if tool.command:
         refusal += f" A person can do it with 'semantic-agent {tool.command}'"
     return refusal
