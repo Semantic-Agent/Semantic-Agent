@@ -557,6 +557,24 @@ class ChatSession:
         text = self.owed.with_words(line)
         first_new_step = len(self.record.steps)
 
+        def keep_the_record() -> None:
+            """Save the record in its file, with what the person typed at the step it went in."""
+
+            if len(self.record.steps) > first_new_step:
+                self.record.steps[first_new_step].person = line
+            self.store.save(self.record)
+
+        def after_a_call(call: CallRecord) -> None:
+            """Save the record, then show the call that has just been carried out.
+
+            In this order: a tool may have written something (a block, a
+            proposal), and the record in the file must know of it whatever
+            happens next, also if the chat is stopped while the line is printed.
+            """
+
+            keep_the_record()
+            self._show_call(call)
+
         working = self.io.working or nullcontext
         with working():
             turn = take_turn(
@@ -571,11 +589,10 @@ class ChatSession:
                 on_step=self._show_step,
                 # Only if this chat's output can show words while they are written.
                 on_text=self._write if self.io.writing is not None else None,
-                on_call=self._show_call,
+                on_call=after_a_call,
                 # The record in the file holds the reply before its tools
-                # run: a tool may read it (show_cost). What the person typed
-                # is written into it when the turn is over, below.
-                before_tools=lambda: self.store.save(self.record),
+                # run: a tool may read it (show_cost).
+                before_tools=keep_the_record,
             )
             # A turn that ended half-way (an error, Ctrl-C) may have left
             # words on the screen that no step closed.
@@ -585,13 +602,10 @@ class ChatSession:
         # Whatever the model has not received yet goes with the next message.
         self.owed.settle(turn)
 
-        # Keep what the person typed with the step it was sent in.
-        if len(self.record.steps) > first_new_step:
-            self.record.steps[first_new_step].person = line
         if turn.ended == "error":
             self.record.problem = turn.problem  # the record keeps the last error
         if self.record.steps:
-            self.store.save(self.record)
+            keep_the_record()
         return turn
 
     def _say_how_the_turn_ended(self, turn: Turn) -> None:

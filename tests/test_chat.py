@@ -2450,7 +2450,6 @@ def typed(chat: ChatSession, line: str) -> None:
         pass
 
 
-@pytest.mark.xfail(strict=True, reason="a fault that piece 6d of tool design mends: step 3")
 def test_ctrl_c_while_a_tool_line_is_printed_leaves_no_call_unanswered(
     workspace: Workspace,
 ) -> None:
@@ -2473,7 +2472,6 @@ def test_ctrl_c_while_a_tool_line_is_printed_leaves_no_call_unanswered(
     )
 
 
-@pytest.mark.xfail(strict=True, reason="a fault that piece 6d of tool design mends: step 3")
 def test_a_tool_that_wrote_something_is_in_the_record_even_if_ctrl_c_follows(
     workspace: Workspace,
 ) -> None:
@@ -2486,6 +2484,68 @@ def test_a_tool_that_wrote_something_is_in_the_record_even_if_ctrl_c_follows(
     assert len(BlockStore(workspace.blocks_dir).all()) == 1
     (call,) = RunStore(workspace.runs_dir).get(chat.record.id).steps[0].calls
     assert (call.name, call.ok) == ("write_block", True)
+
+
+def test_the_record_in_the_file_knows_of_a_call_before_its_line_is_shown(
+    workspace: Workspace,
+) -> None:
+    model = ScriptedProvider([calls(("write_block", {"text": "Books are bound."})), says("Noted.")])
+    person = Person()
+    in_the_file: list[object] = []
+    chat: ChatSession
+
+    def quiet(line: str) -> None:
+        # The line about the tool is about to be printed: what does the
+        # record in the file hold at this moment?
+        if "write_block" in line:
+            (step,) = RunStore(workspace.runs_dir).get(chat.record.id).steps
+            in_the_file.append(step.person)
+            in_the_file.extend((call.name, call.ok) for call in step.calls)
+        person.show(line)
+
+    chat = ChatSession(
+        workspace,
+        AGENTS["assistant"],
+        default_registry(),
+        ChatIO(show=person.show, ask=person.ask, quiet=quiet),
+        person="ann",
+        make_provider=lambda _config: model,
+    )
+
+    chat.handle("Note that books are bound.")
+
+    # The call that wrote the block, and what the person typed, were there
+    # already: nothing that happens to the chat after this can lose them.
+    assert in_the_file == ["Note that books are bound.", ("write_block", True)]
+
+
+def test_ctrl_c_while_the_answer_is_shown_ends_the_turn_as_stopped(workspace: Workspace) -> None:
+    model = ScriptedProvider([says("A long answer."), says("Here I am.")])
+    person = Person()
+    pressed: list[str] = []
+
+    def reply(words: str) -> None:
+        if not pressed:
+            pressed.append(words)
+            raise KeyboardInterrupt
+        person.show(words)
+
+    chat = ChatSession(
+        workspace,
+        AGENTS["assistant"],
+        default_registry(),
+        ChatIO(show=person.show, ask=person.ask, reply=reply),
+        person="ann",
+        make_provider=lambda _config: model,
+    )
+
+    chat.handle("Tell me everything.")
+    chat.handle("Are you there?")
+
+    # The chat says that it stopped, and goes on. The answer had arrived,
+    # so the briefing is not sent a second time.
+    assert "(Stopped. Type your next message.)" in person.shown
+    assert model.sent[1].text == "Are you there?"
 
 
 # A reply with which a model declines to go on.

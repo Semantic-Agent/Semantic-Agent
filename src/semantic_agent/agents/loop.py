@@ -30,7 +30,7 @@ from __future__ import annotations
 
 import logging
 import traceback
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from time import monotonic
 from typing import TYPE_CHECKING, Literal
@@ -187,7 +187,11 @@ def take_turn(
 
     This function does not raise when the model cannot be reached or a
     person presses Ctrl-C: the returned ``Turn`` says so, and says what the
-    model is still owed.
+    model is still owed. That holds for a Ctrl-C at any of the slow moments
+    of a turn: while the model is waited for, while a tool is carried out,
+    and while one of the caller's functions above shows or saves something.
+    (If Ctrl-C got out of here at such a moment, nobody would know which
+    answers the model has not received, and its calls would stay unanswered.)
     """
 
     while True:
@@ -247,24 +251,25 @@ def take_turn(
             # same words again, which would be declined again; but what
             # stood in front of them (in a chat: the briefing, a note about
             # a decision) is still to be sent (see ``Owed.settle``).
-            _report(step, on_step)
             return _ended(
-                Turn(ended="refused", reply=reply, unsent_text=text, unsent=tuple(answers))
+                _shown(
+                    step,
+                    on_step,
+                    Turn(ended="refused", reply=reply, unsent_text=text, unsent=tuple(answers)),
+                )
             )
 
         if reply.stop == "cut_off":
             # A reply that was cut off may hold half a tool call, so its
             # calls are not run. They still need an answer.
-            _report(step, on_step)
             not_run = tuple(
                 ToolAnswer(call.id, ok=False, text="Not run: your reply was cut off.")
                 for call in reply.calls
             )
-            return _ended(Turn(ended="cut_off", reply=reply, unsent=not_run))
+            return _ended(_shown(step, on_step, Turn(ended="cut_off", reply=reply, unsent=not_run)))
 
         if not reply.calls:
-            _report(step, on_step)
-            return _ended(Turn(ended="answered", reply=reply))
+            return _ended(_shown(step, on_step, Turn(ended="answered", reply=reply)))
 
         # The model called finish or give_up, and nothing else: the turn
         # ends, and the caller decides what to answer.
@@ -273,17 +278,25 @@ def take_turn(
             step.calls.append(
                 CallRecord(id=only_call.id, name=only_call.name, arguments=only_call.arguments)
             )
-            _report(step, on_step)
-            return _ended(Turn(ended="ending", reply=reply, ending_call=only_call))
+            return _ended(
+                _shown(step, on_step, Turn(ended="ending", reply=reply, ending_call=only_call))
+            )
+
+        # From here on, a Ctrl-C does not end the turn at once: every call
+        # of this reply must get an answer first, so the calls that are left
+        # are answered with "Not run".
+        interrupted = False
 
         # The reply is in the record now. Let whoever keeps the record save
         # it, before a tool may want to read it.
         if before_tools is not None:
-            before_tools()
+            try:
+                before_tools()
+            except KeyboardInterrupt:
+                interrupted = True
 
         # Run every tool the model asked for, in order.
         new_answers: list[ToolAnswer] = []
-        interrupted = False
         out_of_time = False
         for call in reply.calls:
             call_started = monotonic()
@@ -354,8 +367,15 @@ def take_turn(
                 )
             )
             if on_call is not None:
-                on_call(step.calls[-1])
-        _report(step, on_step)
+                # The call has been carried out and is in the record. A
+                # Ctrl-C while the caller shows it does not undo that: the
+                # answer stays, and the calls after it are not run.
+                try:
+                    on_call(step.calls[-1])
+                except KeyboardInterrupt:
+                    interrupted = True
+        if not _report(step, on_step):
+            interrupted = True
 
         if interrupted:
             return _ended(Turn(ended="interrupted", reply=reply, unsent=tuple(new_answers)))
@@ -607,8 +627,31 @@ def _ended(turn: Turn) -> Turn:
     return turn
 
 
-def _report(step: StepRecord, on_step: Callable[[StepRecord], None] | None) -> None:
-    """Tell whoever is listening that a step is complete."""
+def _report(step: StepRecord, on_step: Callable[[StepRecord], None] | None) -> bool:
+    """Tell whoever is listening that a step is complete.
 
-    if on_step is not None:
+    Returns:
+        False if a person pressed Ctrl-C while the listener was at work
+        (it may be printing a long reply), True otherwise.
+    """
+
+    if on_step is None:
+        return True
+    try:
         on_step(step)
+    except KeyboardInterrupt:
+        return False
+    return True
+
+
+def _shown(step: StepRecord, on_step: Callable[[StepRecord], None] | None, turn: Turn) -> Turn:
+    """Report the last step of a turn, and hand back the turn as it ended.
+
+    That is ``turn``, unless a person pressed Ctrl-C while the step was
+    shown: then the turn ended "interrupted". What the model is owed is the
+    same either way.
+    """
+
+    if _report(step, on_step):
+        return turn
+    return replace(turn, ended="interrupted")
