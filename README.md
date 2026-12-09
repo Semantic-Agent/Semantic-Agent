@@ -558,7 +558,7 @@ Lines that start with `/` are carried out by the program and never sent to the m
 **Continuing a conversation.** Every chat is kept in `.semantic-space/runs/`, and can be reopened:
 
 ```bash
-uv run semantic-agent chat --continue           # the most recent chat
+uv run semantic-agent chat --continue           # the chat that was used last
 uv run semantic-agent chat --resume r-3f9a1c0b72
 ```
 
