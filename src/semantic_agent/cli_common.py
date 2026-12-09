@@ -15,6 +15,7 @@ off, neither does anything.
 """
 
 import logging
+from dataclasses import replace
 from pathlib import Path
 from typing import Annotated, NoReturn
 
@@ -187,12 +188,32 @@ def run_tool_as(person: str, workspace: Workspace, name: str, /, **arguments: ob
 
 
 def _run_and_print(context: ToolContext, name: str, arguments: dict[str, object]) -> None:
-    """Run a tool for the person at the terminal, and print what it gives."""
+    """Run a tool for the person at the terminal, and print what it gives.
 
+    A tool that takes a while may show lines while it works (see
+    ``ToolContext.show_line``). They are printed as they come. If the text
+    the tool returns at the end begins with those same lines, as that of
+    ``start_endpoint`` does, they are not printed a second time.
+    """
+
+    shown: list[str] = []
+
+    def print_now(line: str) -> None:
+        typer.echo(line)
+        shown.append(line)
+
+    context = replace(context, show=print_now)
     result = default_registry().run_for_a_person(context, name, arguments)
     if not result.ok:
         fail(result.text)
-    typer.echo(result.text)
+
+    text = result.text
+    already = "\n".join(shown)
+    if shown and text.startswith(already):
+        # Leave out what the person has seen already, and the line break after it.
+        text = text[len(already) :].removeprefix("\n")
+    if text:
+        typer.echo(text)
     # A problem is reported at the very end, so the user still sees the full text.
     if result.problem:
         fail(result.problem)

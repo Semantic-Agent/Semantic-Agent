@@ -291,6 +291,11 @@ ASSISTANT = Agent(
         # reads a file from anywhere into the project: asked for too.
         "export_ontology",
         "add_ontology",
+        # The agents: which there are, what one is told, and running a
+        # specialist, which costs something and is asked for too.
+        "list_agents",
+        "show_agent",
+        "run_agent",
     ),
     result=NoResult,
     check=_talks,

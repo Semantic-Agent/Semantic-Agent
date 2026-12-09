@@ -1,0 +1,193 @@
+"""What is said about the agents and about a run: the texts, written once.
+
+Three terminal commands and three tools say the same things:
+
+=====================  ===============  ==============================
+What                   Command          Tool
+=====================  ===============  ==============================
+the agents             ``agent list``   ``list_agents``
+one agent              ``agent show``   ``show_agent``
+running a specialist   ``agent run``    ``run_agent``
+=====================  ===============  ==============================
+
+A command prints for a person at the terminal, also outside any project; a
+tool answers a model in a chat. So that the two cannot come to say
+different things, every text is written here, and both call these
+functions (``cli_agent.py``, ``tools/agent_tools.py``):
+
+* ``agents_as_text``    the list of agents
+* ``agent_as_text``     what a model is told when it runs as one agent
+* ``agent_called``      find an agent by its name
+* ``agent_to_run``      the same, for an agent that is to be run on a goal
+* ``step_as_lines``     one step of a run, as it is shown while the run goes on
+* ``outcome_as_lines``  how a run ended: its result and what it used
+"""
+
+from __future__ import annotations
+
+import json
+from typing import TYPE_CHECKING
+
+from semantic_agent.agents.catalog import AGENTS, missing_tools
+from semantic_agent.agents.context import instructions_for
+from semantic_agent.agents.loop import FINISH, GIVE_UP
+from semantic_agent.errors import SemanticAgentError
+
+# Imports under TYPE_CHECKING are only used by the type checker (mypy), not
+# when the program runs.
+if TYPE_CHECKING:
+    from semantic_agent.agents.catalog import Agent
+    from semantic_agent.agents.record import Run, StepRecord
+    from semantic_agent.tools import ToolRegistry
+
+
+class AgentError(SemanticAgentError):
+    """An agent was named that does not exist, or that cannot be run."""
+
+
+def agents_as_text(registry: ToolRegistry) -> str:
+    """List the agents: their name, whether they can run yet, and what they do."""
+
+    width = max(len(name) for name in AGENTS)
+    lines = []
+    for name, agent in AGENTS.items():
+        missing = missing_tools(agent, registry)
+        if missing:
+            state = f"waits for {len(missing)} tools"
+        elif agent.chat_only:
+            state = "ready, in chat"
+        else:
+            state = "ready"
+        lines.append(f"{name:<{width}}  {state:<19}  {agent.description}")
+    return "\n".join(lines)
+
+
+def agent_as_text(agent: Agent, registry: ToolRegistry, briefing: str | None = None) -> str:
+    """Write what a model is told when it runs as this agent.
+
+    That is its instructions, the tools it may use, and the shape of the
+    result it hands in. ``briefing`` is what it is told about the project
+    in front of its goal; it is added at the end if it is given.
+    """
+
+    missing = missing_tools(agent, registry)
+
+    lines = [f"{agent.name}: {agent.description}", "", "Tools:"]
+    for tool_name in agent.tools:
+        mark = "  (not built yet)" if tool_name in missing else ""
+        lines.append(f"  {tool_name}{mark}")
+    if agent.chat_only:
+        # An agent for chats hands in no result: the conversation is what it gives.
+        instructions = instructions_for(agent.name, ending="chat")
+    else:
+        instructions = instructions_for(agent.name)
+        lines.append(f"  {FINISH}  (hands in the result)")
+        lines.append(f"  {GIVE_UP}  (ends without a result)")
+        lines.append("")
+        lines.append("Result (the arguments of finish):")
+        lines.append(json.dumps(agent.result.model_json_schema(), indent=2, ensure_ascii=False))
+    lines += ["", "Instructions:", "", instructions]
+
+    if briefing is not None:
+        lines += ["", "Briefing on the workspace (sent in front of the goal):", "", briefing]
+    return "\n".join(lines)
+
+
+def agent_called(name: str) -> Agent:
+    """Return the agent called ``name``.
+
+    Raises:
+        AgentError: if there is none of that name. The error names those there are.
+    """
+
+    agent = AGENTS.get(name)
+    if agent is None:
+        msg = f"there is no agent called '{name}'; agents: " + ", ".join(AGENTS)
+        raise AgentError(msg)
+    return agent
+
+
+def agent_to_run(name: str, registry: ToolRegistry) -> Agent:
+    """Return the agent called ``name``, if it can be run on a goal.
+
+    Raises:
+        AgentError: if there is no such agent, if it is the agent of a chat
+            (which is talked with, and hands in no result), or if it waits
+            for tools that are not built yet.
+    """
+
+    agent = agent_called(name)
+    if agent.chat_only:
+        # A person starts a chat with a command. A model that reads this is
+        # itself the agent of a chat, and is told to name a specialist.
+        raise AgentError(
+            f"agent '{agent.name}' talks with you instead; start it with 'semantic-agent chat'",
+            for_a_model=(
+                f"'{agent.name}' is the agent of a chat, which you are; "
+                "name a specialist, see list_agents"
+            ),
+        )
+    missing = missing_tools(agent, registry)
+    if missing:
+        msg = f"agent '{agent.name}' cannot run yet; it waits for these tools: {', '.join(missing)}"
+        raise AgentError(msg)
+    return agent
+
+
+def step_as_lines(number: int, step: StepRecord) -> list[str]:
+    """Write one step of a run as it is shown while the run goes on: a line or two."""
+
+    lines = []
+    if step.reply:
+        lines.append(f"{number:>3}  says: {_one_line(step.reply, 100)}")
+    for call in step.calls:
+        arguments = _one_line(json.dumps(call.arguments, ensure_ascii=False), 70)
+        if call.ok is None:
+            mark = ""  # finish or give_up: checked afterwards
+        else:
+            mark = "  ok" if call.ok else "  failed"
+        lines.append(f"{number:>3}  {call.name} {arguments}{mark}")
+        if call.fault:
+            # A bug in the program: the run goes on, and the traceback is shown.
+            lines.append("     a fault of the program; its traceback:")
+            lines.append("       " + call.fault.replace("\n", "\n       "))
+    if not step.reply and not step.calls:
+        lines.append(f"{number:>3}  (no words and no tool calls; stop: {step.stop})")
+    return lines
+
+
+def outcome_as_lines(run: Run, to_read_it_again: str) -> list[str]:
+    """Write how a run ended, its result, what it used, and how to read it again.
+
+    ``to_read_it_again`` is what follows "To read it again: " in the last
+    line: a command for a person, a tool for a model.
+    """
+
+    if run.outcome == "finished":
+        lines = ["Finished."]
+    else:
+        lines = [f"Ended: {run.outcome}. {run.problem}".rstrip()]
+
+    # The result, one field after the other.
+    for key, value in (run.result or {}).items():
+        if isinstance(value, list):
+            lines.append(f"{key}:")
+            lines += [f"  - {item}" for item in value]
+        else:
+            lines.append(f"{key}: {value}")
+
+    input_tokens, output_tokens, cached_tokens = run.tokens()
+    lines.append("")
+    lines.append(
+        f"Run {run.id}: {len(run.steps)} steps; tokens: {input_tokens} in "
+        f"({cached_tokens} of them cached), {output_tokens} out."
+    )
+    lines.append(f"To read it again: {to_read_it_again}")
+    return lines
+
+
+def _one_line(text: str, limit: int) -> str:
+    """Squeeze ``text`` onto one line and shorten it to ``limit`` characters."""
+
+    squeezed = " ".join(text.split())
+    return squeezed if len(squeezed) <= limit else squeezed[: limit - 1] + "…"

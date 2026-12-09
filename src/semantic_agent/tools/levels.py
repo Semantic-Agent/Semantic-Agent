@@ -32,15 +32,13 @@ be built on.
 
 **The commands that have no tool.** Every tool names the terminal command
 that does the same (``Tool.command``). The other way round, a terminal
-command either is some tool's command, or it stands on one of two lists
-here:
-
-* ``COMMANDS_WITHOUT_A_TOOL``    it gets none: an assistant can never do it;
-* ``COMMANDS_WITH_NO_TOOL_YET``  it is to get one, and has none so far.
+command either is some tool's command, or it stands on the list
+``COMMANDS_WITHOUT_A_TOOL`` here: it gets none, and an assistant can never
+do it.
 
 A test (``tests/test_tool_commands.py``) goes through every command of the
-program and fails if one is in none of these places, so a new command
-cannot be added without deciding where it stands.
+program and fails if one is in neither place, so a new command cannot be
+added without deciding where it stands.
 """
 
 from __future__ import annotations
@@ -98,15 +96,4 @@ COMMANDS_WITHOUT_A_TOOL = (
     "tool list",
     "tool show",
     "tool run",
-)
-
-# The terminal commands that are to get a tool and have none yet. A command
-# leaves this list when its tool is written; when the list is empty, it is
-# deleted.
-COMMANDS_WITH_NO_TOOL_YET = (
-    # They only look.
-    "agent list",
-    "agent show",
-    # They reach outside the project, or cost something.
-    "agent run",
 )

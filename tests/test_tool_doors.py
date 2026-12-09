@@ -662,6 +662,21 @@ def test_the_assistant_starts_and_stops_an_endpoint_only_after_the_users_yes(
     assert not driver.status().running
 
 
+@pytest.mark.usefixtures("oxigraph_installed")
+def test_starting_an_endpoint_shows_each_line_as_it_is_done(
+    driver: EndpointDriver, endpoint_workspace: Workspace
+) -> None:
+    shown: list[str] = []
+    context = ToolContext(workspace=endpoint_workspace, show=shown.append)
+
+    result = default_registry().run_for_a_person(context, "start_endpoint", {})
+
+    # Whoever watches sees the lines one by one; the answer holds them all.
+    assert shown == result.text.splitlines()
+    assert shown[0].startswith("main: running at ")
+    assert driver.status().running
+
+
 @pytest.mark.parametrize(
     ("answer", "told"),
     [

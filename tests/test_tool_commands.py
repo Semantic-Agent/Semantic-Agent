@@ -11,7 +11,7 @@ import typer
 
 from semantic_agent.cli import app
 from semantic_agent.tools import default_registry
-from semantic_agent.tools.levels import COMMANDS_WITH_NO_TOOL_YET, COMMANDS_WITHOUT_A_TOOL
+from semantic_agent.tools.levels import COMMANDS_WITHOUT_A_TOOL
 
 # The tools that are to have no terminal command. `show_cost` counts the
 # tokens of the chat it is called in, and at the terminal there is no chat;
@@ -94,27 +94,24 @@ def test_every_command_of_the_program_has_its_place() -> None:
         tool.command.partition(" --")[0] for tool in default_registry().all() if tool.command
     }
     without_a_tool = set(COMMANDS_WITHOUT_A_TOOL)
-    no_tool_yet = set(COMMANDS_WITH_NO_TOOL_YET)
 
-    # Every command is in one of the three places. A new command that is in
-    # none of them is named here: give it a tool, or put it on a list.
-    assert commands - of_a_tool - without_a_tool - no_tool_yet == set()
+    # Every command is in one of the two places. A new command that is in
+    # neither is named here: give it a tool, or put it on the list.
+    assert commands - of_a_tool - without_a_tool == set()
     # And in one only.
     assert of_a_tool & without_a_tool == set()
-    assert of_a_tool & no_tool_yet == set()
-    assert without_a_tool & no_tool_yet == set()
-    # The lists name nothing that the program does not have.
+    # The list names nothing that the program does not have.
     assert without_a_tool - commands == set()
-    assert no_tool_yet - commands == set()
 
 
 def test_how_many_commands_are_in_each_place_today() -> None:
-    # The third number goes down as tools are written; then that list is deleted.
+    # Every command that is to have a tool has one: the list of those that
+    # waited for theirs was emptied on 9 December 2026, and deleted.
     of_a_tool = {
         tool.command.partition(" --")[0] for tool in default_registry().all() if tool.command
     }
 
     assert len(commands_of_the_program()) == 48
-    assert len(of_a_tool) == 35
+    assert len(of_a_tool) == 38
     assert len(COMMANDS_WITHOUT_A_TOOL) == 10
-    assert len(COMMANDS_WITH_NO_TOOL_YET) == 3
+    assert len(of_a_tool) + len(COMMANDS_WITHOUT_A_TOOL) == 48

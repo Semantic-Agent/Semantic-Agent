@@ -151,6 +151,12 @@ class ToolContext:
     # typed. A chat gives one. None: nobody can be asked here.
     ask: Callable[[Question], str] | None = None
 
+    # How a line is shown while the tool is still at work: a function that
+    # is given the line. A command at the terminal gives one that prints, a
+    # chat one that writes to the chat. None: nobody is watching, and the
+    # lines are dropped. (See ``show_line``.)
+    show: Callable[[str], None] | None = None
+
     # Who reads what the tool gives: a person at the terminal (True), or a
     # language model (False). The registry sets it when it runs the tool
     # (``run_for_a_person`` and ``run``); whoever makes a context leaves it.
@@ -167,6 +173,21 @@ class ToolContext:
         if self.read_by_a_person or self.mode is None:
             return "", ""
         return self.caller, self.mode
+
+    def show_line(self, line: str) -> None:
+        """Show a line now, while the tool is still at work, if somebody is watching.
+
+        For a tool that takes a while and does it step by step: starting
+        an endpoint and loading it, or running a specialist. The person
+        sees each step as it happens and does not wait in front of nothing.
+
+        This is for the person only. A model reads what the tool returns
+        when it is done, so whatever it needs to know must be in that text
+        as well.
+        """
+
+        if self.show is not None:
+            self.show(line)
 
     def words(self, *, for_a_person: str, for_a_model: str) -> str:
         """Return the words meant for whoever reads what the tool gives.

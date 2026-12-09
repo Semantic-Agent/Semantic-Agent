@@ -121,6 +121,13 @@ def start_endpoint(
     # Start each endpoint, then load each ontology into its own graph, then
     # the long-term memory.
     lines: list[str] = []
+
+    def done(line: str) -> None:
+        """Keep a line for the answer, and show it now: loading can take a while."""
+
+        lines.append(line)
+        context.show_line(line)
+
     for driver in drivers:
         try:
             # One program starts a server at a time (see lock.py). Two that
@@ -129,18 +136,16 @@ def start_endpoint(
             # and the pid file may then name the one that gave up.
             with project_lock(workspace.space):
                 started = driver.start()
-            lines.append(status_line(started))
+            done(status_line(started))
             for ontology in ontologies:
                 triples = load_ontology_graph(workspace, driver, ontology)
-                lines.append(
-                    f"  loaded {ontology}: {triples} triples in <{ontology_graph(ontology)}>"
-                )
+                done(f"  loaded {ontology}: {triples} triples in <{ontology_graph(ontology)}>")
             # The endpoint keeps what it holds while its server is stopped.
             # An ontology that was taken out of the project meanwhile
             # ('semantic-agent remove') leaves the endpoint here.
             drop_graphs_of_removed_ontologies(workspace, driver)
             report = sync_memory(workspace, driver)
-            lines.append(
+            done(
                 f"  long-term memory: {report.verified} verified block version(s), "
                 f"{report.decided} decided proposal(s)"
             )

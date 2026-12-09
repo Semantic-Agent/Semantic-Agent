@@ -1,0 +1,297 @@
+"""Tools about the agents: which there are, what one is told, and running a specialist.
+
+An agent is a language model that works with tools until a task is done
+(see the ``agents/`` folder). The assistant of a chat is one; the others
+are specialists, each for one kind of task. Three tools:
+
+* ``list_agents``  the agents, and whether each can run yet
+* ``show_agent``   what a model is told when it runs as one agent
+* ``run_agent``    run a specialist on a goal, and give back how it ended
+
+The first two only look. ``run_agent`` sends the project's data to a model
+and costs money, or uses the user's plan: that reaches outside the project,
+so its effect is "outside". For the assistant it is run only after the
+user's yes in a chat, and not at all where nobody can be asked (see
+``levels.py``). A specialist's own run is such a place, so one specialist
+cannot start another.
+
+The texts are those of the commands ``semantic-agent agent list``, ``agent
+show`` and ``agent run``. They are written once, in ``agents/describe.py``,
+and the commands and these tools both call them. (The three commands do not
+run their tools, as other commands do: they also work outside a project,
+and ``agent run`` ends with its own exit status.)
+
+The ``agents`` package itself uses the tools (the loop runs them), so it is
+imported inside the functions here, not at the top of the file: at the top
+the two packages would each wait for the other.
+"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+from pydantic import Field
+
+from semantic_agent.tools.registry import Arguments, Question, Tool, ToolContext
+
+# Imports under TYPE_CHECKING are only used by the type checker (mypy), not
+# when the program runs.
+if TYPE_CHECKING:
+    from semantic_agent.agents.catalog import Agent
+    from semantic_agent.agents.loop import Limits
+    from semantic_agent.agents.record import StepRecord
+    from semantic_agent.settings import ModelConfig
+
+# ---------------------------------------------------------------------------
+# list_agents and show_agent
+# ---------------------------------------------------------------------------
+
+
+class ListAgentsArguments(Arguments):
+    """``list_agents`` takes no arguments."""
+
+
+def list_agents(context: ToolContext, arguments: ListAgentsArguments) -> str:
+    """List the agents: their name, whether they can run yet, and what they do."""
+
+    from semantic_agent.agents.describe import agents_as_text
+    from semantic_agent.tools import default_registry
+
+    return agents_as_text(default_registry())
+
+
+class ShowAgentArguments(Arguments):
+    agent: str = Field(description="The name of an agent, such as explorer. See list_agents.")
+    briefing: bool = Field(
+        default=False,
+        description=(
+            "Also give the briefing on the project that goes in front of the agent's goal."
+        ),
+    )
+
+
+def show_agent(context: ToolContext, arguments: ShowAgentArguments) -> str:
+    """Write what a model is told when it runs as this agent.
+
+    Raises:
+        AgentError: if there is no agent of that name.
+    """
+
+    from semantic_agent.agents.context import briefing
+    from semantic_agent.agents.describe import agent_as_text, agent_called
+    from semantic_agent.tools import default_registry
+
+    agent = agent_called(arguments.agent)
+    text = briefing(context.workspace) if arguments.briefing else None
+    return agent_as_text(agent, default_registry(), text)
+
+
+# ---------------------------------------------------------------------------
+# run_agent
+# ---------------------------------------------------------------------------
+
+
+class RunAgentArguments(Arguments):
+    agent: str = Field(description="The name of a specialist, such as explorer. See list_agents.")
+    goal: str = Field(
+        description=(
+            "What the specialist should do, in plain words. It reads nothing of your "
+            "conversation: say here everything it needs to know."
+        )
+    )
+    model: str | None = Field(
+        default=None,
+        description=(
+            "The name of one of the project's models. Leave out for the model the "
+            "settings name for agents."
+        ),
+    )
+    max_steps: int | None = Field(
+        default=None,
+        ge=1,
+        description="At most this many steps. Leave out for the limit of the settings.",
+    )
+    max_seconds: float | None = Field(
+        default=None,
+        ge=1,
+        description="At most this many seconds. Leave out for the limit of the settings.",
+    )
+
+
+def run_agent_tool(context: ToolContext, arguments: RunAgentArguments) -> str:
+    """Run a specialist on a goal with a real model, and give back how it ended.
+
+    While it runs, each step is shown to whoever is watching, as ``agent
+    run`` prints it. The run is kept in the project's runs folder, with a
+    record of its own.
+
+    Returns:
+        How the run ended, its result, what it used, and how to read it
+        again. That is the text also when the specialist did not finish
+        with a result: the tool has done what it was asked, it ran the agent.
+
+    Raises:
+        AgentError, ManifestError: if the agent cannot be run, or the
+            project has no such model.
+        KeyboardInterrupt: for a model, if the person stopped the run with
+            Ctrl-C. The specialist's record says "stopped", and the turn in
+            which the assistant called this tool is stopped too.
+    """
+
+    from semantic_agent.agents import providers
+    from semantic_agent.agents.describe import outcome_as_lines, step_as_lines
+    from semantic_agent.agents.loop import run_agent
+    from semantic_agent.tools import default_registry
+
+    workspace = context.workspace
+    agent, model_name, config, limits = _what_would_run(context, arguments)
+
+    # Say where the project's data is about to be sent, before anything is sent.
+    context.show_line(
+        f"Running {agent.name} with model '{model_name}' ({config.model}, at {config.location})."
+    )
+    context.show_line("")
+    steps = 0
+
+    def show_step(step: StepRecord) -> None:
+        nonlocal steps  # the count lives in the function around this one
+        steps += 1
+        for line in step_as_lines(steps, step):
+            context.show_line(line)
+
+    record = run_agent(
+        agent,
+        arguments.goal,
+        # (Looked up on the module, so that a test can put a scripted model there.)
+        providers.provider_for(config, report=context.show_line),
+        default_registry(),
+        workspace,
+        limits=limits,
+        on_step=show_step,
+    )
+    context.show_line("")
+
+    if record.outcome == "stopped" and not context.read_by_a_person:
+        # The person pressed Ctrl-C while the specialist worked. That stops
+        # the assistant's turn as well: the loop takes it from here.
+        raise KeyboardInterrupt
+
+    again = context.words(
+        for_a_person=f"semantic-agent run show {record.id}",
+        for_a_model=f"show_run with run {record.id}",
+    )
+    return "\n".join(outcome_as_lines(record, again))
+
+
+def _to_run(context: ToolContext, arguments: RunAgentArguments) -> Question:
+    """Say what would be run, with which model and how long at most, as a question for the user.
+
+    The user is shown the goal whole: it is everything the specialist is
+    told, and with the model and the limits it is what they say yes to.
+
+    Raises:
+        AgentError, ManifestError: if the run cannot be started. Then the
+            user is not asked, and the model reads the error.
+    """
+
+    agent, model_name, config, limits = _what_would_run(context, arguments)
+    not_run = f"the agent '{agent.name}' was not run."
+    return Question(
+        shown=arguments.goal,
+        line=(
+            f"The assistant asks to run the agent '{agent.name}' with the model "
+            f"'{model_name}' ({config.model}, at {config.location}): up to "
+            f"{limits.max_steps} steps and {limits.max_seconds:g} seconds."
+        ),
+        not_done=not_run,
+        undecided=not_run,
+    )
+
+
+def _what_would_run(
+    context: ToolContext, arguments: RunAgentArguments
+) -> tuple[Agent, str, ModelConfig, Limits]:
+    """Return the agent, the model with its name, and the limits of the run that is asked for.
+
+    Everything that keeps a run from starting is found here, before the
+    user is asked and before anything is sent.
+
+    Raises:
+        AgentError: if there is no such agent, or it cannot be run on a goal.
+        ManifestError: if the project has no model of that name, or has
+            several and none is chosen.
+    """
+
+    from semantic_agent.agents.describe import agent_to_run
+    from semantic_agent.agents.loop import Limits
+    from semantic_agent.tools import default_registry
+
+    workspace = context.workspace
+    agent = agent_to_run(arguments.agent, default_registry())
+    model_name, config = workspace.model(arguments.model)
+    settings = workspace.settings.agents
+    limits = Limits(
+        max_steps=arguments.max_steps or settings.max_steps,
+        max_seconds=arguments.max_seconds or settings.max_seconds,
+    )
+    return agent, model_name, config, limits
+
+
+# ---------------------------------------------------------------------------
+# The tools of this file
+# ---------------------------------------------------------------------------
+
+TOOLS = [
+    Tool(
+        name="list_agents",
+        group="agents",
+        effect="read",
+        command="agent list",
+        description=(
+            "List the agents of this program. The answer has one line for each: its "
+            "name, whether it can run ('ready'), is the agent of a chat ('ready, in "
+            "chat') or waits for tools that are not built yet, and what it does. A "
+            "specialist that is ready can be run on a goal with run_agent."
+        ),
+        parameters=ListAgentsArguments,
+        handler=list_agents,
+    ),
+    Tool(
+        name="show_agent",
+        group="agents",
+        effect="read",
+        command="agent show",
+        description=(
+            "Give what a model is told when it runs as one agent: the tools it may "
+            "use, the shape of the result it hands in, and its instructions. With "
+            "briefing set to true, also what it is told about the project in front "
+            "of its goal. Use it before run_agent, to see what a specialist can do "
+            "and what its result will hold."
+        ),
+        parameters=ShowAgentArguments,
+        handler=show_agent,
+    ),
+    Tool(
+        name="run_agent",
+        group="agents",
+        # The project's data goes to a model, and the run costs something.
+        effect="outside",
+        command="agent run",
+        description=(
+            "Ask to run a specialist on a goal. A specialist is another model that "
+            "works by itself with its own tools until it hands in a result; it costs "
+            "money or uses the user's plan, so the user is asked first, and it is done "
+            "only if they say yes. The specialist reads nothing of your conversation: "
+            "write into the goal everything it needs. You may name a model and limits "
+            "on steps and seconds; left out, the settings decide. The user is shown "
+            "the goal, the model and the limits. The answer says how the run ended "
+            "('Finished.' or 'Ended: ...'), its result field by field, how many steps "
+            "and tokens it used, and its id, with which show_run gives every step. "
+            "Use it for a task a specialist is made for, when the user wants it; see "
+            "list_agents for which there are."
+        ),
+        parameters=RunAgentArguments,
+        handler=run_agent_tool,
+        question=_to_run,
+    ),
+]

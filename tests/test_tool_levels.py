@@ -84,11 +84,18 @@ def test_a_tool_that_decides_is_asked_for_judged_or_not_run() -> None:
     assert level_of(tool, "-p") == "never"
 
 
-def test_the_tools_of_today_are_free_in_every_mode_but_the_eight_that_ask() -> None:
+def test_the_tools_of_today_are_free_in_every_mode_but_the_nine_that_ask() -> None:
     decide = {"accept_proposal", "reject_proposal", "verify_block", "unverify_block"}
     # Starting and stopping a server on this machine, writing a file where
-    # the call says, and reading one from anywhere into the project.
-    reach_outside = {"start_endpoint", "stop_endpoint", "export_ontology", "add_ontology"}
+    # the call says, reading one from anywhere into the project, and
+    # running a specialist on a model.
+    reach_outside = {
+        "start_endpoint",
+        "stop_endpoint",
+        "export_ontology",
+        "add_ontology",
+        "run_agent",
+    }
 
     for tool in default_registry().all():
         if tool.name in decide:
@@ -211,6 +218,7 @@ def test_in_p_mode_only_the_tools_that_decide_or_reach_outside_are_refused(
         "stop_endpoint",
         "export_ontology",
         "add_ontology",
+        "run_agent",
     }
 
 

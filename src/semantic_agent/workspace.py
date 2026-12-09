@@ -542,11 +542,18 @@ class Workspace:
 
         chosen = name or self.usual_model_name()
         if chosen is None:
-            msg = (
+            # A person chooses with an option of the command, or in the
+            # settings. A model that runs a specialist (the tool run_agent)
+            # has an argument, and the settings are the user's (see errors.py).
+            names = ", ".join(sorted(models))
+            raise ManifestError(
                 "there are several models; choose one with --model, "
-                "or set model in [agents]: " + ", ".join(sorted(models))
+                "or set model in [agents]: " + names,
+                for_a_model=(
+                    "there are several models; choose one with the argument model, "
+                    "or the user sets model in [agents]: " + names
+                ),
             )
-            raise ManifestError(msg)
 
         if chosen not in models:
             where = str(self.manifest)

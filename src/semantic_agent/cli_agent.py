@@ -16,21 +16,23 @@ The model is chosen in the manifest's [models] and [agents] tables, or with
 
 from __future__ import annotations
 
-import json
 from typing import TYPE_CHECKING, Annotated
 
 import typer
 
 from semantic_agent.agents import (
-    AGENTS,
-    FINISH,
-    GIVE_UP,
     Limits,
     briefing,
-    instructions_for,
-    missing_tools,
     provider_for,
     run_agent,
+)
+from semantic_agent.agents.describe import (
+    agent_as_text,
+    agent_called,
+    agent_to_run,
+    agents_as_text,
+    outcome_as_lines,
+    step_as_lines,
 )
 from semantic_agent.cli_common import ProjectDir, fail, load_workspace, project_option, run_tool
 from semantic_agent.errors import SemanticAgentError
@@ -59,17 +61,9 @@ run_app = typer.Typer(help="List and read the records of agent runs.", no_args_i
 def agent_list() -> None:
     """List the agents: their name, whether they can run yet, and what they do."""
 
-    registry = default_registry()
-    width = max(len(name) for name in AGENTS)
-    for name, agent in AGENTS.items():
-        missing = missing_tools(agent, registry)
-        if missing:
-            state = f"waits for {len(missing)} tools"
-        elif agent.chat_only:
-            state = "ready, in chat"
-        else:
-            state = "ready"
-        typer.echo(f"{name:<{width}}  {state:<19}  {agent.description}")
+    # The text is written once, for this command and for the tool
+    # list_agents (see agents/describe.py).
+    typer.echo(agents_as_text(default_registry()))
 
 
 @agent_app.command("show")
@@ -92,40 +86,17 @@ def agent_show(
     """
 
     agent = _agent_called(name)
-    registry = default_registry()
-    missing = missing_tools(agent, registry)
-
-    typer.echo(f"{agent.name}: {agent.description}")
-    typer.echo("")
-    typer.echo("Tools:")
-    for tool_name in agent.tools:
-        mark = "  (not built yet)" if tool_name in missing else ""
-        typer.echo(f"  {tool_name}{mark}")
-    if agent.chat_only:
-        # An agent for chats hands in no result: the conversation is what it gives.
-        instructions = instructions_for(agent.name, ending="chat")
-    else:
-        instructions = instructions_for(agent.name)
-        typer.echo(f"  {FINISH}  (hands in the result)")
-        typer.echo(f"  {GIVE_UP}  (ends without a result)")
-        typer.echo("")
-        typer.echo("Result (the arguments of finish):")
-        typer.echo(json.dumps(agent.result.model_json_schema(), indent=2, ensure_ascii=False))
-    typer.echo("")
-    typer.echo("Instructions:")
-    typer.echo("")
-    typer.echo(instructions)
-
+    text = None
     if with_briefing:
         ws = load_workspace(workspace)
         try:
             text = briefing(ws)
         except SemanticAgentError as error:
             fail(str(error))
-        typer.echo("")
-        typer.echo("Briefing on the workspace (sent in front of the goal):")
-        typer.echo("")
-        typer.echo(text)
+
+    # The text is written once, for this command and for the tool
+    # show_agent (see agents/describe.py).
+    typer.echo(agent_as_text(agent, default_registry(), text))
 
 
 @agent_app.command("run")
@@ -152,14 +123,10 @@ def agent_run(
     """
 
     ws = load_workspace(workspace)
-    agent = _agent_called(name)
-    if agent.chat_only:
-        fail(f"agent '{agent.name}' talks with you instead; start it with 'semantic-agent chat'")
-    missing = missing_tools(agent, default_registry())
-    if missing:
-        fail(f"agent '{agent.name}' cannot run yet; it waits for these tools: {', '.join(missing)}")
-
     try:
+        # Which agents can be run, and the words for those that cannot, are
+        # the same for this command and for the tool run_agent.
+        agent = agent_to_run(name, default_registry())
         model_name, config = ws.model(model)
     except SemanticAgentError as error:
         fail(str(error))
@@ -232,61 +199,23 @@ def run_show(
 def _agent_called(name: str) -> Agent:
     """Return the agent called ``name``, or stop with a readable error."""
 
-    agent = AGENTS.get(name)
-    if agent is None:
-        fail(f"there is no agent called '{name}'; agents: " + ", ".join(AGENTS))
-    return agent
+    try:
+        return agent_called(name)
+    except SemanticAgentError as error:
+        fail(str(error))
 
 
 def _print_live_step(number: int, step: StepRecord) -> None:
     """Print one step of a run as it happens, in a line or two."""
 
-    if step.reply:
-        typer.echo(f"{number:>3}  says: {_one_line(step.reply, 100)}")
-    for call in step.calls:
-        arguments = _one_line(json.dumps(call.arguments, ensure_ascii=False), 70)
-        if call.ok is None:
-            mark = ""  # finish or give_up: checked afterwards
-        else:
-            mark = "  ok" if call.ok else "  failed"
-        typer.echo(f"{number:>3}  {call.name} {arguments}{mark}")
-        if call.fault:
-            # A bug in the program: the run goes on, and the traceback is shown.
-            typer.echo("     a fault of the program; its traceback:")
-            typer.echo("       " + call.fault.replace("\n", "\n       "))
-    if not step.reply and not step.calls:
-        typer.echo(f"{number:>3}  (no words and no tool calls; stop: {step.stop})")
+    for line in step_as_lines(number, step):
+        typer.echo(line)
 
 
 def _print_outcome(run: Run, project: Path | None) -> None:
     """Print how a run ended, its result, what it cost, and how to read it again."""
 
-    if run.outcome == "finished":
-        typer.echo("Finished.")
-    else:
-        typer.echo(f"Ended: {run.outcome}. {run.problem}".rstrip())
-
-    # The result, one field after the other.
-    for key, value in (run.result or {}).items():
-        if isinstance(value, list):
-            typer.echo(f"{key}:")
-            for item in value:
-                typer.echo(f"  - {item}")
-        else:
-            typer.echo(f"{key}: {value}")
-
-    input_tokens, output_tokens, cached_tokens = run.tokens()
-    typer.echo("")
-    typer.echo(
-        f"Run {run.id}: {len(run.steps)} steps; tokens: {input_tokens} in "
-        f"({cached_tokens} of them cached), {output_tokens} out."
-    )
     # `project` is what --project named, if anything; the hint names it again.
-    typer.echo(f"To read it again: semantic-agent run show {run.id}{project_option(project)}")
-
-
-def _one_line(text: str, limit: int) -> str:
-    """Squeeze ``text`` onto one line and shorten it to ``limit`` characters."""
-
-    squeezed = " ".join(text.split())
-    return squeezed if len(squeezed) <= limit else squeezed[: limit - 1] + "…"
+    again = f"semantic-agent run show {run.id}{project_option(project)}"
+    for line in outcome_as_lines(run, again):
+        typer.echo(line)

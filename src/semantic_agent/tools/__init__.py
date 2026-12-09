@@ -34,6 +34,7 @@ Other parts of the program import from here, for example::
 """
 
 from semantic_agent.tools import (
+    agent_tools,
     block_tools,
     endpoint_tools,
     memory_tools,
@@ -66,6 +67,7 @@ def default_registry() -> ToolRegistry:
             *project_tools.TOOLS,
             *endpoint_tools.TOOLS,
             *run_tools.TOOLS,
+            *agent_tools.TOOLS,
         ]
     )
 

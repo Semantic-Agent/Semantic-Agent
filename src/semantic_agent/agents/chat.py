@@ -452,6 +452,7 @@ class ChatSession:
             person=self.person,
             mode=self.mode,
             ask=self._ask_the_user,
+            show=self._show_while_a_tool_works,
             # Only in a chat can the assistant ask to verify a block.
             auto_memory=self.auto_memory and self.mode == "manual",
         )
@@ -475,6 +476,13 @@ class ChatSession:
         if question.shown:
             self.io.show(question.shown)
         return self.io.ask(f"{question.line} [y]es / [n]o, or type what you want instead: ")
+
+    def _show_while_a_tool_works(self, line: str) -> None:
+        """Show a line of a tool that is still at work, such as a step of a specialist's run."""
+
+        # Words of the assistant that are still being shown come first.
+        self._end_words()
+        self._quiet(line)
 
     def how_to_choose_a_model(self) -> str:
         """Return the sentence that says no model is chosen yet, and how to choose one."""

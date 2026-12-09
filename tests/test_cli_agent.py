@@ -10,10 +10,20 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
-from semantic_agent.agents import AGENTS, FINISH, GIVE_UP, run_agent
-from semantic_agent.agents.scripted import ScriptedProvider, calls
+from semantic_agent.agents import AGENTS, FINISH, GIVE_UP, RunStore, run_agent
+from semantic_agent.agents.chat import ChatIO, ChatSession
+from semantic_agent.agents.scripted import ScriptedProvider, calls, says
 from semantic_agent.cli import app
-from semantic_agent.tools import Arguments, Tool, ToolContext, ToolRegistry, default_registry
+from semantic_agent.tools import (
+    Arguments,
+    Question,
+    Tool,
+    ToolContext,
+    ToolRegistry,
+    ToolResult,
+    default_registry,
+)
+from semantic_agent.tools.levels import MODES, level_of
 from semantic_agent.workspace import Workspace, write_manifest
 
 runner = CliRunner()
@@ -235,3 +245,314 @@ def test_agent_run_refuses_what_cannot_run(workspace: Workspace) -> None:
     code, output = run(workspace, "agent", "run", "explorer", "Hi.", "--model", "local")
     assert code == 1
     assert "no model named 'local'" in output
+
+
+# ----- the tools: list_agents, show_agent, run_agent ----------------------------------------
+#
+# The three tools say what the three commands say: the texts are written
+# once (``agents/describe.py``). ``run_agent`` costs something, so for a
+# model it is run only after the user's yes.
+
+GOAL = "Which kinds of Book are there?"
+
+# A specialist's run of two steps: it looks something up, then hands in its result.
+A_RUN_THAT_FINISHES = [
+    calls(("search_entities", {"ontology": "library", "text": "novel"})),
+    calls((FINISH, {"answer": "Novel is a kind of Book.", "terms": [NS + "Novel"]})),
+]
+
+
+class User:
+    """Stands in for the user at the keyboard: answers each question with the next answer."""
+
+    def __init__(self, *answers: str) -> None:
+        self.answers = list(answers)
+        self.asked: list[Question] = []
+        self.shown: list[str] = []  # the lines a tool showed while it worked
+
+    def ask(self, question: Question) -> str:
+        self.asked.append(question)
+        return self.answers.pop(0)
+
+
+def in_a_chat(workspace: Workspace, user: User) -> ToolContext:
+    """The context of a tool that the assistant calls in a chat with this user."""
+
+    return ToolContext(workspace=workspace, mode="manual", ask=user.ask, show=user.shown.append)
+
+
+def the_specialists_model_is(monkeypatch: pytest.MonkeyPatch, model: object) -> None:
+    """Let ``run_agent`` reach this model in place of a real one."""
+
+    monkeypatch.setattr(
+        "semantic_agent.agents.providers.provider_for", lambda _config, *, report: model
+    )
+
+
+def test_list_agents_gives_what_agent_list_prints(workspace: Workspace) -> None:
+    typed = runner.invoke(app, ["agent", "list"])
+
+    for_a_model = default_registry().run(ToolContext(workspace=workspace), "list_agents", {})
+
+    assert for_a_model == ToolResult(ok=True, text=typed.output.rstrip("\n"))
+
+
+def test_show_agent_gives_what_agent_show_prints(workspace: Workspace) -> None:
+    context = ToolContext(workspace=workspace)
+    _code, plain = run(workspace, "agent", "show", "explorer")
+    _code, with_briefing = run(workspace, "agent", "show", "explorer", "--briefing")
+
+    without = default_registry().run(context, "show_agent", {"agent": "explorer"})
+    with_it = default_registry().run(context, "show_agent", {"agent": "explorer", "briefing": True})
+    unknown = default_registry().run(context, "show_agent", {"agent": "poet"})
+
+    assert without == ToolResult(ok=True, text=plain.rstrip("\n"))
+    assert "Briefing on the workspace" in with_it.text
+    assert with_it.text.splitlines()[0] == with_briefing.splitlines()[0]
+    assert not unknown.ok
+    assert unknown.text.startswith("there is no agent called 'poet'; agents: ")
+
+
+def test_the_two_tools_that_look_at_the_agents_are_free_and_the_assistants_alone() -> None:
+    for name in ("list_agents", "show_agent"):
+        tool = default_registry().find(name)
+        assert tool is not None
+        assert [level_of(tool, mode) for mode in MODES] == ["free", "free", "free"]
+        assert [agent.name for agent in AGENTS.values() if name in agent.tools] == ["assistant"]
+    # The one that runs a specialist is the assistant's alone too.
+    assert [agent.name for agent in AGENTS.values() if "run_agent" in agent.tools] == ["assistant"]
+
+
+def test_the_assistant_runs_a_specialist_only_after_the_users_yes(
+    workspace: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    the_specialists_model_is(monkeypatch, ScriptedProvider(list(A_RUN_THAT_FINISHES)))
+    user = User("yes")
+
+    result = default_registry().run(
+        in_a_chat(workspace, user), "run_agent", {"agent": "explorer", "goal": GOAL}
+    )
+
+    # The user was shown the goal whole, and asked with the model and the
+    # limits of the settings: they say yes to a cost.
+    (question,) = user.asked
+    assert question.shown == GOAL
+    assert question.line == (
+        "The assistant asks to run the agent 'explorer' with the model 'claude' "
+        "(claude-opus-5-5, at Anthropic): up to 24 steps and 600 seconds."
+    )
+    # While the specialist worked, its steps were shown as `agent run` prints them.
+    assert user.shown[:3] == [
+        "Running explorer with model 'claude' (claude-opus-5-5, at Anthropic).",
+        "",
+        '  1  search_entities {"ontology": "library", "text": "novel"}  ok',
+    ]
+    assert user.shown[3].startswith('  2  finish {"answer": "Novel is a kind of Book."')
+    assert user.shown[4:] == [""]
+    # The assistant reads how the run ended, and how to read it again: with a tool.
+    (kept,) = RunStore(workspace.runs_dir).all()
+    assert result.ok
+    assert result.text.splitlines() == [
+        "Finished.",
+        "answer: Novel is a kind of Book.",
+        "terms:",
+        f"  - {NS}Novel",
+        "",
+        f"Run {kept.id}: 2 steps; tokens: 0 in (0 of them cached), 0 out.",
+        f"To read it again: show_run with run {kept.id}",
+    ]
+    assert kept.agent == "explorer"
+
+
+@pytest.mark.parametrize(
+    ("answer", "told"),
+    [
+        ("no", "The user said no: the agent 'explorer' was not run."),
+        ("", "The user did not decide: the agent 'explorer' was not run."),
+        (
+            "ask me again tomorrow",
+            'The user did not say yes, and wrote: "ask me again tomorrow". '
+            "The agent 'explorer' was not run.",
+        ),
+    ],
+)
+def test_without_a_yes_no_specialist_is_run_and_the_assistant_is_told(
+    workspace: Workspace, monkeypatch: pytest.MonkeyPatch, answer: str, told: str
+) -> None:
+    model = ScriptedProvider(list(A_RUN_THAT_FINISHES))
+    the_specialists_model_is(monkeypatch, model)
+
+    result = default_registry().run(
+        in_a_chat(workspace, User(answer)), "run_agent", {"agent": "explorer", "goal": GOAL}
+    )
+
+    assert result == ToolResult(ok=False, text=told)
+    # Nothing was sent to a model, and no run was kept.
+    assert model.sent == []
+    assert RunStore(workspace.runs_dir).all() == []
+
+
+def test_the_assistant_may_name_the_model_and_the_limits_and_the_user_sees_them(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "library.ttl").write_text(LIBRARY_TTL, encoding="utf-8")
+    write_manifest(
+        tmp_path,
+        '[ontologies.library]\nsource = "library.ttl"\n'
+        '[models.local]\nprovider = "openai"\nmodel = "qwen"\n'
+        'base_url = "http://localhost:8000/v1"\n'
+        '[models.claude]\nprovider = "anthropic"\nmodel = "claude-opus-5-5"\n',
+    )
+    workspace = Workspace.load(tmp_path)
+    search = calls(("search_entities", {"ontology": "library", "text": "book"}))
+    the_specialists_model_is(monkeypatch, ScriptedProvider([search] * 5))
+    user = User("yes")
+    context = in_a_chat(workspace, user)
+
+    # Several models (the two of the manifest, and the two programs that are
+    # always there), and none is the usual one: a model is told its argument.
+    unnamed = default_registry().run(context, "run_agent", {"agent": "explorer", "goal": GOAL})
+    assert unnamed == ToolResult(
+        ok=False,
+        text=(
+            "there are several models; choose one with the argument model, "
+            "or the user sets model in [agents]: claude, claude-code, codex, local"
+        ),
+    )
+    assert user.asked == []
+
+    result = default_registry().run(
+        context,
+        "run_agent",
+        {"agent": "explorer", "goal": GOAL, "model": "local", "max_steps": 2, "max_seconds": 90},
+    )
+
+    (question,) = user.asked
+    assert question.line == (
+        "The assistant asks to run the agent 'explorer' with the model 'local' "
+        "(qwen, at http://localhost:8000/v1): up to 2 steps and 90 seconds."
+    )
+    # The run was carried out, so the call is in order; the text says how it ended.
+    assert result.ok
+    assert result.text.startswith("Ended: step limit. the run used all 2 steps")
+
+
+def test_a_specialist_that_gives_up_is_a_run_that_was_carried_out(
+    workspace: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gives_up = ScriptedProvider([calls((GIVE_UP, {"reason": "Nothing about prices."}))])
+    the_specialists_model_is(monkeypatch, gives_up)
+
+    result = default_registry().run(
+        in_a_chat(workspace, User("yes")),
+        "run_agent",
+        {"agent": "explorer", "goal": "What do pizzas cost?"},
+    )
+
+    assert result.ok
+    assert result.text.startswith("Ended: gave up. Nothing about prices.")
+
+
+def test_what_cannot_be_run_is_refused_before_the_user_is_asked(workspace: Workspace) -> None:
+    user = User()  # any question would find no answer, and fail the test
+    context = in_a_chat(workspace, user)
+
+    def refusal(**arguments: object) -> str:
+        result = default_registry().run(context, "run_agent", {"goal": GOAL, **arguments})
+        assert not result.ok
+        return result.text
+
+    # The agent of a chat: a model is told that it is that agent itself.
+    assert refusal(agent="assistant") == (
+        "'assistant' is the agent of a chat, which you are; name a specialist, see list_agents"
+    )
+    assert "cannot run yet; it waits for these tools" in refusal(agent="matcher")
+    assert refusal(agent="poet").startswith("there is no agent called 'poet'")
+    assert "no model named 'local'" in refusal(agent="explorer", model="local")
+    assert user.asked == []
+
+
+def test_where_nobody_can_be_asked_no_specialist_is_run_for_a_model(workspace: Workspace) -> None:
+    context = ToolContext(workspace=workspace, mode="-p")
+
+    result = default_registry().run(context, "run_agent", {"agent": "explorer", "goal": GOAL})
+
+    assert result.text == (
+        "run_agent is not run in -p mode: nobody is there to ask. "
+        "A person can do it with 'semantic-agent agent run'"
+    )
+
+
+def test_tool_run_prints_what_a_model_would_get_from_run_agent(
+    workspace: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    the_specialists_model_is(monkeypatch, ScriptedProvider(list(A_RUN_THAT_FINISHES)))
+
+    code, output = run(workspace, "tool", "run", "run_agent", "agent=explorer", f"goal={GOAL}")
+
+    # `tool run` runs a tool as a model would, without a mode: no question
+    # is put, and the text is the one a model reads.
+    assert code == 0
+    lines = output.splitlines()
+    assert "Finished." in lines
+    assert "answer: Novel is a kind of Book." in lines
+    assert lines[-1].startswith("To read it again: show_run with run r-")
+
+
+class StoppedByThePerson:
+    """A model whose person presses Ctrl-C while it is asked."""
+
+    model = "scripted"
+
+    def start(self, *_arguments: object, **_named: object) -> "StoppedByThePerson":
+        return self
+
+    def send(self, *_arguments: object, **_named: object) -> None:
+        raise KeyboardInterrupt
+
+
+def test_in_a_chat_the_specialists_steps_are_shown_and_ctrl_c_stops_both(
+    workspace: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    shown: list[str] = []
+    questions: list[str] = []
+
+    def ask(question: str) -> str:
+        questions.append(question)
+        return "yes"
+
+    def a_chat_whose_assistant_runs_the_explorer() -> ChatSession:
+        assistant = ScriptedProvider(
+            [calls(("run_agent", {"agent": "explorer", "goal": GOAL})), says("There is Novel.")]
+        )
+        return ChatSession(
+            workspace,
+            AGENTS["assistant"],
+            default_registry(),
+            ChatIO(show=shown.append, ask=ask),
+            person="ann",
+            make_provider=lambda _config: assistant,
+        )
+
+    # First the specialist finishes. Its steps appear in the chat as they
+    # happen, after the question and before the line about the call.
+    the_specialists_model_is(monkeypatch, ScriptedProvider(list(A_RUN_THAT_FINISHES)))
+    a_chat_whose_assistant_runs_the_explorer().handle("Ask the explorer.")
+
+    assert questions[0].startswith("The assistant asks to run the agent 'explorer' with the model")
+    assert GOAL in shown  # the goal, whole, above the question
+    step = '  1  search_entities {"ontology": "library", "text": "novel"}  ok'
+    call_line = next(line for line in shown if "· run_agent" in line)
+    assert shown.index(step) < shown.index(call_line)
+    assert call_line.endswith("ok")
+    assert shown[-1] == "There is Novel."
+
+    # Then the person presses Ctrl-C while the specialist works: its run
+    # is kept as stopped, and the assistant's turn is stopped too.
+    shown.clear()
+    the_specialists_model_is(monkeypatch, StoppedByThePerson())
+    a_chat_whose_assistant_runs_the_explorer().handle("Ask the explorer.")
+
+    assert shown[-1] == "(Stopped. Type your next message.)"
+    outcomes = [kept.outcome for kept in RunStore(workspace.runs_dir).all() if kept.kind != "chat"]
+    assert outcomes == ["finished", "stopped"]
