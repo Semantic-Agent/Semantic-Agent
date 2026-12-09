@@ -292,6 +292,8 @@ def _why_it_did_not_answer(turn: Turn, answer: str, limits: Limits, project_word
         return "The model declined to answer this"
     if turn.ended == "cut_off":
         return "The reply was too long and was cut off"
+    if turn.ended == "too_long":
+        return "The conversation grew longer than the model can read"
     if not answer:
         return "The model answered nothing"
     return ""

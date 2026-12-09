@@ -277,7 +277,13 @@ def test_claudes_reply_is_kept_as_it_came_and_answers_follow() -> None:
 
 @pytest.mark.parametrize(
     ("stop_reason", "stop"),
-    [("refusal", "refused"), ("max_tokens", "cut_off"), ("end_turn", "end")],
+    [
+        ("refusal", "refused"),
+        ("max_tokens", "cut_off"),
+        # Not the reply but the whole conversation is too long: another reason.
+        ("model_context_window_exceeded", "too_long"),
+        ("end_turn", "end"),
+    ],
 )
 def test_why_claude_stopped_is_read(stop_reason: str, stop: str) -> None:
     client = FakeAnthropic([claude_reply(text("..."), stop=stop_reason)])

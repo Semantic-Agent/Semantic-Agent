@@ -70,6 +70,7 @@ Outcome = Literal[
     "time limit",  # it used all the time it was allowed
     "refused",  # the model declined to go on
     "cut off",  # a reply ran into the limit on its length
+    "too long",  # the conversation grew longer than the model can read
     "error",  # the model could not be reached, or something else went wrong
     "stopped",  # a person stopped it
     "closed",  # a chat that the person closed
@@ -113,7 +114,7 @@ class StepRecord(BaseModel):
     person: str = ""
     reply: str  # the model's words
     calls: list[CallRecord] = Field(default_factory=list)
-    stop: str  # why the model stopped: tools, end, cut_off or refused
+    stop: str  # why the model stopped: tools, end, cut_off, too_long or refused
     model: str  # the model that answered
     input_tokens: int = 0
     output_tokens: int = 0

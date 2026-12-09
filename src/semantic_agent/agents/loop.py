@@ -72,6 +72,7 @@ _HOW_A_TURN_ENDS = {
     "ending": "the model called finish or give_up",
     "refused": "the model declined to go on",
     "cut_off": "a reply ran into the limit on its length",
+    "too_long": "the conversation is longer than the model can read",
     "step_limit": "all the steps allowed were used",
     "time_limit": "the time allowed ran out",
     "interrupted": "stopped from the keyboard",
@@ -124,6 +125,7 @@ class Turn:
     # "ending"       the model called finish or give_up, on its own
     # "refused"      the model declined to go on
     # "cut_off"      a reply ran into the limit on its length
+    # "too_long"     the conversation has grown longer than the model can read
     # "step_limit"   the turn used all the steps it was allowed
     # "time_limit"   the turn ran past the time it was allowed
     # "interrupted"  a person pressed Ctrl-C
@@ -133,6 +135,7 @@ class Turn:
         "ending",
         "refused",
         "cut_off",
+        "too_long",
         "step_limit",
         "time_limit",
         "interrupted",
@@ -259,14 +262,19 @@ def take_turn(
                 )
             )
 
-        if reply.stop == "cut_off":
+        if reply.stop in ("cut_off", "too_long"):
             # A reply that was cut off may hold half a tool call, so its
-            # calls are not run. They still need an answer.
+            # calls are not run. They still need an answer. That holds for
+            # both ways a reply breaks off: at the limit on its own length,
+            # and when the whole conversation is longer than the model can
+            # read. The turn says which of the two it was.
             not_run = tuple(
                 ToolAnswer(call.id, ok=False, text="Not run: your reply was cut off.")
                 for call in reply.calls
             )
-            return _ended(_shown(step, on_step, Turn(ended="cut_off", reply=reply, unsent=not_run)))
+            return _ended(
+                _shown(step, on_step, Turn(ended=reply.stop, reply=reply, unsent=not_run))
+            )
 
         if not reply.calls:
             return _ended(_shown(step, on_step, Turn(ended="answered", reply=reply)))
@@ -493,6 +501,13 @@ def run_agent(
                 return end("refused", "the model declined to go on")
             if turn.ended == "cut_off":
                 return end("cut off", "a reply was longer than allowed; raise max_tokens")
+            if turn.ended == "too_long":
+                # A longer reply would not help here: there is too much to read.
+                return end(
+                    "too long",
+                    "the conversation grew longer than the model can read; "
+                    "give the agent a smaller task",
+                )
             if turn.ended == "step_limit":
                 return end("step limit", f"the run used all {limits.max_steps} steps")
             if turn.ended == "time_limit":

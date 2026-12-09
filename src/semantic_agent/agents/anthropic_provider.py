@@ -88,7 +88,7 @@ _MAX_CONTINUATIONS = 3
 _STOP = {
     "tool_use": "tools",
     "max_tokens": "cut_off",
-    "model_context_window_exceeded": "cut_off",
+    "model_context_window_exceeded": "too_long",
     "refusal": "refused",
 }
 

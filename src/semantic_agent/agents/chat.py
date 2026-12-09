@@ -651,6 +651,13 @@ class ChatSession:
             )
         elif turn.ended == "cut_off":
             self.io.show("(The reply was too long and was cut off. Ask for less at once.)")
+        elif turn.ended == "too_long":
+            # Not the reply but everything before it is too much: asking
+            # for less would not help, a fresh conversation does.
+            self.io.show(
+                "(The conversation has grown longer than this model can read. "
+                "/clear starts a fresh one.)"
+            )
         elif turn.ended == "answered" and turn.reply is not None and not turn.reply.text.strip():
             # The model ended its turn without a word. Nothing was printed
             # for it, so the person is told, and not left to wonder.

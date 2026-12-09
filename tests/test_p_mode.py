@@ -289,6 +289,17 @@ def test_a_run_goes_on_with_an_earlier_one(workspace: Workspace) -> None:
     assert second.answer_file.read_text(encoding="utf-8") == "Book and Novel.\n"
 
 
+def test_a_conversation_too_long_for_the_model_is_the_error_of_the_run(
+    workspace: Workspace,
+) -> None:
+    model = ScriptedProvider([Reply(text="So far", calls=(), stop="too_long", model="scripted")])
+
+    result, _screen = run(workspace, model, "Go through everything.")
+
+    assert not result.ok
+    assert result.error == "The conversation grew longer than the model can read"
+
+
 def test_the_steps_and_seconds_of_the_settings_hold_unless_the_run_is_told_otherwise(
     workspace: Workspace,
 ) -> None:

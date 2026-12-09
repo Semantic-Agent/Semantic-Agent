@@ -941,6 +941,29 @@ def test_a_chat_in_which_the_model_never_replied_leaves_no_record(workspace: Wor
     assert RunStore(workspace.runs_dir).all() == []
 
 
+def test_a_conversation_too_long_for_the_model_is_told_apart_from_a_long_reply(
+    workspace: Workspace,
+) -> None:
+    # The reply broke off in the middle of a tool call, because the whole
+    # conversation is longer than the model can read.
+    half_a_call = replace(calls(("list_ontologies", {}), text="Let me"), stop="too_long")
+    model = ScriptedProvider([half_a_call, says("Hello.")])
+    person = Person()
+    chat = start_chat(workspace, model, person)
+
+    chat.handle("Go through everything once more.")
+
+    # The chat says what helps: not a shorter question, a fresh conversation.
+    assert person.shown[-1] == (
+        "(The conversation has grown longer than this model can read. /clear starts a fresh one.)"
+    )
+    # The call was not run, and has its answer all the same.
+    assert chat.record.steps[0].calls == []
+    chat.handle("Hi")
+    (answer,) = model.sent[1].answers
+    assert (answer.ok, answer.text) == (False, "Not run: your reply was cut off.")
+
+
 def test_a_refusal_leaves_the_chat_usable(workspace: Workspace) -> None:
     model = ScriptedProvider(
         [Reply(text="", calls=(), stop="refused", model="scripted"), says("Hello.")]

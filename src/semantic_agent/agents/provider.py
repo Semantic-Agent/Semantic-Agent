@@ -41,8 +41,13 @@ if TYPE_CHECKING:
 #   "tools"    it asked for one or more tools and waits for the answers
 #   "end"      it finished what it wanted to say
 #   "cut_off"  it ran into the limit on the length of one reply
+#   "too_long" the whole conversation has grown longer than the model can
+#              read, so the reply broke off. (Told apart from "cut_off"
+#              because the remedy differs: a shorter conversation, not a
+#              longer reply. Only a provider whose service says which of
+#              the two it was reports it.)
 #   "refused"  the model, or its provider's safety filter, declined
-Stop = Literal["tools", "end", "cut_off", "refused"]
+Stop = Literal["tools", "end", "cut_off", "too_long", "refused"]
 
 
 def log_request(

@@ -424,6 +424,20 @@ def test_a_result_handed_in_after_the_time_limit_is_not_taken(
     assert run.problem == "the run took more than 1 seconds"
 
 
+def test_a_conversation_too_long_for_the_model_ends_the_run_and_says_what_helps(
+    workspace: Workspace,
+) -> None:
+    model = ScriptedProvider([Reply(text="So far", calls=(), stop="too_long", model="scripted")])
+
+    run = explore(workspace, model)
+
+    # A longer reply would not help, so the run does not say "raise max_tokens".
+    assert run.outcome == "too long"
+    assert run.problem == (
+        "the conversation grew longer than the model can read; give the agent a smaller task"
+    )
+
+
 def test_a_refusal_ends_the_run(workspace: Workspace) -> None:
     model = ScriptedProvider([Reply(text="", calls=(), stop="refused", model="scripted")])
 
