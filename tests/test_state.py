@@ -6,6 +6,7 @@ works from that copy, so the project does not depend on your file any more.
 
 import errno
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -23,6 +24,7 @@ from semantic_agent.state import (
     add_ontology,
     name_from,
     read_state,
+    remove_ontology,
     state_problems,
 )
 from semantic_agent.tools import Question, ToolContext, ToolResult, default_registry
@@ -729,6 +731,142 @@ def test_a_newer_version_is_named_even_if_it_writes_things_this_one_does_not_kno
     message = str(raised.value)
     assert "written by a newer version of Semantic Agent (layout 2;" in message
     assert "not valid" not in message
+
+
+# ----- taking an ontology out again -------------------------------------------------------
+#
+# ``semantic-agent remove NAME`` is the other half of ``add``. Nothing is
+# lost: what the project kept of the ontology is moved aside, and the
+# user's own file is not touched.
+
+
+def test_removing_takes_the_ontology_out_and_keeps_what_the_project_had_of_it(
+    project: Workspace,
+) -> None:
+    add_ontology(project, project.root / "library.ttl")
+    accept_a_change(Workspace.load(project.root))  # so that there is an overlay to keep
+    before = (project.root / "library.ttl").read_text(encoding="utf-8")
+
+    removed = remove_ontology(Workspace.load(project.root), "library")
+
+    after = Workspace.load(project.root)
+    # The project no longer has the ontology, in the manifest or in state.json.
+    assert after.config.ontologies == {}
+    state = read_state(after)
+    assert state is not None
+    assert "library" not in state.ontologies
+    # Its folder was moved aside whole: the tool's copy and the accepted change.
+    kept = project.space / "removed" / "library"
+    assert removed.kept == kept
+    assert removed.changes == 1
+    assert sorted(path.name for path in kept.iterdir()) == ["accepted.ttl", "base.ttl"]
+    assert not project.ontology_dir("library").exists()
+    # The user's own file is as it was.
+    assert (project.root / "library.ttl").read_text(encoding="utf-8") == before
+
+
+def test_a_removed_ontology_can_be_added_again_under_the_same_name(project: Workspace) -> None:
+    add_ontology(project, project.root / "library.ttl")
+    accept_a_change(Workspace.load(project.root))
+    remove_ontology(Workspace.load(project.root), "library")
+
+    # The name is free again: the accepted changes of before went with the folder.
+    again, name = add_ontology(Workspace.load(project.root), project.root / "library.ttl")
+    assert name == "library"
+    classes = again.load_snapshot("library").ontology.classes
+    assert sorted(iri.rpartition("#")[2] for iri in classes) == ["Book", "Novel"]  # no Essay
+
+    # Removed a second time, the folder gets the day and the time in its name.
+    second = remove_ontology(again, "library")
+    assert second.kept is not None
+    assert re.fullmatch(r"library-\d{8}-\d{6}", second.kept.name)
+    assert (project.space / "removed" / "library" / "accepted.ttl").is_file()  # the first one
+
+
+def test_the_remove_command_says_what_it_did_and_where_everything_went(
+    project: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(project.root)
+    runner.invoke(app, ["add", "library.ttl"])
+    accept_a_change(Workspace.load(project.root))
+
+    removed = runner.invoke(app, ["remove", "library"])
+
+    assert removed.exit_code == 0
+    # One proposal names the ontology: the one that was accepted.
+    assert removed.output == (
+        "Removed ontology 'library' from the project.\n"
+        "  kept:      .semantic-space/removed/library  "
+        "(the tool's copy, and 1 accepted change(s))\n"
+        "  your file: library.ttl  (not touched)\n"
+        "  0 block(s) and 1 proposal(s) that name 'library' stay in the project, as records.\n"
+    )
+    # The other commands no longer know it.
+    assert "no ontology named 'library'" in runner.invoke(app, ["inspect", "library"]).output
+
+
+def test_the_remove_command_leaves_out_the_line_about_records_when_there_are_none(
+    project: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(project.root)
+    runner.invoke(app, ["add", "library.ttl"])
+
+    removed = runner.invoke(app, ["remove", "library"])
+
+    assert removed.output == (
+        "Removed ontology 'library' from the project.\n"
+        "  kept:      .semantic-space/removed/library  "
+        "(the tool's copy, and 0 accepted change(s))\n"
+        "  your file: library.ttl  (not touched)\n"
+    )
+
+
+def test_blocks_and_proposals_of_a_removed_ontology_stay_as_records(project: Workspace) -> None:
+    workspace, _name = add_ontology(project, project.root / "library.ttl")
+    graph, fingerprint = workspace.load_graph("library")
+    fetch_block(
+        BlockStore(workspace.blocks_dir),
+        "library",
+        graph,
+        fingerprint,
+        Selector(kind="entity", iri="http://example.org/lib#Book"),
+        workspace.root,
+    )
+    waiting = propose_add(workspace, "library", ":Essay a owl:Class .")
+    arguments = ["--project", str(project.root)]
+
+    removed = runner.invoke(app, ["remove", "library", *arguments])
+
+    assert "1 block(s) and 1 proposal(s) that name 'library' stay in the project" in removed.output
+    assert "library" in runner.invoke(app, ["block", "list", *arguments]).output
+    assert waiting.id in runner.invoke(app, ["proposal", "list", *arguments]).output
+    # The open proposal stays open, and can no longer be accepted.
+    accepted = runner.invoke(app, ["proposal", "accept", waiting.id, "--by", "ann", *arguments])
+    assert accepted.exit_code == 1
+    assert "no ontology named 'library'" in accepted.output
+
+
+def test_an_ontology_the_project_does_not_have_cannot_be_removed(project: Workspace) -> None:
+    removed = runner.invoke(app, ["remove", "papers", "--project", str(project.root)])
+
+    assert removed.exit_code == 1
+    assert removed.output.startswith("Error: no ontology named 'papers' in ")
+    assert not (project.space / "removed").exists()
+
+
+def test_an_ontology_that_is_read_directly_is_removed_without_a_folder(tmp_path: Path) -> None:
+    # Declared by hand and never added: the tool has no copy of it.
+    (tmp_path / "library.ttl").write_text(LIBRARY_TTL, encoding="utf-8")
+    write_manifest(tmp_path, '[ontologies.library]\nsource = "library.ttl"\n')
+
+    removed = runner.invoke(app, ["remove", "library", "--project", str(tmp_path)])
+
+    assert removed.exit_code == 0
+    assert removed.output == (
+        "Removed ontology 'library' from the project.\n  your file: library.ttl  (not touched)\n"
+    )
+    assert (tmp_path / "library.ttl").is_file()
+    assert Workspace.load(tmp_path).config.ontologies == {}
 
 
 # ----- the tool: the assistant asks to add an ontology, and is run only after a yes ---------

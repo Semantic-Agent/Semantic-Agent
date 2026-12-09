@@ -81,6 +81,7 @@ along.
 | your files | ontologies, data, documents; arranged as you like, never modified |
 | `.semantic-space/config.toml` | the *manifest*: which ontologies and endpoints, and settings that differ for this project |
 | `.semantic-space/ontologies/NAME/` | the tool's own copy of each ontology file, and the changes accepted since |
+| `.semantic-space/removed/NAME/` | what the tool kept of an ontology that you took out with `remove` |
 | `.semantic-space/state.json` | where each ontology stands; compared with the files whenever a command starts |
 | `.semantic-space/blocks/`, `proposals/`, `history/`, `runs/` | blocks, proposals, the log of decisions, agent runs and chats |
 | `.semantic-space/cache/` | the endpoint's store, logs; can be deleted, and is left out of version control |
@@ -96,10 +97,28 @@ read, never written to, and you can edit, move or delete it without changing the
 source = "ontologies/people.ttl"     # where it came from; relative to the project folder
 ```
 
+**`remove` takes an ontology out again, and deletes nothing.** `remove NAME` takes the
+ontology out of the manifest. What the tool kept of it, its copy and the changes accepted on
+it, is moved to `.semantic-space/removed/NAME/`; your own file is not touched. Blocks and
+proposals that name the ontology stay, as records of what was done; an open proposal of it can
+no longer be accepted. The ontology also leaves the endpoint: at once if it is running,
+otherwise at its next `endpoint up`. The name is free again, so the file can be added anew.
+
+```bash
+uv run semantic-agent remove people
+```
+
+```
+Removed ontology 'people' from the project.
+  kept:      .semantic-space/removed/people  (the tool's copy, and 2 accepted change(s))
+  your file: ontologies/people.ttl  (not touched)
+  3 block(s) and 1 proposal(s) that name 'people' stay in the project, as records.
+```
+
 **The state is watched.** Whenever a command starts, it compares the ontology's files with what
 was recorded after the last change. If a file was edited by hand, or a change was interrupted,
 it prints a warning before doing its work. Steps that change the state (accepting or rejecting
-a proposal, verifying a block, adding an ontology, saving settings) hold a lock, so a chat and
+a proposal, verifying a block, adding or removing an ontology, saving settings) hold a lock, so a chat and
 a command in another terminal cannot write over each other.
 
 ```bash

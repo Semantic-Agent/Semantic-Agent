@@ -42,6 +42,7 @@ from semantic_agent.memory.records import (
 )
 from semantic_agent.memory.sync import (
     SyncReport,
+    drop_graphs_of_removed_ontologies,
     load_ontology_graph,
     refresh_running_endpoints,
     sync_memory,
@@ -74,6 +75,7 @@ __all__ = [
     "block_iri",
     "describe_block",
     "describe_proposal",
+    "drop_graphs_of_removed_ontologies",
     "load_ontology_graph",
     "proposal_graph",
     "proposal_iri",

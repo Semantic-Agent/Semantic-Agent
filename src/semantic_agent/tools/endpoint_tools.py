@@ -32,7 +32,11 @@ from pydantic import Field
 from semantic_agent.endpoints import EndpointError, drivers_to_act_on, status_line
 from semantic_agent.errors import SemanticAgentError
 from semantic_agent.lock import project_lock
-from semantic_agent.memory import load_ontology_graph, sync_memory
+from semantic_agent.memory import (
+    drop_graphs_of_removed_ontologies,
+    load_ontology_graph,
+    sync_memory,
+)
 from semantic_agent.tools.registry import Arguments, Question, Tool, ToolContext
 from semantic_agent.workspace import ontology_graph
 
@@ -90,7 +94,8 @@ def start_endpoint(
     """Start endpoints, and load every ontology and the long-term memory into them.
 
     Each ontology goes into its own named graph, replacing what was loaded
-    there before. An endpoint that runs already is not started a second
+    there before. The graph of an ontology that the project no longer has
+    is taken out. An endpoint that runs already is not started a second
     time, and is loaded again.
 
     Returns:
@@ -130,6 +135,10 @@ def start_endpoint(
                 lines.append(
                     f"  loaded {ontology}: {triples} triples in <{ontology_graph(ontology)}>"
                 )
+            # The endpoint keeps what it holds while its server is stopped.
+            # An ontology that was taken out of the project meanwhile
+            # ('semantic-agent remove') leaves the endpoint here.
+            drop_graphs_of_removed_ontologies(workspace, driver)
             report = sync_memory(workspace, driver)
             lines.append(
                 f"  long-term memory: {report.verified} verified block version(s), "

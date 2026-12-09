@@ -2,13 +2,19 @@
 
 The state of a project is everything in its workspace ``.semantic-space/``:
 the manifest, for each ontology the copy the tool works from and the changes
-accepted since, and the records. This module does two things.
+accepted since, and the records. This module does three things.
 
 **Taking an ontology in.** ``add_ontology`` takes an ontology file of yours
 into the project. It copies the file into the workspace (the *base*) and
 declares the ontology in the manifest. From then on the tool reads its own
 copy: you can edit, move or delete your file, and the project stays as it
 was. Your file is only ever read.
+
+**Taking an ontology out again.** ``remove_ontology`` is the other half. It
+takes the ontology out of the manifest and of ``state.json``, and moves what
+the project kept of it (the base and the accepted changes) aside, into
+``.semantic-space/removed/``. Nothing is deleted, and your file is not
+touched.
 
 **Keeping a summary that can be checked.** The file ``state.json`` in the
 workspace says where each ontology stands::
@@ -45,6 +51,7 @@ import logging
 import os
 import re
 from dataclasses import dataclass
+from datetime import datetime
 from time import monotonic
 from typing import TYPE_CHECKING, Any
 
@@ -360,6 +367,138 @@ def _manifest_with(workspace: Workspace, name: str, source: str) -> str:
         msg = f"the ontology cannot be added as '{name}':\n{describe_problems(error)}"
         raise StateError(msg) from error
 
+    return str(tomlkit.dumps(document))
+
+
+# ---------------------------------------------------------------------------
+# Taking an ontology out again
+# ---------------------------------------------------------------------------
+
+# The folder, inside the project's workspace, to which the folder of a
+# removed ontology is moved.
+REMOVED_DIR_NAME = "removed"
+
+
+# `frozen=True` makes the object read-only after it is created.
+@dataclass(frozen=True)
+class Removed:
+    """What ``remove_ontology`` did."""
+
+    name: str
+    # Where the folder that the project kept of the ontology is now. ``None``
+    # if there was none: an ontology that was declared by hand and read from
+    # the user's file, with no change accepted on it.
+    kept: Path | None
+    has_copy: bool  # whether that folder holds the tool's own copy of the file
+    changes: int  # how many proposals had been accepted on the ontology
+    your_file: Path  # the user's own file, which was not touched
+
+
+def remove_ontology(workspace: Workspace, name: str) -> Removed:
+    """Take the ontology called ``name`` out of the project.
+
+    The ontology leaves the manifest and ``state.json``. What the project
+    kept of it is moved, whole, into ``.semantic-space/removed/NAME``: the
+    tool's copy of the file, the overlay and the removed list. So nothing
+    is lost, and the name can be used again. The user's own file is not
+    touched. Blocks, proposals and the change log that name the ontology
+    stay where they are: they are records of what was done.
+
+    Raises:
+        ManifestError: if the project has no ontology of that name.
+        StateError: if the folder cannot be moved, or the manifest or
+            ``state.json`` cannot be written. If the folder or the manifest
+            fails, the project is as it was before.
+    """
+
+    # One program changes a project at a time (see lock.py).
+    with project_lock(workspace.space):
+        # Read the manifest again: another program may have changed it since
+        # `workspace` was loaded.
+        workspace = Workspace.load(workspace.root)
+        workspace.require_ontology(name)
+        log.debug("taking the ontology '%s' out of the project", name)
+
+        # What is known of it, looked up while it is still declared.
+        your_file = workspace.ontology_origin(name)
+        folder = workspace.ontology_dir(name)
+        has_copy = workspace.ontology_base(name).is_file()
+        state = read_state(workspace)
+        recorded = state.ontologies.get(name) if state is not None else None
+        changes = recorded.changes if recorded is not None else 0
+        document = _manifest_without(workspace, name)
+
+        # Step 1: move the folder aside. It comes first: if it cannot be
+        # moved, nothing has been changed yet.
+        kept: Path | None = None
+        if folder.is_dir():
+            kept = _a_free_place_for(workspace.space / REMOVED_DIR_NAME, name)
+            try:
+                kept.parent.mkdir(parents=True, exist_ok=True)
+                folder.rename(kept)
+            except OSError as error:
+                msg = f"cannot move {folder} to {kept}: {error.strerror or error}"
+                raise StateError(msg) from error
+            log.log(DETAIL, "moved %s to %s", folder, kept)
+
+        # Step 2: the manifest, without the ontology.
+        try:
+            write_safely(workspace.manifest, document.encode("utf-8"))
+        except OSError as error:
+            if kept is not None:
+                kept.rename(folder)  # leave nothing half-done behind
+            msg = f"cannot write {workspace.manifest}: {error}"
+            raise StateError(msg) from error
+
+        # Step 3: the summary. (An entry that stayed in it would do no harm:
+        # only the ontologies of the manifest are compared with it.)
+        if state is not None and recorded is not None:
+            others = {each: entry for each, entry in state.ontologies.items() if each != name}
+            write_state(workspace, ProjectState(ontologies=others))
+
+        return Removed(
+            name=name, kept=kept, has_copy=has_copy, changes=changes, your_file=your_file
+        )
+
+
+def _a_free_place_for(removed_dir: Path, name: str) -> Path:
+    """Return where the folder of a removed ontology goes: a path that is not taken.
+
+    That is ``removed/NAME``. If an ontology of this name was removed
+    before, its folder is there already, and this one gets the day and the
+    time in its name: ``removed/NAME-20261209-153012``.
+    """
+
+    place = removed_dir / name
+    if not place.exists():
+        return place
+    return removed_dir / f"{name}-{datetime.now():%Y%m%d-%H%M%S}"
+
+
+def _manifest_without(workspace: Workspace, name: str) -> str:
+    """Return the text of the manifest without the ontology called ``name``.
+
+    Everything else in the manifest stays as it is, comments and layout
+    included (see ``_manifest_with``).
+
+    Raises:
+        StateError: if the manifest cannot be read.
+    """
+
+    import tomlkit
+    from tomlkit.exceptions import TOMLKitError
+
+    # tomlkit's own types are loose, so the document is treated as `Any`:
+    # it behaves like nested dictionaries.
+    document: Any
+    try:
+        # A file that cannot be read, or is not UTF-8, is a StateError.
+        document = tomlkit.parse(read_text_file(workspace.manifest, StateError))
+    except (FileNotFoundError, TOMLKitError) as error:
+        msg = f"cannot read {workspace.manifest}: {error}"
+        raise StateError(msg) from error
+
+    del document["ontologies"][name]
     return str(tomlkit.dumps(document))
 
 

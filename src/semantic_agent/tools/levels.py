@@ -85,6 +85,9 @@ def level_of(tool: Tool, mode: Mode) -> Level:
 COMMANDS_WITHOUT_A_TOOL = (
     # A person's alone: making a project, starting a program, the sign-in.
     "init",
+    # Taking an ontology out of a project is a person's alone too. (In a
+    # chat they type "/remove NAME"; an assistant can only name the command.)
+    "remove",
     "chat",
     "-p",  # the mode in which the assistant is given one task and works by itself
     "mcp",

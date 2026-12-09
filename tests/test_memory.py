@@ -45,7 +45,7 @@ from semantic_agent.memory import (
     vocabulary_text,
 )
 from semantic_agent.tools import ToolContext, ToolResult, block_tools, default_registry
-from semantic_agent.workspace import Workspace, write_manifest
+from semantic_agent.workspace import Workspace, ontology_graph, write_manifest
 
 runner = CliRunner()
 
@@ -493,6 +493,47 @@ def test_endpoint_up_loads_the_memory(workspace: Workspace, oxigraph_installed: 
         )
         assert code == 0
         assert output.splitlines() == ["t", "About Author"]
+    finally:
+        run(workspace, "endpoint", "down")
+
+
+def has_the_graph_of_library(driver: EndpointDriver) -> bool:
+    """Say whether the endpoint holds the graph of the ontology called library."""
+
+    asked = ask_memory(driver, f"ASK {{ GRAPH <{ontology_graph('library')}> {{ ?s ?p ?o }} }}")
+    return asked == "yes"
+
+
+def test_a_removed_ontology_leaves_a_running_endpoint_at_once(
+    workspace: Workspace, oxigraph_installed: None
+) -> None:
+    driver = driver_for(workspace, "main")
+    try:
+        run(workspace, "endpoint", "up")
+        assert has_the_graph_of_library(driver)
+
+        code, _output = run(workspace, "remove", "library")
+
+        assert code == 0
+        assert not has_the_graph_of_library(driver)
+    finally:
+        run(workspace, "endpoint", "down")
+
+
+def test_a_removed_ontology_leaves_a_stopped_endpoint_at_its_next_start(
+    workspace: Workspace, oxigraph_installed: None
+) -> None:
+    driver = driver_for(workspace, "main")
+    try:
+        run(workspace, "endpoint", "up")
+        run(workspace, "endpoint", "down")
+        # The store is kept while the server is stopped, the graph with it.
+        code, _output = run(workspace, "remove", "library")
+        assert code == 0
+
+        run(workspace, "endpoint", "up")
+
+        assert not has_the_graph_of_library(driver)
     finally:
         run(workspace, "endpoint", "down")
 

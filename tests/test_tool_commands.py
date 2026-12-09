@@ -114,7 +114,7 @@ def test_how_many_commands_are_in_each_place_today() -> None:
         tool.command.partition(" --")[0] for tool in default_registry().all() if tool.command
     }
 
-    assert len(commands_of_the_program()) == 47
+    assert len(commands_of_the_program()) == 48
     assert len(of_a_tool) == 35
-    assert len(COMMANDS_WITHOUT_A_TOOL) == 9
+    assert len(COMMANDS_WITHOUT_A_TOOL) == 10
     assert len(COMMANDS_WITH_NO_TOOL_YET) == 3

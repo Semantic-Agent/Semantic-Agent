@@ -56,6 +56,7 @@ import typer
 from typer.core import TyperGroup
 
 from semantic_agent import __version__, debug
+from semantic_agent.blocks import BlockStore
 from semantic_agent.cli_agent import agent_app, run_app
 from semantic_agent.cli_block import block_app
 from semantic_agent.cli_chat import chat
@@ -71,8 +72,14 @@ from semantic_agent.cli_memory import memory_app
 from semantic_agent.cli_p import p_mode
 from semantic_agent.cli_proposal import proposal_app, propose_app
 from semantic_agent.cli_tool import tool_app
+from semantic_agent.endpoints import driver_for
+from semantic_agent.errors import SemanticAgentError
+from semantic_agent.memory import drop_graphs_of_removed_ontologies
+from semantic_agent.proposals import ProposalStore
+from semantic_agent.state import remove_ontology, shown_path
 from semantic_agent.workspace import (
     ManifestError,
+    Workspace,
     create_manifest,
 )
 
@@ -343,6 +350,53 @@ def add(
     # The work is the tool's (see tools/ontology_tools.py). The file is read
     # as the terminal reads it, from the folder you are in.
     run_tool(load_workspace(workspace), "add_ontology", file=str(file), name=name)
+
+
+@app.command()
+def remove(
+    name: Annotated[str, typer.Argument(help="Name of an ontology declared in the manifest.")],
+    workspace: ProjectDir = None,
+) -> None:
+    """Take an ontology out of the project. Nothing is deleted.
+
+    The other half of 'add'. The ontology leaves the manifest. What the
+    project kept of it (the tool's copy, and the changes accepted on it) is
+    moved to .semantic-space/removed/, and your own file is not touched.
+    Blocks and proposals that name the ontology stay, as records.
+    """
+
+    ws = load_workspace(workspace)
+    try:
+        # Counted first: a record that cannot be read stops the command
+        # before anything is changed.
+        blocks = [block for block in BlockStore(ws.blocks_dir).all() if block.ontology == name]
+        proposals = [
+            proposal
+            for proposal in ProposalStore(ws.proposals_dir).all()
+            if proposal.ontology == name
+        ]
+        removed = remove_ontology(ws, name)
+        ws = Workspace.load(ws.root)
+        # The ontology's graph leaves an endpoint that is running. One that
+        # is stopped loses it at its next start (see 'endpoint up').
+        for endpoint in sorted(ws.config.endpoints):
+            driver = driver_for(ws, endpoint)
+            if driver.status().running:
+                drop_graphs_of_removed_ontologies(ws, driver)
+    except SemanticAgentError as error:
+        fail(str(error))
+
+    typer.echo(f"Removed ontology '{name}' from the project.")
+    if removed.kept is not None:
+        accepted = f"{removed.changes} accepted change(s)"
+        holds = f"the tool's copy, and {accepted}" if removed.has_copy else accepted
+        typer.echo(f"  kept:      {shown_path(removed.kept, ws)}  ({holds})")
+    typer.echo(f"  your file: {shown_path(removed.your_file, ws)}  (not touched)")
+    if blocks or proposals:
+        typer.echo(
+            f"  {len(blocks)} block(s) and {len(proposals)} proposal(s) that name "
+            f"'{name}' stay in the project, as records."
+        )
 
 
 @app.command()

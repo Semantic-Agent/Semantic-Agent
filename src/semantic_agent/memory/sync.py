@@ -276,6 +276,43 @@ def refresh_running_endpoints(
     return reports
 
 
+def drop_graphs_of_removed_ontologies(workspace: Workspace, driver: EndpointDriver) -> list[str]:
+    """Take out of the endpoint the graph of every ontology the project no longer has.
+
+    An ontology that was taken out of the project (``semantic-agent
+    remove``) may still have its graph in the endpoint: the endpoint keeps
+    what it holds, also when its server is stopped. The endpoint must be
+    running.
+
+    Returns:
+        The names of the graphs that were dropped, in order.
+
+    Raises:
+        EndpointError: if the endpoint is not running or refuses something.
+    """
+
+    prefix = ontology_graph("")  # every ontology's graph begins like this
+    # In an f-string, {{ and }} produce a single { and } in the result.
+    query = (
+        "SELECT DISTINCT ?g WHERE { GRAPH ?g { ?s ?p ?o } "
+        f'FILTER(STRSTARTS(STR(?g), "{prefix}")) }}'
+    )
+    rows = json.loads(driver.query(query, "application/sparql-results+json"))
+    held = {row["g"]["value"] for row in rows["results"]["bindings"]}
+    declared = {ontology_graph(name) for name in workspace.config.ontologies}
+
+    left_over = sorted(held - declared)
+    for graph_name in left_over:
+        driver.drop_graph(graph_name)
+    if left_over:
+        log.debug(
+            "dropped the graph of %d ontolog(y/ies) the project no longer has:\n%s",
+            len(left_over),
+            "\n".join(left_over),
+        )
+    return left_over
+
+
 def _memory_graphs_in(driver: EndpointDriver) -> set[str]:
     """Ask the endpoint for the names of the memory graphs it holds, except the records graph."""
 
