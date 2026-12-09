@@ -68,7 +68,10 @@ class Owed:
         """
 
         self.answers = list(turn.unsent)
-        # A turn says which text it could not send. That is the turn's first
-        # message whenever the model could not be reached with it.
+        # A turn says which text it could not send. Text is only sent with
+        # a turn's first message, so if any is left, that message did not
+        # arrive: the model could not be reached, Ctrl-C was pressed while
+        # it was sent, or the model declined it (a declined exchange is not
+        # kept in the conversation). What stood in front of it then stays.
         if not turn.unsent_text:
             self.text = ""

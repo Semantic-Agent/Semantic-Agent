@@ -114,6 +114,10 @@ class Turn:
     reply gets an answer. So however a turn ends, it says which answers
     (``unsent``) and which text (``unsent_text``) the model has not received
     yet. Whoever continues the conversation sends them with the next message.
+
+    One case is special: after "refused", ``unsent_text`` holds the words
+    the model declined. They did not arrive, but sending them again as they
+    are would be declined again.
     """
 
     # "answered"     the model answered in words
@@ -237,11 +241,16 @@ def take_turn(
         )
 
         if reply.stop == "refused":
-            # A refused exchange is not kept in the conversation, so the
-            # answers we sent with it are still owed. The text is dropped:
-            # sending the same words again would be refused again.
+            # A refused exchange is not kept in the conversation, so nothing
+            # we sent with it has reached the model: the answers are still
+            # owed, and so is the text. Whoever goes on must not send the
+            # same words again, which would be declined again; but what
+            # stood in front of them (in a chat: the briefing, a note about
+            # a decision) is still to be sent (see ``Owed.settle``).
             _report(step, on_step)
-            return _ended(Turn(ended="refused", reply=reply, unsent=tuple(answers)))
+            return _ended(
+                Turn(ended="refused", reply=reply, unsent_text=text, unsent=tuple(answers))
+            )
 
         if reply.stop == "cut_off":
             # A reply that was cut off may hold half a tool call, so its

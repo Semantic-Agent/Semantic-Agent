@@ -2492,7 +2492,6 @@ def test_a_tool_that_wrote_something_is_in_the_record_even_if_ctrl_c_follows(
 DECLINED = Reply(text="", calls=(), stop="refused", model="scripted")
 
 
-@pytest.mark.xfail(strict=True, reason="a fault that piece 6d of tool design mends: step 2")
 def test_a_declined_message_does_not_lose_the_briefing(workspace: Workspace) -> None:
     model = ScriptedProvider([DECLINED, says("Two classes.")])
     chat = start_chat(workspace, model, Person())
@@ -2507,7 +2506,6 @@ def test_a_declined_message_does_not_lose_the_briefing(workspace: Workspace) -> 
     assert "Something the model declines." not in model.sent[1].text
 
 
-@pytest.mark.xfail(strict=True, reason="a fault that piece 6d of tool design mends: step 2")
 def test_a_declined_message_does_not_lose_a_note_about_a_decision(workspace: Workspace) -> None:
     model = ScriptedProvider([calls(ADD_ESSAY), says("Proposed."), DECLINED, says("Good.")])
     chat = start_chat(workspace, model, Person(answers=["later"]))
