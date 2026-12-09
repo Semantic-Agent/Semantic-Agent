@@ -161,6 +161,32 @@ changed something.
 
 Ctrl-C stops the assistant's current turn; the chat goes on."""
 
+# The chat's own commands that are nothing without what follows them: an
+# id, a level, a number, a path. Typed alone, each is answered with how it
+# is typed (see ``_how_it_is_typed``).
+_NEED_SOMETHING = ("show", "accept", "reject", "verify", "unverify", "effort", "steps", "file")
+
+
+def _how_it_is_typed(word: str) -> str:
+    """Return the sentence that says how the chat's command ``word`` is typed.
+
+    It is made from the command's own line in ``HELP``, so that the two
+    cannot differ: "  /accept ID      accept a proposal: ..." becomes
+    "Type /accept ID (accept a proposal: ...)."
+    """
+
+    for line in HELP.splitlines():
+        # A line of the help is: the command as it is typed, at least two
+        # spaces, and what it does.
+        typed, _, what_it_does = line.strip().partition("  ")
+        if typed.startswith(f"/{word} "):
+            return f"Type {typed} ({what_it_does.strip()})."
+    # Not reached while every word of ``_NEED_SOMETHING`` has its line in
+    # the help; a test looks at each.
+    msg = f"the help has no line that says how /{word} is typed"
+    raise LookupError(msg)
+
+
 # The largest file /file attaches, in characters. Everything attached is
 # sent to the model with every later message, so it has to stay modest.
 _FILE_LIMIT = 200_000
@@ -929,6 +955,10 @@ class ChatSession:
                 self._resume(rest)
             else:
                 self._list_chats()
+        elif word in _NEED_SOMETHING:
+            # One of the chat's own commands, typed without what it needs.
+            # (With it, one of the branches above has taken the line.)
+            self.io.show(_how_it_is_typed(word))
         else:
             # Not one of the chat's own words: a command of the terminal, perhaps.
             self._terminal_command(line)

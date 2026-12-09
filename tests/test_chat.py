@@ -654,6 +654,34 @@ def test_a_command_that_only_looks_leaves_no_note_for_the_assistant(
     assert "The person ran the command" not in model.sent[0].text
 
 
+@pytest.mark.parametrize(
+    ("typed", "answer"),
+    [
+        ("/show", "Type /show ID (print a proposal (p-...) or a block (b-...))."),
+        ("/accept", "Type /accept ID (accept a proposal: the ontology changes)."),
+        ("/reject", "Type /reject ID [reason] (reject a proposal)."),
+        ("/verify", "Type /verify ID (keep a block in long-term memory)."),
+        ("/unverify", "Type /unverify ID (take a verified block out of long-term memory again)."),
+        (
+            "/effort",
+            "Type /effort LEVEL (how hard Claude thinks: low, medium, high, xhigh or max).",
+        ),
+        ("/steps", "Type /steps N (how many steps the assistant may take per turn)."),
+        ("/file  ", "Type /file PATH (attach a file to your next message)."),
+    ],
+)
+def test_a_command_typed_without_what_it_needs_says_how_it_is_typed(
+    workspace: Workspace, typed: str, answer: str
+) -> None:
+    person = Person()
+    chat = start_chat(workspace, ScriptedProvider([]), person)
+
+    chat.handle(typed)
+
+    # The chat knows the command, and says so in the words of its own help.
+    assert person.shown == [answer]
+
+
 def test_help_says_that_any_terminal_command_can_follow_a_slash(workspace: Workspace) -> None:
     person = Person()
     chat = start_chat(workspace, ScriptedProvider([]), person)
