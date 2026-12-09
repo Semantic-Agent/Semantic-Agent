@@ -986,3 +986,23 @@ def test_an_openai_style_model_goes_on_from_an_earlier_conversation() -> None:
         {"role": "assistant", "content": "Found it."},
         {"role": "user", "content": "Are you sure?"},
     ]
+
+
+# ----- a send that is interrupted while its words are shown ------------------------------------
+
+
+@pytest.mark.xfail(strict=True, reason="a fault that piece 6d of tool design mends: step 4")
+def test_ctrl_c_while_the_words_are_shown_leaves_the_conversation_as_it_was() -> None:
+    client = FakeOpenAI([openai_reply("Hello.")])
+    conversation = OpenAIProvider(LOCAL, client).start("Be useful.", TOOLS)
+    messages_before = len(conversation._messages)  # the instructions alone
+
+    def the_person_presses_ctrl_c(_words: str) -> None:
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        conversation.send("Hi", on_text=the_person_presses_ctrl_c)
+
+    # A send that did not end well is taken back whole. Whoever goes on
+    # sends the same message again, and it must not be there twice.
+    assert len(conversation._messages) == messages_before

@@ -2403,3 +2403,183 @@ def test_the_reminder_follows_a_revised_note_as_well(workspace: Workspace) -> No
     chat.handle("Make the note about books more exact.")
 
     assert model.sent[1].answers[0].text.endswith(f"\n\n{ASK_NOW}")
+
+
+# ----- what the model is still owed -----------------------------------------------------------
+#
+# A conversation can only go on if the model receives everything it is
+# owed: the answer to every tool call it made, and whatever stands in front
+# of the person's next message (the briefing, notes about decisions). The
+# tests below look at the moments at which that could come apart, each by
+# the exact messages of the next request.
+
+
+def a_chat_in_which_ctrl_c_is_pressed_at_the_first_tool_line(
+    workspace: Workspace, model: ScriptedProvider, person: Person
+) -> ChatSession:
+    """A chat whose person presses Ctrl-C while the first line about a tool is printed."""
+
+    pressed: list[str] = []
+
+    def quiet(line: str) -> None:
+        if not pressed:
+            pressed.append(line)
+            raise KeyboardInterrupt
+        person.show(line)
+
+    return ChatSession(
+        workspace,
+        AGENTS["assistant"],
+        default_registry(),
+        ChatIO(show=person.show, ask=person.ask, quiet=quiet),
+        person="ann",
+        make_provider=lambda _config: model,
+    )
+
+
+def typed(chat: ChatSession, line: str) -> None:
+    """Hand the chat a line as the terminal does: a Ctrl-C that gets out of the turn is caught.
+
+    (``cli_chat.py`` catches it around every line, and the chat goes on.
+    Uncaught here, it would end the whole run of the tests.)
+    """
+
+    try:
+        chat.handle(line)
+    except KeyboardInterrupt:
+        pass
+
+
+@pytest.mark.xfail(strict=True, reason="a fault that piece 6d of tool design mends: step 3")
+def test_ctrl_c_while_a_tool_line_is_printed_leaves_no_call_unanswered(
+    workspace: Workspace,
+) -> None:
+    model = ScriptedProvider([calls(("list_ontologies", {})), says("One ontology.")])
+    person = Person()
+    chat = a_chat_in_which_ctrl_c_is_pressed_at_the_first_tool_line(workspace, model, person)
+
+    typed(chat, "Which ontologies are there?")
+    typed(chat, "Go on.")
+
+    # The tool had run. Its answer reaches the model with the next message:
+    # a call without an answer is refused by a real server ever after.
+    (answer,) = model.sent[1].answers
+    assert (answer.call_id, answer.ok) == ("call-1", True)
+    # The briefing is not sent a second time.
+    assert model.sent[1].text == "Go on."
+    # The record kept what the person typed.
+    assert RunStore(workspace.runs_dir).get(chat.record.id).steps[0].person == (
+        "Which ontologies are there?"
+    )
+
+
+@pytest.mark.xfail(strict=True, reason="a fault that piece 6d of tool design mends: step 3")
+def test_a_tool_that_wrote_something_is_in_the_record_even_if_ctrl_c_follows(
+    workspace: Workspace,
+) -> None:
+    model = ScriptedProvider([calls(("write_block", {"text": "Books are bound."}))])
+    chat = a_chat_in_which_ctrl_c_is_pressed_at_the_first_tool_line(workspace, model, Person())
+
+    typed(chat, "Note that books are bound.")
+
+    # The block is there, and the record in the file knows of the call that wrote it.
+    assert len(BlockStore(workspace.blocks_dir).all()) == 1
+    (call,) = RunStore(workspace.runs_dir).get(chat.record.id).steps[0].calls
+    assert (call.name, call.ok) == ("write_block", True)
+
+
+# A reply with which a model declines to go on.
+DECLINED = Reply(text="", calls=(), stop="refused", model="scripted")
+
+
+@pytest.mark.xfail(strict=True, reason="a fault that piece 6d of tool design mends: step 2")
+def test_a_declined_message_does_not_lose_the_briefing(workspace: Workspace) -> None:
+    model = ScriptedProvider([DECLINED, says("Two classes.")])
+    chat = start_chat(workspace, model, Person())
+
+    chat.handle("Something the model declines.")
+    chat.handle("Which classes are there?")
+
+    # The declined exchange was not kept, so the briefing never reached the
+    # model. It goes with the next message; the declined words do not.
+    assert "Ontology library" in model.sent[1].text
+    assert model.sent[1].text.endswith("Which classes are there?")
+    assert "Something the model declines." not in model.sent[1].text
+
+
+@pytest.mark.xfail(strict=True, reason="a fault that piece 6d of tool design mends: step 2")
+def test_a_declined_message_does_not_lose_a_note_about_a_decision(workspace: Workspace) -> None:
+    model = ScriptedProvider([calls(ADD_ESSAY), says("Proposed."), DECLINED, says("Good.")])
+    chat = start_chat(workspace, model, Person(answers=["later"]))
+    chat.handle("Add a class Essay.")
+    proposal = the_proposal(workspace)
+
+    chat.handle(f"/accept {proposal.id}")
+    chat.handle("Something the model declines.")
+    chat.handle("Go on.")
+
+    # The note about the decision reaches the model with the next message.
+    assert f"The person accepted proposal {proposal.id}" in model.sent[3].text
+    assert model.sent[3].text.endswith("Go on.")
+
+
+def what_a_new_model_knows_of_the_last_call(
+    model: ScriptedProvider,
+) -> tuple[list[str], list[bool]]:
+    """Return the calls a model was told it made, and the answers it was given to them.
+
+    The answers may have come with the history or with the first message.
+    """
+
+    told_calls = [call.name for exchange in model.history for call in exchange.calls]
+    answers = [answer for exchange in model.history for answer in exchange.answers]
+    answers += list(model.sent[0].answers)
+    return told_calls, [answer.ok for answer in answers]
+
+
+@pytest.mark.xfail(strict=True, reason="a fault that piece 6d of tool design mends: step 5")
+def test_after_a_switch_the_new_model_is_not_told_to_redo_what_was_done(
+    two_models: Workspace,
+) -> None:
+    # One step is allowed: the turn ends when the proposal is made, with
+    # the answer to that call still owed.
+    first = ScriptedProvider([calls(ADD_ESSAY)])
+    second = ScriptedProvider([says("It is there.")])
+    chat = chat_with(
+        two_models, Models(claude=first, local=second), Person(), limits=Limits(max_steps=1)
+    )
+    chat.handle("Add a class Essay.")
+
+    chat.handle("/model local")
+    chat.handle("Is the proposal there?")
+
+    # The call was carried out. The new model knows that it was made, has
+    # its answer, and is not told to make it again.
+    assert "make them again" not in second.sent[0].text
+    assert what_a_new_model_knows_of_the_last_call(second) == (["propose_add"], [True])
+    assert len(ProposalStore(two_models.proposals_dir).all()) == 1
+
+
+@pytest.mark.xfail(strict=True, reason="a fault that piece 6d of tool design mends: step 5")
+def test_a_reopened_chat_knows_the_call_whose_answer_was_never_sent(workspace: Workspace) -> None:
+    # The same, for a chat that is closed and opened again: one step, the
+    # proposal is made, and the chat ends with the answer still owed.
+    first = ScriptedProvider([calls(ADD_ESSAY)])
+    chat = start_chat(workspace, first, Person(), limits=Limits(max_steps=1))
+    chat.handle("Add a class Essay.")
+    record = chat.close()
+    assert record is not None
+    second = ScriptedProvider([says("It waits for you.")])
+
+    reopened = ChatSession(
+        workspace,
+        AGENTS["assistant"],
+        default_registry(),
+        ChatIO(show=lambda _text: None, ask=lambda _question: ""),
+        person="ann",
+        make_provider=lambda _config: second,
+        resume=record,
+    )
+    reopened.handle("continue")
+
+    assert what_a_new_model_knows_of_the_last_call(second) == (["propose_add"], [True])
