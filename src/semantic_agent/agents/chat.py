@@ -1592,12 +1592,15 @@ class ChatSession:
         return len(text)
 
     def _list_chats(self) -> None:
-        """Print the earlier chats of the workspace, most recent first."""
+        """Print the earlier chats of the workspace, the one used last first.
+
+        The date of a line is the one the order goes by (see ``_last_used``).
+        """
 
         chats = [run for run in self.store.all() if run.kind == "chat" and run.steps]
-        chats.sort(key=lambda run: run.started_at, reverse=True)
+        chats.sort(key=_last_used, reverse=True)
         for run in chats[:15]:
-            day = run.started_at.strftime("%Y-%m-%d %H:%M")
+            day = _last_used(run).strftime("%Y-%m-%d %H:%M")
             first = next((_words_of_the_person(step) for step in run.steps), "")
             current = "  (this chat)" if run.id == self.record.id else ""
             self.io.show(
@@ -1636,10 +1639,24 @@ class ChatSession:
 
 
 def latest_chat(workspace: Workspace) -> Run | None:
-    """Return the most recent chat of a workspace that has something in it, or None."""
+    """Return the chat of a workspace that was used last and has something in it, or None.
+
+    It is the one ``--continue`` goes on with: not the chat that was
+    started last, because an older one may have been reopened since.
+    """
 
     chats = [run for run in RunStore(workspace.runs_dir).all() if run.kind == "chat" and run.steps]
-    return chats[-1] if chats else None  # `all()` gives them oldest first
+    return max(chats, key=_last_used) if chats else None
+
+
+def _last_used(chat: Run) -> datetime:
+    """Return when a chat was used last: when it was closed last.
+
+    A chat that was never closed (the program was killed, or the chat is
+    open at this moment) counts by when it was started.
+    """
+
+    return chat.ended_at or chat.started_at
 
 
 def _words_of_the_person(step: StepRecord) -> str:

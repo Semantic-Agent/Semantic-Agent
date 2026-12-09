@@ -9,6 +9,7 @@ without a real model.
 import io
 from collections.abc import Callable
 from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -17,7 +18,16 @@ from pydantic import Field
 from rich.console import Console
 from typer.testing import CliRunner
 
-from semantic_agent.agents import AGENTS, FINISH, Limits, ProviderError, Reply, RunStore, run_agent
+from semantic_agent.agents import (
+    AGENTS,
+    FINISH,
+    Limits,
+    ProviderError,
+    Reply,
+    Run,
+    RunStore,
+    run_agent,
+)
 from semantic_agent.agents.chat import EFFORTS, ChatIO, ChatSession, latest_chat
 from semantic_agent.agents.provider import Usage
 from semantic_agent.agents.scripted import ScriptedProvider, calls, says
@@ -1775,6 +1785,50 @@ def test_earlier_chats_are_listed_and_reopened_from_inside_a_chat(workspace: Wor
 
     chat.handle("/resume r-0000000000")
     assert "Error: no run 'r-0000000000'" in person.shown[-1]
+
+
+def a_closed_chat(workspace: Workspace, words: str, *, started: int, closed: int | None) -> Run:
+    """Make a chat that was started, and closed, on these days of December 2026.
+
+    ``closed=None`` is a chat that was never closed: its program was killed.
+    """
+
+    chat = start_chat(workspace, ScriptedProvider([says("Yes.")]), Person())
+    chat.handle(words)
+    record = chat.close()
+    assert record is not None
+    record.started_at = datetime(2026, 12, started, 10, 0, tzinfo=UTC)
+    record.ended_at = None if closed is None else datetime(2026, 12, closed, 10, 0, tzinfo=UTC)
+    RunStore(workspace.runs_dir).save(record)
+    return record
+
+
+def test_the_most_recent_chat_is_the_one_that_was_used_last(workspace: Workspace) -> None:
+    # The older chat was reopened and closed again after the newer one.
+    older = a_closed_chat(workspace, "About books", started=1, closed=3)
+    newer = a_closed_chat(workspace, "About novels", started=2, closed=2)
+
+    # --continue goes on with the one that was used last, not started last.
+    assert latest_chat(workspace) == older
+
+    # /resume lists them in the same order, each with the day it was closed.
+    person = Person()
+    start_chat(workspace, ScriptedProvider([]), person).handle("/resume")
+    assert person.shown[:2] == [
+        f"  {older.id}  2026-12-03 10:00    1 steps  About books",
+        f"  {newer.id}  2026-12-02 10:00    1 steps  About novels",
+    ]
+
+
+def test_a_chat_that_was_never_closed_counts_by_when_it_was_started(workspace: Workspace) -> None:
+    closed = a_closed_chat(workspace, "About books", started=1, closed=3)
+    killed = a_closed_chat(workspace, "About novels", started=4, closed=None)
+    assert latest_chat(workspace) == killed
+
+    # Closed later than the other was started, the first is the most recent again.
+    closed.ended_at = datetime(2026, 12, 5, 10, 0, tzinfo=UTC)
+    RunStore(workspace.runs_dir).save(closed)
+    assert latest_chat(workspace) == closed
 
 
 def test_a_run_of_an_agent_is_not_a_chat_to_reopen(workspace: Workspace) -> None:
