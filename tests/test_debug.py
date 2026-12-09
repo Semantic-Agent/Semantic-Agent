@@ -1575,8 +1575,27 @@ def test_the_detailed_log_of_the_same_command_holds_every_step(tmp_path: Path) -
     assert len(text.splitlines()) > 10
 
 
-def test_the_less_detailed_log_keeps_the_steps_that_change_something(tmp_path: Path) -> None:
+def _use_the_port(project: Path, port: int) -> None:
+    """Put the endpoint of ``project`` on ``port`` instead of the usual 7878.
+
+    A project made by ``init`` declares an endpoint on port 7878. On the
+    developer's machine a real endpoint may be running there. The tool
+    then looks whether that server is the project's own, and says so in
+    the log: one line more than on a machine where the port is free. A
+    test that counts the lines of a log takes a port nobody uses.
+    """
+
+    manifest = project / ".semantic-space" / "config.toml"
+    text = manifest.read_text(encoding="utf-8")
+    assert text.count("port = 7878") == 1
+    manifest.write_text(text.replace("port = 7878", f"port = {port}"), encoding="utf-8")
+
+
+def test_the_less_detailed_log_keeps_the_steps_that_change_something(
+    tmp_path: Path, free_port: int
+) -> None:
     project = _project_with_the_library(tmp_path)
+    _use_the_port(project, free_port)
     proposal = _propose_a_new_class(project)
 
     text = _debug(project, "proposal", "accept", proposal, level="--debug")
