@@ -15,7 +15,8 @@ else. That is the point of this file: there is one place to read when the
 question is "what will the model be sent next, and why". Three things
 happen to what is owed:
 
-* something is added (``add``, ``note``);
+* something is added (``add``, ``note``), or taken over from the record of
+  a conversation that is rebuilt (``take_over``);
 * it is put together with the person's words to be sent (``with_words``,
   and ``answers`` for the tool calls);
 * when the turn is over, it is settled (``settle``): what arrived is let go
@@ -30,6 +31,8 @@ from typing import TYPE_CHECKING
 # Imports under TYPE_CHECKING are only used by the type checker (mypy), not
 # when the program runs.
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from semantic_agent.agents.loop import Turn
     from semantic_agent.agents.provider import ToolAnswer
 
@@ -52,6 +55,17 @@ class Owed:
         """Add a note from the program, which the model reads with the person's next message."""
 
         self.add(f"[Note from the program: {text}]")
+
+    def take_over(self, answers: Sequence[ToolAnswer]) -> None:
+        """Owe the model these answers, and no others.
+
+        For a conversation that has just been rebuilt from its record, to
+        reopen a chat or to go on with another model: ``answers`` are the
+        ones the record says were never sent (``answers_owed`` in
+        ``history.py``). The text in front of the next message stays.
+        """
+
+        self.answers = list(answers)
 
     def with_words(self, words: str) -> str:
         """Return the message to send: what waits in front, then the person's words."""

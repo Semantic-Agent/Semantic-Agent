@@ -52,7 +52,7 @@ from chatgpt_standin import PlanServer
 from semantic_agent import chatgpt_auth as auth
 from semantic_agent import chatgpt_oauth as oauth
 from semantic_agent import cli_login, debug, lock
-from semantic_agent.agents import AGENTS, ProviderError, ToolAnswer
+from semantic_agent.agents import AGENTS, Exchange, ProviderError, ToolAnswer, ToolCall
 from semantic_agent.agents.chatgpt_provider import ChatGPTConversation, ChatGPTProvider
 from semantic_agent.agents.provider import UNREADABLE_CALL
 from semantic_agent.cli import app
@@ -1582,6 +1582,37 @@ def test_the_less_detailed_debug_log_of_a_sign_in_is_a_short_account(
     assert "these fields" not in logs
     for secret in ("plan-access", "plan-refresh", "one-time-code", "issued-id", "reader@"):
         assert secret not in logs
+
+
+def test_the_model_gets_the_answer_to_a_call_of_an_earlier_conversation(plan: PlanServer) -> None:
+    login()
+    # The earlier conversation stopped right after the model asked for a
+    # tool: the tool had run, and its answer was never sent.
+    earlier = [
+        Exchange(
+            text="Which ontologies are here?",
+            calls=(ToolCall("call-7", "list_ontologies", {}),),
+        )
+    ]
+    conversation = ChatGPTProvider("plan-model").start("Test", [], earlier)
+    plan.reply(message("One ontology."))
+
+    conversation.send("Go on.", [ToolAnswer("call-7", True, "library: 1 classes")])
+
+    # The call, and right after it its answer under the same id.
+    (request,) = model_requests(plan)
+    assert json.loads(request.content)["input"] == [
+        {"role": "user", "content": "Which ontologies are here?"},
+        {
+            "type": "function_call",
+            "call_id": "call-7",
+            "namespace": "semantic_agent",
+            "name": "list_ontologies",
+            "arguments": "{}",
+        },
+        {"type": "function_call_output", "call_id": "call-7", "output": "library: 1 classes"},
+        {"role": "user", "content": "Go on."},
+    ]
 
 
 def test_the_debug_log_says_why_a_sign_in_did_not_go_through(

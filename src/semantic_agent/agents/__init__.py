@@ -34,7 +34,7 @@ Other parts of the program import from here, for example::
 
 from semantic_agent.agents.catalog import AGENTS, Agent, Result, missing_tools
 from semantic_agent.agents.context import briefing, instructions_for, outline
-from semantic_agent.agents.history import history_of
+from semantic_agent.agents.history import answers_owed, history_of
 from semantic_agent.agents.loop import (
     FINISH,
     GIVE_UP,
@@ -79,6 +79,7 @@ __all__ = [
     "ToolSpec",
     "Turn",
     "Usage",
+    "answers_owed",
     "briefing",
     "history_of",
     "instructions_for",

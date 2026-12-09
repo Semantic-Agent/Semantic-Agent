@@ -988,6 +988,78 @@ def test_an_openai_style_model_goes_on_from_an_earlier_conversation() -> None:
     ]
 
 
+# An earlier conversation that stopped right after the model asked for a
+# tool: the tool had run, and its answer was never sent. The history ends
+# with the call, and the answer comes with the first message (see
+# ``agents/history.py``).
+STOPPED_AT_A_CALL = [
+    Exchange(
+        text="Find x.",
+        reply="Let me look.",
+        calls=(ToolCall("call.1", "search_entities", {"text": "x"}),),
+    )
+]
+THE_ANSWER_OWED = [ToolAnswer("call.1", True, "class X")]
+
+
+def test_claude_gets_the_answer_to_a_call_of_an_earlier_conversation() -> None:
+    client = FakeAnthropic([claude_reply(text("Found it."))])
+    conversation = AnthropicProvider(CLAUDE, client).start("Be useful.", TOOLS, STOPPED_AT_A_CALL)
+
+    conversation.send("Go on.", THE_ANSWER_OWED)
+
+    # The call, and right after it its answer: the form the API asks for.
+    assert client.requests[0]["messages"][1:] == [
+        {
+            "role": "assistant",
+            "content": [
+                {"type": "text", "text": "Let me look."},
+                {
+                    "type": "tool_use",
+                    "id": "call_1",
+                    "name": "search_entities",
+                    "input": {"text": "x"},
+                },
+            ],
+        },
+        {
+            "role": "user",
+            "content": [
+                {
+                    "type": "tool_result",
+                    "tool_use_id": "call_1",
+                    "content": "class X",
+                    "is_error": False,
+                },
+                {"type": "text", "text": "Go on."},
+            ],
+        },
+    ]
+
+
+def test_an_openai_style_model_gets_the_answer_to_a_call_of_an_earlier_conversation() -> None:
+    client = FakeOpenAI([openai_reply("Found it.")])
+    conversation = OpenAIProvider(LOCAL, client).start("Be useful.", TOOLS, STOPPED_AT_A_CALL)
+
+    conversation.send("Go on.", THE_ANSWER_OWED)
+
+    assert client.requests[0]["messages"][2:] == [
+        {
+            "role": "assistant",
+            "content": "Let me look.",
+            "tool_calls": [
+                {
+                    "id": "call.1",
+                    "type": "function",
+                    "function": {"name": "search_entities", "arguments": '{"text": "x"}'},
+                }
+            ],
+        },
+        {"role": "tool", "tool_call_id": "call.1", "content": "class X"},
+        {"role": "user", "content": "Go on."},
+    ]
+
+
 # ----- a send that is interrupted while its words are shown ------------------------------------
 
 

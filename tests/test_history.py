@@ -2,10 +2,11 @@
 
 A record holds every step of a chat. ``history_of`` turns it back into a
 conversation that can be handed to a provider, which is how a chat is
-reopened and how its model is changed. See ``agents/history.py``.
+reopened and how its model is changed. ``answers_owed`` gives the answers
+that the model never received. See ``agents/history.py``.
 """
 
-from semantic_agent.agents import Exchange, ToolAnswer, ToolCall, history_of
+from semantic_agent.agents import Exchange, ToolAnswer, ToolCall, answers_owed, history_of
 from semantic_agent.agents.record import CallRecord, Run, StepRecord, new_run
 
 
@@ -60,15 +61,50 @@ def test_answers_to_tool_calls_go_with_the_next_exchange() -> None:
     assert second.reply == "Found it."
 
 
-def test_the_history_ends_where_nothing_is_owed() -> None:
-    # The chat was closed right after the model asked for a tool: its answer
-    # was never sent on.
+def test_calls_whose_answers_were_never_sent_stay_and_their_answers_are_owed() -> None:
+    # The chat was closed right after the model asked for a tool: the tool
+    # had run, and its answer was never sent on.
     record = record_with(step("Find x.", "Let me look.", call("c1", "class X"), stop="tools"))
 
     (only,) = history_of(record)
 
+    # The model is handed the call as it made it, and is owed its answer.
     assert only.reply == "Let me look."
-    assert only.calls == ()  # a conversation cannot go on from the middle of a tool call
+    assert only.calls == (ToolCall("c1", "search_entities", {"text": "x"}),)
+    assert answers_owed(record) == [ToolAnswer("c1", True, "class X")]
+
+
+def test_a_call_that_was_never_carried_out_is_answered_too() -> None:
+    never_run = CallRecord(id="c2", name="search_entities", arguments={"text": "y"})
+    record = record_with(step("Find x and y.", "", call("c1", "class X"), never_run, stop="tools"))
+
+    # Every call of the last reply gets an answer, in the order of the calls.
+    assert answers_owed(record) == [
+        ToolAnswer("c1", True, "class X"),
+        ToolAnswer("c2", False, "Not run: the person interrupted."),
+    ]
+
+
+def test_nothing_is_owed_when_the_model_had_the_last_word() -> None:
+    record = record_with(
+        step("Find x.", "", call("c1", "class X"), stop="tools"),
+        step("", "Found it."),
+    )
+
+    assert answers_owed(record) == []
+    assert answers_owed(record_with()) == []
+
+
+def test_what_was_owed_at_a_refusal_at_the_end_is_still_owed() -> None:
+    record = record_with(
+        step("Find x.", "", call("c1", "class X"), stop="tools"),
+        step("", "", stop="refused"),  # the answer was sent, and refused
+    )
+
+    # The refused exchange was not kept, so the conversation ends with the call.
+    (only,) = history_of(record)
+    assert [made.id for made in only.calls] == ["c1"]
+    assert answers_owed(record) == [ToolAnswer("c1", True, "class X")]
 
 
 def test_a_refused_step_is_left_out() -> None:

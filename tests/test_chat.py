@@ -2595,7 +2595,6 @@ def what_a_new_model_knows_of_the_last_call(
     return told_calls, [answer.ok for answer in answers]
 
 
-@pytest.mark.xfail(strict=True, reason="a fault that piece 6d of tool design mends: step 5")
 def test_after_a_switch_the_new_model_is_not_told_to_redo_what_was_done(
     two_models: Workspace,
 ) -> None:
@@ -2618,7 +2617,6 @@ def test_after_a_switch_the_new_model_is_not_told_to_redo_what_was_done(
     assert len(ProposalStore(two_models.proposals_dir).all()) == 1
 
 
-@pytest.mark.xfail(strict=True, reason="a fault that piece 6d of tool design mends: step 5")
 def test_a_reopened_chat_knows_the_call_whose_answer_was_never_sent(workspace: Workspace) -> None:
     # The same, for a chat that is closed and opened again: one step, the
     # proposal is made, and the chat ends with the answer still owed.

@@ -246,7 +246,8 @@ class Provider(Protocol):
         """Begin a conversation in which the model has these instructions and tools.
 
         ``history`` is an earlier conversation to go on from: the model is
-        shown it as if it had taken part. It must end at a point where
-        nothing is owed, that is, its last exchange has no tool calls.
+        shown it as if it had taken part. Its last exchange may hold tool
+        calls. Their answers are then still owed, and must come with the
+        first message that is sent (see ``history.py``).
         """
         ...

@@ -228,6 +228,12 @@ class ProgramConversation:
         # waiting for their answer, the connection the answer goes back on.
         self._calls: dict[str, ToolCall] = {}
         self._waiting: dict[str, socket.socket] = {}
+        # The earlier conversation may end with calls whose answers are
+        # still to come, with the first message. They are known here, so
+        # that those answers can name the call they belong to.
+        if history:
+            for call in history[-1].calls:
+                self._calls[call.id] = call
         # The running total of tokens the program reported last, if it
         # reports one (see ``Heard.total``).
         self._total = Usage()

@@ -509,6 +509,46 @@ def test_an_earlier_conversation_is_handed_over_in_words(
     )
 
 
+def test_an_answer_owed_from_an_earlier_conversation_names_its_call(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    claude = a_program(tmp_path, monkeypatch, "claude", [[{"say": "Novel is a kind of Book."}]])
+    # The earlier conversation stopped right after the model asked for a
+    # tool: the tool had run, and its answer was never sent.
+    earlier = [
+        Exchange(
+            text="Is there a class for novels?",
+            calls=(ToolCall("call-1", "search_entities", {"text": "novel"}),),
+        ),
+    ]
+    conversation = ProgramProvider(ClaudeCode(), "model-1").start("Be brief.", [], earlier)
+
+    conversation.send("Go on.", [ToolAnswer("call-1", ok=True, text="class  Novel")])
+
+    # The model reads that it made the call, and then what the call gave.
+    (start,) = claude.seen("start")
+    assert start["stdin"] == (
+        "[Note from the program: this conversation began earlier, with you or with another "
+        "model. What follows is everything that was said and done in it, in order. Go on "
+        "from where it ends.\n"
+        "\n"
+        "You were told:\n"
+        "Is there a class for novels?\n"
+        "\n"
+        'You called the tool search_entities {"text": "novel"}\n'
+        "\n"
+        "End of the earlier conversation.]\n"
+        "\n"
+        "[Note from the program: your last turn was stopped before the results of these "
+        "tool calls reached you.\n"
+        "\n"
+        'You called search_entities {"text": "novel"}. It answered:\n'
+        "class  Novel]\n"
+        "\n"
+        "Go on."
+    )
+
+
 # ----- the codex program ---------------------------------------------------------------
 
 

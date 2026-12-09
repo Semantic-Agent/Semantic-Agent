@@ -59,7 +59,7 @@ from typing import TYPE_CHECKING
 from semantic_agent import debug
 from semantic_agent.agents.chatgpt_provider import plan_models
 from semantic_agent.agents.context import briefing, instructions_for
-from semantic_agent.agents.history import history_of
+from semantic_agent.agents.history import answers_owed, history_of
 from semantic_agent.agents.loop import Limits, Turn, take_turn
 from semantic_agent.agents.owed import Owed
 from semantic_agent.agents.provider import Exchange, ProviderError, ToolSpec
@@ -368,6 +368,9 @@ class ChatSession:
                 self.record.model = self.config.model
             history = history_of(resume)
             self.owed = Owed(text=self._reopening_note() + self._about_auto_memory())
+            # The chat may have ended while the model was still owed the
+            # answers to its last tool calls. They go with the next message.
+            self.owed.take_over(answers_owed(resume))
 
         self.context = self._context_for_the_tools()
         # Without a model there is nobody to talk with yet: the conversation
@@ -1300,7 +1303,9 @@ class ChatSession:
         """Go on with the model ``config`` describes. Returns False if that failed.
 
         The conversation so far is rebuilt from the record and handed to
-        the new provider, so the model sees everything said and done.
+        the new provider, so the model sees everything said and done. That
+        includes tool calls whose answers the model before never received:
+        the new model is handed them as made, and gets their answers.
         """
 
         try:
@@ -1310,11 +1315,10 @@ class ChatSession:
             self.io.show(f"Error: {error}")  # the chat goes on as it was
             return False
 
-        if self.owed.answers:
-            # The rebuilt conversation ends where nothing is owed, so the
-            # tool calls these answers belonged to are not in it.
-            self.owed.answers = []
-            self._note("The tool calls you made last were not carried over; make them again.")
+        # The rebuilt conversation holds the tool calls of the last reply as
+        # the record has them, so the answers that are owed are taken from
+        # the record as well. They go to the new model with the next message.
+        self.owed.take_over(answers_owed(self.record))
         self.model_name, self.config = name, config
         self.provider, self.conversation = provider, conversation
         self.record.model = config.model
