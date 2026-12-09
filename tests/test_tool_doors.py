@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
+from semantic_agent.agents import AGENTS
 from semantic_agent.agents.record import CallRecord, Run, RunStore, StepRecord
 from semantic_agent.blocks import (
     Block,
@@ -511,6 +512,69 @@ def test_endpoint_status_as_a_tool_tells_a_model_the_names_and_no_full_path(
     assert "no endpoint named 'other'" in asked_for_another.text
     assert "(declared: main)" in asked_for_another.text
     assert str(endpoint_workspace.root) not in asked_for_another.text
+
+
+# ----- memory sync ------------------------------------------------------------------------
+
+
+@pytest.mark.usefixtures("oxigraph_installed")
+def test_memory_sync_prints_what_its_tool_gives(
+    driver: EndpointDriver, endpoint_workspace: Workspace
+) -> None:
+    driver.start()  # the fixture stops it again after the test
+    expected = what_the_command_should_print(endpoint_workspace, "sync_memory", {})
+
+    typed = runner.invoke(app, ["memory", "sync", "--project", str(endpoint_workspace.root)])
+
+    assert typed.output == expected
+    # The line the command printed before it was a door to its tool.
+    assert typed.output == "Long-term memory: 0 verified block version(s); 0 added, 0 removed.\n"
+    assert typed.exit_code == 0
+
+
+@pytest.mark.usefixtures("oxigraph_installed")
+def test_sync_memory_is_run_for_a_model_without_a_question_in_every_mode(
+    driver: EndpointDriver, endpoint_workspace: Workspace
+) -> None:
+    driver.start()
+    tool = default_registry().find("sync_memory")
+    assert tool is not None
+
+    # It brings a copy up to date that can be rebuilt, and decides nothing.
+    assert [level_of(tool, mode) for mode in MODES] == ["free", "free", "free"]
+    for mode in MODES:
+        context = ToolContext(workspace=endpoint_workspace, mode=mode)
+        answer = default_registry().run(context, "sync_memory", {"endpoint": "main"})
+        # A model reads the same line as a person.
+        assert answer == ToolResult(
+            ok=True, text="Long-term memory: 0 verified block version(s); 0 added, 0 removed."
+        )
+
+
+def test_memory_sync_of_an_endpoint_that_is_not_running_says_who_starts_it(
+    endpoint_workspace: Workspace,
+) -> None:
+    expected = what_the_command_should_print(endpoint_workspace, "sync_memory", {})
+
+    typed = runner.invoke(app, ["memory", "sync", "--project", str(endpoint_workspace.root)])
+
+    assert typed.exit_code == 1
+    assert typed.output == expected
+    assert typed.output == (
+        "Error: endpoint 'main' is not running; start it with 'semantic-agent endpoint up'\n"
+    )
+    # A model reads who starts it, in its own words.
+    context = ToolContext(workspace=Workspace.load(endpoint_workspace.root))
+    for_a_model = default_registry().run(context, "sync_memory", {})
+    assert not for_a_model.ok
+    assert for_a_model.text.startswith("endpoint 'main' is not running; ")
+    assert "semantic-agent endpoint up" in for_a_model.text
+
+
+def test_only_the_assistant_has_sync_memory() -> None:
+    assert [agent.name for agent in AGENTS.values() if "sync_memory" in agent.tools] == [
+        "assistant"
+    ]
 
 
 # ----- inspect ----------------------------------------------------------------------------

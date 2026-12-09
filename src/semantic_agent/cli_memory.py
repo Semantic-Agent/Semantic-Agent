@@ -9,10 +9,10 @@ up to date and ask it questions::
 
 A block is put into long-term memory with ``semantic-agent block verify``.
 
-``memory query`` does no work of its own: it runs its tool, ``query_memory``
-(``tools/memory_tools.py``), and prints what it gives (``run_tool`` in
-``cli_common.py``), so the command and its tool cannot come to differ.
-``memory sync`` has no tool yet, and is written out here.
+Neither does work of its own: each runs its tool, ``sync_memory`` or
+``query_memory`` (``tools/memory_tools.py``), and prints what it gives
+(``run_tool`` in ``cli_common.py``), so a command and its tool cannot come
+to differ.
 """
 
 from __future__ import annotations
@@ -22,9 +22,6 @@ from typing import Annotated
 import typer
 
 from semantic_agent.cli_common import ProjectDir, fail, load_workspace, run_tool
-from semantic_agent.endpoints import the_driver
-from semantic_agent.errors import SemanticAgentError
-from semantic_agent.memory import sync_memory
 
 # The group of sub-commands. `cli.py` attaches it to the main application.
 memory_app = typer.Typer(
@@ -47,15 +44,11 @@ def memory_sync(endpoint: EndpointOption = None, workspace: ProjectDir = None) -
     """
 
     ws = load_workspace(workspace)
-    try:
-        report = sync_memory(ws, the_driver(ws, endpoint))
-    except SemanticAgentError as error:
-        fail(str(error))
 
-    typer.echo(
-        f"Long-term memory: {report.verified} verified block version(s); "
-        f"{report.added} added, {report.removed} removed."
-    )
+    # The work is the tool's (see tools/memory_tools.py). An endpoint that
+    # is not running is printed as an error and ends the command with
+    # status 1.
+    run_tool(ws, "sync_memory", endpoint=endpoint)
 
 
 @memory_app.command("query")

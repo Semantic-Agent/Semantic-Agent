@@ -539,9 +539,10 @@ def arguments_for_every_tool(
         # Called from the terminal, as here, this tool has no chat to count. In a
         # chat it is run in test_chat.py.
         "show_cost": {},
-        # The project declares no endpoint, so this tool only says so. With
-        # one, it is run in test_tool_doors.py.
+        # The project declares no endpoint, so these tools only say so. With
+        # one, they are run in test_tool_doors.py.
         "endpoint_status": {},
+        "sync_memory": {},
     }
 
 
@@ -594,10 +595,15 @@ def test_no_tool_decides_without_the_users_yes(
 
     for tool in registry.all():
         result = registry.run(context, tool.name, arguments[tool.name])
-        # The tool did its real work. Three tools have nothing to look at
-        # here: the two that need an endpoint, because the project declares
+        # The tool did its real work. Four tools have nothing to work on
+        # here: the three that need an endpoint, because the project declares
         # none, and the one that counts the tokens of the chat it is called in.
-        nothing_to_look_at = tool.name in {"query_memory", "endpoint_status", "show_cost"}
+        nothing_to_look_at = tool.name in {
+            "query_memory",
+            "sync_memory",
+            "endpoint_status",
+            "show_cost",
+        }
         if tool.name in TOOLS_THAT_DECIDE:
             # A tool that decides was not run: the model is told why.
             assert not result.ok, f"{tool.name} was run without a yes"
