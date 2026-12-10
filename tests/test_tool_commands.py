@@ -113,7 +113,8 @@ def test_how_many_commands_are_in_each_place_today() -> None:
         tool.command.partition(" --")[0] for tool in default_registry().all() if tool.command
     }
 
-    assert len(commands_of_the_program()) == 48
-    assert len(of_a_tool) == 38
+    # (The three "alignment" commands came on 10 December 2026, each with its tool.)
+    assert len(commands_of_the_program()) == 51
+    assert len(of_a_tool) == 41
     assert len(COMMANDS_WITHOUT_A_TOOL) == 10
-    assert len(of_a_tool) + len(COMMANDS_WITHOUT_A_TOOL) == 48
+    assert len(of_a_tool) + len(COMMANDS_WITHOUT_A_TOOL) == 51

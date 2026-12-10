@@ -81,6 +81,7 @@ along.
 | your files | ontologies, data, documents; arranged as you like, never modified |
 | `.semantic-space/config.toml` | the *manifest*: which ontologies and endpoints, and settings that differ for this project |
 | `.semantic-space/ontologies/NAME/` | the tool's own copy of each ontology file, and the changes accepted since |
+| `.semantic-space/alignments/` | alignments: pairs between two ontologies, one file each |
 | `.semantic-space/removed/NAME/` | what the tool kept of an ontology that you took out with `remove` |
 | `.semantic-space/state.json` | where each ontology stands; compared with the files whenever a command starts |
 | `.semantic-space/blocks/`, `proposals/`, `history/`, `runs/` | blocks, proposals, the log of decisions, agent runs and chats |
@@ -99,8 +100,8 @@ source = "ontologies/people.ttl"     # where it came from; relative to the proje
 
 **`remove` takes an ontology out again, and deletes nothing.** `remove NAME` takes the
 ontology out of the manifest. What the tool kept of it, its copy and the changes accepted on
-it, is moved to `.semantic-space/removed/NAME/`; your own file is not touched. Blocks and
-proposals that name the ontology stay, as records of what was done; an open proposal of it can
+it, is moved to `.semantic-space/removed/NAME/`; your own file is not touched. Blocks,
+proposals and alignments that name the ontology stay, as records of what was done; an open proposal of it can
 no longer be accepted. The ontology also leaves the endpoint: at once if it is running,
 otherwise at its next `endpoint up`, which then prints `dropped people: no longer an ontology
 of the project`. The name is free again, so the file can be added anew.
@@ -310,6 +311,47 @@ be written, the others are put back and the proposal is still open. Proposals ar
 `.semantic-space/proposals/`.
 
 A running endpoint keeps the old statements until you run `endpoint up` again.
+
+## Alignments
+
+An alignment is a record of pairs between two ontologies of a project: which thing of the
+first answers to which thing of the second. It is kept like a block or a proposal, as one
+file in `.semantic-space/alignments/`, and every pair in it waits for your yes or no.
+Keeping an alignment changes nothing in either ontology.
+
+```bash
+uv run semantic-agent alignment save cmt conference \
+    Author=Author Paper=Contribution:narrower Document=Paper:broader
+uv run semantic-agent alignment list
+uv run semantic-agent alignment show a-3f9a1c0b72
+uv run semantic-agent alignment show a-3f9a1c0b72 --full
+```
+
+A pair is written as two names with `=` between them: a thing of the first ontology, then a
+thing of the second. A name is the last part of a thing's IRI, a label, or the IRI itself. A
+word after the pair says that the first is not the same as the second:
+`Paper=Contribution:narrower` says that every Paper is a Contribution, and `:broader` the
+other way round. If one pair is not good (a name that is no thing, a class paired with a
+property, the same pair twice), nothing is kept and the message names the pair.
+
+```
+Alignment a-3f9a1c0b72: cmt -> conference
+  made by hand by Ann, 2026-12-10 14:02
+  cmt at fingerprint 95bf3d7488ce; conference at da892f6577cc
+
+  1  Author   = Author        1.00  proposed  by hand
+  2  Paper    < Contribution  1.00  proposed  by hand
+  3  Document > Paper         1.00  proposed  by hand
+```
+
+Each pair says how it was found, and its confidence is set by the program from that: a pair
+you write by hand has 1.00. An alignment records the fingerprint each ontology had when it
+was made; if one has changed since, `alignment show` says so, and marks a pair whose thing
+is no longer there. `--full` adds each pair's two IRIs, its reason and what it rests on.
+
+An assistant has the same three as tools: `save_alignment`, `list_alignments` and
+`show_alignment`. A pair it keeps is marked as found by an agent, and waits for you like
+any other.
 
 ## Memory
 

@@ -576,6 +576,16 @@ def arguments_for_every_tool(
         "show_agent": {"agent": "explorer"},
         # Never run here either: no model is asked.
         "run_agent": {"agent": "explorer", "goal": "Which kinds of Book are there?"},
+        # The project has one ontology, and an alignment is between two: the
+        # first of these only says so, and the third finds nothing. With two
+        # ontologies they are run in test_alignments.py.
+        "save_alignment": {
+            "source": "library",
+            "target": "library",
+            "pairs": [{"source": "Book", "target": "Book"}],
+        },
+        "list_alignments": {},
+        "show_alignment": {"alignment": "a-0000000000"},
         # A file of the project is read without a question.
         "read_file": {"file": "library.ttl"},
         # Never run here, for want of a yes. The file is one that is there
@@ -633,14 +643,17 @@ def test_no_tool_decides_without_the_users_yes(
 
     for tool in registry.all():
         result = registry.run(context, tool.name, arguments[tool.name])
-        # The tool did its real work. Four tools have nothing to work on
+        # The tool did its real work. Six tools have nothing to work on
         # here: the three that need an endpoint, because the project declares
-        # none, and the one that counts the tokens of the chat it is called in.
+        # none, the one that counts the tokens of the chat it is called in,
         nothing_to_look_at = tool.name in {
             "query_memory",
             "sync_memory",
             "endpoint_status",
             "show_cost",
+            # ... and the two that need a second ontology, or an alignment.
+            "save_alignment",
+            "show_alignment",
         }
         if tool.name in TOOLS_THAT_DECIDE | TOOLS_THAT_REACH_OUTSIDE:
             # A tool that decides, or reaches outside, was not run: the

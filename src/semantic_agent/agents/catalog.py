@@ -296,6 +296,11 @@ ASSISTANT = Agent(
         "list_agents",
         "show_agent",
         "run_agent",
+        # Alignments: pairs between two ontologies. Keeping one makes
+        # something that waits for the person's yes, as a proposal does.
+        "save_alignment",
+        "list_alignments",
+        "show_alignment",
         # Reading a file of the user's: one in the project folder freely,
         # one anywhere else only after their yes. Some files are never
         # read (see files.py).

@@ -38,6 +38,7 @@ from typing import TYPE_CHECKING
 from rdflib import Graph
 from rdflib.compare import isomorphic
 
+from semantic_agent.alignments import AlignmentStore
 from semantic_agent.debug import DETAIL
 from semantic_agent.errors import SemanticAgentError
 from semantic_agent.ontology import (
@@ -166,6 +167,15 @@ def check_as_text(workspace: Workspace) -> tuple[str, str | None]:
             lines.append(f"  {mark}  {finding.text}")
             if not finding.ok:
                 problems += 1
+
+    # The alignments, under a heading of their own: an alignment is between
+    # two ontologies, not of one. Nothing is said while all can be read.
+    try:
+        AlignmentStore(workspace.alignments_dir).all()
+    except SemanticAgentError as error:
+        lines.append("alignments")
+        lines.append(f"  PROBLEM  {error}")
+        problems += 1
 
     # Copies that a sync program left, under a heading of their own: they
     # belong to the project, not to one ontology.

@@ -1,0 +1,128 @@
+"""The alignment: a record of pairs between two ontologies.
+
+An alignment says which thing of one ontology answers to which thing of
+another: that two classes mean the same, or that one is a narrower kind of
+the other. Each such statement is a *pair*. An alignment holds its pairs,
+the two ontologies they are between, and the fingerprint each ontology had
+when the alignment was made, so that it can be seen later that an ontology
+has changed.
+
+Like a proposal, an alignment waits for a person: every pair begins as
+"proposed", and is accepted or rejected pair by pair. Keeping an alignment
+changes nothing in either ontology.
+
+Each pair also says where it came from, so that it can be traced:
+
+* ``found_by``   how the pair was found: by hand, by equal names, by a
+                 judgment of a model, by an agent;
+* ``based_on``   what it rests on: the judgment, or the run of an agent and
+                 its step. Empty for a pair made by hand.
+
+**The confidence of a pair is set by the program**, from how the pair was
+found (``confidence_of``), not taken from a model. A number that a model
+gave is kept beside it (``model_confidence``) and is not used: a number
+from one model and a number from another are not on one scale.
+"""
+
+import hashlib
+from datetime import datetime
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from semantic_agent.errors import SemanticAgentError
+
+
+class AlignmentError(SemanticAgentError):
+    """An alignment cannot be made, found or read."""
+
+
+# What the source of a pair is to its target:
+#   "same"      they mean the same
+#   "narrower"  the source is a narrower thing: every source is a target
+#   "broader"   the source is a broader thing: every target is a source
+Relation = Literal["same", "narrower", "broader"]
+
+# The sign for each relation where a pair is shown. They are the signs the
+# alignment format of the OAEI uses.
+SIGN_OF: dict[str, str] = {"same": "=", "narrower": "<", "broader": ">"}
+
+# How a pair was found. More are added with the steps that find pairs.
+BY_HAND = "by hand"  # a person wrote the pair
+BY_AN_AGENT = "by an agent"  # an agent stated the pair itself, with no judgment kept
+
+# The confidence the program gives a pair, by how it was found. A pair that
+# a person wrote is that person's own statement. What an agent states by
+# itself, with nothing kept that it rests on, stands half-way: the levels
+# for pairs found by names and by judgments are set with the steps that
+# find such pairs.
+_CONFIDENCE = {BY_HAND: 1.0, BY_AN_AGENT: 0.5}
+
+
+def confidence_of(found_by: str) -> float:
+    """Return the confidence the program gives a pair that was found this way."""
+
+    return _CONFIDENCE[found_by]
+
+
+class Pair(BaseModel):
+    """One pair of an alignment: a thing of the first ontology and a thing of the second."""
+
+    # Read-only, and an unknown field in a stored file is an error.
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    source: str  # the IRI of a thing in the first ontology
+    target: str  # the IRI of a thing in the second
+    relation: Relation = "same"
+
+    found_by: str  # how the pair was found (see BY_HAND and the others)
+    # What the pair rests on: the id of a judgment, or of an agent's run
+    # with its step. Empty for a pair made by hand.
+    based_on: str = ""
+    reason: str = ""  # one sentence that says why
+
+    confidence: float = Field(ge=0, le=1)  # set by the program (see ``confidence_of``)
+    # The number a model gave for the pair, if one did. Kept, and not used.
+    model_confidence: float | None = Field(default=None, ge=0, le=1)
+
+    # What became of the pair. The fields below stay empty until someone decides.
+    status: Literal["proposed", "accepted", "rejected"] = "proposed"
+    decided_by: str = ""
+    decided_at: datetime | None = None
+
+
+class Alignment(BaseModel):
+    """Pairs between two ontologies of a project."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    id: str  # e.g. "a-3f9a1c0b72"; see ``alignment_id``
+
+    # The two ontologies, by their names in the project, and the fingerprint
+    # each had when the alignment was made.
+    source: str
+    target: str
+    source_fingerprint: str
+    target_fingerprint: str
+
+    # How the alignment was made: "by hand", or what made it, such as an
+    # agent and its run.
+    method: str
+    created_by: str  # a person, or an agent and its run
+    created_at: datetime
+    note: str = ""
+
+    pairs: tuple[Pair, ...] = ()
+
+
+def alignment_id(alignment_without_id: Alignment) -> str:
+    """Work out the id of a new alignment.
+
+    The id is "a-" followed by ten characters of a fingerprint of the
+    alignment's contents, including the moment it was made. Two alignments
+    therefore never share an id, even if they hold the same pairs.
+    """
+
+    # `exclude={"id"}` leaves the (still empty) id out of the fingerprint.
+    text = alignment_without_id.model_dump_json(exclude={"id"})
+    return "a-" + hashlib.sha256(text.encode()).hexdigest()[:10]

@@ -56,8 +56,10 @@ import typer
 from typer.core import TyperGroup
 
 from semantic_agent import __version__, debug
+from semantic_agent.alignments import AlignmentStore
 from semantic_agent.blocks import BlockStore
 from semantic_agent.cli_agent import agent_app, run_app
+from semantic_agent.cli_alignment import alignment_app
 from semantic_agent.cli_block import block_app
 from semantic_agent.cli_chat import chat
 from semantic_agent.cli_common import (
@@ -159,6 +161,9 @@ app.add_typer(block_app, name="block")
 # in cli_proposal.py.
 app.add_typer(propose_app, name="propose")
 app.add_typer(proposal_app, name="proposal")
+
+# The "semantic-agent alignment ..." commands are defined in cli_alignment.py.
+app.add_typer(alignment_app, name="alignment")
 
 # The "semantic-agent tool ..." commands are defined in cli_tool.py.
 app.add_typer(tool_app, name="tool")
@@ -362,7 +367,7 @@ def remove(
     The other half of 'add'. The ontology leaves the manifest. What the
     project kept of it (the tool's copy, and the changes accepted on it) is
     moved to .semantic-space/removed/, and your own file is not touched.
-    Blocks and proposals that name the ontology stay, as records.
+    Blocks, proposals and alignments that name the ontology stay, as records.
     """
 
     ws = load_workspace(workspace)
@@ -374,6 +379,11 @@ def remove(
             proposal
             for proposal in ProposalStore(ws.proposals_dir).all()
             if proposal.ontology == name
+        ]
+        alignments = [
+            alignment
+            for alignment in AlignmentStore(ws.alignments_dir).all()
+            if name in (alignment.source, alignment.target)
         ]
         removed = remove_ontology(ws, name)
         ws = Workspace.load(ws.root)
@@ -392,7 +402,12 @@ def remove(
         holds = f"the tool's copy, and {accepted}" if removed.has_copy else accepted
         typer.echo(f"  kept:      {shown_path(removed.kept, ws)}  ({holds})")
     typer.echo(f"  your file: {shown_path(removed.your_file, ws)}  (not touched)")
-    if blocks or proposals:
+    if alignments:
+        typer.echo(
+            f"  {len(blocks)} block(s), {len(proposals)} proposal(s) and "
+            f"{len(alignments)} alignment(s) that name '{name}' stay in the project, as records."
+        )
+    elif blocks or proposals:
         typer.echo(
             f"  {len(blocks)} block(s) and {len(proposals)} proposal(s) that name "
             f"'{name}' stay in the project, as records."

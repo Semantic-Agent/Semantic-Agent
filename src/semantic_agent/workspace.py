@@ -15,6 +15,7 @@ it, the **project workspace**::
         │   └── removed.json            statements that were taken out
         ├── blocks/                 blocks
         ├── proposals/              proposals
+        ├── alignments/             alignments: pairs between two ontologies
         ├── history/changes.jsonl   every decision, in order
         ├── runs/                   agent runs and chats
         ├── state.json              where each ontology stands (see state.py)
@@ -395,6 +396,15 @@ class Workspace:
         """
 
         return self.space / "proposals"
+
+    @property
+    def alignments_dir(self) -> Path:
+        """Folder in which alignments are kept (see ``alignments/store.py``).
+
+        Like ``blocks_dir`` it holds permanent records.
+        """
+
+        return self.space / "alignments"
 
     @property
     def runs_dir(self) -> Path:
