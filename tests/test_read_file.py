@@ -18,18 +18,24 @@ from pathlib import Path
 import anyio
 import pytest
 from mcp import Client
+from typer.testing import CliRunner
 
 from semantic_agent import files
 from semantic_agent.agents import AGENTS
 from semantic_agent.agents.chat import ChatIO, ChatSession
 from semantic_agent.agents.scripted import ScriptedProvider, calls, says
 from semantic_agent.chatgpt_auth import sign_in_folder
+from semantic_agent.cli import app
 from semantic_agent.files import (
+    MOST_BYTES,
     MOST_CHARACTERS,
+    MOST_LINES,
     FileError,
     holds_a_private_key,
     never_read_for_a_model,
+    page_of,
     text_of,
+    why_never_read,
 )
 from semantic_agent.mcp_server import build_server
 from semantic_agent.system import system_dir
@@ -46,6 +52,9 @@ LIBRARY_TTL = """\
 
 # What stands in the notes of the test project.
 NOTES = "A loan lasts three weeks.\nA reader may hold five books.\n"
+# The same as a tool gives it: the lines as they are, without the line
+# break after the last one.
+NOTES_AS_READ = "A loan lasts three weeks.\nA reader may hold five books."
 
 # What the two tools say of a file that is on the list of files never read.
 ON_THE_LIST = (
@@ -186,6 +195,138 @@ def test_half_a_character_at_the_end_is_not_text(tmp_path: Path) -> None:
         text_of(cut, done="read")
 
     assert str(refused.value) == f"{cut} is not a text file."
+
+
+# ----- one page of a file (what the two tools read with) ---------------------------------
+
+
+def numbered(count: int, *, width: int = 0) -> str:
+    """The text of a file with ``count`` lines: "line 1", "line 2", ... each ``width`` wide."""
+
+    return "".join(f"line {number}".ljust(width, ".") + "\n" for number in range(1, count + 1))
+
+
+def test_a_small_file_is_one_page_and_its_lines_are_counted_as_an_editor_counts_them(
+    tmp_path: Path,
+) -> None:
+    with_break = a_file(tmp_path / "a.txt", "one\ntwo\nthree\n")
+    without = a_file(tmp_path / "b.txt", "one\ntwo\nthree")
+    empty = a_file(tmp_path / "c.txt", "")
+
+    first = page_of(with_break, offset=1, limit=None)
+    second = page_of(without, offset=1, limit=None)
+    third = page_of(empty, offset=1, limit=None)
+
+    # A line break after the last line does not make one more line.
+    assert (first.text, first.first, first.last, first.lines) == ("one\ntwo\nthree", 1, 3, 3)
+    assert (second.text, second.lines, second.ended_by) == ("one\ntwo\nthree", 3, "")
+    assert (third.text, third.last, third.lines) == ("", 0, 0)
+
+
+def test_a_page_begins_at_the_line_asked_for_and_holds_at_most_the_lines_asked_for(
+    tmp_path: Path,
+) -> None:
+    file = a_file(tmp_path / "ten.txt", numbered(10))
+
+    page = page_of(file, offset=4, limit=3)
+    to_the_end = page_of(file, offset=9, limit=5)
+
+    assert (page.text, page.first, page.last) == ("line 4\nline 5\nline 6", 4, 6)
+    assert page.ended_by == "limit"  # the file goes on
+    assert page.lines == 10  # the whole file is counted all the same
+    # A page that reaches the end of the file was not ended by anything.
+    assert (to_the_end.text, to_the_end.last, to_the_end.ended_by) == ("line 9\nline 10", 10, "")
+
+
+def test_a_page_holds_at_most_two_thousand_lines(tmp_path: Path) -> None:
+    file = a_file(tmp_path / "long.txt", numbered(MOST_LINES + 500))
+
+    page = page_of(file, offset=1, limit=None)
+    asked_for_more = page_of(file, offset=1, limit=5000)
+    exactly = page_of(a_file(tmp_path / "fits.txt", numbered(MOST_LINES)), offset=1, limit=None)
+
+    assert (page.first, page.last, page.lines, page.ended_by) == (1, 2000, 2500, "lines")
+    assert (asked_for_more.last, asked_for_more.ended_by) == (2000, "lines")
+    # A file of exactly two thousand lines is one page, and ends with the file.
+    assert (exactly.last, exactly.ended_by) == (2000, "")
+
+
+def test_a_page_holds_at_most_fifty_kilobytes_and_only_whole_lines(tmp_path: Path) -> None:
+    # A thousand lines of 100 bytes each, with their line breaks: 100,000 bytes.
+    file = a_file(tmp_path / "wide.txt", numbered(1000, width=99))
+
+    page = page_of(file, offset=1, limit=None)
+
+    assert page.ended_by == "bytes"
+    assert page.last == 512  # 512 lines of 99 bytes and 511 line breaks: 51,199 bytes
+    assert len(page.text.encode()) <= MOST_BYTES
+    assert page.text.endswith("line 512".ljust(99, "."))  # the last line is whole
+
+
+def test_a_line_that_is_longer_than_a_page_is_not_given_and_not_cut(tmp_path: Path) -> None:
+    long_line = "x" * (MOST_BYTES + 1000)
+    file = a_file(tmp_path / "data.json", f"short\n{long_line}\nafter\n")
+
+    from_the_start = page_of(file, offset=1, limit=None)
+    at_the_line = page_of(file, offset=2, limit=None)
+    after_it = page_of(file, offset=3, limit=None)
+
+    # The page ends before the line that does not fit.
+    assert (from_the_start.text, from_the_start.last) == ("short", 1)
+    assert from_the_start.ended_by == "bytes"
+    # Asked for by itself, the line gives no text, and its length is said.
+    assert (at_the_line.text, at_the_line.line_too_long) == ("", MOST_BYTES + 1000)
+    # What follows it can be read.
+    assert after_it.text == "after"
+    assert from_the_start.lines == at_the_line.lines == after_it.lines == 3
+
+
+def test_a_character_of_several_bytes_may_lie_across_two_pieces_of_a_page(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(files, "_CHUNK", 3)  # the file is read three bytes at a time
+    file = a_file(tmp_path / "words.txt", "abéd café\nnaïve\n")
+
+    page = page_of(file, offset=1, limit=None)
+
+    assert (page.text, page.lines) == ("abéd café\nnaïve", 2)
+    assert page.size == len("abéd café\nnaïve\n".encode())
+
+
+def test_a_private_key_is_found_on_whichever_page_it_stands(tmp_path: Path) -> None:
+    key = "-----BEGIN OPENSSH PRIVATE KEY-----\nAAAA\n"
+    file = a_file(tmp_path / "notes.txt", numbered(MOST_LINES + 10) + key)
+
+    first_page = page_of(file, offset=1, limit=10)
+
+    # The key is far beyond the ten lines asked for.
+    assert first_page.last == 10
+    assert first_page.holds_a_private_key
+    assert not page_of(
+        a_file(tmp_path / "plain.txt", numbered(5)), offset=1, limit=None
+    ).holds_a_private_key
+
+
+def test_a_page_of_a_file_that_is_not_text_is_refused(tmp_path: Path) -> None:
+    picture = tmp_path / "picture.bin"
+    picture.write_bytes(b"plain at first\n\xff\xfe\x00\x01")
+
+    with pytest.raises(FileError) as refused:
+        page_of(picture, offset=1, limit=1, called="pictures/picture.bin")
+
+    # Also when the page asked for is text: the whole file is read through.
+    assert str(refused.value) == "pictures/picture.bin is not a text file."
+
+
+def test_why_a_file_is_never_read_names_the_rule(tmp_path: Path, project: Workspace) -> None:
+    assert why_never_read(tmp_path / "notes.md") == ""
+    assert why_never_read(tmp_path / ".env") == "its name is .env"
+    assert why_never_read(tmp_path / "server.pem") == "its name ends in .pem"
+    assert why_never_read(tmp_path / ".git" / "config") == "it is in a folder named .git"
+    assert why_never_read(Path.home() / ".ssh" / "config") == "it is in the home folder's .ssh"
+    assert why_never_read(Path("/proc/self/environ")) == "it is in /proc"
+    assert why_never_read(project.manifest) == "it is in a project's .semantic-space"
+    assert why_never_read(system_dir() / "config.toml") == "it is one of this program's own files"
 
 
 # ----- the files that are never read: the list -------------------------------------------
@@ -379,32 +520,24 @@ def test_a_file_of_the_project_is_read_without_a_question(project: Workspace) ->
 
     result = read(in_a_chat(project, user), "notes/loans.md")
 
-    assert result == ToolResult(
-        ok=True,
-        text=f"[The file 'loans.md'. Its content:]\n{NOTES}[End of the file 'loans.md'.]",
-    )
+    # The text as it stands in the file, and nothing around it.
+    assert result == ToolResult(ok=True, text=NOTES_AS_READ)
     assert user.asked == []
 
 
-def test_a_file_that_ends_without_a_line_break_gets_one_before_the_last_line(
-    project: Workspace,
-) -> None:
-    a_file(project.root / "one-line.txt", "no line break at the end")
+def test_spaces_and_tabs_at_the_end_of_a_line_are_kept(project: Workspace) -> None:
+    # The last column of a table's last row may be empty.
+    a_file(project.root / "table.tsv", "name\tyear\t\nAnn\t\t\n")
 
-    result = read(in_a_chat(project), "one-line.txt")
+    result = read(in_a_chat(project), "table.tsv")
 
-    assert result.text == (
-        "[The file 'one-line.txt'. Its content:]\n"
-        "no line break at the end\n"
-        "[End of the file 'one-line.txt'.]"
-    )
+    assert result.text == "name\tyear\t\nAnn\t\t"
 
 
 def test_a_path_as_a_tool_writes_it_for_a_model_is_read_too(project: Workspace) -> None:
     result = read(in_a_chat(project), "<workspace>/notes/loans.md")
 
-    assert result.ok
-    assert NOTES in result.text
+    assert result == ToolResult(ok=True, text=NOTES_AS_READ)
 
 
 def test_a_file_of_the_project_is_read_where_nobody_can_be_asked(project: Workspace) -> None:
@@ -415,29 +548,12 @@ def test_a_file_of_the_project_is_read_where_nobody_can_be_asked(project: Worksp
     assert read(in_a_run, "notes/loans.md").ok
 
 
-def test_a_long_file_is_given_whole_and_not_cut_like_other_answers(project: Workspace) -> None:
-    # Every other answer of a tool is cut after 40,000 characters.
-    long_text = "".join(f"line {number}\n" for number in range(12_000))
-    assert 40_000 < len(long_text) <= MOST_CHARACTERS
-    a_file(project.root / "long.txt", long_text)
-
-    result = read(in_a_chat(project), "long.txt")
-
-    assert result.ok
-    assert long_text in result.text
-    assert "[Cut here" not in result.text
-
-
 def test_what_cannot_be_read_is_told_in_the_words_the_file_was_asked_for(
     project: Workspace,
 ) -> None:
-    a_file(project.root / "big.txt", "a" * (MOST_CHARACTERS + 1))
     (project.root / "notes.pdf").write_bytes(b"%PDF-1.7\n\xff\xfe\x00")
     context = in_a_chat(project)
 
-    assert read(context, "big.txt") == ToolResult(
-        ok=False, text="big.txt has 200001 characters; at most 200000 can be read."
-    )
     assert read(context, "notes.pdf") == ToolResult(ok=False, text="notes.pdf is not a text file.")
     assert read(context, "notes/missing.md") == ToolResult(
         ok=False, text="there is no file notes/missing.md"
@@ -500,15 +616,12 @@ def test_a_file_outside_the_project_is_read_after_the_users_yes(
 
     result = read_outside(in_a_chat(project, user), outside)
 
-    assert result == ToolResult(
-        ok=True, text="[The file 'plan.md'. Its content:]\nthe plan\n[End of the file 'plan.md'.]"
-    )
-    # The user was asked once, with the full path and the length.
+    assert result == ToolResult(ok=True, text="the plan")
+    # The user was asked once, with the full path and how many lines the file has.
     (question,) = user.asked
     assert question.shown == ""
     assert question.line == (
-        f"The assistant asks to read the file {outside} (9 characters). "
-        "Its content goes to the model."
+        f"The assistant asks to read the file {outside} (1 line). Its content goes to the model."
     )
 
 
@@ -578,15 +691,16 @@ def test_a_file_of_the_project_is_not_asked_about(project: Workspace) -> None:
 def test_what_cannot_be_read_is_found_before_the_user_is_asked(
     project: Workspace, tmp_path: Path
 ) -> None:
-    a_file(tmp_path / "elsewhere" / "big.txt", "a" * (MOST_CHARACTERS + 1))
+    (tmp_path / "elsewhere").mkdir()
+    (tmp_path / "elsewhere" / "picture.bin").write_bytes(b"\xff\xfe\x00\x01")
     user = User()
     context = in_a_chat(project, user)
 
-    too_long = read_outside(context, tmp_path / "elsewhere" / "big.txt")
+    not_text = read_outside(context, tmp_path / "elsewhere" / "picture.bin")
     missing = read_outside(context, tmp_path / "elsewhere" / "missing.md")
     folder = read_outside(context, tmp_path / "elsewhere")
 
-    assert too_long.text == "big.txt has 200001 characters; at most 200000 can be read."
+    assert not_text.text == f"{tmp_path / 'elsewhere' / 'picture.bin'} is not a text file."
     assert missing.text == f"there is no file {tmp_path / 'elsewhere' / 'missing.md'}"
     assert folder.text == f"{tmp_path / 'elsewhere'} is a folder; name a file to read"
     assert user.asked == []
@@ -683,6 +797,211 @@ def test_a_tool_run_by_hand_is_held_back_by_the_list_too(project: Workspace) -> 
     assert result == ToolResult(ok=False, text=".env" + ON_THE_LIST)
 
 
+# ----- reading a file a page at a time ---------------------------------------------------
+
+
+def test_a_long_file_is_given_a_page_at_a_time_and_each_notice_says_how_to_go_on(
+    project: Workspace,
+) -> None:
+    text = numbered(4500)
+    a_file(project.root / "long.txt", text)
+    context = in_a_chat(project)
+
+    first = read(context, "long.txt")
+    second = default_registry().run(context, "read_file", {"file": "long.txt", "offset": 2001})
+    third = default_registry().run(context, "read_file", {"file": "long.txt", "offset": 4001})
+
+    # The words of the notice are the pi agent's.
+    assert first.text.endswith("\n\n[Showing lines 1-2000 of 4500. Use offset=2001 to continue.]")
+    assert second.text.endswith(
+        "\n\n[Showing lines 2001-4000 of 4500. Use offset=4001 to continue.]"
+    )
+    # The last page ends with the file, and has no notice.
+    assert third.text.endswith("line 4500")
+    # Read on to the end, the pages are the file, line for line.
+    pages = [answer.text.split("\n\n[")[0] for answer in (first, second, third)]
+    assert "\n".join(pages) + "\n" == text
+
+
+def test_a_page_that_is_full_by_its_size_says_so(project: Workspace) -> None:
+    a_file(project.root / "wide.txt", numbered(1000, width=99))
+
+    result = read(in_a_chat(project), "wide.txt")
+
+    assert result.text.endswith(
+        "\n\n[Showing lines 1-512 of 1000 (50KB limit). Use offset=513 to continue.]"
+    )
+
+
+def test_fewer_lines_can_be_asked_for_and_the_notice_says_how_many_are_left(
+    project: Workspace,
+) -> None:
+    a_file(project.root / "ten.txt", numbered(10))
+
+    result = default_registry().run(
+        in_a_chat(project), "read_file", {"file": "ten.txt", "offset": 4, "limit": 3}
+    )
+
+    assert result == ToolResult(
+        ok=True,
+        text="line 4\nline 5\nline 6\n\n[4 more lines in file. Use offset=7 to continue.]",
+    )
+
+
+def test_a_line_beyond_the_end_of_the_file_is_an_error(project: Workspace) -> None:
+    a_file(project.root / "ten.txt", numbered(10))
+
+    result = default_registry().run(
+        in_a_chat(project), "read_file", {"file": "ten.txt", "offset": 11}
+    )
+
+    assert result == ToolResult(ok=False, text="Offset 11 is beyond end of file (10 lines total)")
+
+
+def test_an_empty_file_is_given_as_nothing(project: Workspace) -> None:
+    a_file(project.root / "empty.txt", "")
+
+    assert read(in_a_chat(project), "empty.txt") == ToolResult(ok=True, text="")
+
+
+def test_a_line_longer_than_a_page_gives_a_notice_and_no_text(project: Workspace) -> None:
+    a_file(project.root / "data.json", "x" * (300 * 1024) + "\n")
+
+    result = read(in_a_chat(project), "data.json")
+
+    assert result == ToolResult(
+        ok=True,
+        text="[Line 1 is 300KB, exceeds 50KB limit. The user can attach the file with /file.]",
+    )
+
+
+def test_a_file_of_any_length_can_be_read_and_its_answer_is_not_cut_again(
+    project: Workspace,
+) -> None:
+    # More than /file takes, and a page larger than the 40,000 characters
+    # after which every other tool's answer is cut.
+    a_file(project.root / "big.txt", numbered(5000, width=99))
+    assert (project.root / "big.txt").stat().st_size > MOST_CHARACTERS
+
+    result = read(in_a_chat(project), "big.txt")
+
+    assert result.ok
+    assert len(result.text) > 40_000
+    assert "[Cut here" not in result.text
+    assert result.text.endswith(
+        "[Showing lines 1-512 of 5000 (50KB limit). Use offset=513 to continue.]"
+    )
+
+
+def test_the_two_arguments_must_be_whole_numbers_from_one_on(project: Workspace) -> None:
+    for wrong in ({"offset": 0}, {"limit": 0}, {"offset": -5}, {"offset": "2"}):
+        result = default_registry().run(
+            in_a_chat(project), "read_file", {"file": "notes/loans.md", **wrong}
+        )
+        assert not result.ok, wrong
+        assert result.text.startswith("the arguments of 'read_file' are not right:"), wrong
+
+
+def test_a_file_with_a_private_key_further_down_is_not_read_from_its_first_line_either(
+    project: Workspace,
+) -> None:
+    key = "-----BEGIN OPENSSH PRIVATE KEY-----\nAAAA\n"
+    a_file(project.root / "notes" / "long.txt", numbered(MOST_LINES + 10) + key)
+
+    result = default_registry().run(
+        in_a_chat(project), "read_file", {"file": "notes/long.txt", "limit": 5}
+    )
+
+    assert result == ToolResult(ok=False, text="notes/long.txt" + ON_THE_LIST)
+
+
+def test_each_page_of_a_file_outside_the_project_is_asked_about(
+    project: Workspace, tmp_path: Path
+) -> None:
+    outside = a_file(tmp_path / "elsewhere" / "long.txt", numbered(4500))
+    user = User("yes", "no")
+    context = in_a_chat(project, user)
+
+    first = read_outside(context, outside)
+    second = default_registry().run(
+        context, "read_outside_file", {"file": str(outside), "offset": 2001}
+    )
+
+    # A yes holds for one call: the second page is asked about again, and
+    # its question names the line it begins at.
+    assert first.text.endswith("[Showing lines 1-2000 of 4500. Use offset=2001 to continue.]")
+    assert [question.line for question in user.asked] == [
+        f"The assistant asks to read the file {outside} (4500 lines). "
+        "Its content goes to the model.",
+        f"The assistant asks to read the file {outside} from line 2001 (4500 lines). "
+        "Its content goes to the model.",
+    ]
+    assert second == ToolResult(
+        ok=False, text="The user said no: the file 'long.txt' was not read."
+    )
+
+
+# ----- what the two tools write into the debug log ---------------------------------------
+
+runner = CliRunner()
+
+
+def log_of(project: Workspace, level: str, *words: str) -> str:
+    """Run ``semantic-agent tool run ...`` in debug mode and return the text of its log."""
+
+    runner.invoke(app, [level, "tool", "run", *words, "--project", str(project.root)])
+    logs = sorted(project.cache_dir.joinpath("logs").glob("*.log"))
+    return logs[-1].read_text(encoding="utf-8")
+
+
+def test_a_file_that_is_not_read_is_in_the_log_with_the_rule_that_held_it_back(
+    project: Workspace,
+) -> None:
+    a_file(project.root / ".env", "KEY=the-secret-value\n")
+    a_file(project.root / "backup.txt", "-----BEGIN OPENSSH PRIVATE KEY-----\nthe-secret-value\n")
+    os.mkfifo(project.root / "pipe")
+
+    by_name = log_of(project, "--debug", "read_file", "file=.env")
+    by_content = log_of(project, "--debug", "read_file", "file=backup.txt")
+    not_ordinary = log_of(project, "--debug", "read_file", "file=pipe")
+
+    # The less detailed log says which rule, and where the file really is.
+    assert f"tools      not read for a model: {project.root / '.env'} (its name is .env)" in by_name
+    assert (
+        f"tools      not read for a model: {project.root / 'backup.txt'} (it holds a private key)"
+    ) in by_content
+    assert (
+        f"tools      not read for a model: {project.root / 'pipe'} (it is not an ordinary file)"
+    ) in not_ordinary
+    # Nothing of what a file holds is in it.
+    assert "the-secret-value" not in by_name + by_content
+
+
+def test_a_page_that_was_read_is_a_detail_of_the_log(project: Workspace) -> None:
+    less = log_of(project, "--debug", "read_file", "file=notes/loans.md")
+    detailed = log_of(project, "--debug-all", "read_file", "file=notes/loans.md")
+
+    notes = project.root / "notes" / "loans.md"
+    line = f"tools      read {notes}: lines 1 to 2 of 2, 55 of its 56 bytes ("
+    assert line in detailed
+    # The less detailed log has the call itself, and not this line, nor
+    # anything the file holds.
+    assert line not in less
+    assert "tools      read_file " in less
+    assert "A loan lasts three weeks." not in less
+
+
+def test_a_file_outside_the_project_that_was_read_is_in_the_less_detailed_log(
+    project: Workspace, tmp_path: Path
+) -> None:
+    outside = a_file(tmp_path / "elsewhere" / "plan.md", "the plan\n")
+
+    text = log_of(project, "--debug", "read_outside_file", f"file={outside}")
+
+    assert f"tools      read {outside}, a file outside the project: lines 1 to 1 of 1" in text
+    assert "the plan" not in text
+
+
 # ----- the two tools among the others ----------------------------------------------------
 
 
@@ -728,7 +1047,7 @@ def test_a_chat_program_is_offered_the_tool_for_the_project_only(project: Worksp
 
     assert "read_file" in names
     assert "read_outside_file" not in names
-    assert NOTES in notes
+    assert notes == NOTES_AS_READ
     # The list holds through MCP as well.
     assert secret == ".semantic-space/config.toml" + ON_THE_LIST
 
@@ -794,14 +1113,14 @@ def test_in_a_chat_the_assistant_reads_a_project_file_freely_and_another_after_a
 
     # One question, for the file outside the project.
     assert person.questions == [
-        f"The assistant asks to read the file {outside} (9 characters). "
+        f"The assistant asks to read the file {outside} (1 line). "
         "Its content goes to the model. [y]es / [n]o, or type what you want instead: "
     ]
     # Both files reached the model, each as the answer to its call.
     (notes,) = model.sent[1].answers
     (plan,) = model.sent[2].answers
-    assert NOTES in notes.text
-    assert plan.text == "[The file 'plan.md'. Its content:]\nthe plan\n[End of the file 'plan.md'.]"
+    assert notes.text == NOTES_AS_READ
+    assert plan.text == "the plan"
 
 
 def test_in_a_chat_a_no_keeps_the_file_from_the_model(project: Workspace, tmp_path: Path) -> None:

@@ -570,11 +570,13 @@ no conversation to choose in, so there it takes `--model NAME`.
   assistant's turn.
 - **The assistant can read a file.** A text file in the project folder, such as notes beside
   the ontologies, it reads by itself (`read_file`). For a file anywhere else it asks
-  (`read_outside_file`): `The assistant asks to read the file /home/ann/notes/loans.md (3214
-  characters). Its content goes to the model. [y]es / [n]o, or type what you want instead:`.
-  Only a yes reads it. Either way it takes what `/file` takes: text of at most 200,000
-  characters. Some files it never reads, whatever you answer: see "Files the assistant never
-  reads" below.
+  (`read_outside_file`): `The assistant asks to read the file /home/ann/notes/loans.md (120
+  lines). Its content goes to the model. [y]es / [n]o, or type what you want instead:`.
+  Only a yes reads it. A file is read a page at a time: the text as it stands in the file, up
+  to 2,000 lines or 50 KB, and then a line such as `[Showing lines 1-2000 of 8412. Use
+  offset=2001 to continue.]`. So a file of any length can be read; for a file outside the
+  project you are asked for each page. Some files it never reads, whatever you answer: see
+  "Files the assistant never reads" below.
 - **Ctrl-C stops the assistant's current turn**, and the chat goes on. Ctrl-D or `/quit` ends it.
 
 Lines that start with `/` are carried out by the program and never sent to the model:
@@ -819,7 +821,8 @@ you in a chat; a chat program on the MCP server is not offered it. `read_file` a
 `read_outside_file` read a file for the assistant; at the terminal you read a file with your
 own programs, and in a chat you attach one with `/file`. A result that is given to a
 model is cut after 40,000 characters, with a last line that says so; at the terminal you get
-it whole. A file that was read is given whole. `tool run` takes the arguments as words, each `ARG=VALUE`, or all of them as JSON
+it whole. The two tools that read a file limit themselves: a page of up to 2,000 lines or
+50 KB, which the model asks for with `offset` and `limit`. `tool run` takes the arguments as words, each `ARG=VALUE`, or all of them as JSON
 after `--args`, as a model writes them. A tool that takes a while, such as `start_endpoint`
 or `run_agent`, prints lines while it works, as its command does; what a model would get
 follows them. It exits with status 1 if the

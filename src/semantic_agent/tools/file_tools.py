@@ -25,10 +25,29 @@ looked at). They are refused before any question is put. This does not
 rely on the model: it may ask for any path, and the check is made on the
 real one.
 
-What is read is what ``/file`` takes in a chat: text in UTF-8 of at most
-200,000 characters (``text_of`` in ``files.py``). The answer is given to
-the model whole: the usual cut of a tool's answer does not hold here,
-because half a file is of no use.
+**A file is read a page at a time**, in the way of the pi agent's reader
+(``page_of`` in ``files.py``). A page is whole lines, up to 2,000 lines or
+50 KB, whichever comes first, and it is the text as it stands in the file:
+no line numbers, nothing around it. If the file goes on, one notice
+follows after an empty line, and says where::
+
+    [Showing lines 1-2000 of 8412. Use offset=2001 to continue.]
+
+The model asks for the next page with ``offset``, and may ask for fewer
+lines with ``limit``. So a file of any length can be read, and a page costs
+about what any tool's answer costs. The tools limit their own answer; the
+usual cut of a tool's answer is not laid on top of it (``Tool.whole``).
+
+Only text in UTF-8 is read. A line is never cut: one that is by itself
+longer than a page is not given, and the notice says so.
+
+**What goes into the debug log.** A file that is not read, with the rule
+that held it back and where the file really is; a file outside the project
+that was read after the user's yes; and, at the detailed level, every page
+that was read. These lines hold no word of what a file holds. (At the
+detailed level the registry writes the answer of every tool in full, as it
+always has, and so the page of a file too; the less detailed log never
+holds it.)
 
 Neither tool has a terminal command: at the terminal a person reads a file
 with their own programs, and in a chat they attach one with ``/file``.
@@ -36,17 +55,20 @@ with their own programs, and in a chat they attach one with ``/file``.
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
+from time import monotonic
 from typing import TYPE_CHECKING
 
 from pydantic import Field
 
+from semantic_agent.debug import level_for
 from semantic_agent.files import (
-    MOST_CHARACTERS,
-    holds_a_private_key,
+    MOST_BYTES,
+    MOST_LINES,
     is_an_ordinary_file,
-    never_read_for_a_model,
-    text_of,
+    page_of,
+    why_never_read,
 )
 from semantic_agent.tools.registry import (
     Arguments,
@@ -61,6 +83,11 @@ from semantic_agent.tools.registry import (
 # when the program runs.
 if TYPE_CHECKING:
     from pathlib import Path
+
+    from semantic_agent.files import Page
+
+# What this file writes into the debug log (see ``debug.py``).
+log = logging.getLogger(__name__)
 
 
 # ---------------------------------------------------------------------------
@@ -79,9 +106,15 @@ class _Found:
     inside: bool  # whether that place is inside the project folder
 
 
-def _never_read(written: str) -> ToolError:
-    """Return the error for a file that is on the list of files that are never read."""
+def _never_read(written: str, real: Path, why: str) -> ToolError:
+    """Return the error for a file that is never read, and write down why.
 
+    The model is told that the file is on the list, not which rule put it
+    there. The rule goes into the debug log, for the person who wants to
+    know what held a file back.
+    """
+
+    log.debug("not read for a model: %s (%s)", real, why)
     return ToolError(
         f"{written} is never read: it is on the list of files that may hold a key or a "
         "password. The user can attach it with /file."
@@ -100,10 +133,11 @@ def _find(context: ToolContext, written: str) -> _Found:
     """
 
     file = the_file(context, written)
-    if never_read_for_a_model(file):
-        raise _never_read(written)
-
     real = file.resolve()  # every link followed, ".." taken out
+    why = why_never_read(file)
+    if why:
+        raise _never_read(written, real, why)
+
     if not real.exists():
         msg = f"there is no file {written}"
         raise ToolError(msg)
@@ -112,42 +146,88 @@ def _find(context: ToolContext, written: str) -> _Found:
         raise ToolError(msg)
     # A device, a pipe or a socket: reading one may never end.
     if not is_an_ordinary_file(real):
-        raise _never_read(written)
+        raise _never_read(written, real, "it is not an ordinary file")
 
     inside = real.is_relative_to(context.workspace.root.resolve())
     return _Found(written=written, name=file.name, real=real, inside=inside)
 
 
-def _text(found: _Found) -> str:
-    """Read the text of a file that was found, and look at what it holds.
+def _page(found: _Found, offset: int | None, limit: int | None) -> Page:
+    """Read a page of a file that was found, and look at what the file holds.
 
     Raises:
-        FileError: if the file is not text in UTF-8, or is too long.
-        ToolError: if it holds a private key.
+        FileError: if the file is not text in UTF-8.
+        ToolError: if it holds a private key, or has no line ``offset``.
     """
 
-    text = text_of(found.real, done="read", called=found.written)
-    if holds_a_private_key(text):
-        raise _never_read(found.written)
-    return text
-
-
-def _framed(found: _Found, text: str) -> str:
-    """Return a file's text between two lines that say which file it is.
-
-    The same frame as that of a file the person attached with ``/file``
-    (``ChatSession.attach_file``). Only the file's name is given, not
-    where it is on this machine.
-    """
-
-    # A line break is added only if the file ends without one, so that the
-    # line about the file's end stands on its own.
-    ends_its_last_line = text.endswith("\n") or not text
-    line_break = "" if ends_its_last_line else "\n"
-    return (
-        f"[The file '{found.name}'. Its content:]\n"
-        f"{text}{line_break}[End of the file '{found.name}'.]"
+    began = monotonic()
+    page = page_of(found.real, offset=offset or 1, limit=limit, called=found.written)
+    seconds = monotonic() - began
+    # A private key anywhere in the file makes the whole file one that is
+    # never read, whichever page was asked for.
+    if page.holds_a_private_key:
+        raise _never_read(found.written, found.real, "it holds a private key")
+    # A step that only reads is a detail of the log, unless it was slow.
+    log.log(
+        level_for(seconds),
+        "read %s: lines %d to %d of %d, %d of its %d bytes (%.2f s)",
+        found.real,
+        page.first,
+        page.last,
+        page.lines,
+        len(page.text.encode("utf-8")),
+        page.size,
+        seconds,
     )
+    # A line that is not there. (An empty file has no line 1 either, and is
+    # given as what it is: nothing.)
+    if page.first > page.lines and page.first > 1:
+        msg = f"Offset {page.first} is beyond end of file ({page.lines} lines total)"
+        raise ToolError(msg)
+    return page
+
+
+def _size(number_of_bytes: int) -> str:
+    """Write a size as the notices do: "50KB", "310KB", "1.2MB"."""
+
+    kilobytes = number_of_bytes / 1024
+    if kilobytes < 1024:
+        return f"{kilobytes:.0f}KB"
+    return f"{kilobytes / 1024:.1f}MB"
+
+
+def _answer(page: Page) -> str:
+    """Return a page as the model gets it: the text, and a notice if the file goes on.
+
+    The words of the notices are the pi agent's.
+    """
+
+    if page.line_too_long:
+        # The first line asked for is by itself longer than a page. A line
+        # is never cut, so nothing is given.
+        return (
+            f"[Line {page.first} is {_size(page.line_too_long)}, exceeds "
+            f"{_size(MOST_BYTES)} limit. The user can attach the file with /file.]"
+        )
+
+    following = page.last + 1  # the line the next page begins at
+    if page.ended_by == "lines":
+        notice = (
+            f"[Showing lines {page.first}-{page.last} of {page.lines}. "
+            f"Use offset={following} to continue.]"
+        )
+    elif page.ended_by == "bytes":
+        notice = (
+            f"[Showing lines {page.first}-{page.last} of {page.lines} "
+            f"({_size(MOST_BYTES)} limit). Use offset={following} to continue.]"
+        )
+    elif page.ended_by == "limit":
+        notice = (
+            f"[{page.lines - page.last} more lines in file. Use offset={following} to continue.]"
+        )
+    else:
+        return page.text  # the page ends with the file
+    return f"{page.text}\n\n{notice}"
 
 
 # ---------------------------------------------------------------------------
@@ -155,18 +235,28 @@ def _framed(found: _Found, text: str) -> str:
 # ---------------------------------------------------------------------------
 
 
+# What both tools say of the two arguments that choose the lines.
+_OFFSET = "The line to begin at, counted from 1. Leave out to begin at the first line."
+_LIMIT = (
+    f"The most lines to give. Leave out for as many as an answer holds: up to {MOST_LINES:,} "
+    f"lines or {MOST_BYTES // 1024} KB."
+)
+
+
 class ReadFileArguments(Arguments):
     file: str = Field(
         description="The path of the file, counted from the project folder, such as notes/loans.md."
     )
+    offset: int | None = Field(default=None, ge=1, description=_OFFSET)
+    limit: int | None = Field(default=None, ge=1, description=_LIMIT)
 
 
 def read_file(context: ToolContext, arguments: ReadFileArguments) -> str:
-    """Return the text of a file that lies inside the project folder.
+    """Return a page of a file that lies inside the project folder.
 
     Raises:
         ToolError, FileError: if the file is never read, is not there, lies
-            outside the project, is not text, or is too long.
+            outside the project, is not text, or has no line ``offset``.
     """
 
     found = _find(context, arguments.file)
@@ -181,7 +271,7 @@ def read_file(context: ToolContext, arguments: ReadFileArguments) -> str:
         else:
             msg = f"{arguments.file} is outside the project; ask the user with read_outside_file"
         raise ToolError(msg)
-    return _framed(found, _text(found))
+    return _answer(_page(found, arguments.offset, arguments.limit))
 
 
 # ---------------------------------------------------------------------------
@@ -195,54 +285,70 @@ class ReadOutsideFileArguments(Arguments):
             "The full path of the file, or one that begins with ~ for the user's home folder."
         )
     )
+    offset: int | None = Field(default=None, ge=1, description=_OFFSET)
+    limit: int | None = Field(default=None, ge=1, description=_LIMIT)
 
 
-def _outside(context: ToolContext, arguments: ReadOutsideFileArguments) -> tuple[_Found, str]:
-    """Find the file outside the project that is asked for, and read it.
+def _outside(context: ToolContext, arguments: ReadOutsideFileArguments) -> tuple[_Found, Page]:
+    """Find the file outside the project that is asked for, and read the page of it.
 
     Everything that makes the reading impossible is looked for here, so
     that it is found before the user is asked.
 
     Raises:
         ToolError, FileError: if the file is never read, is not there, lies
-            inside the project, is not text, or is too long.
+            inside the project, is not text, or has no line ``offset``.
     """
 
     found = _find(context, arguments.file)
     if found.inside:
         msg = f"{arguments.file} is inside the project: read it with read_file, which asks nobody"
         raise ToolError(msg)
-    return found, _text(found)
+    return found, _page(found, arguments.offset, arguments.limit)
 
 
 def read_outside_file(context: ToolContext, arguments: ReadOutsideFileArguments) -> str:
-    """Return the text of a file that lies outside the project folder.
+    """Return a page of a file that lies outside the project folder.
 
-    For a model this runs only after the user's yes (see ``_to_read``).
+    For a model this runs only after the user's yes (see ``_to_read``): a
+    yes holds for this one call, so each page is asked about.
     """
 
-    found, text = _outside(context, arguments)
-    return _framed(found, text)
+    found, page = _outside(context, arguments)
+    # Reaching outside the project is worth a line of the less detailed
+    # log. (When a model called, the user has just said yes.)
+    log.debug(
+        "read %s, a file outside the project: lines %d to %d of %d",
+        found.real,
+        page.first,
+        page.last,
+        page.lines,
+    )
+    return _answer(page)
 
 
 def _to_read(context: ToolContext, arguments: ReadOutsideFileArguments) -> Question:
     """Say which file would be read, as a question for the user.
 
-    The user is shown the file with its full path, as it really is, and
-    how long it is: the assistant may have named it by a short path or by
-    a link, and what it holds goes to the model once they say yes.
+    The user is shown the file with its full path, as it really is, how
+    many lines it has, and from which line it would be read: the assistant
+    may have named it by a short path or by a link, and what it holds goes
+    to the model once they say yes.
 
     Raises:
         ToolError, FileError: if the file cannot be read. Then the user is
             not asked, and the model reads the error.
     """
 
-    found, text = _outside(context, arguments)
+    found, page = _outside(context, arguments)
+    # A later page is named by the line it begins at.
+    from_line = f" from line {page.first}" if page.first > 1 else ""
+    how_long = "1 line" if page.lines == 1 else f"{page.lines} lines"
     not_read = f"the file '{found.name}' was not read."
     return Question(
         shown="",  # there is nothing to read first: the question says it all
         line=(
-            f"The assistant asks to read the file {found.real} ({len(text)} characters). "
+            f"The assistant asks to read the file {found.real}{from_line} ({how_long}). "
             "Its content goes to the model."
         ),
         not_done=not_read,
@@ -254,10 +360,12 @@ def _to_read(context: ToolContext, arguments: ReadOutsideFileArguments) -> Quest
 # The tools of this file
 # ---------------------------------------------------------------------------
 
-# What both descriptions say about the files that can be read.
+# What both descriptions say about the files that can be read, and how.
 _WHAT_IS_READ = (
-    f"Only text of at most {MOST_CHARACTERS:,} characters is read. Files that may hold a "
-    "key or a password are never read."
+    f"Only text is read. An answer holds up to {MOST_LINES:,} lines or {MOST_BYTES // 1024} KB, "
+    "whichever comes first, and says so when the file goes on. Use offset and limit for a "
+    "large file; when you need the whole file, continue with offset until it ends. Files "
+    "that may hold a key or a password are never read."
 )
 
 TOOLS = [
@@ -267,9 +375,10 @@ TOOLS = [
         effect="read",
         description=(
             "Read a text file that lies in the project folder, such as notes or a "
-            "document beside the ontologies, and get its content whole. Give its path, "
-            f"counted from the project folder. {_WHAT_IS_READ} Neither are the tool's own "
-            "records in .semantic-space: you have other tools for what they hold. Do not "
+            "document beside the ontologies, and get its text as it stands in the file. "
+            f"Give its path, counted from the project folder. {_WHAT_IS_READ} Neither are "
+            "the tool's own records in .semantic-space: you have other tools for what they "
+            "hold. Do not "
             "read an ontology this way: inspect_ontology, search_entities and "
             "describe_entity know what its statements mean. For a file outside the "
             "project folder there is read_outside_file, which asks the user first."
@@ -285,7 +394,8 @@ TOOLS = [
         description=(
             "Ask to read a text file that lies outside the project folder, anywhere on "
             "this machine. The user is shown the file with its full path and its length, "
-            "and it is read only if they say yes. Give its full path, or one that begins "
+            "and it is read only if they say yes; they are asked again for each further "
+            "part of it. Give its full path, or one that begins "
             "with ~ for the user's home folder. Use it when the user names such a file or "
             f"wants you to work with it; do not go looking through their disk. {_WHAT_IS_READ} "
             "For a file in the project folder use read_file, which asks nobody."
