@@ -80,8 +80,13 @@ def test_working_on_a_project_leaves_your_folder_as_it_was(tmp_path: Path) -> No
 def test_a_folder_without_the_hidden_folder_is_not_a_project(tmp_path: Path) -> None:
     with pytest.raises(
         ManifestError, match=r"is not a project: it has no \.semantic-space/config\.toml"
-    ):
+    ) as refused:
         Workspace.load(tmp_path)
+
+    # The message says how to name a project, with the option in full: "-p"
+    # is the mode in which the assistant is given one task, never a short
+    # form of --project.
+    assert str(refused.value).endswith("or name your project folder with --project FOLDER")
 
 
 def test_a_project_is_found_from_any_folder_inside_it(tmp_path: Path) -> None:

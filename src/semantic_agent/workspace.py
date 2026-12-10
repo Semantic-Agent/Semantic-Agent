@@ -513,7 +513,7 @@ class Workspace:
             msg = (
                 f"{root.resolve()} is not a project: it has no {SPACE_DIR_NAME}/{MANIFEST_NAME}. "
                 "Run 'semantic-agent init' in it to make it one, "
-                "or name your project folder with --project FOLDER (or -p)"
+                "or name your project folder with --project FOLDER"
             )
             raise ManifestError(msg) from None
         except tomllib.TOMLDecodeError as error:
