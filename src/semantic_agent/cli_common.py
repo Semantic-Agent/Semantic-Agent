@@ -61,6 +61,19 @@ ProjectDir = Annotated[
     ),
 ]
 
+# --profile : the profile of switches for this one run. Used by the commands
+# that start an agent: chat, -p, "agent run" and mcp. (It is never written
+# short: "-p" is the mode, see above.)
+ProfileOfTheRun = Annotated[
+    str | None,
+    typer.Option(
+        "--profile",
+        help="Use this profile of switches for this run only: it says which tools and "
+        "agents are on. Without it: the profile the project uses, if any. "
+        "See 'semantic-agent switches'.",
+    ),
+]
+
 # --by : who is at the keyboard. Used by the commands that record a decision.
 ByName = Annotated[
     str | None,
@@ -85,12 +98,15 @@ def fail(message: str) -> NoReturn:
     raise typer.Exit(code=1)
 
 
-def load_workspace(folder: Path | None, *, state_must_be_readable: bool = True) -> Workspace:
+def load_workspace(
+    folder: Path | None, *, state_must_be_readable: bool = True, profile: str | None = None
+) -> Workspace:
     """Load the workspace of a project, or stop with a readable error.
 
     ``folder`` is what ``--project`` named. Without it, the project is the
     folder the command is run in, or the nearest folder above it that is a
-    project.
+    project. ``profile`` is what ``--profile`` named: the profile of
+    switches for this one run (see ``switches.py``).
 
     Two files are read: the workspace's manifest, and the system settings file.
     Then the ontologies are compared with the summary of where the tool left
@@ -113,7 +129,7 @@ def load_workspace(folder: Path | None, *, state_must_be_readable: bool = True) 
             )
 
     try:
-        workspace = Workspace.load(folder)
+        workspace = Workspace.load(folder, profile=profile)
         # In debug mode: the project is known now, so the command's log
         # file can be made in the project's cache folder.
         debug.log_into(workspace.cache_dir)

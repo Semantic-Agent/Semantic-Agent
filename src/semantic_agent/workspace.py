@@ -9,6 +9,8 @@ it, the **project workspace**::
     ├── CIDOC_CRM_v7.1.3.owl        your files
     └── .semantic-space/            the project workspace: the tool's
         ├── config.toml             the manifest (see below)
+        ├── switches.toml           which tools and agents are on (see switches.py)
+        ├── profiles/               profiles: files of switches with a name
         ├── ontologies/crm/         what the tool keeps of the ontology "crm"
         │   ├── base.owl                its own copy of your file, as it was when added
         │   ├── accepted.ttl            statements that were added
@@ -32,7 +34,9 @@ The file ``config.toml`` in the workspace (the "manifest") says:
 * which SPARQL endpoints Semantic Agent should run for it, and
 * which language models agents may use, and how long a run may take, and
 * which tools the assistant may call less freely here than it is built to
-  (the table ``[levels]``; see ``tools/levels.py``).
+  (the table ``[levels]``; see ``tools/levels.py``), and
+* which profile of switches the project uses, if any (the table
+  ``[switches]``; see ``switches.py``).
 
 The third of these can also be written once for all projects, in the system
 settings file (see ``system.py``). A workspace reads both; where both say
@@ -284,6 +288,43 @@ def _a_level_to_set(level: str) -> str:
     return level
 
 
+# What a profile of switches may be called: letters, digits, "-" and "_".
+# The name becomes the name of a file, ``profiles/NAME.toml``, so nothing
+# that could lead out of that folder is allowed in it.
+PROFILE_NAME_PATTERN = r"[A-Za-z0-9_-]+"
+PROFILE_NAME_RULE = "a profile's name is made of letters, digits, '-' and '_'"
+
+
+def _a_profile_name(name: str) -> str:
+    """Check that ``name``, written in the table ``[switches]``, can be a profile's name.
+
+    Whether there is a profile of that name is looked up when the switches
+    are read (``switches_of`` in ``switches.py``), and not here: a project
+    whose profile has gone must still load, so that it can be put right.
+    """
+
+    import re
+
+    if not re.fullmatch(PROFILE_NAME_PATTERN, name):
+        raise ValueError(PROFILE_NAME_RULE)
+    return name
+
+
+ProfileName = Annotated[str, AfterValidator(_a_profile_name)]
+
+
+class SwitchesTable(StrictModel):
+    """The ``[switches]`` table: the profile of switches this project uses.
+
+    A profile is a file that says which tools and agents are switched on
+    (see ``switches.py``). The command ``semantic-agent switches --use NAME``
+    writes this line, and ``--use-none`` takes it out.
+    """
+
+    # None: no profile is in use, and the project's own switches.toml holds.
+    profile: ProfileName | None = None
+
+
 # One line of the table [levels]: the name of a tool, and the level it is
 # to have at least. `AfterValidator` adds a check of our own to a type:
 # pydantic runs the function on every value of that type.
@@ -308,6 +349,10 @@ class WorkspaceConfig(SettingsTables):
     # It is read by ``level_of`` (tools/levels.py). Only a project has this
     # table; the system settings file does not.
     levels: dict[ToolName, LevelToSet] = Field(default_factory=dict)
+
+    # The table [switches]: the profile of switches in use, if any. Only a
+    # project has this table.
+    switches: SwitchesTable = Field(default_factory=SwitchesTable)
 
     # A "model validator" is an extra check that pydantic runs after it has
     # checked every field on its own. We need it for a rule that involves
@@ -344,6 +389,11 @@ class Workspace:
     # empty if there is no such file, or if the project has turned the
     # system workspace off; then only the manifest counts.
     system_settings: SystemConfig = field(default_factory=SystemConfig)
+
+    # The profile of switches named for this one run, with the option
+    # --profile. It holds in place of the profile the manifest names (see
+    # ``switches.py``). None: the option was not given.
+    profile_of_this_run: str | None = None
 
     @property
     def uses_system(self) -> bool:
@@ -398,6 +448,18 @@ class Workspace:
         return self.space / "proposals"
 
     @property
+    def switches_file(self) -> Path:
+        """The project's own file of switches (see ``switches.py``). It may not exist."""
+
+        return self.space / "switches.toml"
+
+    @property
+    def profiles_dir(self) -> Path:
+        """Folder of the project's profiles of switches. It may not exist."""
+
+        return self.space / "profiles"
+
+    @property
     def alignments_dir(self) -> Path:
         """Folder in which alignments are kept (see ``alignments/store.py``).
 
@@ -425,8 +487,11 @@ class Workspace:
         return self.space / "history" / "changes.jsonl"
 
     @classmethod
-    def load(cls, root: Path) -> Self:
+    def load(cls, root: Path, *, profile: str | None = None) -> Self:
         """Read and check the manifest of the project folder ``root``, and the system's settings.
+
+        ``profile`` is the profile of switches named for this one run, with
+        the option --profile; it is kept as ``profile_of_this_run``.
 
         Raises:
             ManifestError: if the manifest is missing, cannot be read, is
@@ -492,7 +557,17 @@ class Workspace:
             )
             raise ManifestError(msg)
 
-        return cls(root=root, config=config, system_settings=system)
+        return cls(root=root, config=config, system_settings=system, profile_of_this_run=profile)
+
+    def loaded_again(self) -> Self:
+        """Read the project's files again, and keep what was said for this run.
+
+        A chat does this after something may have changed what the project
+        declares. The profile named with --profile is not in any file, so
+        it is handed on here.
+        """
+
+        return type(self).load(self.root, profile=self.profile_of_this_run)
 
     def ontology_origin(self, name: str) -> Path:
         """Return the path of *your* file of the ontology called ``name``.
@@ -741,6 +816,7 @@ def config_as_text(
     uses_system: bool,
     folder: Path,
     levels: dict[str, str] | None = None,
+    profile: str | None = None,
 ) -> str:
     """Write as text the settings in force, and which file each one comes from.
 
@@ -784,6 +860,9 @@ def config_as_text(
 
                 Levels
                   write_block      ask                                           project
+        profile: the profile of switches the project uses (the table
+            ``[switches]``). If it names one, a group "Switches" follows,
+            with the one row ``profile``.
     """
 
     # The two files.
@@ -810,6 +889,9 @@ def config_as_text(
     if levels:
         # Only a project can set a level, so each row comes from the project.
         groups["Levels"] = [(tool, level, PROJECT) for tool, level in levels.items()]
+    if profile:
+        # Only a project names a profile in use.
+        groups["Switches"] = [("profile", profile, PROJECT)]
     # Every value is padded to the width of the longest one, so that the
     # sources line up in one column.
     width = max(len(value) for rows in groups.values() for _name, value, _origin in rows)

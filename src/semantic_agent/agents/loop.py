@@ -37,6 +37,7 @@ from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from semantic_agent.agents.catalog import tools_given_to
 from semantic_agent.agents.context import briefing, instructions_for
 from semantic_agent.agents.provider import (
     UNREADABLE_CALL,
@@ -49,6 +50,7 @@ from semantic_agent.agents.provider import (
 from semantic_agent.agents.record import CallRecord, Run, RunStore, StepRecord, new_run
 from semantic_agent.debug import DETAIL, traceback_of
 from semantic_agent.errors import SemanticAgentError
+from semantic_agent.switches import switches_of
 from semantic_agent.tools import ToolContext, ToolRegistry
 
 # Imports under TYPE_CHECKING are only used by the type checker (mypy), not
@@ -58,6 +60,7 @@ if TYPE_CHECKING:
 
     from semantic_agent.agents.catalog import Agent
     from semantic_agent.agents.provider import Conversation, Provider
+    from semantic_agent.switches import Switches
     from semantic_agent.workspace import Workspace
 
 # What this file writes down in debug mode (see debug.py). It speaks as two
@@ -419,11 +422,17 @@ def run_agent(
     *,
     limits: Limits | None = None,
     on_step: Callable[[StepRecord], None] | None = None,
+    switches: Switches | None = None,
 ) -> Run:
     """Run an agent on a goal, and return the record of the run.
 
     The record is saved in the workspace's ``runs/`` folder after every
     step, so that a run that is interrupted still leaves its record.
+
+    ``switches`` say which tools the project leaves on (see
+    ``switches.py``). Whoever starts the run has read them already, to
+    refuse an agent that is off, and passes them on; left out, they are
+    read here.
 
     A run never raises for something that went wrong during the run: the
     record says how it ended (see ``Outcome`` in ``record.py``).
@@ -431,11 +440,12 @@ def run_agent(
 
     limits = limits if limits is not None else Limits()
 
-    # The agent may only use the tools it names. A small registry of its own
-    # makes sure of that: any other tool simply does not exist for it.
-    own_tools = ToolRegistry(
-        [tool for name in agent.tools if (tool := registry.find(name)) is not None]
-    )
+    # The agent may only use the tools it names, and of those only the ones
+    # the project's switches leave on. A small registry of its own makes
+    # sure of that: any other tool simply does not exist for it.
+    if switches is None:
+        switches = switches_of(workspace)
+    own_tools = tools_given_to(agent, registry, switches)
     specs = [ToolSpec(tool.name, tool.description, tool.schema()) for tool in own_tools.all()]
     specs.append(_finish_spec(agent))
     specs.append(_GIVE_UP_SPEC)

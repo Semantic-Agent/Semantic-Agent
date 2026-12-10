@@ -37,6 +37,8 @@ Commands defined here::
     semantic-agent chat                  talk with the assistant (see cli_chat.py)
     semantic-agent -p "..."              give the assistant one task (see cli_p.py)
     semantic-agent config                show the settings in use (see cli_config.py)
+    semantic-agent switches              which tools and agents are switched on, and the
+                                         profiles of switches (see cli_switches.py)
     semantic-agent chatgpt login         connect your ChatGPT plan (see cli_login.py)
     semantic-agent chatgpt logout        disconnect it on this computer
 
@@ -63,6 +65,7 @@ from semantic_agent.cli_alignment import alignment_app
 from semantic_agent.cli_block import block_app
 from semantic_agent.cli_chat import chat
 from semantic_agent.cli_common import (
+    ProfileOfTheRun,
     ProjectDir,
     fail,
     load_workspace,
@@ -73,12 +76,14 @@ from semantic_agent.cli_login import chatgpt_app
 from semantic_agent.cli_memory import memory_app
 from semantic_agent.cli_p import p_mode
 from semantic_agent.cli_proposal import proposal_app, propose_app
+from semantic_agent.cli_switches import switches
 from semantic_agent.cli_tool import tool_app
 from semantic_agent.endpoints import driver_for
 from semantic_agent.errors import SemanticAgentError
 from semantic_agent.memory import drop_graphs_of_removed_ontologies
 from semantic_agent.proposals import ProposalStore
 from semantic_agent.state import remove_ontology, shown_path
+from semantic_agent.switches import SwitchesError
 from semantic_agent.workspace import (
     ManifestError,
     Workspace,
@@ -184,6 +189,9 @@ app.command("-p")(p_mode)
 
 # "semantic-agent config" is defined in cli_config.py.
 app.command()(config)
+
+# "semantic-agent switches" is defined in cli_switches.py.
+app.command()(switches)
 
 # "semantic-agent chatgpt login" and "... chatgpt logout" are defined in cli_login.py.
 app.add_typer(chatgpt_app, name="chatgpt")
@@ -627,7 +635,7 @@ def export(
 
 
 @app.command()
-def mcp(workspace: ProjectDir = None) -> None:
+def mcp(profile: ProfileOfTheRun = None, workspace: ProjectDir = None) -> None:
     """Offer the tools to a chat program, such as Claude Code, through MCP.
 
     This command is not meant to be typed by hand. A chat program starts it
@@ -635,16 +643,23 @@ def mcp(workspace: ProjectDir = None) -> None:
     Claude Code, run once:
 
         claude mcp add semantic-agent -- semantic-agent mcp --project FOLDER
+
+    The tools offered are those that the project's switches leave on (see
+    'semantic-agent switches'); --profile names a profile for this server only.
     """
 
-    ws = load_workspace(workspace)
+    ws = load_workspace(workspace, profile=profile)
     try:
         # Imported here, not at the top of the file, because the MCP library
         # is an optional extra: the other commands must work without it.
         from semantic_agent.mcp_server import serve
     except ImportError:
         fail("the MCP library is not installed; run 'uv sync --extra mcp'")
-    serve(ws)
+    try:
+        serve(ws)
+    except SwitchesError as error:
+        # A file of switches has a mistake, or the profile is not there.
+        fail(str(error))
 
 
 # ---------------------------------------------------------------------------

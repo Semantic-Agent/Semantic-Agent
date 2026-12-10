@@ -143,4 +143,8 @@ COMMANDS_WITHOUT_A_TOOL = (
     "tool list",
     "tool show",
     "tool run",
+    # Which tools and agents are switched on in a project is a person's
+    # alone to see and to change: an assistant is given its tools, and is
+    # not told what else there is (see switches.py).
+    "switches",
 )

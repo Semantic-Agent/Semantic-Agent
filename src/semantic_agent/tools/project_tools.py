@@ -93,6 +93,7 @@ def show_config(context: ToolContext, _arguments: ShowConfigArguments) -> str:
         uses_system=workspace.uses_system,
         folder=workspace.root,
         levels=workspace.config.levels,
+        profile=workspace.config.switches.profile,
     )
 
 

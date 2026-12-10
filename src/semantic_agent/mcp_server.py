@@ -38,6 +38,7 @@ from mcp.server.stdio import stdio_server
 
 from semantic_agent import __version__
 from semantic_agent.prompts import read_prompt
+from semantic_agent.switches import switches_of
 from semantic_agent.tools import ToolContext, ToolRegistry, default_registry
 from semantic_agent.tools.levels import level_of
 
@@ -65,7 +66,12 @@ def build_server(workspace: Workspace, registry: ToolRegistry | None = None) -> 
     ``registry`` holds the tools to offer; by default, every tool of the
     program. Those named in ``NOT_OFFERED`` are left out: the chat program
     is not shown them, and a call to one is answered as a call to a tool
-    that does not exist.
+    that does not exist. The same goes for a tool that the project's
+    switches turn off (see ``switches.py``).
+
+    Raises:
+        SwitchesError: if a file of switches has a mistake, or the profile
+            that is named is not there.
     """
 
     every_tool = registry if registry is not None else default_registry()
@@ -75,11 +81,26 @@ def build_server(workspace: Workspace, registry: ToolRegistry | None = None) -> 
     # a tool is not offered at all: a model is not shown what it can never use.
     # The same goes for a tool that the project's settings make "ask" or
     # "never" (the table [levels]).
+    # And a tool that the project switches off is given to no model.
+    switches = switches_of(workspace)
     tools = ToolRegistry(
         tool
         for tool in every_tool.all()
-        if tool.name not in NOT_OFFERED and level_of(tool, "-p", workspace.config.levels) != "never"
+        if tool.name not in NOT_OFFERED
+        and level_of(tool, "-p", workspace.config.levels) != "never"
+        and switches.tool_is_on(tool.name)
     )
+    # In debug mode: which tools were held back by a switch, and by which file.
+    for file in switches.files:
+        held_back = [
+            tool.name
+            for tool in every_tool.all()
+            if file.contents.says("tools", tool.name) == "off"
+        ]
+        if held_back:
+            log.debug(
+                "not offered through MCP: %s (switched off in %s)", ", ".join(held_back), file.path
+            )
     context = ToolContext(workspace=workspace, caller=CALLER, mode="-p", treated_like_p=True)
 
     # A chat program may ask for several tools at the same moment. Two tools

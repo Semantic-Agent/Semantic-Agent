@@ -918,6 +918,87 @@ says. The assistant of a chat is told at the start which of its tools are strict
 project. Run in a project, `tool list` and `tool show` print the project's levels and mark
 each one the project changed; `config` lists the table in a group `Levels`.
 
+### Switching tools and agents off
+
+A project can switch a tool or an agent off. A tool that is off is not given to any agent:
+it is not among the tools of a chat, of `-p` or of an agent's run, a model is not told of
+it, and the MCP server does not offer it. Your own commands still work, and so does `tool
+run`. An agent that is off cannot be started.
+
+What is switched is written in a file of switches, which lists every tool and every agent:
+
+```toml
+# What holds for a tool or an agent that is not listed here: one that is
+# built after this file was made. "on", or "off".
+others = "on"
+
+[tools]
+list_ontologies = "on"
+save_alignment  = "off"
+
+[agents]
+assistant = "on"
+matcher   = "off"
+```
+
+You do not write the file from memory. The command makes it, with every tool and agent as
+it is switched now, and you turn a line to `"off"` in an editor:
+
+```bash
+uv run semantic-agent switches                     # every tool and agent: on or off, and which file says so
+uv run semantic-agent switches --create            # write the project's .semantic-space/switches.toml
+uv run semantic-agent switches --create --system   # write ~/.semantic-agent/switches.toml, for all your projects
+```
+
+A file that is there is not replaced, unless you add `--force`. The file is read when a
+chat, a run or the MCP server starts; a chat that is open keeps its tools.
+
+| File | Holds for |
+|---|---|
+| `~/.semantic-agent/switches.toml` | every project, unless the project has turned the system workspace off |
+| `.semantic-space/switches.toml` | this project, while no profile is in use |
+
+Off in either file is off: a project can switch off more than the system's file does, not
+fewer. With `others = "off"` a project stays as it was on the day its file was made, whatever
+tools are built later.
+
+A word that is neither `"on"` nor `"off"` refuses the file, and the message names the line.
+A name that is no tool or agent is passed over, so that an older file still loads after a
+tool was renamed; `switches` lists such names. In a project, `tool list` has `off` in place
+of the levels of a tool that is off, and `tool show` names the file that says so. The
+assistant has no tool for the switches: they are yours alone to see and to change.
+
+### Profiles: switching quickly
+
+A profile is a file of switches with a name. Keep one for each set of tools you want to
+compare, and switch between them with one command:
+
+```bash
+uv run semantic-agent switches --create --profile matching   # write .semantic-space/profiles/matching.toml
+uv run semantic-agent switches --profile matching            # what that profile would give, without using it
+uv run semantic-agent switches --use matching                # this project uses it from now on
+uv run semantic-agent switches --use-none                    # back to the project's own switches.toml
+```
+
+For one run only, name the profile on the command that starts the agent. Nothing is written,
+so a script of runs cannot leave the project in another state:
+
+```bash
+uv run semantic-agent chat --profile matching
+uv run semantic-agent -p "Match the two ontologies." --profile matching
+uv run semantic-agent agent run explorer "Which classes are there?" --profile reading
+uv run semantic-agent mcp --profile reading
+```
+
+| | |
+|---|---|
+| Where a profile is | `.semantic-space/profiles/NAME.toml` in a project; `~/.semantic-agent/profiles/NAME.toml` for all your projects (`--create --profile NAME --system`). With one name in both, the project's is taken |
+| What it may be called | letters, digits, `-` and `_`: `matching`, `2026-12-10` |
+| What it replaces | the project's own `switches.toml`. The system's `switches.toml` holds beside it, and off in either is off |
+| Where the one in use is written | the project's `config.toml`: `[switches]`, `profile = "matching"`. `--use` writes the line and `--use-none` takes it out; `config` lists it in a group `Switches` |
+| Which wins | `--profile` on a command, for that run; then the project's `config.toml` |
+| A profile that is named and not there | the command stops, lists the profiles there are, and says how to go on without one. A run never goes on with other tools than you meant |
+
 ## Export
 
 To get the ontology and its accepted changes as one OWL file, for Protégé or to share:

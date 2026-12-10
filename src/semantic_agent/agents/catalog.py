@@ -12,10 +12,15 @@ Its instructions are a Markdown file with its name in ``prompts/``.
 Some agents are listed here before their tools exist. They name the tools
 they will need, and ``missing_tools`` says which of those are not built
 yet. That way the plan for an agent is visible in the code.
+
+Which of its tools an agent is given in a project is decided here too
+(``tools_given_to``): those that are built, and that the project's
+switches leave on (see ``switches.py``).
 """
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -29,7 +34,10 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
     from semantic_agent.agents.record import Run
+    from semantic_agent.switches import Switches
     from semantic_agent.tools import ToolContext, ToolRegistry
+
+log = logging.getLogger(__name__)
 
 
 class Result(BaseModel):
@@ -63,6 +71,34 @@ def missing_tools(agent: Agent, registry: ToolRegistry) -> list[str]:
     """Return the tools an agent names that are not built yet."""
 
     return [name for name in agent.tools if registry.find(name) is None]
+
+
+def tools_given_to(agent: Agent, registry: ToolRegistry, switches: Switches) -> ToolRegistry:
+    """Return the tools ``agent`` is given in a project, as a registry of its own.
+
+    They are the tools it names that are built, and that the project's
+    switches leave on. Any other tool does not exist for the agent: it is
+    not described to the model, and a call to it finds no tool.
+    """
+
+    # Imported here, not at the top: the tools read this package for the
+    # word "Agent".
+    from semantic_agent.tools import ToolRegistry
+
+    built = [tool for name in agent.tools if (tool := registry.find(name)) is not None]
+    given = ToolRegistry(tool for tool in built if switches.tool_is_on(tool.name))
+
+    # In debug mode: which tools were held back, and by which file.
+    for file in switches.files:
+        held_back = [tool.name for tool in built if file.contents.says("tools", tool.name) == "off"]
+        if held_back:
+            log.debug(
+                "not given to the agent %s: %s (switched off in %s)",
+                agent.name,
+                ", ".join(held_back),
+                file.path,
+            )
+    return given
 
 
 # ---------------------------------------------------------------------------

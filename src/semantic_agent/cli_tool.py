@@ -28,6 +28,10 @@ A project's settings can make a level stricter (the table ``[levels]``).
 Run in a project, the two commands show the levels as they are there, and
 mark each one that the project changed. Outside any project they show what
 is built in.
+
+A project can also switch a tool off (see ``switches.py``): no agent is
+then given it. In such a project ``tool list`` has the word "off" in place
+of the tool's three levels, and ``tool show`` names the file that says so.
 """
 
 from __future__ import annotations
@@ -46,6 +50,7 @@ from semantic_agent.cli_common import (
     printing_as_it_works,
     without_what_was_shown,
 )
+from semantic_agent.switches import Switches, SwitchesError, switches_of
 from semantic_agent.tools import ToolContext, default_registry
 from semantic_agent.tools.levels import MODES, changed_by_project, level_of
 from semantic_agent.workspace import find_project
@@ -70,22 +75,34 @@ ToolName = Annotated[str, typer.Argument(help="The name of a tool, such as searc
 _MADE_STRICTER = "made stricter by this project's settings"
 
 
-def _levels_set_by_the_project(folder: Path | None) -> Mapping[str, str] | None:
-    """Return the table ``[levels]`` of the project, or None outside any project.
+# What stands in 'tool list' in place of the levels of a tool that the
+# project switches off, and the line under the list that explains it.
+_OFF = "off"
+_SWITCHED_OFF = (
+    "off: switched off in this project, and given to no agent; see 'semantic-agent switches'"
+)
+
+
+def _what_the_project_says(folder: Path | None) -> tuple[Mapping[str, str] | None, Switches]:
+    """Return the table ``[levels]`` of the project, and its switches.
 
     ``folder`` is what ``--project`` named. Without it, the project is the
     folder the command is run in, or the nearest folder above it that is a
-    project. In no project at all there is no table, and the levels are
-    those built in.
+    project. In no project at all there is no table (None), the levels are
+    those built in, and nothing is switched off.
 
-    A project whose settings cannot be read stops the command with the
-    file's error, as it stops every other command: the levels shown must
-    not be wrong without the person knowing.
+    A project whose settings or switches cannot be read stops the command
+    with the file's error: what is shown must not be wrong without the
+    person knowing.
     """
 
     if folder is None and find_project(Path.cwd()) is None:
-        return None
-    return load_workspace(folder).config.levels
+        return None, Switches()
+    ws = load_workspace(folder)
+    try:
+        return ws.config.levels, switches_of(ws)
+    except SwitchesError as error:
+        fail(str(error))
 
 
 @tool_app.command("list")
@@ -97,11 +114,13 @@ def tool_list(workspace: ProjectDir = None) -> None:
     manual, auto and -p mode: free, ask, judge or never.
 
     In a project, the levels are those of the project: a level that its
-    settings made stricter (the table [levels]) is marked with *.
+    settings made stricter (the table [levels]) is marked with *. A tool
+    that the project switches off has "off" in place of its levels.
     """
 
-    set_by_project = _levels_set_by_the_project(workspace)
+    set_by_project, switches = _what_the_project_says(workspace)
     any_changed = False
+    any_off = False
 
     # One row for each tool, under a first row that names the columns.
     rows = [["tool", "group", "effect", "command", *MODES, "what it is for"]]
@@ -116,6 +135,10 @@ def tool_list(workspace: ProjectDir = None) -> None:
                 level += "*"
                 any_changed = True
             levels.append(level)
+        if not switches.tool_is_on(tool.name):
+            # No agent is given the tool here, whatever its level.
+            levels = [_OFF for _mode in MODES]
+            any_off = True
         # ("-" stands where no command does what the tool does.)
         rows.append([tool.name, tool.group, tool.effect, tool.command or "-", *levels, summary])
 
@@ -127,9 +150,12 @@ def tool_list(workspace: ProjectDir = None) -> None:
         cells = [f"{cell:<{width}}" for cell, width in zip(row[:-1], widths, strict=True)]
         typer.echo("  ".join([*cells, row[-1]]))
 
-    if any_changed:
+    if any_changed or any_off:
         typer.echo("")
+    if any_changed:
         typer.echo(f"* {_MADE_STRICTER}")
+    if any_off:
+        typer.echo(_SWITCHED_OFF)
 
 
 @tool_app.command("show")
@@ -139,13 +165,14 @@ def tool_show(name: ToolName, workspace: ProjectDir = None) -> None:
     That is its description and the JSON Schema of its arguments. Above
     them, for a person: the terminal command that does the same, and the
     tool's level in each mode. In a project, the levels are those of the
-    project, and the line says so if its settings made one stricter.
+    project, and the line says so if its settings made one stricter. If
+    the project switches the tool off, a line names the file that says so.
     """
 
     tool = default_registry().find(name)
     if tool is None:
         fail(f"there is no tool called '{name}'; see 'semantic-agent tool list'")
-    set_by_project = _levels_set_by_the_project(workspace)
+    set_by_project, switches = _what_the_project_says(workspace)
 
     typer.echo(f"{tool.name}  (group: {tool.group}, effect: {tool.effect})")
     command = f"semantic-agent {tool.command}" if tool.command else "none"
@@ -155,6 +182,12 @@ def tool_show(name: ToolName, workspace: ProjectDir = None) -> None:
         built_in = ", ".join(level_of(tool, mode) for mode in MODES)
         levels += f"  ({_MADE_STRICTER}; built in: {built_in})"
     typer.echo(f"Levels: {levels}")
+    if not switches.tool_is_on(tool.name):
+        where = switches.where_off("tools", tool.name)
+        typer.echo(
+            f"Switched off in this project, by {where}: no agent is given it. "
+            "Your own command and 'tool run' still work."
+        )
     typer.echo("")
     typer.echo(tool.description)
     typer.echo("")

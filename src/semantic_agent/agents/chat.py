@@ -57,8 +57,10 @@ from time import monotonic
 from typing import TYPE_CHECKING
 
 from semantic_agent import debug
+from semantic_agent.agents.catalog import tools_given_to
 from semantic_agent.agents.chatgpt_provider import plan_models
 from semantic_agent.agents.context import briefing, instructions_for
+from semantic_agent.agents.describe import agent_must_be_on
 from semantic_agent.agents.history import answers_owed, history_of
 from semantic_agent.agents.loop import Limits, Turn, take_turn
 from semantic_agent.agents.owed import Owed
@@ -81,6 +83,7 @@ from semantic_agent.proposals import (
     reject_proposal,
 )
 from semantic_agent.settings import PLAN_MODEL_NAME, ModelConfig, describe_model
+from semantic_agent.switches import switches_of
 from semantic_agent.system import load_system_config, save_system_settings, system_config_path
 from semantic_agent.tools import ToolContext, ToolRegistry
 from semantic_agent.tools.levels import changed_by_project, level_of
@@ -306,6 +309,9 @@ class ChatSession:
 
         Raises:
             ManifestError: if there is no model of that name.
+            AgentError: if the project's switches turn the agent off.
+            SwitchesError: if a file of switches has a mistake, or the
+                profile that is named is not there.
             SemanticAgentError: if the workspace's ontologies cannot be read.
         """
 
@@ -346,10 +352,12 @@ class ChatSession:
                 self.config = self.config.model_copy(update={"effort": effort})
             self.provider = self.make_provider(self.config)
 
-        # The agent may only use the tools it names.
-        self.tools = ToolRegistry(
-            [tool for name in agent.tools if (tool := registry.find(name)) is not None]
-        )
+        # The agent may only use the tools it names, and of those only the
+        # ones the project's switches leave on (see switches.py). The
+        # switches are read once, here: a chat keeps its tools to its end.
+        switches = switches_of(workspace)
+        agent_must_be_on(agent, switches)
+        self.tools = tools_given_to(agent, registry, switches)
         self.specs = [
             ToolSpec(tool.name, tool.description, tool.schema()) for tool in self.tools.all()
         ]
@@ -1093,7 +1101,7 @@ class ChatSession:
         """
 
         try:
-            self.workspace = Workspace.load(self.workspace.root)
+            self.workspace = self.workspace.loaded_again()
         except SemanticAgentError as error:
             self.io.show(f"Error: {error}")
             return False
@@ -1585,7 +1593,7 @@ class ChatSession:
                     auto_memory=self.auto_memory,
                 )
             # Read both files again, so that the session sees what it wrote.
-            self.workspace = Workspace.load(self.workspace.root)
+            self.workspace = self.workspace.loaded_again()
         except SemanticAgentError as error:
             self.io.show(f"Error: {error}")
             return

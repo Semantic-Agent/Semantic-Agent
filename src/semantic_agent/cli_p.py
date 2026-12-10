@@ -45,6 +45,7 @@ from semantic_agent.agents.p_mode import run_p_mode
 from semantic_agent.cli_chat import chat_to_reopen, terminal_io
 from semantic_agent.cli_common import (
     ByName,
+    ProfileOfTheRun,
     ProjectDir,
     fail,
     load_workspace,
@@ -136,6 +137,7 @@ def p_mode(
         bool,
         typer.Option("--force", help="Replace the file named with --output if it exists."),
     ] = False,
+    profile: ProfileOfTheRun = None,
     workspace: ProjectDir = None,
 ) -> None:
     """Give the assistant one task. It works by itself, and its result is printed.
@@ -152,7 +154,7 @@ def p_mode(
     if seconds is not None and seconds <= 0:
         fail("--seconds must be more than 0")
 
-    ws = load_workspace(workspace)
+    ws = load_workspace(workspace, profile=profile)
     task = _the_task(message)
     earlier = chat_to_reopen(ws, continue_, resume)
 

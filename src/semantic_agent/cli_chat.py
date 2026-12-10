@@ -46,6 +46,7 @@ from semantic_agent.agents import AGENTS, Limits, RunStore
 from semantic_agent.agents.chat import ChatIO, ChatSession, CommandRun, latest_chat
 from semantic_agent.cli_common import (
     ByName,
+    ProfileOfTheRun,
     ProjectDir,
     fail,
     load_workspace,
@@ -238,6 +239,7 @@ def chat(
         bool,
         typer.Option("--plain", help="Print plain text: no rendering of Markdown, no colours."),
     ] = False,
+    profile: ProfileOfTheRun = None,
     workspace: ProjectDir = None,
 ) -> None:
     """Talk with the assistant about the workspace's ontologies.
@@ -245,9 +247,12 @@ def chat(
     The assistant looks things up, answers, proposes changes and writes
     notes. When it proposes a change, you are asked whether to accept it.
     Type /help inside the chat for the commands.
+
+    The assistant has the tools that the project's switches leave on (see
+    'semantic-agent switches'); --profile names a profile for this chat only.
     """
 
-    ws = load_workspace(workspace)
+    ws = load_workspace(workspace, profile=profile)
     earlier = chat_to_reopen(ws, continue_, resume)
     read_line = _line_reader(ws.cache_dir / "chat-history")
     io = terminal_io(plain, read_line)

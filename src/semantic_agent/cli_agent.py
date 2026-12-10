@@ -34,8 +34,16 @@ from semantic_agent.agents.describe import (
     outcome_as_lines,
     step_as_lines,
 )
-from semantic_agent.cli_common import ProjectDir, fail, load_workspace, project_option, run_tool
+from semantic_agent.cli_common import (
+    ProfileOfTheRun,
+    ProjectDir,
+    fail,
+    load_workspace,
+    project_option,
+    run_tool,
+)
 from semantic_agent.errors import SemanticAgentError
+from semantic_agent.switches import switches_of
 from semantic_agent.tools import default_registry
 
 # Imports under TYPE_CHECKING are only used by the type checker (mypy), not
@@ -113,6 +121,7 @@ def agent_run(
     max_seconds: Annotated[
         float | None, typer.Option("--max-seconds", min=1, help="At most this many seconds.")
     ] = None,
+    profile: ProfileOfTheRun = None,
     workspace: ProjectDir = None,
 ) -> None:
     """Run an agent on a goal, with a real model, and print each step as it happens.
@@ -120,13 +129,18 @@ def agent_run(
     The run is kept in the workspace's runs/ folder; "run show ID" prints it
     again later. The exit code is 0 if the agent finished with a result
     that passed its check, and 1 otherwise.
+
+    The agent has the tools that the project's switches leave on (see
+    'semantic-agent switches'); --profile names a profile for this run only.
     """
 
-    ws = load_workspace(workspace)
+    ws = load_workspace(workspace, profile=profile)
     try:
+        # Which tools and agents the project leaves on (see switches.py).
+        switches = switches_of(ws)
         # Which agents can be run, and the words for those that cannot, are
         # the same for this command and for the tool run_agent.
-        agent = agent_to_run(name, default_registry())
+        agent = agent_to_run(name, default_registry(), switches)
         model_name, config = ws.model(model)
     except SemanticAgentError as error:
         fail(str(error))
@@ -154,6 +168,7 @@ def agent_run(
         ws,
         limits=limits,
         on_step=show_step,
+        switches=switches,
     )
 
     typer.echo("")

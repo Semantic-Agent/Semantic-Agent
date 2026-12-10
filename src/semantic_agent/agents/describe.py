@@ -13,12 +13,15 @@ running a specialist   ``agent run``    ``run_agent``
 A command prints for a person at the terminal, also outside any project; a
 tool answers a model in a chat. So that the two cannot come to say
 different things, every text is written here, and both call these
-functions (``cli_agent.py``, ``tools/agent_tools.py``):
+functions (``cli_agent.py``, ``tools/agent_tools.py``). A project can switch
+tools and agents off (see ``switches.py``); a function that is given the
+project's switches says so in its text:
 
 * ``agents_as_text``    the list of agents
 * ``agent_as_text``     what a model is told when it runs as one agent
 * ``agent_called``      find an agent by its name
 * ``agent_to_run``      the same, for an agent that is to be run on a goal
+* ``agent_must_be_on``  refuse an agent that the project's switches turn off
 * ``step_as_lines``     one step of a run, as it is shown while the run goes on
 * ``outcome_as_lines``  how a run ended: its result and what it used
 """
@@ -26,6 +29,7 @@ functions (``cli_agent.py``, ``tools/agent_tools.py``):
 from __future__ import annotations
 
 import json
+import logging
 from typing import TYPE_CHECKING
 
 from semantic_agent.agents.catalog import AGENTS, missing_tools
@@ -38,21 +42,31 @@ from semantic_agent.errors import SemanticAgentError
 if TYPE_CHECKING:
     from semantic_agent.agents.catalog import Agent
     from semantic_agent.agents.record import Run, StepRecord
+    from semantic_agent.switches import Switches
     from semantic_agent.tools import ToolRegistry
+
+
+log = logging.getLogger(__name__)
 
 
 class AgentError(SemanticAgentError):
     """An agent was named that does not exist, or that cannot be run."""
 
 
-def agents_as_text(registry: ToolRegistry) -> str:
-    """List the agents: their name, whether they can run yet, and what they do."""
+def agents_as_text(registry: ToolRegistry, switches: Switches | None = None) -> str:
+    """List the agents: their name, whether they can run yet, and what they do.
+
+    ``switches`` are those of the project, where there is one: an agent
+    that they turn off is listed as "switched off".
+    """
 
     width = max(len(name) for name in AGENTS)
     lines = []
     for name, agent in AGENTS.items():
         missing = missing_tools(agent, registry)
-        if missing:
+        if switches is not None and not switches.agent_is_on(name):
+            state = "switched off"
+        elif missing:
             state = f"waits for {len(missing)} tools"
         elif agent.chat_only:
             state = "ready, in chat"
@@ -62,19 +76,33 @@ def agents_as_text(registry: ToolRegistry) -> str:
     return "\n".join(lines)
 
 
-def agent_as_text(agent: Agent, registry: ToolRegistry, briefing: str | None = None) -> str:
+def agent_as_text(
+    agent: Agent,
+    registry: ToolRegistry,
+    briefing: str | None = None,
+    switches: Switches | None = None,
+) -> str:
     """Write what a model is told when it runs as this agent.
 
     That is its instructions, the tools it may use, and the shape of the
     result it hands in. ``briefing`` is what it is told about the project
     in front of its goal; it is added at the end if it is given.
+    ``switches`` are those of the project, where there is one: a tool that
+    they turn off is marked, because the agent is not given it there.
     """
 
     missing = missing_tools(agent, registry)
 
     lines = [f"{agent.name}: {agent.description}", "", "Tools:"]
+    if switches is not None and not switches.agent_is_on(agent.name):
+        lines.insert(1, "It is switched off in this project.")
     for tool_name in agent.tools:
-        mark = "  (not built yet)" if tool_name in missing else ""
+        if tool_name in missing:
+            mark = "  (not built yet)"
+        elif switches is not None and not switches.tool_is_on(tool_name):
+            mark = "  (switched off in this project)"
+        else:
+            mark = ""
         lines.append(f"  {tool_name}{mark}")
     if agent.chat_only:
         # An agent for chats hands in no result: the conversation is what it gives.
@@ -107,13 +135,41 @@ def agent_called(name: str) -> Agent:
     return agent
 
 
-def agent_to_run(name: str, registry: ToolRegistry) -> Agent:
+def agent_must_be_on(agent: Agent, switches: Switches) -> None:
+    """Make sure that the project's switches leave ``agent`` on.
+
+    Everything that starts an agent asks here first: a chat, the -p mode,
+    ``agent run`` and the tool ``run_agent``.
+
+    Raises:
+        AgentError: if the agent is switched off. The error names the file
+            that says so, and what to do.
+    """
+
+    if switches.agent_is_on(agent.name):
+        return
+    where = switches.where_off("agents", agent.name)
+    # A refusal says which rule refused: here, which file.
+    log.debug("not started: the agent %s is switched off in %s", agent.name, where)
+    raise AgentError(
+        f"agent '{agent.name}' is switched off in {where}. Turn its line to \"on\" there, "
+        "or use another profile; 'semantic-agent switches' shows what is on and off",
+        for_a_model=(
+            f"the agent '{agent.name}' is switched off in this project; "
+            "only the user can switch it on"
+        ),
+    )
+
+
+def agent_to_run(name: str, registry: ToolRegistry, switches: Switches | None = None) -> Agent:
     """Return the agent called ``name``, if it can be run on a goal.
+
+    ``switches`` are those of the project the agent is to run in.
 
     Raises:
         AgentError: if there is no such agent, if it is the agent of a chat
-            (which is talked with, and hands in no result), or if it waits
-            for tools that are not built yet.
+            (which is talked with, and hands in no result), if the project
+            switches it off, or if it waits for tools that are not built yet.
     """
 
     agent = agent_called(name)
@@ -127,6 +183,8 @@ def agent_to_run(name: str, registry: ToolRegistry) -> Agent:
                 "name a specialist, see list_agents"
             ),
         )
+    if switches is not None:
+        agent_must_be_on(agent, switches)
     missing = missing_tools(agent, registry)
     if missing:
         msg = f"agent '{agent.name}' cannot run yet; it waits for these tools: {', '.join(missing)}"

@@ -41,6 +41,7 @@ if TYPE_CHECKING:
     from semantic_agent.agents.loop import Limits
     from semantic_agent.agents.record import StepRecord
     from semantic_agent.settings import ModelConfig
+    from semantic_agent.switches import Switches
 
 # ---------------------------------------------------------------------------
 # list_agents and show_agent
@@ -52,12 +53,17 @@ class ListAgentsArguments(Arguments):
 
 
 def list_agents(context: ToolContext, arguments: ListAgentsArguments) -> str:
-    """List the agents: their name, whether they can run yet, and what they do."""
+    """List the agents: their name, whether they can run yet, and what they do.
+
+    An agent that the project's switches turn off is listed as "switched
+    off" (see ``switches.py``).
+    """
 
     from semantic_agent.agents.describe import agents_as_text
+    from semantic_agent.switches import switches_of
     from semantic_agent.tools import default_registry
 
-    return agents_as_text(default_registry())
+    return agents_as_text(default_registry(), switches_of(context.workspace))
 
 
 class ShowAgentArguments(Arguments):
@@ -79,11 +85,13 @@ def show_agent(context: ToolContext, arguments: ShowAgentArguments) -> str:
 
     from semantic_agent.agents.context import briefing
     from semantic_agent.agents.describe import agent_as_text, agent_called
+    from semantic_agent.switches import switches_of
     from semantic_agent.tools import default_registry
 
     agent = agent_called(arguments.agent)
     text = briefing(context.workspace) if arguments.briefing else None
-    return agent_as_text(agent, default_registry(), text)
+    # A tool that the project switches off is marked: the agent is not given it here.
+    return agent_as_text(agent, default_registry(), text, switches_of(context.workspace))
 
 
 # ---------------------------------------------------------------------------
@@ -144,7 +152,7 @@ def run_agent_tool(context: ToolContext, arguments: RunAgentArguments) -> str:
     from semantic_agent.tools import default_registry
 
     workspace = context.workspace
-    agent, model_name, config, limits = _what_would_run(context, arguments)
+    agent, model_name, config, limits, switches = _what_would_run(context, arguments)
 
     # Say where the project's data is about to be sent, before anything is sent.
     context.show_line(
@@ -168,6 +176,7 @@ def run_agent_tool(context: ToolContext, arguments: RunAgentArguments) -> str:
         workspace,
         limits=limits,
         on_step=show_step,
+        switches=switches,
     )
     context.show_line("")
 
@@ -194,7 +203,7 @@ def _to_run(context: ToolContext, arguments: RunAgentArguments) -> Question:
             user is not asked, and the model reads the error.
     """
 
-    agent, model_name, config, limits = _what_would_run(context, arguments)
+    agent, model_name, config, limits, _switches = _what_would_run(context, arguments)
     not_run = f"the agent '{agent.name}' was not run."
     return Question(
         shown=arguments.goal,
@@ -210,31 +219,39 @@ def _to_run(context: ToolContext, arguments: RunAgentArguments) -> Question:
 
 def _what_would_run(
     context: ToolContext, arguments: RunAgentArguments
-) -> tuple[Agent, str, ModelConfig, Limits]:
+) -> tuple[Agent, str, ModelConfig, Limits, Switches]:
     """Return the agent, the model with its name, and the limits of the run that is asked for.
+
+    The last of what is returned are the project's switches, as they were
+    read to find out whether the agent is on: the run takes its tools by them.
 
     Everything that keeps a run from starting is found here, before the
     user is asked and before anything is sent.
 
     Raises:
-        AgentError: if there is no such agent, or it cannot be run on a goal.
+        AgentError: if there is no such agent, if it cannot be run on a
+            goal, or if the project's switches turn it off.
+        SwitchesError: if a file of switches has a mistake, or the profile
+            that is named is not there.
         ManifestError: if the project has no model of that name, or has
             several and none is chosen.
     """
 
     from semantic_agent.agents.describe import agent_to_run
     from semantic_agent.agents.loop import Limits
+    from semantic_agent.switches import switches_of
     from semantic_agent.tools import default_registry
 
     workspace = context.workspace
-    agent = agent_to_run(arguments.agent, default_registry())
+    switches = switches_of(workspace)
+    agent = agent_to_run(arguments.agent, default_registry(), switches)
     model_name, config = workspace.model(arguments.model)
     settings = workspace.settings.agents
     limits = Limits(
         max_steps=arguments.max_steps or settings.max_steps,
         max_seconds=arguments.max_seconds or settings.max_seconds,
     )
-    return agent, model_name, config, limits
+    return agent, model_name, config, limits, switches
 
 
 # ---------------------------------------------------------------------------
