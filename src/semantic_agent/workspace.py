@@ -854,6 +854,8 @@ def config_as_text(
             turn it off; outside any project it always counts.
         folder: the project folder. Outside any project: the folder that is
             in none, which the listing then names.
+            (A group "Alignments" stands before it if ``[alignments]`` sets
+            a line: the licence and the base of an exported alignment.)
         levels: the table ``[levels]`` of the project: the tools it makes
             stricter. If it holds a line, a fourth group follows, "Levels",
             with a row for each tool::
@@ -886,6 +888,9 @@ def config_as_text(
         "Models": _rows_about_models(settings),
         "Agents": _rows_about_agents(settings),
     }
+    about_alignments = _rows_about_alignments(settings)
+    if about_alignments:
+        groups["Alignments"] = about_alignments
     if levels:
         # Only a project can set a level, so each row comes from the project.
         groups["Levels"] = [(tool, level, PROJECT) for tool, level in levels.items()]
@@ -920,6 +925,16 @@ def _rows_about_models(settings: Settings) -> list[Row]:
     return [
         (name, describe_model(settings.models[name]), settings.origins[f"models.{name}"])
         for name in sorted(settings.models)
+    ]
+
+
+def _rows_about_alignments(settings: Settings) -> list[Row]:
+    """The ``[alignments]`` table: the lines that are set. None is set by itself."""
+
+    return [
+        (field, value, settings.origins[f"alignments.{field}"])
+        for field in ("license", "base")
+        if (value := getattr(settings.alignments, field)) is not None
     ]
 
 

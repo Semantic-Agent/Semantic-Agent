@@ -6,6 +6,7 @@ the ``alignments/`` folder)::
     semantic-agent alignment save A B PAIR...   keep pairs as an alignment
     semantic-agent alignment list               the alignments of the project
     semantic-agent alignment show ID            one alignment with its pairs
+    semantic-agent alignment export ID --to FILE   write one as a file for others
 
 A PAIR is written as two names with ``=`` between them, and a word after
 it for a pair that is not "the same"::
@@ -17,18 +18,27 @@ it for a pair that is not "the same"::
 Contribution: every Paper is a Contribution. A name is the last part of a
 thing's IRI, a label, or the IRI itself.
 
+``alignment export`` writes an SSSOM table (FILE ends in ``.sssom.tsv`` or
+``.tsv``) or the OAEI's RDF Alignment format (``.rdf`` or ``.xml``); see
+``alignments/export.py``.
+
 None of these commands does work of its own: each runs its tool
 (``tools/alignment_tools.py``) and prints what it gives (``run_tool`` in
 ``cli_common.py``), so a command and its tool cannot come to differ. What
 ``alignment save`` adds is to read the pairs as they are typed: the tool
-takes each pair as its two names and its relation.
+takes each pair as its two names and its relation. What ``alignment
+export`` adds is the option ``--license``: the licence of your mappings is
+yours alone to give, so the tool has no argument for it, and the option
+stands in the place of the settings' line for that one export.
 """
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Annotated
 
 import typer
+from pydantic import ValidationError
 
 from semantic_agent.cli_common import (
     ByName,
@@ -39,6 +49,7 @@ from semantic_agent.cli_common import (
     run_tool,
     run_tool_as,
 )
+from semantic_agent.settings import AlignmentsConfig, describe_problems
 
 # The group of sub-commands. `cli.py` attaches it to the main application.
 alignment_app = typer.Typer(
@@ -162,3 +173,74 @@ def alignment_show(
 
     # The work is the tool's (see tools/alignment_tools.py).
     run_tool(ws, "show_alignment", alignment=alignment_id, full=full)
+
+
+@alignment_app.command("export")
+def alignment_export(
+    alignment_id: AlignmentId,
+    to: Annotated[
+        str,
+        typer.Option(
+            "--to",
+            help="The file to write. Its ending names the form: .sssom.tsv (or .tsv) for an "
+            "SSSOM table, .rdf (or .xml) for the OAEI's RDF Alignment format.",
+        ),
+    ],
+    accepted_only: Annotated[
+        bool,
+        typer.Option(
+            "--accepted-only",
+            help="Write only the pairs you have accepted. Without it: every pair that was "
+            "not rejected.",
+        ),
+    ] = False,
+    with_rejected: Annotated[
+        bool,
+        typer.Option(
+            "--with-rejected",
+            help="Keep the rejected pairs too, marked 'Not'. An SSSOM table only.",
+        ),
+    ] = False,
+    licence: Annotated[
+        str | None,
+        typer.Option(
+            "--license",
+            metavar="ADDRESS",
+            help="The licence of your mappings, for this export: the address of its text, "
+            "such as https://creativecommons.org/licenses/by/4.0/. Without it: the line "
+            "'license' under [alignments] in the settings. An SSSOM table needs one.",
+        ),
+    ] = None,
+    force: Annotated[bool, typer.Option("--force", help="Replace the file if it exists.")] = False,
+    workspace: ProjectDir = None,
+) -> None:
+    """Write an alignment as a file for other people and programs.
+
+    An SSSOM table lists the pairs in rows, under a head that names the
+    licence of your mappings. The OAEI's RDF Alignment format is what the
+    Ontology Alignment Evaluation Initiative takes and gives. Neither the
+    alignment nor an ontology is changed.
+    """
+
+    ws = load_workspace(workspace)
+
+    if licence is not None:
+        # The option stands in the place of the settings' line, for this
+        # one export. It is checked as that line is.
+        try:
+            for_this_export = AlignmentsConfig(license=licence, base=ws.config.alignments.base)
+        except ValidationError as error:
+            fail(f"--license is not right:\n{describe_problems(error)}")
+        # (`replace` and `model_copy` make copies with one value changed.)
+        ws = replace(ws, config=ws.config.model_copy(update={"alignments": for_this_export}))
+
+    # The work is the tool's (see tools/alignment_tools.py).
+    run_tool(
+        ws,
+        "export_alignment",
+        alignment=alignment_id,
+        to=to,
+        accepted_only=accepted_only,
+        with_rejected=with_rejected,
+        force=force,
+    )

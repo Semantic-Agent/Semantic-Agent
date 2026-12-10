@@ -68,11 +68,11 @@ def test_every_tool_of_the_registry_is_offered_but_the_one_about_our_own_chat(
     # program keeps its own conversation and its own count, so it is not
     # offered that tool.
     assert sorted(NOT_OFFERED) == ["show_cost"]
-    # The four tools that decide are not offered either, nor the six
-    # that reach outside the project (a server started or stopped, a file
-    # written, a file read from anywhere, a specialist run on a model, a
-    # file outside the project read): through MCP the user cannot be asked
-    # for their yes.
+    # The four tools that decide are not offered either, nor the seven
+    # that reach outside the project (a server started or stopped, an
+    # ontology or an alignment written as a file, a file read from
+    # anywhere, a specialist run on a model, a file outside the project
+    # read): through MCP the user cannot be asked for their yes.
     decide = {"accept_proposal", "reject_proposal", "verify_block", "unverify_block"}
     reach_outside = {
         "start_endpoint",
@@ -81,6 +81,7 @@ def test_every_tool_of_the_registry_is_offered_but_the_one_about_our_own_chat(
         "add_ontology",
         "run_agent",
         "read_outside_file",
+        "export_alignment",
     }
     left_out = {*NOT_OFFERED, *decide, *reach_outside}
     every_tool = [tool.name for tool in default_registry().all()]
@@ -265,5 +266,5 @@ def test_the_real_command_speaks_mcp(
 
     # All but the one about our own chat, the four that decide, and the
     # six that reach outside the project.
-    assert count == len(default_registry().all()) - len(NOT_OFFERED) - 4 - 6
+    assert count == len(default_registry().all()) - len(NOT_OFFERED) - 4 - 7
     assert text.startswith("library: 2 classes")

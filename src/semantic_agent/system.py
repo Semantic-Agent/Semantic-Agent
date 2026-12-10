@@ -18,6 +18,9 @@ Example ``config.toml``::
     [you]
     name = "Ann"
 
+    [alignments]
+    license = "https://creativecommons.org/licenses/by/4.0/"
+
     [models.local]
     provider = "openai"
     base_url = "http://localhost:8000/v1"
@@ -109,6 +112,18 @@ DEFAULT_SYSTEM_CONFIG = f"""\
 # max_seconds = 600
 # outline_classes = 150 # how much of each class hierarchy agents are shown up front
 # auto_memory = false   # true: the assistant may ask by itself to verify a block
+
+# What an alignment says about itself when it is written as an SSSOM table
+# ('semantic-agent alignment export ID --to FILE.sssom.tsv').
+# license: the licence of your mappings, as the address of its text. The
+# format requires one, and only you can give it: without it such an export stops.
+# base: the beginning of the address that identifies an exported alignment;
+# the alignment's id is added, so it ends with "/" or "#". Without it a
+# placeholder is written.
+#
+# [alignments]
+# license = "https://creativecommons.org/licenses/by/4.0/"
+# base = "https://example.org/mappings/"
 """
 
 

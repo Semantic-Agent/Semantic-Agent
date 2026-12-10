@@ -1,11 +1,13 @@
-"""Tools about alignments: keep one, list them, show one.
+"""Tools about alignments: keep one, list them, show one, write one as a file.
 
 An alignment is a record of pairs between two ontologies of the project
-(see the ``alignments/`` folder). Three tools:
+(see the ``alignments/`` folder). Four tools:
 
-* ``save_alignment``   keep pairs between two ontologies as an alignment
-* ``list_alignments``  the alignments of the project, one line each
-* ``show_alignment``   one alignment with its pairs
+* ``save_alignment``    keep pairs between two ontologies as an alignment
+* ``list_alignments``   the alignments of the project, one line each
+* ``show_alignment``    one alignment with its pairs
+* ``export_alignment``  write one as a file for others: an SSSOM table, or
+                        the OAEI's RDF Alignment format
 
 ``save_alignment`` makes something that waits for a person's yes, as a
 proposal does: every pair it keeps is "proposed", and nothing in either
@@ -17,8 +19,15 @@ agent hands in what it found. A pair names its two things as a person or a
 model would: by the last part of an IRI, a label, or the IRI itself. Every
 pair is checked before anything is kept (``keep_alignment``).
 
-The terminal commands ``semantic-agent alignment save``, ``alignment list``
-and ``alignment show`` run these tools and print what they give.
+``export_alignment`` writes a file where it is told, which may be anywhere
+on this machine: that reaches outside the project, as ``export_ontology``
+does. So for a model it is run only after the user's yes in a chat, and not
+at all where nobody can be asked. It has no argument for the licence that
+an SSSOM table must name: that is the user's to set, in the settings.
+
+The terminal commands ``semantic-agent alignment save``, ``alignment list``,
+``alignment show`` and ``alignment export`` run these tools and print what
+they give.
 """
 
 from __future__ import annotations
@@ -36,12 +45,27 @@ from semantic_agent.alignments import (
     alignment_line,
     keep_alignment,
 )
-from semantic_agent.tools.ontology_tools import find_one_thing
-from semantic_agent.tools.registry import Arguments, Tool, ToolContext, ToolError
+from semantic_agent.alignments.export import (
+    FORM_IN_WORDS,
+    Export,
+    prepare_export,
+    write_export,
+)
+from semantic_agent.tools.ontology_tools import find_one_thing, refuse_a_file_of_an_ontology
+from semantic_agent.tools.registry import (
+    Arguments,
+    Question,
+    Tool,
+    ToolContext,
+    ToolError,
+    the_file,
+)
 
 # Imports under TYPE_CHECKING are only used by the type checker (mypy), not
 # when the program runs.
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from semantic_agent.ontology import Ontology
 
 # ---------------------------------------------------------------------------
@@ -199,6 +223,138 @@ def show_alignment(context: ToolContext, arguments: ShowAlignmentArguments) -> s
 
 
 # ---------------------------------------------------------------------------
+# export_alignment
+# ---------------------------------------------------------------------------
+
+
+class ExportAlignmentArguments(Arguments):
+    alignment: str = Field(description="The id of an alignment, such as a-3f9a1c0b72.")
+    to: str = Field(
+        description=(
+            "The file to write. Its ending names the form: .sssom.tsv (or .tsv) for an "
+            "SSSOM table, .rdf (or .xml) for the OAEI's RDF Alignment format. A path "
+            "without a folder in front is counted from the project folder."
+        )
+    )
+    accepted_only: bool = Field(
+        default=False,
+        description=(
+            "Write only the pairs the user has accepted. Left out: every pair that was "
+            "not rejected."
+        ),
+    )
+    with_rejected: bool = Field(
+        default=False,
+        description=(
+            "Keep the rejected pairs too, marked 'Not'. An SSSOM table only: the OAEI's "
+            "form has no such mark."
+        ),
+    )
+    force: bool = Field(
+        default=False,
+        description=(
+            "Replace the file if it exists. Left out, an export to a file that exists is refused."
+        ),
+    )
+
+
+def export_alignment_tool(context: ToolContext, arguments: ExportAlignmentArguments) -> str:
+    """Write an alignment as a file for others, in the form the file's ending names.
+
+    Neither the alignment nor an ontology is changed.
+
+    Returns:
+        One line that says what was written; and a line for each ontology
+        that has changed since the alignment was made, because the file
+        then describes the things as they are now.
+
+    Raises:
+        AlignmentError, OntologyError: if the export cannot be made (see
+            ``_what_to_export``).
+    """
+
+    # Looked at again here, though the user may just have been asked: the
+    # files may have changed since, and a person is not asked at all.
+    export, target, _replaces = _what_to_export(context, arguments)
+    write_export(export, target, arguments.to)
+
+    lines = [export.in_words(arguments.to)]
+    lines += [f"{name} has changed since this alignment was made" for name in export.changed]
+    return "\n".join(lines)
+
+
+def _to_export(context: ToolContext, arguments: ExportAlignmentArguments) -> Question:
+    """Say what the export would write, as a question for the user.
+
+    The user is shown the file with its full path: the assistant may have
+    named it by a short one, and they say yes to a place on their disk.
+
+    Raises:
+        AlignmentError, OntologyError: if the export cannot be made. Then
+            the user is not asked, and the model reads the error.
+    """
+
+    export, target, replaces = _what_to_export(context, arguments)
+    pairs = "1 pair" if export.written == 1 else f"{export.written} pairs"
+    replacing = ", replacing the file that is there" if replaces else ""
+    not_exported = f"the alignment {export.alignment.id} was not exported."
+    return Question(
+        shown="",  # there is nothing to read first: the question says it all
+        line=(
+            f"The assistant asks to export the alignment {export.alignment.id} "
+            f"({pairs}, as {FORM_IN_WORDS[export.form]}) to {target.resolve()}{replacing}."
+        ),
+        not_done=not_exported,
+        undecided=not_exported,
+    )
+
+
+def _what_to_export(
+    context: ToolContext, arguments: ExportAlignmentArguments
+) -> tuple[Export, Path, bool]:
+    """Return the export made ready, the file it would write, and whether it would replace one.
+
+    Everything that makes the export impossible is looked for here, before
+    the user is asked and before anything is written.
+
+    Raises:
+        AlignmentError: if there is no such alignment, or it cannot be
+            written in the form asked for (see ``prepare_export``); if the
+            file is a folder, or exists and is not to be replaced.
+        OntologyError: if the file is a file of an ontology.
+    """
+
+    workspace = context.workspace
+    to = arguments.to  # the file as it was written: every message names it so
+    export = prepare_export(
+        workspace,
+        arguments.alignment,
+        to,
+        accepted_only=arguments.accepted_only,
+        with_rejected=arguments.with_rejected,
+    )
+    target = the_file(context, to)
+
+    # Never over a file of an ontology, as for the export of an ontology.
+    refuse_a_file_of_an_ontology(workspace, to, target)
+
+    if target.is_dir():
+        msg = f"{to} is a folder; name a file to write"
+        raise ToolError(msg)
+
+    replaces = target.exists()
+    if replaces and not arguments.force:
+        # A person replaces a file with an option of the command; a model
+        # with an argument of the tool, and then the user is asked.
+        msg = f"{to} already exists; "
+        raise ToolError(
+            msg + "pass --force to replace it",
+            for_a_model=msg + "set force to true to ask the user to replace it",
+        )
+    return export, target, replaces
+
+
+# ---------------------------------------------------------------------------
 # The tools of this file
 # ---------------------------------------------------------------------------
 
@@ -243,5 +399,28 @@ TOOLS = [
         ),
         parameters=ShowAlignmentArguments,
         handler=show_alignment,
+    ),
+    Tool(
+        name="export_alignment",
+        group="alignments",
+        # A file is written where the call says, which may be anywhere on
+        # this machine: that reaches outside the project.
+        effect="outside",
+        command="alignment export",
+        description=(
+            "Ask to write an alignment as a file for other people and programs. The user "
+            "is asked first, with the full path of the file, and it is done only if they "
+            "say yes. The ending of the file names the form: .sssom.tsv (or .tsv) for an "
+            "SSSOM table, .rdf (or .xml) for the RDF Alignment format of the OAEI. Every "
+            "pair that was not rejected is written, with its confidence; accepted_only "
+            "writes the accepted pairs alone. An SSSOM table names the licence of the "
+            "user's mappings, which only the user can set, in the settings; without one "
+            "you are told so. A path without a folder in front is counted from the "
+            "project folder. A file that exists is replaced only if you set force to "
+            "true. Neither the alignment nor an ontology is changed."
+        ),
+        parameters=ExportAlignmentArguments,
+        handler=export_alignment_tool,
+        question=_to_export,
     ),
 ]

@@ -438,10 +438,10 @@ def test_proposal_problems_come_back_as_explanations(context: ToolContext) -> No
 TOOLS_THAT_DECIDE = {"accept_proposal", "reject_proposal", "verify_block", "unverify_block"}
 
 # The tools that reach outside the project: two start and stop a server on
-# this machine, one writes a file where it is told to, one reads a file from
-# anywhere into the project, one runs a specialist on a model, one reads a
-# file that lies outside the project. They decide nothing, and are asked for
-# in the same way.
+# this machine, two write a file where they are told to (an ontology, an
+# alignment), one reads a file from anywhere into the project, one runs a
+# specialist on a model, one reads a file that lies outside the project.
+# They decide nothing, and are asked for in the same way.
 TOOLS_THAT_REACH_OUTSIDE = {
     "start_endpoint",
     "stop_endpoint",
@@ -449,6 +449,7 @@ TOOLS_THAT_REACH_OUTSIDE = {
     "add_ontology",
     "run_agent",
     "read_outside_file",
+    "export_alignment",
 }
 
 
@@ -586,6 +587,10 @@ def arguments_for_every_tool(
         },
         "list_alignments": {},
         "show_alignment": {"alignment": "a-0000000000"},
+        # Never run here, for want of a yes, and there is no alignment to
+        # write: no file is written. With one, it is run in
+        # test_alignment_export.py.
+        "export_alignment": {"alignment": "a-0000000000", "to": "pairs.rdf"},
         # A file of the project is read without a question.
         "read_file": {"file": "library.ttl"},
         # Never run here, for want of a yes. The file is one that is there

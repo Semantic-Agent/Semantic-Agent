@@ -581,6 +581,9 @@ def test_without_a_name_the_alignment_is_made_by_user(project: Workspace) -> Non
 def test_keeping_an_alignment_proposes_and_the_other_two_only_look() -> None:
     registry = default_registry()
     by_name = {tool.name: tool for tool in registry.all() if tool.group == "alignments"}
+    # A fourth tool of the group writes an alignment as a file: it reaches
+    # outside the project, and has tests of its own (test_alignment_export.py).
+    assert by_name.pop("export_alignment").effect == "outside"
 
     assert sorted(by_name) == ["list_alignments", "save_alignment", "show_alignment"]
     assert by_name["save_alignment"].effect == "propose"

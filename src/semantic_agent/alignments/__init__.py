@@ -11,6 +11,8 @@ The files in this folder:
 * ``store.py``  keeps alignments on disk, one JSON file each
 * ``make.py``   checks the pairs that are handed in, and keeps them as an alignment
 * ``show.py``   writes an alignment as text for a person or a model to read
+* ``export.py`` writes an alignment as a file for others: an SSSOM table, or
+                the OAEI's RDF Alignment format
 
 Other parts of the program import from here, for example::
 

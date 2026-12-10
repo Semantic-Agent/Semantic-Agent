@@ -66,6 +66,7 @@ from semantic_agent.tools.registry import (
 # when the program runs.
 if TYPE_CHECKING:
     from semantic_agent.ontology import Expression
+    from semantic_agent.workspace import Workspace
 
 # A record of any of the three sorts of named thing.
 Record = ClassRecord | PropertyRecord | IndividualRecord
@@ -687,23 +688,10 @@ def _where_to_export(context: ToolContext, arguments: ExportOntologyArguments) -
     # (The message is made from the path as it was written.)
     rdflib_format_of(Path(to))
 
-    # Your own file of an ontology is never written to, by an export
-    # either; nor is a file that the project keeps for an ontology. That
-    # holds for every ontology of the project, not only the one exported:
-    # with force, the export would otherwise replace another one's file.
-    # (`resolve()` gives the full path, so "./a.owl" and "a.owl" compare equal.)
-    # The removed lists and the manifest are not looked for: their endings
-    # are not those of an RDF format, so an export to one of them is refused
-    # in any case.
-    for other in workspace.config.ontologies:
-        origin = workspace.ontology_origin(other)
-        if origin.exists() and target.resolve() == origin.resolve():
-            msg = f"{to} is your own file of '{other}'; export to another file"
-            raise OntologyError(msg)
-        kept = [workspace.ontology_base(other), workspace.ontology_overlay(other)]
-        if target.resolve() in [path.resolve() for path in kept]:
-            msg = f"{to} is a file that the project keeps of '{other}'; export to another file"
-            raise OntologyError(msg)
+    # Never over a file of an ontology. (The removed lists and the manifest
+    # are not looked for: their endings are not those of an RDF format, so
+    # an export to one of them is refused in any case.)
+    refuse_a_file_of_an_ontology(workspace, to, target)
 
     if target.is_dir():
         msg = f"{to} is a folder; name a file to write"
@@ -719,6 +707,32 @@ def _where_to_export(context: ToolContext, arguments: ExportOntologyArguments) -
             for_a_model=msg + "set force to true to ask the user to replace it",
         )
     return target, replaces
+
+
+def refuse_a_file_of_an_ontology(workspace: Workspace, to: str, target: Path) -> None:
+    """Make sure that an export to ``target`` would not write over a file of an ontology.
+
+    Your own file of an ontology is never written to, by an export either;
+    nor is a file that the project keeps for an ontology. That holds for
+    every ontology of the project, not only one that is exported: with
+    force, an export would otherwise replace another one's file. An export
+    of an alignment asks here too. ``to`` is the file as it was written:
+    the message names it so.
+
+    Raises:
+        OntologyError: if ``target`` is such a file.
+    """
+
+    # (`resolve()` gives the full path, so "./a.owl" and "a.owl" compare equal.)
+    for other in workspace.config.ontologies:
+        origin = workspace.ontology_origin(other)
+        if origin.exists() and target.resolve() == origin.resolve():
+            msg = f"{to} is your own file of '{other}'; export to another file"
+            raise OntologyError(msg)
+        kept = [workspace.ontology_base(other), workspace.ontology_overlay(other)]
+        if target.resolve() in [path.resolve() for path in kept]:
+            msg = f"{to} is a file that the project keeps of '{other}'; export to another file"
+            raise OntologyError(msg)
 
 
 # ---------------------------------------------------------------------------

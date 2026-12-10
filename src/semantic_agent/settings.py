@@ -43,6 +43,7 @@ from typing import Annotated, Any, Literal, Self
 from urllib.parse import urlsplit, urlunsplit
 
 from pydantic import (
+    AfterValidator,
     BaseModel,
     ConfigDict,
     Field,
@@ -310,8 +311,66 @@ class YouConfig(StrictModel):
     name: str | None = Field(default=None, min_length=1)
 
 
+def _a_full_address(value: str) -> str:
+    """Check that ``value`` is a full address, such as ``https://example.org/x``.
+
+    The table ``[alignments]`` holds addresses that go into a file for
+    others as they are. A full address begins with a scheme ("https:",
+    "urn:") and has no space in it; a short name such as "CC-BY-4.0" is not one.
+    """
+
+    if not re.fullmatch(r"[A-Za-z][A-Za-z0-9+.-]*:\S+", value):
+        msg = (
+            "write a full address, such as https://creativecommons.org/licenses/by/4.0/; "
+            f"'{value}' is not one"
+        )
+        raise ValueError(msg)
+    return value
+
+
+def _a_beginning_of_addresses(value: str) -> str:
+    """Check that ``value`` is a full address to which an id can be added.
+
+    The alignment's id is written right after it, so it has to end with
+    "/" or "#": "https://example.org/mappings/" gives
+    "https://example.org/mappings/a-3f9a1c0b72".
+    """
+
+    _a_full_address(value)
+    if not value.endswith(("/", "#")):
+        msg = f"end it with '/' or '#': the alignment's id is added right after it ('{value}')"
+        raise ValueError(msg)
+    return value
+
+
+# `AfterValidator` adds a check of our own to a type: pydantic runs the
+# function on every value of that type.
+FullAddress = Annotated[str, AfterValidator(_a_full_address)]
+BeginningOfAddresses = Annotated[str, AfterValidator(_a_beginning_of_addresses)]
+
+
+class AlignmentsConfig(StrictModel):
+    """The ``[alignments]`` table: what an alignment written for others says about itself.
+
+    Both lines go into an SSSOM table (see ``alignments/export.py``)::
+
+        [alignments]
+        license = "https://creativecommons.org/licenses/by/4.0/"
+        base = "https://example.org/mappings/"
+    """
+
+    # The licence of your mappings: the address of its text. The SSSOM
+    # format requires one, and only you can give it: without it, an export
+    # as an SSSOM table stops. (The word is spelt as the format spells it.)
+    license: FullAddress | None = None
+
+    # The beginning of the address that identifies an exported alignment;
+    # the alignment's id is added to it. Without it, a placeholder is used.
+    base: BeginningOfAddresses | None = None
+
+
 class SettingsTables(StrictModel):
-    """The tables a settings file may hold: ``[you]``, models by name, and ``[agents]``.
+    """The tables a settings file may hold: ``[you]``, models, ``[agents]``, ``[alignments]``.
 
     The system settings file and a workspace's manifest both build on this
     class; the manifest adds tables of its own.
@@ -321,6 +380,7 @@ class SettingsTables(StrictModel):
     # `default_factory=dict` means: if the table is missing, use an empty dict.
     models: dict[Name, ModelConfig] = Field(default_factory=dict)
     agents: AgentsConfig = Field(default_factory=AgentsConfig)
+    alignments: AlignmentsConfig = Field(default_factory=AlignmentsConfig)
 
 
 # ---------------------------------------------------------------------------
@@ -336,9 +396,11 @@ class Settings:
     your_name: str | None  # ``[you] name``; None if no file gives one
     models: dict[str, ModelConfig]  # every model that can be used, by name
     agents: AgentsConfig  # what agents use unless told otherwise
+    alignments: AlignmentsConfig  # what an exported alignment says about itself
 
     # Where each value came from: BUILT_IN, SYSTEM or PROJECT. The keys are
-    # written as in the files: "you.name", "models.claude", "agents.max_steps".
+    # written as in the files: "you.name", "models.claude", "agents.max_steps",
+    # "alignments.license".
     origins: dict[str, str]
 
     def chosen_from(self) -> list[str]:
@@ -370,6 +432,7 @@ def layer_settings(system: SettingsTables, project: SettingsTables) -> Settings:
     * **Agent settings.** Each one is taken from the project if the project
       wrote it, else from the system if the system wrote it, else it keeps
       its built-in value.
+    * **The lines about alignments.** Each one in the same way.
     """
 
     origins: dict[str, str] = {}
@@ -418,7 +481,22 @@ def layer_settings(system: SettingsTables, project: SettingsTables) -> Settings:
     # Fields that are not in `written` get their built-in value here.
     agents = AgentsConfig.model_validate(written)
 
-    return Settings(your_name=your_name, models=models, agents=agents, origins=origins)
+    # The lines about alignments, one by one, in the same way.
+    written = {}
+    for field in AlignmentsConfig.model_fields:
+        if field in project.alignments.model_fields_set:
+            written[field] = getattr(project.alignments, field)
+            origins[f"alignments.{field}"] = PROJECT
+        elif field in system.alignments.model_fields_set:
+            written[field] = getattr(system.alignments, field)
+            origins[f"alignments.{field}"] = SYSTEM
+        else:
+            origins[f"alignments.{field}"] = BUILT_IN
+    alignments = AlignmentsConfig.model_validate(written)
+
+    return Settings(
+        your_name=your_name, models=models, agents=agents, alignments=alignments, origins=origins
+    )
 
 
 def tables_in_short(tables: SettingsTables) -> str:
@@ -436,6 +514,9 @@ def tables_in_short(tables: SettingsTables) -> str:
         parts.append("[agents] sets " + ", ".join(written))
     if tables.you.name is not None:
         parts.append("[you] sets name")
+    written = sorted(tables.alignments.model_fields_set)
+    if written:
+        parts.append("[alignments] sets " + ", ".join(written))
     return "; ".join(parts) or "no settings"
 
 

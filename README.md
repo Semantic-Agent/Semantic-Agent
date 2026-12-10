@@ -353,6 +353,80 @@ An assistant has the same three as tools: `save_alignment`, `list_alignments` an
 `show_alignment`. A pair it keeps is marked as found by an agent, and waits for you like
 any other.
 
+### Writing an alignment as a file for others
+
+An alignment can be written in the two forms that other people and programs read. The
+ending of the file chooses the form:
+
+```bash
+uv run semantic-agent alignment export a-3f9a1c0b72 --to cmt-conference.sssom.tsv   # an SSSOM table
+uv run semantic-agent alignment export a-3f9a1c0b72 --to cmt-conference.rdf         # the OAEI's form
+```
+
+| Ending | Form | Read by |
+|---|---|---|
+| `.sssom.tsv`, `.tsv` | an [SSSOM](https://w3id.org/sssom/spec) table: a head of a few lines, each behind a `#`, and one row for each pair | the SSSOM tools, a spreadsheet |
+| `.rdf`, `.xml` | the RDF Alignment format of the Alignment API | the Ontology Alignment Evaluation Initiative (OAEI) and MELT, which take a matcher's alignment and give their reference alignments in it |
+
+Every pair that was not rejected is written, with its confidence. `--accepted-only` writes
+the pairs you accepted alone. `--with-rejected` keeps the rejected ones in an SSSOM table,
+marked `Not`; the OAEI's form has no such mark. A file that exists is replaced only with
+`--force`, and an export is never written over a file of an ontology. Neither the alignment
+nor an ontology is changed.
+
+```
+#curie_map:
+#  cmt: http://cmt#
+#  conference: http://conference#
+#mapping_set_id: https://w3id.org/sssom/mappings/a-3f9a1c0b72
+#mapping_set_description: cmt (http://cmt) and conference (http://conference), kept on 2026-12-10 as alignment a-3f9a1c0b72
+#license: https://creativecommons.org/licenses/by/4.0/
+#subject_type: owl class
+#object_type: owl class
+#mapping_tool: semantic-agent
+#mapping_tool_version: 0.1.0
+#mapping_date: 2026-12-10
+subject_id      subject_label   predicate_id      object_id                 mapping_justification          confidence
+cmt:Author      Author          skos:exactMatch   conference:Author         semapv:ManualMappingCuration   1
+cmt:Document                    skos:narrowMatch  conference:Paper          semapv:ManualMappingCuration   1
+cmt:Paper                       skos:broadMatch   conference:Contribution   semapv:ManualMappingCuration   1
+```
+
+(The columns are separated by tabs; they are lined up here for reading.)
+
+**An SSSOM table must name the licence of your mappings**, and only you can give it. Write
+it once in the settings, of a project or of all your work, as the address of the licence's
+text; or give it for one export with `--license ADDRESS`. Without either, the export stops
+and says so. The OAEI's form has no place for a licence and asks for none.
+
+```toml
+[alignments]
+license = "https://creativecommons.org/licenses/by/4.0/"
+base = "https://example.org/mappings/"     # optional, see below
+```
+
+| In the table | Holds |
+|---|---|
+| a thing | its short name, `prefix:name`. The prefix of an ontology's things is the ontology's name in the project. A thing in another namespace takes the prefix its file declares. A thing for which neither gives a prefix stops the export, and the message names it: the format takes short names only, and a prefix is not made up |
+| `predicate_id` | `skos:exactMatch` for the same; `skos:broadMatch` for a first thing that is narrower (`Paper skos:broadMatch Contribution`: Contribution is the broader one); `skos:narrowMatch` for one that is broader |
+| `mapping_justification` | how the pair was found: `semapv:ManualMappingCuration` by hand, `semapv:AgentBasedMatching` by an agent |
+| `subject_type`, `object_type` | `owl class`, `owl object property` and so on; written once in the head when every row has the same |
+| `reviewer_label` | who decided the pair |
+| `confidence`, `comment` | the confidence the program set; the pair's reason |
+| `mapping_set_id` | the line `base` of `[alignments]` with the alignment's id after it. Without that line a placeholder is written, under `https://w3id.org/sssom/mappings/`, where nothing is to be found |
+
+The table is written in the form the specification calls canonical: the rows sorted, the
+columns in the specification's order, a column left out if no row has a value for it. Two
+exports of one alignment are the same file.
+
+In the OAEI's form each ontology is named by its own IRI, so an ontology that states none
+stops the export. A pair has `=`, `<` or `>`: `<` says that the first thing is the narrower
+one, as `alignment show` writes it.
+
+An assistant has the tool `export_alignment`. It writes a file where it is told to, so in a
+chat you are asked first, with the full path; in `-p`, in a specialist's run and through
+the MCP server it is not run. It cannot set the licence.
+
 ## Memory
 
 A project has two memories.
@@ -409,14 +483,16 @@ files:
 
 | File | Holds | For |
 |---|---|---|
-| `~/.semantic-agent/config.toml` | `[you]`, `[models.NAME]`, `[agents]` | all your work: the *system* settings |
-| `.semantic-space/config.toml` in a project, the manifest | `[you]`, `[models.NAME]`, `[agents]` (and the ontologies and endpoints) | that one *project* |
+| `~/.semantic-agent/config.toml` | `[you]`, `[models.NAME]`, `[agents]`, `[alignments]` | all your work: the *system* settings |
+| `.semantic-space/config.toml` in a project, the manifest | `[you]`, `[models.NAME]`, `[agents]`, `[alignments]` (and the ontologies and endpoints) | that one *project* |
 
 A project reads both. Every model of both files can be used; a model in the manifest
 replaces a system model of the same name. Each value of `[agents]` is taken from the manifest
 if it is written there, else from the system file, else it keeps its built-in value. So a
 model server is declared once, in the system file, and a single project can still say
-otherwise.
+otherwise. The two lines of `[alignments]`, the licence and the base of an alignment
+written for others, are taken in the same way (see "Writing an alignment as a file for
+others").
 
 ```bash
 uv run semantic-agent config --create                   # write a starter ~/.semantic-agent/config.toml

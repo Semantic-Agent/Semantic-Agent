@@ -337,6 +337,9 @@ ASSISTANT = Agent(
         "save_alignment",
         "list_alignments",
         "show_alignment",
+        # Writing an alignment as a file for others: a file is written where
+        # the call says, so it is asked for, as the export of an ontology is.
+        "export_alignment",
         # Reading a file of the user's: one in the project folder freely,
         # one anywhere else only after their yes. Some files are never
         # read (see files.py).
