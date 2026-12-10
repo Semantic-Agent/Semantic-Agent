@@ -296,6 +296,11 @@ ASSISTANT = Agent(
         "list_agents",
         "show_agent",
         "run_agent",
+        # Reading a file of the user's: one in the project folder freely,
+        # one anywhere else only after their yes. Some files are never
+        # read (see files.py).
+        "read_file",
+        "read_outside_file",
     ),
     result=NoResult,
     check=_talks,

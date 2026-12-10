@@ -37,6 +37,7 @@ from semantic_agent.tools import (
     agent_tools,
     block_tools,
     endpoint_tools,
+    file_tools,
     memory_tools,
     ontology_tools,
     project_tools,
@@ -68,6 +69,7 @@ def default_registry() -> ToolRegistry:
             *endpoint_tools.TOOLS,
             *run_tools.TOOLS,
             *agent_tools.TOOLS,
+            *file_tools.TOOLS,
         ]
     )
 

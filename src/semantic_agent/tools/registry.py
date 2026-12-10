@@ -259,6 +259,12 @@ class Tool:
     # for the user. None for a tool that is never asked about.
     question: Callable[[ToolContext, Any], Question] | None = None
 
+    # True for a tool whose answer is given to a model whole, however long
+    # it is. Every other answer is cut after ``MOST_CHARACTERS``. Only the
+    # tools that read a file say so: they have a limit of their own, and
+    # half a file is of no use.
+    whole: bool = False
+
     def schema(self) -> dict[str, Any]:
         """Return the JSON Schema of the arguments.
 
@@ -366,7 +372,8 @@ class ToolRegistry:
             context, name, arguments, origin_level=DETAIL if for_a_model else logging.DEBUG
         )
         if for_a_model:
-            result = _for_a_model(result, context)
+            tool = self.find(name)
+            result = _for_a_model(result, context, whole=tool is not None and tool.whole)
         seconds = monotonic() - started
 
         # The less detailed level: the tool, its arguments on one line, and
@@ -612,7 +619,32 @@ def _argument_as_text(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False)
 
 
-def _for_a_model(result: ToolResult, context: ToolContext) -> ToolResult:
+def the_file(context: ToolContext, written: str) -> Path:
+    """Return the file that a path names, as its reader means it.
+
+    A person types a path at the terminal, and it is read as the terminal
+    reads it: from the folder they are in.
+
+    A model does not know where the program runs, so its path is counted
+    from the project folder. It may also hand back a path as a tool wrote
+    it for a model: with ``<workspace>`` for the project folder and ``~``
+    for the home folder (see ``_without_full_paths``).
+
+    Every tool that takes the path of a file reads it with this function:
+    ``export_ontology``, ``add_ontology``, and the tools that read a file.
+    """
+
+    if context.read_by_a_person:
+        return Path(written)
+
+    root = context.workspace.root
+    if written == "<workspace>" or written.startswith("<workspace>/"):
+        return root / written.removeprefix("<workspace>").lstrip("/")
+    path = Path(written).expanduser()  # "~" becomes the home folder
+    return path if path.is_absolute() else root / path
+
+
+def _for_a_model(result: ToolResult, context: ToolContext, *, whole: bool = False) -> ToolResult:
     """Make the result of a tool ready to be given to a language model.
 
     Three things are done, in this order:
@@ -620,13 +652,18 @@ def _for_a_model(result: ToolResult, context: ToolContext) -> ToolResult:
     * a problem the tool found becomes the last line of the text, so that
       the model reads it;
     * full paths are shortened (see ``_without_full_paths``);
-    * a text that is too long is cut (see ``_within_the_limit``).
+    * a text that is too long is cut (see ``_within_the_limit``), unless
+      the tool gives its answer whole (``Tool.whole``).
     """
 
     text = result.text
     if result.problem:
         text = f"{text}\n{result.problem}"
-    text = _within_the_limit(_without_full_paths(text, context))
+    text = _without_full_paths(text, context)
+    # An answer that could not be given (`ok` is False) is an explanation,
+    # and is cut like any other.
+    if not (whole and result.ok):
+        text = _within_the_limit(text)
     return ToolResult(ok=result.ok, text=text, problem=_without_full_paths(result.problem, context))
 
 

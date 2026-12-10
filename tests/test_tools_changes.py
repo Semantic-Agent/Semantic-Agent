@@ -439,14 +439,16 @@ TOOLS_THAT_DECIDE = {"accept_proposal", "reject_proposal", "verify_block", "unve
 
 # The tools that reach outside the project: two start and stop a server on
 # this machine, one writes a file where it is told to, one reads a file from
-# anywhere into the project, one runs a specialist on a model. They decide
-# nothing, and are asked for in the same way.
+# anywhere into the project, one runs a specialist on a model, one reads a
+# file that lies outside the project. They decide nothing, and are asked for
+# in the same way.
 TOOLS_THAT_REACH_OUTSIDE = {
     "start_endpoint",
     "stop_endpoint",
     "export_ontology",
     "add_ontology",
     "run_agent",
+    "read_outside_file",
 }
 
 
@@ -574,6 +576,11 @@ def arguments_for_every_tool(
         "show_agent": {"agent": "explorer"},
         # Never run here either: no model is asked.
         "run_agent": {"agent": "explorer", "goal": "Which kinds of Book are there?"},
+        # A file of the project is read without a question.
+        "read_file": {"file": "library.ttl"},
+        # Never run here, for want of a yes. The file is one that is there
+        # and lies outside the project: the file of these tests itself.
+        "read_outside_file": {"file": __file__},
     }
 
 

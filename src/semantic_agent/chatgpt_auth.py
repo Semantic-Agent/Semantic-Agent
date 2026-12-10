@@ -144,6 +144,17 @@ class Accounts(BaseModel):
                 temporary.unlink(missing_ok=True)
 
 
+def sign_in_folder() -> Path:
+    """Return the private folder that holds the saved sign-in. It may not exist yet.
+
+    For whoever must know where the tokens are without reading them: the
+    tools that read a file for a model never read anything in this place
+    (see ``files.py``).
+    """
+
+    return _directory()
+
+
 def _directory() -> Path:
     """Return the private folder that holds ``accounts.json``. It may not exist yet."""
 

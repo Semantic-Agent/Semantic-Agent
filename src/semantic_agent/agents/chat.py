@@ -69,6 +69,7 @@ from semantic_agent.blocks import BlockStore, block_as_text, unverify_block, ver
 from semantic_agent.check import check_as_text
 from semantic_agent.debug import in_one_line
 from semantic_agent.errors import SemanticAgentError
+from semantic_agent.files import FileError, text_of
 from semantic_agent.lock import project_lock
 from semantic_agent.memory import refresh_running_endpoints
 from semantic_agent.proposals import (
@@ -198,10 +199,6 @@ def _how_it_is_typed(word: str) -> str:
     msg = f"the help has no line that says how /{word} is typed"
     raise LookupError(msg)
 
-
-# The largest file /file attaches, in characters. Everything attached is
-# sent to the model with every later message, so it has to stay modest.
-_FILE_LIMIT = 200_000
 
 # The levels of effort Claude knows (the same as ModelConfig.effort allows).
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
@@ -1651,17 +1648,14 @@ class ChatSession:
             ChatError: if the file cannot be read, is not text, or is too long.
         """
 
+        # The file is read and checked by the function that the assistant's
+        # tools use too (files.py), so that all take the same files. The
+        # list of files that are never read for a model does not hold
+        # here: what the person attaches themselves is their decision.
         try:
-            text = path.read_text(encoding="utf-8")
-        except OSError as error:
-            msg = f"cannot read {path}: {error.strerror or error}"
-            raise ChatError(msg) from error
-        except UnicodeDecodeError as error:
-            msg = f"{path} is not a text file."
-            raise ChatError(msg) from error
-        if len(text) > _FILE_LIMIT:
-            msg = f"{path.name} has {len(text)} characters; at most {_FILE_LIMIT} can be attached."
-            raise ChatError(msg)
+            text = text_of(path, done="attached")
+        except FileError as error:
+            raise ChatError(str(error)) from error
 
         # The text goes on as it is: a space or a tab at its end may be
         # part of what it says (the empty last column of a table's last

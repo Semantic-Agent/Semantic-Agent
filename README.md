@@ -568,6 +568,13 @@ no conversation to choose in, so there it takes `--model NAME`.
   you want instead:`. After a yes the specialist's steps appear as they happen, as `agent run`
   prints them, and the assistant is given the result. Ctrl-C stops the specialist and the
   assistant's turn.
+- **The assistant can read a file.** A text file in the project folder, such as notes beside
+  the ontologies, it reads by itself (`read_file`). For a file anywhere else it asks
+  (`read_outside_file`): `The assistant asks to read the file /home/ann/notes/loans.md (3214
+  characters). Its content goes to the model. [y]es / [n]o, or type what you want instead:`.
+  Only a yes reads it. Either way it takes what `/file` takes: text of at most 200,000
+  characters. Some files it never reads, whatever you answer: see "Files the assistant never
+  reads" below.
 - **Ctrl-C stops the assistant's current turn**, and the chat goes on. Ctrl-D or `/quit` ends it.
 
 Lines that start with `/` are carried out by the program and never sent to the model:
@@ -792,29 +799,53 @@ reject), `decide` (it carries a decision out: `accept_proposal`, `reject_proposa
 `verify_block` and `unverify_block`) or `outside` (it reaches outside the project:
 `start_endpoint` and `stop_endpoint` start and stop a server on this machine,
 `export_ontology` writes a file where it is told to, `add_ontology` takes an ontology
-file from anywhere on your disk into the project, and `run_agent` runs a specialist on a
-model, which costs money or uses your plan). An
+file from anywhere on your disk into the project, `run_agent` runs a specialist on a
+model, which costs money or uses your plan, and `read_outside_file` reads a file that lies
+outside the project folder). An
 assistant runs a tool that decides, or reaches outside, only after your yes, in a chat, and
 never where nobody can be asked. Beside them stand the terminal command that does the same
 as the tool (`block get --about` for `get_block_about`; `-` where there is none), and the
 tool's level in each of three modes, `manual`, `auto` and `-p`: whether an assistant may call it
-by itself. Every tool is `free` in all three but the four that decide and the five that reach
+by itself. Every tool is `free` in all three but the four that decide and the six that reach
 outside, which are `ask` in
 `manual` mode (a chat), `judge` in `auto` mode (not built yet) and `never` in `-p`. `tool show` prints what a language model
 is told about a tool: its description and the JSON Schema of its arguments, under two lines
 with the command and the levels. Every command that has a tool does its work by running it,
 so that you and an assistant get the same text. Where the two need different words, each gets
-their own: after an error you are told a command to type, a model a tool to call. One tool has
-no command:
+their own: after an error you are told a command to type, a model a tool to call. Three tools
+have no command.
 `show_cost` tells an assistant how many tokens its chat has used so far, which `/cost` tells
-you in a chat; a chat program on the MCP server is not offered it. A result that is given to a
+you in a chat; a chat program on the MCP server is not offered it. `read_file` and
+`read_outside_file` read a file for the assistant; at the terminal you read a file with your
+own programs, and in a chat you attach one with `/file`. A result that is given to a
 model is cut after 40,000 characters, with a last line that says so; at the terminal you get
-it whole. `tool run` takes the arguments as words, each `ARG=VALUE`, or all of them as JSON
+it whole. A file that was read is given whole. `tool run` takes the arguments as words, each `ARG=VALUE`, or all of them as JSON
 after `--args`, as a model writes them. A tool that takes a while, such as `start_endpoint`
 or `run_agent`, prints lines while it works, as its command does; what a model would get
 follows them. It exits with status 1 if the
 tool could not do what was asked. What a tool returns goes to a model, so it never holds the
 full path of the project or of your home folder: they are written as `<workspace>` and `~`.
+
+### Files the assistant never reads
+
+The two tools that read a file hold some files back themselves. Such a file is refused before
+you are asked, in every mode and through the MCP server, whatever you would answer:
+
+| | Never read |
+|---|---|
+| This program's own files | the saved ChatGPT sign-in, the system workspace `~/.semantic-agent/`, and `.semantic-space/` of any project (the assistant has tools for what it holds) |
+| Places in your home folder | `.ssh/`, `.gnupg/`, `.aws/`, `.azure/`, `.kube/`, `.docker/`, `.config/gcloud/`, `.config/gh/`, `.config/syncthing/`, `.password-store/`, `.local/share/keyrings/`, `.mozilla/`, `.config/google-chrome/`, `.config/chromium/`, `.claude/`, `.claude.json`, `.codex/`, `.netrc`, `.pgpass`, `.git-credentials`, `.npmrc`, `.pypirc`, `.bash_history`, `.zsh_history`, `.python_history` |
+| Places of the system | `/proc/`, `/sys/`, `/dev/`, `/run/`, `/etc/shadow`, `/etc/gshadow`, `/etc/sudoers`, `/etc/sudoers.d/`, `/etc/ssh/`, and anything that is not an ordinary file |
+| By name, wherever the file is | a file inside a folder named `.git`, `.ssh`, `.gnupg` or `.aws`; `.env` and any name that begins with `.env.`; `.netrc`, `.pgpass`, `.git-credentials`, `.npmrc`, `.pypirc`, `.htpasswd`; `id_rsa`, `id_dsa`, `id_ecdsa`, `id_ed25519`; a name that ends in `.pem`, `.key`, `.p12`, `.pfx`, `.jks`, `.keystore` or `.kdbx`; `credentials`, `credentials.json`, `secrets.json`, `secrets.yaml`, `secrets.yml`, `secrets.toml`, `token.json`, `accounts.json` |
+| By what the file holds | a private key, under whatever name |
+
+A path is looked at as it is written and as it really is, with every link followed: a link in
+the project folder that points to such a file does not open it. A link to any other file
+outside the project counts as a file outside the project, and is asked about.
+
+The list cannot know a password that stands in ordinary notes. And a file that is on it by
+mistake, such as a public certificate that ends in `.pem`, is refused too: attach it yourself
+with `/file`. The list holds the assistant back, never you.
 
 ### Making a tool stricter in one project
 

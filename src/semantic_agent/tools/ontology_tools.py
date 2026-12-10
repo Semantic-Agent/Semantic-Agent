@@ -53,7 +53,14 @@ from semantic_agent.ontology.formats import rdflib_format_of
 from semantic_agent.ontology.records import short_name
 from semantic_agent.ontology.tree import class_tree, classes_standing_alone
 from semantic_agent.state import add_ontology, name_to_add_as, shown_path
-from semantic_agent.tools.registry import Arguments, Question, Tool, ToolContext, ToolError
+from semantic_agent.tools.registry import (
+    Arguments,
+    Question,
+    Tool,
+    ToolContext,
+    ToolError,
+    the_file,
+)
 
 # Imports under TYPE_CHECKING are only used by the type checker (mypy), not
 # when the program runs.
@@ -674,7 +681,7 @@ def _where_to_export(context: ToolContext, arguments: ExportOntologyArguments) -
     workspace = context.workspace
     workspace.require_ontology(arguments.ontology)
     to = arguments.to  # the file as it was written: every message names it so
-    target = _the_file(context, to)
+    target = the_file(context, to)
 
     # The ending chooses the format; one that names none is refused here.
     # (The message is made from the path as it was written.)
@@ -714,28 +721,6 @@ def _where_to_export(context: ToolContext, arguments: ExportOntologyArguments) -
     return target, replaces
 
 
-def _the_file(context: ToolContext, written: str) -> Path:
-    """Return the file that a path names, as its reader means it.
-
-    A person types a path at the terminal, and it is read as the terminal
-    reads it: from the folder they are in.
-
-    A model does not know where the program runs, so its path is counted
-    from the project folder. It may also hand back a path as a tool wrote
-    it for a model: with ``<workspace>`` for the project folder and ``~``
-    for the home folder (see ``_without_full_paths`` in ``registry.py``).
-    """
-
-    if context.read_by_a_person:
-        return Path(written)
-
-    root = context.workspace.root
-    if written == "<workspace>" or written.startswith("<workspace>/"):
-        return root / written.removeprefix("<workspace>").lstrip("/")
-    path = Path(written).expanduser()  # "~" becomes the home folder
-    return path if path.is_absolute() else root / path
-
-
 # ---------------------------------------------------------------------------
 # add_ontology
 # ---------------------------------------------------------------------------
@@ -772,7 +757,7 @@ def add_ontology_tool(context: ToolContext, arguments: AddOntologyArguments) -> 
         OntologyError: if the file cannot be read as an ontology.
     """
 
-    file = _the_file(context, arguments.file)
+    file = the_file(context, arguments.file)
     # The project is loaded again by ``add_ontology``, with the new ontology in it.
     workspace, name = add_ontology(context.workspace, file, arguments.name)
     ontology = workspace.load_snapshot(name).ontology
@@ -797,7 +782,7 @@ def _to_add(context: ToolContext, arguments: AddOntologyArguments) -> Question:
             user is not asked, and the model reads the error.
     """
 
-    file = _the_file(context, arguments.file)
+    file = the_file(context, arguments.file)
     # Everything that can be known without writing is looked at now: the
     # file is read, and the name is made and compared with those in use.
     name = name_to_add_as(context.workspace, file, arguments.name)
