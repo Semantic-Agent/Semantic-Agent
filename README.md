@@ -102,7 +102,8 @@ ontology out of the manifest. What the tool kept of it, its copy and the changes
 it, is moved to `.semantic-space/removed/NAME/`; your own file is not touched. Blocks and
 proposals that name the ontology stay, as records of what was done; an open proposal of it can
 no longer be accepted. The ontology also leaves the endpoint: at once if it is running,
-otherwise at its next `endpoint up`. The name is free again, so the file can be added anew.
+otherwise at its next `endpoint up`, which then prints `dropped people: no longer an ontology
+of the project`. The name is free again, so the file can be added anew.
 
 ```bash
 uv run semantic-agent remove people
@@ -809,7 +810,9 @@ no command:
 you in a chat; a chat program on the MCP server is not offered it. A result that is given to a
 model is cut after 40,000 characters, with a last line that says so; at the terminal you get
 it whole. `tool run` takes the arguments as words, each `ARG=VALUE`, or all of them as JSON
-after `--args`, as a model writes them. It exits with status 1 if the
+after `--args`, as a model writes them. A tool that takes a while, such as `start_endpoint`
+or `run_agent`, prints lines while it works, as its command does; what a model would get
+follows them. It exits with status 1 if the
 tool could not do what was asked. What a tool returns goes to a model, so it never holds the
 full path of the project or of your home folder: they are written as `<workspace>` and `~`.
 

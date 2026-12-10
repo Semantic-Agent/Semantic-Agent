@@ -497,6 +497,11 @@ def test_endpoint_up_loads_the_memory(workspace: Workspace, oxigraph_installed: 
         run(workspace, "endpoint", "down")
 
 
+# What a start of the endpoint says when it takes out the graph of the
+# ontology called library, which the project no longer has.
+DROPPED_LIBRARY = "  dropped library: no longer an ontology of the project"
+
+
 def has_the_graph_of_library(driver: EndpointDriver) -> bool:
     """Say whether the endpoint holds the graph of the ontology called library."""
 
@@ -525,15 +530,46 @@ def test_a_removed_ontology_leaves_a_stopped_endpoint_at_its_next_start(
 ) -> None:
     driver = driver_for(workspace, "main")
     try:
-        run(workspace, "endpoint", "up")
+        _code, first_start = run(workspace, "endpoint", "up")
         run(workspace, "endpoint", "down")
         # The store is kept while the server is stopped, the graph with it.
         code, _output = run(workspace, "remove", "library")
         assert code == 0
 
-        run(workspace, "endpoint", "up")
+        _code, next_start = run(workspace, "endpoint", "up")
 
         assert not has_the_graph_of_library(driver)
+        # The start says what it took away, between what it loaded and the memory.
+        assert next_start.splitlines()[1:] == [
+            DROPPED_LIBRARY,
+            "  long-term memory: 0 verified block version(s), 0 decided proposal(s)",
+        ]
+        # A start that takes nothing away says nothing of it.
+        assert "dropped" not in first_start
+    finally:
+        run(workspace, "endpoint", "down")
+
+
+def test_a_tool_run_by_hand_prints_each_line_of_a_start_once(
+    workspace: Workspace, oxigraph_installed: None
+) -> None:
+    try:
+        run(workspace, "endpoint", "up")
+        run(workspace, "endpoint", "down")
+        run(workspace, "remove", "library")
+
+        # `tool run` prints the lines as the tool shows them, and then what
+        # a model would get. That text begins with the same lines, which
+        # are not printed a second time.
+        code, output = run(workspace, "tool", "run", "start_endpoint")
+
+        assert code == 0
+        lines = output.splitlines()
+        assert lines[0].startswith("main: running at http://127.0.0.1:")
+        assert lines[1:] == [
+            DROPPED_LIBRARY,
+            "  long-term memory: 0 verified block version(s), 0 decided proposal(s)",
+        ]
     finally:
         run(workspace, "endpoint", "down")
 

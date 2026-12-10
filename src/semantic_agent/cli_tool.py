@@ -39,7 +39,13 @@ from typing import TYPE_CHECKING, Annotated, Any
 
 import typer
 
-from semantic_agent.cli_common import ProjectDir, fail, load_workspace
+from semantic_agent.cli_common import (
+    ProjectDir,
+    fail,
+    load_workspace,
+    printing_as_it_works,
+    without_what_was_shown,
+)
 from semantic_agent.tools import ToolContext, default_registry
 from semantic_agent.tools.levels import MODES, changed_by_project, level_of
 from semantic_agent.workspace import find_project
@@ -191,6 +197,9 @@ def tool_run(
     Give the tool's arguments as words, each ARG=VALUE, or all of them as
     JSON after --args. 'semantic-agent tool show NAME' lists them.
 
+    A tool that takes a while prints lines while it works, as its command
+    does; what a model would get follows them.
+
     The exit code is 1 if the tool could not do what was asked.
     """
 
@@ -215,10 +224,19 @@ def tool_run(
         if not isinstance(arguments, dict):
             fail('--args must be a JSON object, such as \'{"ontology": "people"}\'')
 
-    result = registry.run(ToolContext(workspace=ws), name, arguments)
+    # A tool that takes a while shows lines while it works: the steps of a
+    # specialist's run, the ontologies an endpoint loads. They are printed
+    # as they come, so that nobody waits in front of nothing. A model is
+    # not given them; what it gets is the text printed at the end.
+    context, shown = printing_as_it_works(ToolContext(workspace=ws))
+    result = registry.run(context, name, arguments)
     if not result.ok:
         fail(result.text)
-    typer.echo(result.text)
+    text = without_what_was_shown(result.text, shown)
+    # (A tool that showed nothing has its text printed as it is, even if
+    # it is empty.)
+    if text or not shown:
+        typer.echo(text)
 
 
 def _arguments_from_words(tool: Tool, words: list[str]) -> dict[str, Any]:

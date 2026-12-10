@@ -483,7 +483,7 @@ def test_where_nobody_can_be_asked_no_specialist_is_run_for_a_model(workspace: W
     )
 
 
-def test_tool_run_prints_what_a_model_would_get_from_run_agent(
+def test_tool_run_shows_the_specialists_steps_and_then_what_a_model_would_get(
     workspace: Workspace, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     the_specialists_model_is(monkeypatch, ScriptedProvider(list(A_RUN_THAT_FINISHES)))
@@ -491,11 +491,18 @@ def test_tool_run_prints_what_a_model_would_get_from_run_agent(
     code, output = run(workspace, "tool", "run", "run_agent", "agent=explorer", f"goal={GOAL}")
 
     # `tool run` runs a tool as a model would, without a mode: no question
-    # is put, and the text is the one a model reads.
+    # is put.
     assert code == 0
     lines = output.splitlines()
-    assert "Finished." in lines
-    assert "answer: Novel is a kind of Book." in lines
+    # First what the tool shows while it works, as `agent run` prints it:
+    # which model, and each step. A run can take minutes.
+    assert lines[0].startswith("Running explorer with model ")
+    first_step = next(n for n, line in enumerate(lines) if line.startswith("  1  search_entities "))
+    # Then the text a model reads, which holds no step.
+    finished = lines.index("Finished.")
+    assert first_step < finished
+    assert "answer: Novel is a kind of Book." in lines[finished:]
+    assert not any(line.startswith("  1  ") for line in lines[finished:])
     assert lines[-1].startswith("To read it again: show_run with run r-")
 
 

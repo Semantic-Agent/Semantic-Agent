@@ -5,12 +5,14 @@ about what the commands print and which exit code they return.
 """
 
 import json
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 from typer.testing import CliRunner
 
 from semantic_agent.cli import app
+from semantic_agent.tools import Arguments, Tool, ToolContext, ToolRegistry
 from semantic_agent.workspace import write_manifest
 
 runner = CliRunner()
@@ -270,3 +272,65 @@ def test_an_error_names_a_folder_of_the_project_however_the_project_is_named(
         assert ".semantic-space/blocks" in result.output
         # ...but not where the project is on this machine.
         assert str(workspace) not in result.output
+
+
+# ----- a tool that shows lines while it works --------------------------------------------
+
+
+class NoArguments(Arguments):
+    pass
+
+
+def _loads_two_things(context: ToolContext, _arguments: NoArguments) -> str:
+    """Show two lines while working, and return a text that begins with them."""
+
+    context.show_line("loaded one")
+    context.show_line("loaded two")
+    return "loaded one\nloaded two\nAll is loaded."
+
+
+def _works_in_two_steps(context: ToolContext, _arguments: NoArguments) -> str:
+    """Show two lines while working, and return a text that does not hold them."""
+
+    context.show_line("step one")
+    context.show_line("step two")
+    return "Done in two steps."
+
+
+def a_registry_with(handler: Callable[[ToolContext, NoArguments], str]) -> ToolRegistry:
+    """A registry with one made-up tool, "example", that does what ``handler`` does."""
+
+    example = Tool(
+        name="example",
+        group="examples",
+        effect="read",
+        description="An example.",
+        parameters=NoArguments,
+        handler=handler,
+    )
+    return ToolRegistry([example])
+
+
+def test_run_prints_the_lines_a_tool_shows_and_none_of_them_twice(
+    workspace: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    registry = a_registry_with(_loads_two_things)
+    monkeypatch.setattr("semantic_agent.cli_tool.default_registry", lambda: registry)
+
+    code, output = run_tool_with(workspace, "example")
+
+    # The text the tool returns begins with the lines it showed: each is there once.
+    assert code == 0
+    assert output == "loaded one\nloaded two\nAll is loaded.\n"
+
+
+def test_run_prints_the_lines_a_tool_shows_and_then_what_a_model_would_get(
+    workspace: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    registry = a_registry_with(_works_in_two_steps)
+    monkeypatch.setattr("semantic_agent.cli_tool.default_registry", lambda: registry)
+
+    code, output = run_tool_with(workspace, "example")
+
+    assert code == 0
+    assert output == "step one\nstep two\nDone in two steps.\n"

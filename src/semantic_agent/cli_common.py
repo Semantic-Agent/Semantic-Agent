@@ -196,27 +196,50 @@ def _run_and_print(context: ToolContext, name: str, arguments: dict[str, object]
     ``start_endpoint`` does, they are not printed a second time.
     """
 
+    context, shown = printing_as_it_works(context)
+    result = default_registry().run_for_a_person(context, name, arguments)
+    if not result.ok:
+        fail(result.text)
+
+    text = without_what_was_shown(result.text, shown)
+    if text:
+        typer.echo(text)
+    # A problem is reported at the very end, so the user still sees the full text.
+    if result.problem:
+        fail(result.problem)
+
+
+def printing_as_it_works(context: ToolContext) -> tuple[ToolContext, list[str]]:
+    """Return ``context`` with a way to show lines at the terminal, and the list they are kept in.
+
+    A tool run with the context that is returned prints each line it shows
+    while it works (``ToolContext.show_line``), as it comes. The same lines
+    are added to the list, so that the caller knows afterwards what the
+    person has seen already (see ``without_what_was_shown``).
+    """
+
     shown: list[str] = []
 
     def print_now(line: str) -> None:
         typer.echo(line)
         shown.append(line)
 
-    context = replace(context, show=print_now)
-    result = default_registry().run_for_a_person(context, name, arguments)
-    if not result.ok:
-        fail(result.text)
+    return replace(context, show=print_now), shown
 
-    text = result.text
+
+def without_what_was_shown(text: str, shown: list[str]) -> str:
+    """Return the text of a tool without the lines that were printed while it worked.
+
+    If the text a tool returns at the end begins with the lines it showed,
+    as that of ``start_endpoint`` does, they are left out, with the line
+    break after them: no line is printed twice. Any other text is returned
+    as it is.
+    """
+
     already = "\n".join(shown)
     if shown and text.startswith(already):
-        # Leave out what the person has seen already, and the line break after it.
-        text = text[len(already) :].removeprefix("\n")
-    if text:
-        typer.echo(text)
-    # A problem is reported at the very end, so the user still sees the full text.
-    if result.problem:
-        fail(result.problem)
+        return text[len(already) :].removeprefix("\n")
+    return text
 
 
 def _settings_at_a_glance(workspace: Workspace) -> str:

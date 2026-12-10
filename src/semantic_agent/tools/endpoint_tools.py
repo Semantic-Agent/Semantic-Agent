@@ -142,8 +142,13 @@ def start_endpoint(
                 done(f"  loaded {ontology}: {triples} triples in <{ontology_graph(ontology)}>")
             # The endpoint keeps what it holds while its server is stopped.
             # An ontology that was taken out of the project meanwhile
-            # ('semantic-agent remove') leaves the endpoint here.
-            drop_graphs_of_removed_ontologies(workspace, driver)
+            # ('semantic-agent remove') leaves the endpoint here. It is the
+            # one thing a start takes away, so it is said, as what was
+            # loaded is.
+            every_ontology_graph = ontology_graph("")  # each graph's name begins like this
+            for graph_name in drop_graphs_of_removed_ontologies(workspace, driver):
+                removed = graph_name.removeprefix(every_ontology_graph)
+                done(f"  dropped {removed}: no longer an ontology of the project")
             report = sync_memory(workspace, driver)
             done(
                 f"  long-term memory: {report.verified} verified block version(s), "
