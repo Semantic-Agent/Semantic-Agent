@@ -897,7 +897,8 @@ def test_a_declared_model_is_still_the_only_one_to_choose_from(tmp_path: Path) -
     folder = tmp_path / "one-model"
     folder.mkdir()
     write_manifest(
-        folder, '[models.local]\nprovider = "openai"\nmodel = "qwen"\nbase_url = "http://x/v1"\n'
+        folder,
+        '[models.local]\nprovider = "openai-compatible"\nmodel = "qwen"\nbase_url = "http://x/v1"\n',
     )
 
     workspace = Workspace.load(folder)

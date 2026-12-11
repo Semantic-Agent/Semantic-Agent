@@ -1073,7 +1073,7 @@ TWO_MODELS = (
     '[ontologies.library]\nsource = "library.ttl"\n\n'
     "# my models\n"
     '[models.claude]\nprovider = "anthropic"\nmodel = "claude-opus-5-5"\n\n'
-    '[models.local]\nprovider = "openai"\nmodel = "qwen"\nbase_url = "http://localhost:8000/v1"\n\n'
+    '[models.local]\nprovider = "openai-compatible"\nmodel = "qwen"\nbase_url = "http://localhost:8000/v1"\n\n'
     '[agents]\nmodel = "claude"\n'
 )
 
@@ -1196,7 +1196,7 @@ def test_with_one_model_the_chat_says_how_to_add_another(workspace: Workspace) -
 
 def test_a_model_that_cannot_be_used_leaves_the_chat_as_it_was(two_models: Workspace) -> None:
     def unusable(config: ModelConfig) -> ScriptedProvider:
-        if config.provider == "openai":
+        if config.provider == "openai-compatible":
             msg = "the openai library is not installed"
             raise ProviderError(msg)
         return claude
@@ -1366,7 +1366,7 @@ def test_save_makes_a_model_of_the_workspace_known_everywhere(two_models: Worksp
 
     # The model was declared in the manifest only; the system file now has its table.
     saved = load_system_config().models["local"]
-    assert (saved.provider, saved.model) == ("openai", "qwen")
+    assert (saved.provider, saved.model) == ("openai-compatible", "qwen")
     assert saved.base_url == "http://localhost:8000/v1"
 
 
@@ -1492,7 +1492,7 @@ def test_save_writes_the_whole_model_over_another_of_the_same_name(
     saved = load_system_config()
     assert saved.agents.model == "local"
     assert saved.models["local"] == chat.config
-    assert saved.models["local"].provider == "openai"
+    assert saved.models["local"].provider == "openai-compatible"
     assert saved.models["local"].base_url == "http://localhost:8000/v1"
 
 
@@ -1525,7 +1525,7 @@ def test_save_shows_no_password_of_the_model_it_replaced(
     two_models: Workspace, system_home: Path
 ) -> None:
     (system_home / "config.toml").write_text(
-        '[models.local]\nprovider = "openai"\nmodel = "other"\n'
+        '[models.local]\nprovider = "openai-compatible"\nmodel = "other"\n'
         'base_url = "https://ann:secret@gateway.example.org/v1"\n',
         encoding="utf-8",
     )
@@ -1538,7 +1538,7 @@ def test_save_shows_no_password_of_the_model_it_replaced(
 
     assert (
         "This replaced the model 'local' that the file declared before: "
-        "openai, other, at https://ann:***@gateway.example.org/v1."
+        "openai-compatible, other, at https://ann:***@gateway.example.org/v1."
     ) in person.shown
     assert "secret" not in "\n".join(person.shown)
 
@@ -1570,7 +1570,7 @@ def test_save_project_says_which_model_of_the_same_name_it_replaced(
 
     assert person.shown[-1] == (
         "This replaced the model 'local' that the file declared before: "
-        "openai, qwen-3, at http://localhost:8000/v1."
+        "openai-compatible, qwen-3, at http://localhost:8000/v1."
     )
     assert Workspace.load(two_models.root).model()[1].model == "qwen"
 

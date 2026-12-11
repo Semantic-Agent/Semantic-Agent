@@ -1265,7 +1265,7 @@ class ChatSession:
             self.io.show("into one of the files below and start the chat again:")
             self.io.show("")
             self.io.show("  [models.local]")
-            self.io.show('  provider = "openai"')
+            self.io.show('  provider = "openai-compatible"')
             self.io.show('  base_url = "http://localhost:8000/v1"')
             self.io.show('  model = "the-name-the-server-uses"')
             self.io.show("")

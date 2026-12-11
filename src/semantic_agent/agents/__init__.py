@@ -10,7 +10,7 @@ The files in this folder:
 * ``provider.py``  the interface to a model: Provider, Conversation, Reply
 * ``scripted.py``  a model whose replies are fixed in advance, for tests
 * ``anthropic_provider.py``  Claude, through Anthropic's API
-* ``openai_provider.py``     OpenAI, and local servers such as vLLM that speak its protocol
+* ``openai_provider.py``     OpenAI itself, and servers such as vLLM that speak its protocol
 * ``chatgpt_provider.py``    a ChatGPT plan, after signing in
 * ``program_provider.py``    a model reached through a program on this machine
 * ``claude_code_provider.py``  the ``claude`` program (Claude Code)

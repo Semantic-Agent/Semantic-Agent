@@ -396,7 +396,7 @@ KEY_IN_A_FILE = "sk-FAKE-0123456789"
         f'[models.local]\nprovider = "openai"\nmodel = "qwen"\napi_key = "{KEY_IN_A_FILE}"\n',
         # A rule over two fields: pydantic quotes the whole table, whose
         # last field holds the key, as the password of an address.
-        '[models.local]\nprovider = "openai"\nmodel = "qwen"\neffort = "high"\n'
+        '[models.local]\nprovider = "openai-compatible"\nmodel = "qwen"\neffort = "high"\n'
         f'base_url = "http://u:{KEY_IN_A_FILE}@h"\n',  # effort is not for a model with an address
     ],
 )
@@ -1145,7 +1145,7 @@ def _project_with_a_model(folder: Path, server: StandIn) -> Path:
     write_manifest(
         folder,
         '[ontologies.library]\nsource = "library.ttl"\n\n'
-        '[models.local]\nprovider = "openai"\nmodel = "qwen"\n'
+        '[models.local]\nprovider = "openai-compatible"\nmodel = "qwen"\n'
         f'base_url = "{server.url}/v1"\napi_key_env = "TEST_KEY"\n',
     )
     return folder
@@ -1217,7 +1217,7 @@ def test_the_less_detailed_log_follows_a_chat_step_by_step(
     _in_this_order(
         text,
         [
-            f"model      the model: qwen, at {server.url}/v1 (provider 'openai')",
+            f"model      the model: qwen, at {server.url}/v1 (provider 'openai-compatible')",
             "agent      chat r-",
             "begins with the model qwen; the assistant has ",
             f"agent      the person typed a message of {len(QUESTION)} character(s)",
@@ -1410,7 +1410,7 @@ def test_the_log_says_when_the_model_cannot_be_asked(
     write_manifest(
         tmp_path,
         '[ontologies.library]\nsource = "library.ttl"\n\n'
-        '[models.local]\nprovider = "openai"\nmodel = "qwen"\n'
+        '[models.local]\nprovider = "openai-compatible"\nmodel = "qwen"\n'
         'base_url = "http://127.0.0.1:9/v1"\n',
     )
 

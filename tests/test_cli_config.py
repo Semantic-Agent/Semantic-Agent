@@ -122,6 +122,9 @@ def test_create_writes_a_starter_file_once(tmp_path: Path) -> None:
     text = system_config_path().read_text(encoding="utf-8")
     assert "# [models.local]" in text  # it explains what can be set
     assert load_system_config().models == {}  # and sets nothing
+    # A model at OpenAI and a server of one's own are two providers.
+    assert '# provider = "openai"                     # OpenAI itself' in text
+    assert '# provider = "openai-compatible"          # a server of your own' in text
 
     # A second time, the file is left alone.
     system_config_path().write_text('[you]\nname = "Ann"\n', encoding="utf-8")
@@ -142,7 +145,7 @@ def test_a_mistake_in_a_settings_file_is_reported(tmp_path: Path, system_home: P
 
 def test_a_password_in_a_base_url_is_hidden(tmp_path: Path, system_home: Path) -> None:
     (system_home / "config.toml").write_text(
-        '[models.gateway]\nprovider = "openai"\nmodel = "qwen"\n'
+        '[models.gateway]\nprovider = "openai-compatible"\nmodel = "qwen"\n'
         'base_url = "https://ann:PASSWORD123@gateway.example.org/v1"\n',
         encoding="utf-8",
     )
@@ -166,7 +169,7 @@ def test_an_address_that_cannot_be_taken_apart_does_not_stop_the_command(
 ) -> None:
     # The bracket of the address is never closed: no host can be read from it.
     (system_home / "config.toml").write_text(
-        '[models.gateway]\nprovider = "openai"\nmodel = "qwen"\n'
+        '[models.gateway]\nprovider = "openai-compatible"\nmodel = "qwen"\n'
         'base_url = "http://ann:PASSWORD123@[::1/v1"\n',
         encoding="utf-8",
     )

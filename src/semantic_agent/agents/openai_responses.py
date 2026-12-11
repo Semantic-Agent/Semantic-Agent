@@ -3,11 +3,11 @@
 ``openai_provider.py`` reaches a model with the protocol called "chat
 completions", which OpenAI and many local servers speak. OpenAI's own
 models that reason before they answer refuse tools there, and take them
-with the newer "Responses" protocol only. So a model at OpenAI itself (one
-whose settings name no ``base_url``) has its conversation here, and a
-server at an address of its own keeps the one in ``openai_provider.py``.
-``OpenAIProvider.start`` chooses between the two; the client of the
-library, the key and the reading of errors are the same for both.
+with the newer "Responses" protocol only. So a model at OpenAI itself
+(``provider = "openai"``) has its conversation here, and a server at an
+address of its own (``provider = "openai-compatible"``) keeps the one in
+``openai_provider.py``. ``OpenAIProvider.start`` chooses between the two;
+the client of the library and the reading of errors are the same for both.
 
 How a conversation is kept
 --------------------------

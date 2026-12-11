@@ -32,9 +32,7 @@ from semantic_agent.workspace import (
 runner = CliRunner()
 
 # A model on a local server, as the system settings file would declare it.
-LOCAL_MODEL = (
-    '[models.local]\nprovider = "openai"\nmodel = "qwen"\nbase_url = "http://localhost:8000/v1"\n'
-)
+LOCAL_MODEL = '[models.local]\nprovider = "openai-compatible"\nmodel = "qwen"\nbase_url = "http://localhost:8000/v1"\n'
 
 
 def write_system_config(system_home: Path, text: str) -> None:
@@ -173,7 +171,7 @@ def test_a_workspace_model_replaces_a_system_model_of_the_same_name(
     write_system_config(system_home, LOCAL_MODEL)
     workspace = workspace_with(
         tmp_path,
-        '[models.local]\nprovider = "openai"\nmodel = "llama"\nbase_url = "http://gpu:8000/v1"\n',
+        '[models.local]\nprovider = "openai-compatible"\nmodel = "llama"\nbase_url = "http://gpu:8000/v1"\n',
     )
 
     _name, config = workspace.model()

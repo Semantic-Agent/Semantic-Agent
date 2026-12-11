@@ -50,6 +50,8 @@ def provider_for(config: ModelConfig, *, report: Callable[[str], None] | None = 
         return ProgramProvider(ClaudeCode(), config.model)
     if config.provider == "codex":
         return ProgramProvider(Codex(), config.model)
+    # "openai" and "openai-compatible": one class reaches both, each in its
+    # own protocol (see openai_provider.py).
     return OpenAIProvider(config)
 
 
@@ -61,8 +63,8 @@ def names_offered(config: ModelConfig) -> list[str]:
     * a program that is installed: Codex prints its catalogue, and Claude
       Code has four short names;
     * Anthropic's API, if there is a key to ask with;
-    * a server that speaks the OpenAI protocol, and OpenAI itself if there
-      is a key.
+    * a server at an address of its own ("openai-compatible"), and OpenAI
+      itself if there is a key.
 
     The list is empty if it cannot be had: a program that is not installed,
     no key, a server that is not running or does not answer the question.
@@ -75,7 +77,7 @@ def names_offered(config: ModelConfig) -> list[str]:
 
     if config.provider == "anthropic":
         return AnthropicProvider(config).offered()
-    if config.provider == "openai":
+    if config.provider in ("openai", "openai-compatible"):
         return OpenAIProvider(config).offered()
 
     program: ClaudeCode | Codex

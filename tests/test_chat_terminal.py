@@ -65,7 +65,8 @@ def project(server: StandIn, tmp_path: Path) -> Path:
     write_manifest(
         tmp_path,
         '[ontologies.library]\nsource = "library.ttl"\n\n'
-        f'[models.local]\nprovider = "openai"\nmodel = "qwen"\nbase_url = "{server.url}/v1"\n',
+        '[models.local]\nprovider = "openai-compatible"\nmodel = "qwen"\n'
+        f'base_url = "{server.url}/v1"\n',
     )
     return tmp_path
 

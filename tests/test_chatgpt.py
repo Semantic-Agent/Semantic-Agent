@@ -1513,7 +1513,7 @@ def test_a_model_id_for_another_model_is_not_asked_of_the_plan(
     # The project also declares a model on a local server.
     with (project / ".semantic-space" / "config.toml").open("a") as manifest:
         manifest.write(
-            '[models.local]\nprovider = "openai"\nmodel = "qwen"\n'
+            '[models.local]\nprovider = "openai-compatible"\nmodel = "qwen"\n'
             'base_url = "http://localhost:8000/v1"\n'
         )
     result = runner.invoke(

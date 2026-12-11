@@ -47,7 +47,7 @@ TOOLS = [
 ]
 
 CLAUDE = ModelConfig(provider="anthropic", model="claude-opus-5-5", effort="medium")
-LOCAL = ModelConfig(provider="openai", model="qwen", base_url="http://localhost:8000/v1")
+LOCAL = ModelConfig(provider="openai-compatible", model="qwen", base_url="http://localhost:8000/v1")
 
 
 # ---------------------------------------------------------------------------
@@ -675,7 +675,9 @@ def test_a_reply_with_one_call_id_twice_is_not_taken() -> None:
 
 
 def test_a_limit_on_the_reply_is_sent_only_when_the_manifest_sets_one() -> None:
-    local = ModelConfig(provider="openai", model="qwen", base_url="http://x/v1", max_tokens=2000)
+    local = ModelConfig(
+        provider="openai-compatible", model="qwen", base_url="http://x/v1", max_tokens=2000
+    )
     client = FakeOpenAI([openai_reply("Hello.")])
 
     OpenAIProvider(local, client).start("", TOOLS).send("Hi")
@@ -744,12 +746,20 @@ def test_openais_own_api_needs_a_key(monkeypatch: pytest.MonkeyPatch) -> None:
     ("settings", "key", "address"),
     [
         # OpenAI's own address is sent the key in OPENAI_API_KEY.
-        ({}, "the-key-for-openai", "https://api.openai.com/v1/"),
-        # A server at another address that names no key gets the placeholder.
-        ({"base_url": "http://localhost:8000/v1"}, "not-needed", "http://localhost:8000/v1/"),
-        # A server at another address that names its own variable gets that key.
+        ({"provider": "openai"}, "the-key-for-openai", "https://api.openai.com/v1/"),
+        # A server at an address of its own that names no key gets the placeholder.
         (
-            {"base_url": "http://localhost:8000/v1", "api_key_env": "MY_SERVER_KEY"},
+            {"provider": "openai-compatible", "base_url": "http://localhost:8000/v1"},
+            "not-needed",
+            "http://localhost:8000/v1/",
+        ),
+        # A server at an address of its own that names its own variable gets that key.
+        (
+            {
+                "provider": "openai-compatible",
+                "base_url": "http://localhost:8000/v1",
+                "api_key_env": "MY_SERVER_KEY",
+            },
             "the-key-for-my-server",
             "http://localhost:8000/v1/",
         ),
@@ -760,7 +770,7 @@ def test_the_key_for_openai_goes_only_to_openai(
 ) -> None:
     monkeypatch.setenv("OPENAI_API_KEY", "the-key-for-openai")
     monkeypatch.setenv("MY_SERVER_KEY", "the-key-for-my-server")
-    config = ModelConfig(provider="openai", model="some-model", **settings)
+    config = ModelConfig.model_validate({"model": "some-model", **settings})
 
     conversation = OpenAIProvider(config).start("", TOOLS)  # makes a real client; sends nothing
 
@@ -780,7 +790,9 @@ def test_a_server_that_asks_for_a_key_is_told_how_to_name_one() -> None:
 
 def test_an_error_of_a_server_does_not_show_the_password_in_its_address() -> None:
     behind_a_password = ModelConfig(
-        provider="openai", model="qwen", base_url="https://ann:PASSWORD123@gateway.example/v1"
+        provider="openai-compatible",
+        model="qwen",
+        base_url="https://ann:PASSWORD123@gateway.example/v1",
     )
     client = FakeOpenAI([status_error(openai.NotFoundError, 404, "no such model")])
 

@@ -399,7 +399,7 @@ def test_the_assistant_may_name_the_model_and_the_limits_and_the_user_sees_them(
     write_manifest(
         tmp_path,
         '[ontologies.library]\nsource = "library.ttl"\n'
-        '[models.local]\nprovider = "openai"\nmodel = "qwen"\n'
+        '[models.local]\nprovider = "openai-compatible"\nmodel = "qwen"\n'
         'base_url = "http://localhost:8000/v1"\n'
         '[models.claude]\nprovider = "anthropic"\nmodel = "claude-opus-5-5"\n',
     )

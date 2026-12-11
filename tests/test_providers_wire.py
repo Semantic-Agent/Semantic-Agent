@@ -179,7 +179,7 @@ def test_claudes_words_arrive_piece_by_piece(server: StandIn, claude: AnthropicP
 
 def test_the_openai_protocol_hands_the_words_over_whole(server: StandIn) -> None:
     server.answer_json(openai_answer("Found it."))
-    config = ModelConfig(provider="openai", model="qwen", base_url=f"{server.url}/v1")
+    config = ModelConfig(provider="openai-compatible", model="qwen", base_url=f"{server.url}/v1")
     conversation = OpenAIProvider(config).start("Be useful.", TOOLS)
     pieces: list[str] = []
 
@@ -302,7 +302,7 @@ def test_a_claude_stream_without_its_end_is_not_taken_for_a_reply(
 def test_a_conversation_over_the_openai_protocol(server: StandIn) -> None:
     server.answer_json(openai_answer(None, [("c1", "search_entities", '{"text": "x"}')]))
     server.answer_json(openai_answer("Found it."))
-    config = ModelConfig(provider="openai", model="qwen", base_url=f"{server.url}/v1")
+    config = ModelConfig(provider="openai-compatible", model="qwen", base_url=f"{server.url}/v1")
     conversation = OpenAIProvider(config).start("Be useful.", TOOLS)
 
     first = conversation.send("Find x.")
@@ -328,7 +328,9 @@ def test_a_conversation_over_the_openai_protocol(server: StandIn) -> None:
 
 
 def test_a_server_that_is_not_running_is_explained() -> None:
-    config = ModelConfig(provider="openai", model="qwen", base_url="http://127.0.0.1:9/v1")
+    config = ModelConfig(
+        provider="openai-compatible", model="qwen", base_url="http://127.0.0.1:9/v1"
+    )
     provider = OpenAIProvider(config)
     provider._client = provider._get_client().with_options(max_retries=0)
 
@@ -348,7 +350,7 @@ def test_a_vllm_server_without_tool_calling_is_explained(server: StandIn) -> Non
         },
         status=400,
     )
-    config = ModelConfig(provider="openai", model="qwen", base_url=f"{server.url}/v1")
+    config = ModelConfig(provider="openai-compatible", model="qwen", base_url=f"{server.url}/v1")
 
     with pytest.raises(ProviderError, match="must be started with --enable-auto-tool-choice"):
         OpenAIProvider(config).start("", TOOLS).send("Hi")
@@ -461,7 +463,7 @@ def test_how_hard_a_model_at_openai_thinks_is_sent_when_its_settings_say_it(
 
 def test_a_local_server_is_sent_nothing_about_effort(server: StandIn) -> None:
     server.answer_json(openai_answer("Hello."))
-    config = ModelConfig(provider="openai", model="qwen", base_url=f"{server.url}/v1")
+    config = ModelConfig(provider="openai-compatible", model="qwen", base_url=f"{server.url}/v1")
 
     OpenAIProvider(config).start("", TOOLS).send("Hi")
 
@@ -470,7 +472,9 @@ def test_a_local_server_is_sent_nothing_about_effort(server: StandIn) -> None:
     assert "reasoning_effort" not in body
     # And its settings cannot ask for it.
     with pytest.raises(ValueError, match="effort can only be set"):
-        ModelConfig(provider="openai", model="qwen", base_url=f"{server.url}/v1", effort="high")
+        ModelConfig(
+            provider="openai-compatible", model="qwen", base_url=f"{server.url}/v1", effort="high"
+        )
 
 
 def test_a_tool_that_failed_is_told_to_a_model_at_openai_in_words(server: StandIn) -> None:
@@ -690,7 +694,8 @@ def test_agent_run_from_the_command_line_to_the_server_and_back(
     write_manifest(
         tmp_path,
         '[ontologies.library]\nsource = "library.ttl"\n\n'
-        f'[models.local]\nprovider = "openai"\nmodel = "qwen"\nbase_url = "{server.url}/v1"\n',
+        '[models.local]\nprovider = "openai-compatible"\nmodel = "qwen"\n'
+        f'base_url = "{server.url}/v1"\n',
     )
     search = '{"ontology": "library", "text": "book"}'
     finish = json.dumps({"answer": "There is one class, Book.", "terms": [NS + "Book"]})
@@ -729,7 +734,8 @@ def test_a_call_with_unreadable_arguments_is_explained_and_not_sent_back_as_it_c
     write_manifest(
         tmp_path,
         '[ontologies.library]\nsource = "library.ttl"\n\n'
-        f'[models.local]\nprovider = "openai"\nmodel = "qwen"\nbase_url = "{server.url}/v1"\n',
+        '[models.local]\nprovider = "openai-compatible"\nmodel = "qwen"\n'
+        f'base_url = "{server.url}/v1"\n',
     )
     broken = '{"ontology": "library", "text": "boo'  # the JSON breaks off
     finish = json.dumps({"answer": "There is one class, Book.", "terms": [NS + "Book"]})
@@ -761,7 +767,8 @@ def test_a_chat_from_the_terminal_to_the_server_and_back(server: StandIn, tmp_pa
     write_manifest(
         tmp_path,
         '[ontologies.library]\nsource = "library.ttl"\n\n'
-        f'[models.local]\nprovider = "openai"\nmodel = "qwen"\nbase_url = "{server.url}/v1"\n',
+        '[models.local]\nprovider = "openai-compatible"\nmodel = "qwen"\n'
+        f'base_url = "{server.url}/v1"\n',
     )
     propose = json.dumps({"ontology": "library", "turtle": ":Essay a owl:Class ."})
     server.answer_json(openai_answer(None, [("c1", "propose_add", propose)]))
@@ -867,7 +874,8 @@ def test_a_reopened_chat_sends_the_earlier_conversation(server: StandIn, tmp_pat
     write_manifest(
         tmp_path,
         '[ontologies.library]\nsource = "library.ttl"\n\n'
-        f'[models.local]\nprovider = "openai"\nmodel = "qwen"\nbase_url = "{server.url}/v1"\n',
+        '[models.local]\nprovider = "openai-compatible"\nmodel = "qwen"\n'
+        f'base_url = "{server.url}/v1"\n',
     )
     search = '{"ontology": "library", "text": "book"}'
     server.answer_json(openai_answer(None, [("c1", "search_entities", search)]))
@@ -913,7 +921,8 @@ def test_a_chat_moves_from_a_local_model_to_claude(
     write_manifest(
         tmp_path,
         '[ontologies.library]\nsource = "library.ttl"\n\n'
-        f'[models.local]\nprovider = "openai"\nmodel = "qwen"\nbase_url = "{server.url}/v1"\n\n'
+        '[models.local]\nprovider = "openai-compatible"\nmodel = "qwen"\n'
+        f'base_url = "{server.url}/v1"\n\n'
         f'[models.claude]\nprovider = "anthropic"\nmodel = "claude-opus-5-5"\n'
         f'base_url = "{server.url}"\napi_key_env = "TEST_CLAUDE_KEY"\n\n'
         '[agents]\nmodel = "local"\n',
@@ -997,7 +1006,7 @@ def test_a_server_is_asked_which_models_it_offers(
 ) -> None:
     monkeypatch.setenv("OPENAI_API_KEY", "a-key-for-openai-only")
     server.models = ["qwen", "llama"]
-    config = ModelConfig(provider="openai", model="qwen", base_url=f"{server.url}/v1")
+    config = ModelConfig(provider="openai-compatible", model="qwen", base_url=f"{server.url}/v1")
 
     assert names_offered(config) == ["qwen", "llama"]
 
@@ -1009,14 +1018,16 @@ def test_a_server_is_asked_which_models_it_offers(
 
 def test_a_server_that_does_not_list_its_models_offers_none(server: StandIn) -> None:
     # `server.models` is left as it is: the server answers that question with "not found".
-    config = ModelConfig(provider="openai", model="qwen", base_url=f"{server.url}/v1")
+    config = ModelConfig(provider="openai-compatible", model="qwen", base_url=f"{server.url}/v1")
 
     assert names_offered(config) == []
 
 
 def test_a_server_that_is_not_running_offers_none() -> None:
     # Nothing listens on port 9 of this machine.
-    config = ModelConfig(provider="openai", model="qwen", base_url="http://127.0.0.1:9/v1")
+    config = ModelConfig(
+        provider="openai-compatible", model="qwen", base_url="http://127.0.0.1:9/v1"
+    )
 
     assert names_offered(config) == []
 
@@ -1033,7 +1044,8 @@ def test_model_lists_what_a_server_offers_and_takes_one_of_it(
     server.models = ["qwen", *[f"model-{number}" for number in range(1, 16)]]
     write_manifest(
         tmp_path,
-        f'[models.local]\nprovider = "openai"\nmodel = "qwen"\nbase_url = "{server.url}/v1"\n',
+        '[models.local]\nprovider = "openai-compatible"\nmodel = "qwen"\n'
+        f'base_url = "{server.url}/v1"\n',
     )
     person = Person()
     chat = ChatSession(

@@ -321,7 +321,7 @@ def test_without_models_agents_use_claude(tmp_path: Path) -> None:
 def test_the_only_model_declared_is_used(tmp_path: Path) -> None:
     write_manifest(
         tmp_path,
-        '[models.local]\nprovider = "openai"\nmodel = "qwen"\n'
+        '[models.local]\nprovider = "openai-compatible"\nmodel = "qwen"\n'
         'base_url = "http://localhost:8000/v1"\n',
     )
 
@@ -377,14 +377,13 @@ def test_effort_is_only_for_claude_and_for_a_model_at_openai_itself(tmp_path: Pa
     # A server at an address of its own is sent nothing about effort.
     write_manifest(
         tmp_path,
-        '[models.local]\nprovider = "openai"\nmodel = "qwen"\neffort = "high"\n'
+        '[models.local]\nprovider = "openai-compatible"\nmodel = "qwen"\neffort = "high"\n'
         'base_url = "http://localhost:8000/v1"\n',
     )
 
     with pytest.raises(
         ManifestError,
-        match='effort can only be set for provider = "anthropic", '
-        'and for provider = "openai" without a base_url',
+        match='effort can only be set for provider = "anthropic" and provider = "openai"',
     ):
         Workspace.load(tmp_path)
 
@@ -422,6 +421,58 @@ def test_the_starter_manifest_explains_models(tmp_path: Path) -> None:
     assert "# [models.claude]" in text
     assert "ANTHROPIC_API_KEY" in text
     assert Workspace.load(tmp_path).model()[0] == "claude"  # still valid as written
+
+
+def test_the_models_the_starter_manifest_shows_are_tables_the_tool_takes(tmp_path: Path) -> None:
+    create_manifest(tmp_path)
+    lines = manifest_path(tmp_path).read_text(encoding="utf-8").splitlines()
+
+    # The three examples, from "# [models.claude]" to the line before
+    # "# [agents]", with the sign that makes them comments taken away.
+    first = lines.index("# [models.claude]")
+    last = lines.index("# [agents]", first)
+    examples = "\n".join(line.removeprefix("#").removeprefix(" ") for line in lines[first:last])
+    project = tmp_path / "another"
+    project.mkdir()
+    write_manifest(project, examples)
+
+    models = Workspace.load(project).settings.models
+
+    assert {name: model.provider for name, model in models.items() if name != "claude-code"} == {
+        "claude": "anthropic",
+        "openai": "openai",  # OpenAI itself: no address
+        "local": "openai-compatible",  # a server of one's own, with its address
+        "codex": "codex",  # built in
+    }
+    assert models["openai"].base_url is None
+    assert models["local"].base_url == "http://localhost:8000/v1"
+
+
+def test_openai_itself_takes_no_address(tmp_path: Path) -> None:
+    # How a server of one's own was declared until 11 December 2026.
+    write_manifest(
+        tmp_path,
+        '[models.local]\nprovider = "openai"\nmodel = "qwen"\n'
+        'base_url = "http://localhost:8000/v1"\n',
+    )
+
+    with pytest.raises(
+        ManifestError,
+        match='provider = "openai" is OpenAI itself and takes no base_url; for a server '
+        'at an address of its own, write provider = "openai-compatible"',
+    ):
+        Workspace.load(tmp_path)
+
+
+def test_a_server_of_ones_own_must_say_where_it_is(tmp_path: Path) -> None:
+    write_manifest(tmp_path, '[models.local]\nprovider = "openai-compatible"\nmodel = "qwen"\n')
+
+    with pytest.raises(
+        ManifestError,
+        match="base_url is missing: write the address of the server, "
+        'such as "http://localhost:8000/v1"',
+    ):
+        Workspace.load(tmp_path)
 
 
 # ----- writing settings back into the manifest ---------------------------------------

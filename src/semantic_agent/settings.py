@@ -114,7 +114,7 @@ class StrictModel(BaseModel):
 
 
 # The levels of ``effort``, from the least thinking to the most. Claude takes
-# five. A model at OpenAI itself takes those and two below them; OpenAI
+# five. A model at OpenAI takes those and two below them; OpenAI
 # refuses, in its own words, a level that one of its models does not take.
 CLAUDE_EFFORTS = ("low", "medium", "high", "xhigh", "max")
 OPENAI_EFFORTS = ("none", "minimal", *CLAUDE_EFFORTS)
@@ -127,37 +127,40 @@ class ModelConfig(StrictModel):
     and kept under version control. They are read from the environment.
     """
 
-    # Which protocol the model is reached with:
+    # How the model is reached:
     #   "anthropic"  Claude, through Anthropic's API
-    #   "openai"     the OpenAI protocol, which OpenAI and many servers that
-    #                run models locally (vLLM, Ollama) speak
+    #   "openai"     a model at OpenAI itself, with a key for OpenAI's API
+    #   "openai-compatible"  a server at an address of its own that speaks
+    #                OpenAI's protocol, such as vLLM or Ollama: `base_url`
+    #                says where it is
     #   "chatgpt"    the user's authorized ChatGPT plan, through Responses
     #   "claude-code"  the `claude` program on this machine (Claude Code),
     #                  which the user has installed and signed in to
     #   "codex"        the `codex` program on this machine, likewise
     # `Literal[...]` means the value must be exactly one of the listed strings.
-    provider: Literal["anthropic", "openai", "chatgpt", "claude-code", "codex"]
+    provider: Literal["anthropic", "openai", "openai-compatible", "chatgpt", "claude-code", "codex"]
 
     # The model's name, as the provider knows it, e.g. "claude-opus-5-5".
     # It must be written, except for a model reached through a program on
     # this machine: left out there, the program uses its own usual model.
     model: str = Field(default=USUAL_MODEL, min_length=1)
 
-    # Where the provider is. Needed for a local server, such as
-    # "http://localhost:8000/v1"; leave out for Anthropic's or OpenAI's own.
+    # Where the provider is. It must be written for a server at an address
+    # of its own ("openai-compatible"), such as "http://localhost:8000/v1".
+    # A model at OpenAI itself takes none. For Claude it is left out, unless
+    # Claude is reached through a gateway or a proxy.
     base_url: str | None = None
 
     # The environment variable that holds the key. Leave out for the usual
-    # one: ANTHROPIC_API_KEY or OPENAI_API_KEY. For a model of the OpenAI
-    # protocol at an address of its own (`base_url`), leaving it out means
-    # that no key is sent: OPENAI_API_KEY goes to OpenAI only, and a local
-    # server often needs none. It must look like the name of a variable (see
-    # the check below).
+    # one: ANTHROPIC_API_KEY or OPENAI_API_KEY. For a server at an address of
+    # its own, leaving it out means that no key is sent: OPENAI_API_KEY goes
+    # to OpenAI only, and a local server often needs none. It must look like
+    # the name of a variable (see the check below).
     api_key_env: str | None = None
 
     # How much effort the model spends thinking. Only Claude and a model at
-    # OpenAI itself have this setting, and not with the same levels (see
-    # ``efforts`` below). Leave out for the model's own default.
+    # OpenAI have this setting, and not with the same levels (see ``efforts``
+    # below). Leave out for the model's own default.
     effort: Literal["none", "minimal", "low", "medium", "high", "xhigh", "max"] | None = None
 
     # The most one reply may be, in tokens. Leave out for the usual choice:
@@ -197,6 +200,20 @@ class ModelConfig(StrictModel):
         if "model" not in self.model_fields_set and self.provider not in PROGRAMS:
             msg = "model is missing: write the model's name, as the provider knows it"
             raise ValueError(msg)
+        # The two providers that speak OpenAI's protocol are told apart by
+        # their names, and each says plainly whether it has an address.
+        if self.provider == "openai" and self.base_url is not None:
+            msg = (
+                'provider = "openai" is OpenAI itself and takes no base_url; for a server '
+                'at an address of its own, write provider = "openai-compatible"'
+            )
+            raise ValueError(msg)
+        if self.provider == "openai-compatible" and self.base_url is None:
+            msg = (
+                "base_url is missing: write the address of the server, "
+                'such as "http://localhost:8000/v1"'
+            )
+            raise ValueError(msg)
         if self.effort is not None and self.effort not in self.efforts:
             if self.provider == "anthropic":
                 # A level that only a model at OpenAI takes.
@@ -205,10 +222,7 @@ class ModelConfig(StrictModel):
                     "Claude takes low, medium, high, xhigh or max"
                 )
             else:
-                msg = (
-                    'effort can only be set for provider = "anthropic", '
-                    'and for provider = "openai" without a base_url'
-                )
+                msg = 'effort can only be set for provider = "anthropic" and provider = "openai"'
             raise ValueError(msg)
         # A ChatGPT plan model is reached with the sign-in of
         # 'semantic-agent chatgpt login', at OpenAI's own address, and OpenAI sets
@@ -235,13 +249,13 @@ class ModelConfig(StrictModel):
     def efforts(self) -> tuple[str, ...]:
         """The levels ``effort`` can be set to for this model; none if it has no such setting.
 
-        Claude has the setting, and so has a model at OpenAI itself. A
-        server at an address of its own is sent nothing about effort.
+        Claude has the setting, and so has a model at OpenAI. A server at
+        an address of its own is sent nothing about effort.
         """
 
         if self.provider == "anthropic":
             return CLAUDE_EFFORTS
-        if self.provider == "openai" and self.base_url is None:
+        if self.provider == "openai":
             return OPENAI_EFFORTS
         return ()
 

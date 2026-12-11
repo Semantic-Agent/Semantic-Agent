@@ -1,23 +1,25 @@
-"""Models reached with the OpenAI protocol: OpenAI itself, and local servers.
+"""Models reached with the ``openai`` library: OpenAI itself, and servers of one's own.
 
 Many servers that run models on your own machines (vLLM, Ollama, LM Studio)
-speak the same protocol as OpenAI's API, so one provider serves them all;
-only the address differs. This file fits the ``openai`` package (an
-optional extra: ``uv sync --extra openai``) to the interface in
-``provider.py``.
+speak a protocol of OpenAI's API, so the same library reaches them. This
+file fits the ``openai`` package (an optional extra: ``uv sync --extra
+openai``) to the interface in ``provider.py``.
 
-Two protocols, one provider
----------------------------
-* A server at an address of its own (the settings name a ``base_url``) is
-  reached with the protocol called "chat completions", which every such
-  server speaks. That conversation is ``OpenAIConversation``, in this file.
-* A model at OpenAI itself (no ``base_url``) is reached with OpenAI's newer
-  "Responses" protocol: OpenAI's models that reason before they answer
-  refuse tools with chat completions. That conversation is in
+Two providers of the settings, one class
+----------------------------------------
+* ``provider = "openai-compatible"``: a server at an address of its own
+  (its table names a ``base_url``). It is reached with the protocol called
+  "chat completions", which every such server speaks. That conversation is
+  ``OpenAIConversation``, in this file.
+* ``provider = "openai"``: a model at OpenAI itself. It is reached with
+  OpenAI's newer "Responses" protocol: OpenAI's models that reason before
+  they answer refuse tools with chat completions. That conversation is in
   ``openai_responses.py``.
 
-``OpenAIProvider.start`` chooses between the two. Both use the same client
-of the library, the same key, and ``explained`` for the library's errors.
+``OpenAIProvider.start`` chooses between the two by the provider's name.
+Both use the same client of the library and ``explained`` for the
+library's errors. The settings see to it that a server always has an
+address and that OpenAI itself never has one (``settings.py``).
 
 How a conversation is kept
 --------------------------
@@ -108,7 +110,7 @@ class OpenAIProvider:
         """
 
         client = self._get_client()
-        if self.config.base_url is not None:
+        if self.config.provider == "openai-compatible":
             return OpenAIConversation(client, self.config, instructions, tools, history)
 
         # Imported here, not at the top: that file imports ``explained`` from

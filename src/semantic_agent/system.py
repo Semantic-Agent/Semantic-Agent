@@ -22,7 +22,7 @@ Example ``config.toml``::
     license = "https://creativecommons.org/licenses/by/4.0/"
 
     [models.local]
-    provider = "openai"
+    provider = "openai-compatible"
     base_url = "http://localhost:8000/v1"
     model = "the-name-the-server-uses"
 
@@ -101,8 +101,12 @@ DEFAULT_SYSTEM_CONFIG = f"""\
 # model = "{DEFAULT_MODEL_ID}"
 # effort = "medium"
 #
+# [models.openai]
+# provider = "openai"                     # OpenAI itself, with OPENAI_API_KEY
+# model = "the-name-as-OpenAI-lists-it"
+#
 # [models.local]
-# provider = "openai"                     # vLLM and Ollama speak this protocol too
+# provider = "openai-compatible"          # a server of your own: vLLM, Ollama
 # base_url = "http://localhost:8000/v1"   # where the server listens
 # model = "the-name-the-server-uses"
 #

@@ -343,7 +343,7 @@ def test_effort_cannot_be_set_for_a_model_that_has_none(workspace: Workspace) ->
     write_manifest(
         workspace.root,
         workspace.manifest.read_text(encoding="utf-8")
-        + '\n[models.local]\nprovider = "openai"\nmodel = "qwen"\nbase_url = "http://x/v1"\n'
+        + '\n[models.local]\nprovider = "openai-compatible"\nmodel = "qwen"\nbase_url = "http://x/v1"\n'
         + '\n[models.claude]\nprovider = "anthropic"\nmodel = "claude-opus-5-5"\n',
     )
     project = Workspace.load(workspace.root)
@@ -371,8 +371,8 @@ def test_with_several_models_and_no_usual_one_a_model_must_be_named(
     write_manifest(
         workspace.root,
         workspace.manifest.read_text(encoding="utf-8")
-        + '\n[models.one]\nprovider = "openai"\nmodel = "a"\nbase_url = "http://x/v1"\n'
-        + '\n[models.two]\nprovider = "openai"\nmodel = "b"\nbase_url = "http://x/v1"\n',
+        + '\n[models.one]\nprovider = "openai-compatible"\nmodel = "a"\nbase_url = "http://x/v1"\n'
+        + '\n[models.two]\nprovider = "openai-compatible"\nmodel = "b"\nbase_url = "http://x/v1"\n',
     )
     project = Workspace.load(workspace.root)
     model = ScriptedProvider([says("Done.")])
@@ -527,7 +527,8 @@ def project(server: StandIn, tmp_path: Path) -> Path:
     write_manifest(
         tmp_path,
         '[ontologies.library]\nsource = "library.ttl"\n\n'
-        f'[models.local]\nprovider = "openai"\nmodel = "qwen"\nbase_url = "{server.url}/v1"\n',
+        '[models.local]\nprovider = "openai-compatible"\nmodel = "qwen"\n'
+        f'base_url = "{server.url}/v1"\n',
     )
     return tmp_path
 

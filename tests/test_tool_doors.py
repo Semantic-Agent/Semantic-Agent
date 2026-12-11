@@ -323,14 +323,14 @@ def test_config_as_a_tool_never_shows_the_password_in_an_address(
     # Two models whose address holds a password: one declared in the system
     # settings file, the other in the project's manifest.
     (system_home / "config.toml").write_text(
-        '[models.gateway]\nprovider = "openai"\nmodel = "qwen"\n'
+        '[models.gateway]\nprovider = "openai-compatible"\nmodel = "qwen"\n'
         'base_url = "https://ann:PASSWORD123@gateway.example.org/v1"\n',
         encoding="utf-8",
     )
     manifest = project.manifest
     manifest.write_text(
         manifest.read_text(encoding="utf-8")
-        + '\n[models.local]\nprovider = "openai"\nmodel = "llama"\n'
+        + '\n[models.local]\nprovider = "openai-compatible"\nmodel = "llama"\n'
         'base_url = "http://ann:PASSWORD456@localhost:8000/v1"\n',
         encoding="utf-8",
     )
