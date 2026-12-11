@@ -429,7 +429,9 @@ def _explained(ask: Any, config: ModelConfig) -> Any:
     except openai.BadRequestError as error:
         cause = error
         msg = f"{where} refused the request: {error.message}"
-        if "tool" in error.message.lower():
+        if "tool" in error.message.lower() and config.base_url is not None:
+            # Only a server at an address of its own can be a vLLM server.
+            # OpenAI itself is not told how to start one.
             msg += (
                 ". If this is a vLLM server, it must be started with "
                 "--enable-auto-tool-choice and a --tool-call-parser"

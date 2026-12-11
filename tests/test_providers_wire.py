@@ -13,6 +13,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
+import openai
 import pytest
 from typer.testing import CliRunner
 
@@ -342,6 +343,40 @@ def test_a_vllm_server_without_tool_calling_is_explained(server: StandIn) -> Non
 
     with pytest.raises(ProviderError, match="must be started with --enable-auto-tool-choice"):
         OpenAIProvider(config).start("", TOOLS).send("Hi")
+
+
+# ---------------------------------------------------------------------------
+# A model at OpenAI itself, with the real library
+# ---------------------------------------------------------------------------
+
+# A model at OpenAI itself is one whose settings name no base_url.
+AT_OPENAI = ModelConfig(provider="openai", model="gpt-thinker")
+
+
+def at_openai(server: StandIn, config: ModelConfig = AT_OPENAI) -> OpenAIProvider:
+    """A provider for a model at OpenAI itself, whose requests go to the stand-in server.
+
+    The settings name no address, as for OpenAI's own. Only the library's
+    client is given the stand-in's, and told not to try a request twice.
+    """
+
+    client = openai.OpenAI(api_key="not-a-real-key", base_url=f"{server.url}/v1", max_retries=0)
+    return OpenAIProvider(config, client)
+
+
+def test_a_refusal_of_openai_about_tools_is_not_explained_as_a_vllm_server(
+    server: StandIn,
+) -> None:
+    # What OpenAI answered on 11 December 2026, when a model that reasons was
+    # sent tools in chat completions. It names tools, and is no vLLM server.
+    said = "Function tools with reasoning_effort are not supported for gpt-thinker."
+    server.answer_json({"error": {"message": said, "code": None}}, status=400)
+
+    with pytest.raises(ProviderError) as caught:
+        at_openai(server).start("", TOOLS).send("Hi")
+
+    # OpenAI's own words, and nothing about how to start a vLLM server.
+    assert str(caught.value) == f"OpenAI refused the request: Error code: 400 - {said}"
 
 
 # ---------------------------------------------------------------------------
