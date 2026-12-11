@@ -1,7 +1,9 @@
 """Choose the provider for a model named in the manifest.
 
-Two functions: ``provider_for`` returns the provider that reaches a model,
-and ``names_offered`` the other models that can be had the same way.
+Three functions: ``provider_for`` returns the provider that reaches a model,
+``names_offered`` the other models that can be had the same way, and
+``missing_key`` the name of the variable that should hold a model's key and
+holds none.
 """
 
 from __future__ import annotations
@@ -53,6 +55,25 @@ def provider_for(config: ModelConfig, *, report: Callable[[str], None] | None = 
     # "openai" and "openai-compatible": one class reaches both, each in its
     # own protocol (see openai_provider.py).
     return OpenAIProvider(config)
+
+
+def missing_key(config: ModelConfig) -> str | None:
+    """Return the name of the variable that should hold the model's key and holds none.
+
+    ``None`` if the key is there, or the model needs none: a server that is
+    sent no key, a model of a ChatGPT plan, a model reached through a
+    program. Nothing is sent to find this out, and the key itself is never
+    returned: only the name of its variable.
+
+    A chat starts though its model's key is missing, and says so with this
+    name; the first message then fails with the provider's own words.
+    """
+
+    if config.provider == "anthropic":
+        return AnthropicProvider(config).missing_key()
+    if config.provider in ("openai", "openai-compatible"):
+        return OpenAIProvider(config).missing_key()
+    return None
 
 
 def names_offered(config: ModelConfig) -> list[str]:

@@ -1329,6 +1329,28 @@ def test_the_log_says_that_a_model_at_openai_is_reached_by_the_responses_protoco
     assert MADE_UP_KEY not in detailed
 
 
+def test_the_log_says_that_a_chat_started_though_its_model_has_no_key(tmp_path: Path) -> None:
+    # A model at OpenAI itself, and no OPENAI_API_KEY in the shell.
+    (tmp_path / "library.ttl").write_text(LIBRARY, encoding="utf-8")
+    write_manifest(
+        tmp_path,
+        '[ontologies.library]\nsource = "library.ttl"\n\n'
+        '[models.thinker]\nprovider = "openai"\nmodel = "gpt-thinker"\n',
+    )
+
+    result = runner.invoke(
+        app, ["--debug", "chat", "--plain", "--project", str(tmp_path)], input="/quit\n"
+    )
+
+    assert result.exit_code == 0, result.output
+    text = _newest_log(tmp_path / ".semantic-space" / "cache" / "logs")
+    assert (
+        "command    the model 'thinker' has no key: OPENAI_API_KEY is not set; "
+        "the chat starts all the same"
+    ) in text
+    assert len(text.splitlines()) < 20  # the less detailed log stays short
+
+
 def test_the_detailed_log_holds_each_request_and_reply_in_full(
     tmp_path: Path, server: StandIn, monkeypatch: pytest.MonkeyPatch
 ) -> None:

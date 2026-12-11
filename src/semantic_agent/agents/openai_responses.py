@@ -76,13 +76,15 @@ class OpenAIResponsesConversation:
 
     def __init__(
         self,
-        client: Any,
+        get_client: Callable[[], Any],
         config: ModelConfig,
         instructions: str,
         tools: Sequence[ToolSpec],
         history: Sequence[Exchange] = (),
     ) -> None:
-        self._client = client
+        # How the library's client is had: asked for at each send, and made
+        # at the first (see ``OpenAIProvider.start``).
+        self._get_client = get_client
         self._config = config
         self._instructions = instructions
         # The tools, in the shape the Responses protocol expects.
@@ -139,6 +141,9 @@ class OpenAIResponsesConversation:
             msg = "there is nothing to send"
             raise ValueError(msg)
 
+        # A key that is missing is found here, before anything is sent.
+        client = self._get_client()
+
         # What this turn adds. It joins the conversation only at the end,
         # once the reply is read, so there is nothing to take back if
         # anything goes wrong on the way, Ctrl-C included.
@@ -177,7 +182,7 @@ class OpenAIResponsesConversation:
         )
         started = monotonic()
 
-        response = explained(lambda: self._client.responses.create(**request), self._config)
+        response = explained(lambda: client.responses.create(**request), self._config)
         log_reply(log, started, response)
 
         # The library's object, written out as plain dictionaries and

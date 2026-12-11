@@ -516,6 +516,10 @@ model cannot be used, and `config`, a chat and the chat's `/model` say which tab
 what is wrong: `Left out: [models.local] in FILE: ...`. A mistake anywhere else in a settings
 file stops a command, with the place of the mistake.
 
+A chat also starts when the key of its model is not in your shell. It says which variable is
+missing; a message is not sent until the key is there, and `/model NAME` goes on with another
+model.
+
 ```toml
 # ~/.semantic-agent/config.toml
 [you]

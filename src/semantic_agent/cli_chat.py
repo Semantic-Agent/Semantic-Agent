@@ -30,6 +30,7 @@ the terminal:
 from __future__ import annotations
 
 import contextlib
+import logging
 import sys
 from typing import TYPE_CHECKING, Annotated, Any
 
@@ -44,6 +45,7 @@ from rich.text import Text
 
 from semantic_agent.agents import AGENTS, Limits, RunStore
 from semantic_agent.agents.chat import ChatIO, ChatSession, CommandRun, latest_chat
+from semantic_agent.agents.providers import missing_key
 from semantic_agent.cli_common import (
     ByName,
     ProfileOfTheRun,
@@ -55,6 +57,9 @@ from semantic_agent.cli_common import (
 )
 from semantic_agent.errors import SemanticAgentError
 from semantic_agent.tools import default_registry
+
+# What this file writes down in debug mode (see debug.py).
+log = logging.getLogger(__name__)
 
 # Imports under TYPE_CHECKING are only used by the type checker (mypy), not
 # when the program runs.
@@ -285,6 +290,20 @@ def chat(
     else:
         where = config.location
         io.show(f"Semantic Agent chat · model '{session.model_name}' ({config.model}, at {where})")
+        # A model whose key is not in the shell: the chat starts all the
+        # same, and says which variable is missing. (The first message
+        # would fail with the provider's own words.)
+        variable = missing_key(config)
+        if variable is not None:
+            log.debug(
+                "the model '%s' has no key: %s is not set; the chat starts all the same",
+                session.model_name,
+                variable,
+            )
+            io.show(
+                f"No key for '{session.model_name}': {variable} is not set in this shell. "
+                "Set it and start the chat again, or go on with another model: /model NAME."
+            )
     # A model whose table in a settings file is wrong is left out, and said here.
     for line in session.left_out_lines():
         io.show(line)

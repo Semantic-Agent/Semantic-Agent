@@ -41,6 +41,13 @@ runner = CliRunner()
 
 NS = "http://example.org/lib#"  # every name in the test ontology starts with this
 
+# A small ontology, for the tests that need one in a project.
+LIBRARY_TTL = (
+    "@prefix : <http://example.org/lib#> .\n"
+    "@prefix owl: <http://www.w3.org/2002/07/owl#> .\n"
+    ":Book a owl:Class .\n"
+)
+
 TOOLS = [
     ToolSpec(
         name="search_entities",
@@ -660,6 +667,72 @@ def test_a_refusal_of_openai_about_tools_is_not_explained_as_a_vllm_server(
 
     # OpenAI's own words, and nothing about how to start a vLLM server.
     assert str(caught.value) == f"OpenAI refused the request: Error code: 400 - {said}"
+
+
+def test_a_chat_starts_though_its_model_has_no_key_and_says_which_variable_is_missing(
+    server: StandIn, tmp_path: Path
+) -> None:
+    # A model at OpenAI itself, and no OPENAI_API_KEY in the shell.
+    (tmp_path / "library.ttl").write_text(LIBRARY_TTL, encoding="utf-8")
+    write_manifest(
+        tmp_path,
+        '[ontologies.library]\nsource = "library.ttl"\n\n'
+        '[models.thinker]\nprovider = "openai"\nmodel = "gpt-thinker"\n',
+    )
+
+    result = runner.invoke(
+        app, ["chat", "--plain", "--project", str(tmp_path)], input="Which classes?\n/quit\n"
+    )
+
+    # The chat starts, with its model, and says what is missing and what to do...
+    assert result.exit_code == 0, result.output
+    said = " ".join(result.output.split())  # the terminal may break a long line
+    assert "Semantic Agent chat · model 'thinker' (gpt-thinker, at OpenAI)" in said
+    assert (
+        "No key for 'thinker': OPENAI_API_KEY is not set in this shell. Set it and start the "
+        "chat again, or go on with another model: /model NAME."
+    ) in said
+    # ...the message is not sent, with the provider's own words, and the chat goes on.
+    assert "Error: no OpenAI key found; set OPENAI_API_KEY in your shell" in said
+    assert server.requests == []
+
+
+def test_a_chat_whose_model_has_its_key_says_nothing_about_a_key(
+    server: StandIn, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", "not-a-real-key")
+    (tmp_path / "library.ttl").write_text(LIBRARY_TTL, encoding="utf-8")
+    write_manifest(
+        tmp_path,
+        '[ontologies.library]\nsource = "library.ttl"\n\n'
+        '[models.thinker]\nprovider = "openai"\nmodel = "gpt-thinker"\n\n'
+        '[models.local]\nprovider = "openai-compatible"\nmodel = "qwen"\n'
+        f'base_url = "{server.url}/v1"\n',
+    )
+
+    for model in ("thinker", "local"):  # a key that is there; a server that is sent none
+        result = runner.invoke(
+            app, ["chat", "--plain", "--model", model, "--project", str(tmp_path)], input="/quit\n"
+        )
+        assert result.exit_code == 0, result.output
+        assert "No key for" not in result.output
+
+
+def test_the_p_mode_stops_when_its_model_has_no_key(server: StandIn, tmp_path: Path) -> None:
+    (tmp_path / "library.ttl").write_text(LIBRARY_TTL, encoding="utf-8")
+    write_manifest(
+        tmp_path,
+        '[ontologies.library]\nsource = "library.ttl"\n\n'
+        '[models.thinker]\nprovider = "openai"\nmodel = "gpt-thinker"\n',
+    )
+
+    result = runner.invoke(app, ["-p", "Look.", "--project", str(tmp_path)])
+
+    # Nobody is there to choose another model: the run ends, with the provider's words.
+    assert result.exit_code == 1
+    assert result.stdout == ""
+    assert "no OpenAI key found; set OPENAI_API_KEY in your shell" in result.stderr
+    assert server.requests == []
 
 
 def test_agent_run_from_the_command_line_to_openai_and_back(

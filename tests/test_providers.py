@@ -480,9 +480,33 @@ def test_any_other_type_error_is_not_hidden() -> None:
 def test_a_named_key_variable_must_be_set(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("MY_CLAUDE_KEY", raising=False)
     config = ModelConfig(provider="anthropic", model="claude-opus-5-5", api_key_env="MY_CLAUDE_KEY")
+    provider = AnthropicProvider(config)
 
+    # A conversation can be begun: a chat starts, and says which variable is missing.
+    conversation = provider.start("", TOOLS)
+    assert provider.missing_key() == "MY_CLAUDE_KEY"
+
+    # The first message is not sent.
     with pytest.raises(ProviderError, match="MY_CLAUDE_KEY is not set"):
-        AnthropicProvider(config).start("", TOOLS)
+        conversation.send("Hi")
+    assert conversation._messages == []  # the send was taken back
+
+
+def test_claude_with_its_key_or_a_gateway_without_one_misses_no_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    claude = ModelConfig(provider="anthropic", model="claude-opus-5-5")
+    gateway = ModelConfig(
+        provider="anthropic", model="claude-opus-5-5", base_url="http://localhost:9000"
+    )
+
+    # No key in the shell, and no sign-in: the usual variable is the one missing.
+    assert AnthropicProvider(claude).missing_key() == "ANTHROPIC_API_KEY"
+    # A gateway whose settings name no variable is sent no key.
+    assert AnthropicProvider(gateway).missing_key() is None
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "the-key-for-anthropic")
+    assert AnthropicProvider(claude).missing_key() is None
 
 
 @pytest.mark.parametrize(
@@ -516,11 +540,11 @@ def test_the_key_for_anthropic_goes_only_to_anthropic(
 
     conversation = AnthropicProvider(config).start("", TOOLS)  # makes a real client; sends nothing
 
-    assert conversation._client.api_key == key
-    assert str(conversation._client.base_url).rstrip("/") == address
+    assert conversation._get_client().api_key == key
+    assert str(conversation._get_client().base_url).rstrip("/") == address
     if "base_url" in settings:
         # The sign-in token for Anthropic stays at home as well.
-        assert conversation._client.auth_token is None
+        assert conversation._get_client().auth_token is None
 
 
 # ---------------------------------------------------------------------------
@@ -731,15 +755,43 @@ def test_a_local_server_needs_no_key(monkeypatch: pytest.MonkeyPatch) -> None:
 
     conversation = OpenAIProvider(LOCAL).start("", TOOLS)  # makes a real client; sends nothing
 
-    assert conversation._client.api_key == "not-needed"
+    assert conversation._get_client().api_key == "not-needed"
 
 
 def test_openais_own_api_needs_a_key(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     config = ModelConfig(provider="openai", model="gpt-something")
+    provider = OpenAIProvider(config)
 
-    with pytest.raises(ProviderError, match="set OPENAI_API_KEY"):
-        OpenAIProvider(config).start("", TOOLS)
+    # A conversation can be begun: a chat starts, and says which variable is missing.
+    conversation = provider.start("", TOOLS)
+    assert provider.missing_key() == "OPENAI_API_KEY"
+
+    # The first message is not sent, and can be sent again once there is a key.
+    with pytest.raises(ProviderError, match="no OpenAI key found; set OPENAI_API_KEY"):
+        conversation.send("Hi")
+    with pytest.raises(ProviderError, match="no OpenAI key found; set OPENAI_API_KEY"):
+        conversation.send("Hi")
+
+
+def test_a_server_misses_a_key_only_if_its_settings_name_a_variable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("MY_SERVER_KEY", raising=False)
+    named = ModelConfig(
+        provider="openai-compatible",
+        model="qwen",
+        base_url="http://localhost:8000/v1",
+        api_key_env="MY_SERVER_KEY",
+    )
+
+    assert OpenAIProvider(LOCAL).missing_key() is None  # a server that is sent no key
+    assert OpenAIProvider(named).missing_key() == "MY_SERVER_KEY"
+    with pytest.raises(ProviderError, match="MY_SERVER_KEY is not set"):
+        OpenAIProvider(named).start("", TOOLS).send("Hi")
+
+    monkeypatch.setenv("MY_SERVER_KEY", "the-key-for-my-server")
+    assert OpenAIProvider(named).missing_key() is None
 
 
 @pytest.mark.parametrize(
@@ -774,8 +826,8 @@ def test_the_key_for_openai_goes_only_to_openai(
 
     conversation = OpenAIProvider(config).start("", TOOLS)  # makes a real client; sends nothing
 
-    assert conversation._client.api_key == key
-    assert str(conversation._client.base_url) == address
+    assert conversation._get_client().api_key == key
+    assert str(conversation._get_client().base_url) == address
 
 
 def test_a_server_that_asks_for_a_key_is_told_how_to_name_one() -> None:

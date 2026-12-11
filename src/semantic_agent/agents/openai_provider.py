@@ -113,16 +113,23 @@ class OpenAIProvider:
         that speaks chat completions (see the top of the file).
         """
 
-        client = self._get_client()
+        # The client of the library is made when the first message is sent,
+        # not here: so a chat starts though the model's key is not in the
+        # shell, and says so, as it does for Claude. Everything else that
+        # can be wrong is found at once: the library not being installed.
+        if self.missing_key() is None:
+            self._get_client()
         if self.config.provider == "openai-compatible":
-            return OpenAIConversation(client, self.config, instructions, tools, history)
+            return OpenAIConversation(self._get_client, self.config, instructions, tools, history)
 
         # Imported here, not at the top: that file imports ``explained`` from
         # this one, and two files cannot each import the other at the top.
         from semantic_agent.agents.openai_responses import OpenAIResponsesConversation
 
         log.debug("the model is at OpenAI itself: the Responses protocol is used")
-        return OpenAIResponsesConversation(client, self.config, instructions, tools, history)
+        return OpenAIResponsesConversation(
+            self._get_client, self.config, instructions, tools, history
+        )
 
     def offered(self) -> list[str]:
         """Return the IDs of the models the server offers, as far as known.
@@ -151,8 +158,28 @@ class OpenAIProvider:
             return []
         return ids_in(listed)
 
+    def missing_key(self) -> str | None:
+        """Return the name of the variable that should hold this model's key and holds none.
+
+        ``None`` if the key is there, or the model is sent none: a server
+        at an address of its own whose settings name no variable. Nothing
+        is sent to find this out, and the key itself is never returned.
+        """
+
+        if self._client is not None:
+            return None  # a client was handed over, with whatever key it has
+        if self.config.api_key_env is None and self.config.base_url is not None:
+            return None  # a server that is sent no key
+        variable = self.config.api_key_env or "OPENAI_API_KEY"
+        return None if os.environ.get(variable) else variable
+
     def _get_client(self) -> Any:
-        """Return the library's client, making it on first use."""
+        """Return the library's client, making it on first use.
+
+        Raises:
+            ProviderError: if the library is not installed, or the model
+                needs a key and there is none (see ``missing_key``).
+        """
 
         if self._client is None:
             try:
@@ -194,13 +221,15 @@ class OpenAIConversation:
 
     def __init__(
         self,
-        client: Any,
+        get_client: Callable[[], Any],
         config: ModelConfig,
         instructions: str,
         tools: Sequence[ToolSpec],
         history: Sequence[Exchange] = (),
     ) -> None:
-        self._client = client
+        # How the library's client is had: asked for at each send, and made
+        # at the first (see ``OpenAIProvider.start``).
+        self._get_client = get_client
         self._config = config
         # The tools, in the shape the OpenAI protocol expects.
         self._tools = [
@@ -260,6 +289,9 @@ class OpenAIConversation:
             msg = "there is nothing to send"
             raise ValueError(msg)
 
+        # A key that is missing is found here, before anything is kept or sent.
+        client = self._get_client()
+
         # Remember how long the history is, to be able to take this send back.
         length_before = len(self._messages)
 
@@ -292,9 +324,7 @@ class OpenAIConversation:
         started = monotonic()
 
         try:
-            response = explained(
-                lambda: self._client.chat.completions.create(**request), self._config
-            )
+            response = explained(lambda: client.chat.completions.create(**request), self._config)
             log_reply(log, started, response)
             if not response.choices:
                 msg = f"the server sent no reply for model '{self._config.model}'"

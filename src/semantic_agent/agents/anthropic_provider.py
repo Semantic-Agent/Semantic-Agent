@@ -113,7 +113,44 @@ class AnthropicProvider:
         ``history`` is an earlier conversation to go on from (see ``Exchange``).
         """
 
-        return AnthropicConversation(self._get_client(), self.config, instructions, tools, history)
+        # The client of the library is made when the first message is sent,
+        # not here, if the variable that the settings name for the key is
+        # not set: so a chat starts all the same, and says so. Everything
+        # else that can be wrong is found at once: the library not being
+        # installed.
+        named_and_not_set = self.config.api_key_env is not None and self.missing_key() is not None
+        if not named_and_not_set:
+            self._get_client()
+        return AnthropicConversation(self._get_client, self.config, instructions, tools, history)
+
+    def missing_key(self) -> str | None:
+        """Return the name of the variable that should hold this model's key and holds none.
+
+        ``None`` if a key or a sign-in is there, or the model is sent none:
+        a gateway whose settings name no variable. Nothing is sent to find
+        this out, and the key itself is never returned.
+        """
+
+        if self._client is not None:
+            return None  # a client was handed over, with whatever key it has
+        if self.config.api_key_env is not None:
+            variable = self.config.api_key_env
+            return None if os.environ.get(variable) else variable
+        if self.config.base_url is not None:
+            return None  # a gateway or a proxy that is sent no key
+        # Anthropic itself, the usual way. The library looks for a key
+        # (ANTHROPIC_API_KEY), a token, or a sign-in made with Anthropic's
+        # `ant auth login`, and says on its client which of them it found.
+        try:
+            client = self._get_client()
+        except ProviderError:
+            return None  # the library is not installed: said when a message is sent
+        found = (
+            getattr(client, "api_key", None)
+            or getattr(client, "auth_token", None)
+            or getattr(client, "credentials", None)
+        )
+        return None if found else "ANTHROPIC_API_KEY"
 
     def offered(self) -> list[str]:
         """Return the IDs of the models that can be had where this one is, as far as known.
@@ -179,13 +216,15 @@ class AnthropicConversation:
 
     def __init__(
         self,
-        client: Any,
+        get_client: Callable[[], Any],
         config: ModelConfig,
         instructions: str,
         tools: Sequence[ToolSpec],
         history: Sequence[Exchange] = (),
     ) -> None:
-        self._client = client
+        # How the library's client is had: asked for at each send, and made
+        # at the first (see ``AnthropicProvider.start``).
+        self._get_client = get_client
         self._config = config
         self._instructions = instructions
         # The tools, in the shape Anthropic's API expects. Kept in the same
@@ -286,6 +325,11 @@ class AnthropicConversation:
         ``on_text`` is called with each piece of text as Claude writes it.
         """
 
+        # A variable that the settings name for the key, and that is not
+        # set, is found here, before anything is sent. (The caller takes
+        # the send back, as for any other failure.)
+        client = self._get_client()
+
         request: dict[str, Any] = {
             "model": self._config.model,
             "max_tokens": self._config.max_tokens or _DEFAULT_MAX_TOKENS,
@@ -305,7 +349,7 @@ class AnthropicConversation:
         def ask() -> Any:
             # `stream` reads the reply piece by piece as Claude writes it;
             # `get_final_message` waits for the end and returns it whole.
-            with self._client.beta.messages.stream(**request) as stream:
+            with client.beta.messages.stream(**request) as stream:
                 if on_text is not None:
                     # `text_stream` gives the pieces of Claude's words, one
                     # after another, and ends when the reply is complete.
