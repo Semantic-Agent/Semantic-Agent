@@ -194,7 +194,11 @@ def test_a_key_pasted_as_the_name_of_its_variable_is_refused_and_not_repeated(
 
     result = runner.invoke(app, ["config", "--project", str(tmp_path)])
 
-    assert result.exit_code == 1
-    assert "models.local.api_key_env" in result.output
+    # The table is left out, and the listing says what is wrong with it. The
+    # other settings are shown as ever.
+    assert result.exit_code == 0, result.output
+    assert f"Left out: [models.local] in {system_home / 'config.toml'}: api_key_env: " in (
+        result.output
+    )
     assert "the name of an environment variable" in result.output
     assert "sk-FAKE-0123456789" not in result.output

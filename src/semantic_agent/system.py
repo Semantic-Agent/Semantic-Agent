@@ -50,7 +50,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Self
 
-from pydantic import ValidationError, model_validator
+from pydantic import ValidationError, ValidationInfo, model_validator
 
 from semantic_agent.debug import DETAIL
 from semantic_agent.errors import SemanticAgentError
@@ -144,10 +144,16 @@ class SystemConfig(SettingsTables):
     # A "model validator" is an extra check that pydantic runs after it has
     # checked every field on its own.
     @model_validator(mode="after")
-    def _agents_use_a_declared_model(self) -> Self:
+    def _agents_use_a_declared_model(self, info: ValidationInfo) -> Self:
         # This file is read by every project, so the model it names must be
         # one it declares itself: it cannot count on a project's models.
         chosen = self.agents.model
+        # A model whose table was left out because it is wrong is declared
+        # all the same: what is wrong is said about the table, not here.
+        # (``SettingsTables.read`` hands the names of such tables on.)
+        left_out = (info.context or {}).get("left_out", ())
+        if chosen in left_out:
+            return self
         # (A model of one of the two programs is there without being declared.)
         if chosen is not None and chosen not in self.models and chosen not in PROGRAM_MODELS:
             declared = ", ".join(sorted(self.models)) or "none"
@@ -198,13 +204,19 @@ def load_system_config() -> SystemConfig:
         msg = f"{path} is not valid TOML: {error}"
         raise SystemConfigError(msg) from error
 
-    # Step 2: let pydantic check the dictionaries against SystemConfig.
+    # Step 2: let pydantic check the dictionaries against SystemConfig. A
+    # model's table that is wrong is left out, and does not stop the tool
+    # (see ``SettingsTables.read``); any other mistake does.
     try:
-        config = SystemConfig.model_validate(data)
+        config = SystemConfig.read(data, str(path))
     except ValidationError as error:
         msg = f"{path} is not valid:\n{describe_problems(error)}"
         raise SystemConfigError(msg) from error
 
+    for wrong in config.left_out:
+        # The rule that refused the table is said in its own words. Those
+        # never repeat a value of the file.
+        log.debug("left out, and not to be used: %s", wrong.said)
     log.log(DETAIL, "read the system settings file %s: %s", path, tables_in_short(config))
     return config
 
@@ -332,12 +344,14 @@ def _edit_settings(path: Path) -> Iterator[Any]:
                 text = DEFAULT_SYSTEM_CONFIG
             document = tomlkit.parse(text)
             # Check the file as it is: we do not build on a file with a mistake in it.
-            SystemConfig.model_validate(document.unwrap())
+            # (A model's table that is wrong is no such mistake: it is left
+            # out when the file is read, and stays in the file as it is.)
+            SystemConfig.read(document.unwrap(), str(path))
             # Here the caller's block runs and makes its changes.
             yield document
             # Check the result before writing it: every project reads this
             # file, so a mistake in it would stop every command.
-            changed = SystemConfig.model_validate(document.unwrap())
+            changed = SystemConfig.read(document.unwrap(), str(path))
             write_safely(path, tomlkit.dumps(document).encode("utf-8"))
             log.debug("wrote the system settings file %s: %s", path, tables_in_short(changed))
     except ValidationError as error:

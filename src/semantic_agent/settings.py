@@ -37,6 +37,7 @@ exactly what is wrong. ``describe_problems`` turns that error into lines a
 person can read.
 """
 
+import dataclasses
 import re
 from dataclasses import dataclass
 from typing import Annotated, Any, Literal, Self
@@ -47,6 +48,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    PrivateAttr,
     StringConstraints,
     ValidationError,
     field_validator,
@@ -426,11 +428,36 @@ class AlignmentsConfig(StrictModel):
     base: BeginningOfAddresses | None = None
 
 
+# `frozen=True` makes the object read-only after it is created.
+@dataclass(frozen=True)
+class LeftOut:
+    """A model's table that a settings file holds and that cannot be used.
+
+    One mistake in the table of one model does not stop the tool: the table
+    is left out, the rest of the file counts, and only using that model is
+    refused (see ``SettingsTables.read``).
+    """
+
+    name: str  # the model's name: the table is [models.<name>]
+    file: str  # the settings file that holds the table
+    why: str  # what is wrong with it, in the words of the check that refused it
+
+    @property
+    def said(self) -> str:
+        """The table, its file and what is wrong, as they are said to a person."""
+
+        return f"[models.{self.name}] in {self.file}: {self.why}"
+
+
 class SettingsTables(StrictModel):
     """The tables a settings file may hold: ``[you]``, models, ``[agents]``, ``[alignments]``.
 
     The system settings file and a workspace's manifest both build on this
     class; the manifest adds tables of its own.
+
+    A file is checked with ``read``, which leaves out the model tables that
+    are wrong and remembers them in ``left_out``. (``model_validate``,
+    pydantic's own way, takes no wrong table: it is the strict check.)
     """
 
     you: YouConfig = Field(default_factory=YouConfig)
@@ -438,6 +465,53 @@ class SettingsTables(StrictModel):
     models: dict[Name, ModelConfig] = Field(default_factory=dict)
     agents: AgentsConfig = Field(default_factory=AgentsConfig)
     alignments: AlignmentsConfig = Field(default_factory=AlignmentsConfig)
+
+    # The model tables of the file that were left out. Not a table of the
+    # file: a "private attribute" is a note the object carries beside its
+    # fields. Only ``read`` writes it.
+    _left_out: list[LeftOut] = PrivateAttr(default_factory=list)
+
+    @property
+    def left_out(self) -> list[LeftOut]:
+        """The model tables of the file that are wrong, and so are not in ``models``."""
+
+        return self._left_out
+
+    @classmethod
+    def read(cls, data: dict[str, Any], file: str) -> Self:
+        """Check what a settings file holds, leaving out the model tables that are wrong.
+
+        ``data`` is the file as nested dictionaries; ``file`` is its path,
+        for what is said about a table that is left out.
+
+        Each ``[models.<name>]`` table is checked by itself first. One that
+        breaks a rule is taken out, and kept in ``left_out`` with what is
+        wrong. Everything else is checked as a whole, as strictly as ever.
+
+        Raises:
+            ValidationError: if anything but a model's table is wrong.
+        """
+
+        wrong: list[LeftOut] = []
+        tables = data.get("models")
+        if isinstance(tables, dict):
+            good = {}
+            for name, table in tables.items():
+                try:
+                    ModelConfig.model_validate(table)
+                except ValidationError as error:
+                    wrong.append(LeftOut(name=str(name), file=file, why=_in_one_line(error)))
+                else:
+                    good[name] = table
+            # A copy: the caller's dictionaries are left as they are.
+            data = {**data, "models": good}
+
+        # The names of the tables left out are handed to the checks of the
+        # whole file (pydantic calls this the "context"): a rule such as
+        # "[agents] names a declared model" counts them as declared.
+        checked = cls.model_validate(data, context={"left_out": {entry.name for entry in wrong}})
+        checked._left_out = wrong
+        return checked
 
 
 # ---------------------------------------------------------------------------
@@ -459,6 +533,11 @@ class Settings:
     # written as in the files: "you.name", "models.claude", "agents.max_steps",
     # "alignments.license".
     origins: dict[str, str]
+
+    # The models that a file declares and that cannot be used, by name: their
+    # table is wrong (see ``LeftOut``). None of them is in ``models``.
+    # (`default_factory=dict` means: an empty dict, unless one is given.)
+    left_out: dict[str, LeftOut] = dataclasses.field(default_factory=dict)
 
     def chosen_from(self) -> list[str]:
         """Return the names of the models one of which is used when none is named.
@@ -486,6 +565,13 @@ def layer_settings(system: SettingsTables, project: SettingsTables) -> Settings:
       And there is always a model for each of the two programs, ``claude``
       and ``codex``, under the provider's name, unless a file declares a
       model of that name itself (see ``PROGRAM_MODELS``).
+    * **Models whose table is wrong.** Such a table was left out when its
+      file was read. Its name cannot be used, and the settings say so in
+      ``left_out``. The project's table wins here as well: a wrong one in
+      the project leaves the name out though the system declares it well,
+      and a good one in the project is used though the system's is wrong.
+      Claude is not put in by itself while a file declares a model that is
+      left out: no model is ever taken in another's place.
     * **Agent settings.** Each one is taken from the project if the project
       wrote it, else from the system if the system wrote it, else it keeps
       its built-in value.
@@ -513,7 +599,22 @@ def layer_settings(system: SettingsTables, project: SettingsTables) -> Settings:
     for name, model in project.models.items():
         models[name] = model
         origins[f"models.{name}"] = PROJECT
-    if not models:
+
+    # The tables that were left out because they are wrong. The system's
+    # first; a good table of the project takes the place of such a one.
+    left_out: dict[str, LeftOut] = {}
+    for wrong in system.left_out:
+        if wrong.name not in project.models:
+            left_out[wrong.name] = wrong
+    for wrong in project.left_out:
+        left_out[wrong.name] = wrong
+        # The project's table wins, and it is wrong: the system's model of
+        # that name is not used in its place.
+        if wrong.name in models:
+            del models[wrong.name]
+            del origins[f"models.{wrong.name}"]
+
+    if not models and not left_out:
         models[DEFAULT_MODEL_NAME] = DEFAULT_MODEL
         origins[f"models.{DEFAULT_MODEL_NAME}"] = BUILT_IN
     for name, model in PROGRAM_MODELS.items():
@@ -552,7 +653,12 @@ def layer_settings(system: SettingsTables, project: SettingsTables) -> Settings:
     alignments = AlignmentsConfig.model_validate(written)
 
     return Settings(
-        your_name=your_name, models=models, agents=agents, alignments=alignments, origins=origins
+        your_name=your_name,
+        models=models,
+        agents=agents,
+        alignments=alignments,
+        origins=origins,
+        left_out=left_out,
     )
 
 
@@ -596,6 +702,10 @@ def settings_in_force(settings: Settings) -> str:
         lines.append(
             f"models.{model_name} = {described}  ({settings.origins[f'models.{model_name}']})"
         )
+    for model_name in sorted(settings.left_out):
+        # A model whose table is wrong: named with its file, and never
+        # with what the table holds.
+        lines.append(f"models.{model_name} = left out  ({settings.left_out[model_name].file})")
     for field in AgentsConfig.model_fields:
         value = getattr(settings.agents, field)
         if value is None:
@@ -682,6 +792,19 @@ def put_settings(
     document["agents"]["model"] = model_name
     document["agents"]["max_steps"] = max_steps
     document["agents"]["auto_memory"] = auto_memory
+
+
+def _in_one_line(error: ValidationError) -> str:
+    """Say in one line what is wrong with one table, for a table that is left out.
+
+    ``describe_problems`` writes a line for each problem, each beginning
+    with the field it concerns. Here they are put after one another, and a
+    problem that concerns the table as a whole is said without a beginning.
+    """
+
+    whole = "(the table)"
+    lines = [line.strip() for line in describe_problems(error, whole).splitlines()]
+    return "; ".join(line.removeprefix(f"{whole}: ") for line in lines)
 
 
 def describe_problems(error: ValidationError, whole: str = "(whole file)") -> str:

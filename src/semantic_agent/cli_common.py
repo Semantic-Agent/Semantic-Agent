@@ -271,7 +271,13 @@ def _settings_at_a_glance(workspace: Workspace) -> str:
 
     settings = workspace.settings
     usual = workspace.usual_model_name()
-    if usual is None:
+    if usual in settings.left_out:
+        # [agents] names it, and its table is wrong (see ``LeftOut``).
+        model = f"usual model: {usual}, which cannot be used: its table was left out"
+    elif usual is None and not settings.chosen_from():
+        left_out = ", ".join(sorted(settings.left_out))
+        model = f"no usual model: the only one declared was left out ({left_out})"
+    elif usual is None:
         declared = ", ".join(sorted(settings.chosen_from()))
         model = f"no usual model: several are declared ({declared}) and [agents] names none"
     else:

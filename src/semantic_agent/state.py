@@ -362,7 +362,9 @@ def _manifest_with(workspace: Workspace, name: str, source: str) -> str:
     document["ontologies"][name] = entry
 
     try:
-        WorkspaceConfig.model_validate(document.unwrap())
+        # (A model's table that is wrong is left out, as when the manifest
+        # is read: it does not stop an ontology from being added.)
+        WorkspaceConfig.read(document.unwrap(), "the manifest")
     except ValidationError as error:
         msg = f"the ontology cannot be added as '{name}':\n{describe_problems(error)}"
         raise StateError(msg) from error

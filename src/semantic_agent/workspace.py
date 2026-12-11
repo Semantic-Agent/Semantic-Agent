@@ -525,12 +525,18 @@ class Workspace:
             raise ManifestError(msg) from error
 
         # Step 2: let pydantic check the dictionaries against WorkspaceConfig.
+        # A model's table that is wrong is left out, and does not stop the
+        # tool (see ``SettingsTables.read``); any other mistake does.
         try:
-            config = WorkspaceConfig.model_validate(data)
+            config = WorkspaceConfig.read(data, str(manifest))
         except ValidationError as error:
             msg = f"{manifest} is not valid:\n{describe_problems(error)}"
             raise ManifestError(msg) from error
 
+        for wrong in config.left_out:
+            # The rule that refused the table is said in its own words.
+            # Those never repeat a value of the file.
+            log.debug("left out, and not to be used: %s", wrong.said)
         log.log(DETAIL, "read the manifest %s: %s", manifest, manifest_in_short(config))
 
         # Step 3: read the settings shared by all projects, unless this
@@ -551,6 +557,12 @@ class Workspace:
         # system settings file.
         chosen = config.agents.model
         declared_somewhere = chosen in config.models or chosen in system.models
+        # A model whose table was left out because it is wrong is declared
+        # all the same: what is wrong is said about the table, and using
+        # the model is refused where it is asked for (see ``model``).
+        left_out = {wrong.name for wrong in (*config.left_out, *system.left_out)}
+        if chosen in left_out:
+            declared_somewhere = True
         # (A model of one of the two programs is there without being declared.)
         if chosen is not None and not declared_somewhere and chosen not in PROGRAM_MODELS:
             declared = ", ".join(sorted({*config.models, *system.models})) or "none"
@@ -660,14 +672,19 @@ class Workspace:
 
         With several models and none named in [agents] there is no usual
         one, and this returns ``None``: somebody has to say which. A chat
-        then starts without a model, and the person chooses one in it.
+        then starts without a model, and the person chooses one in it. The
+        same holds when the only model a file declares was left out because
+        its table is wrong: no other model is taken in its place.
+
+        The model that [agents] names is returned though its table was left
+        out: whoever asks for it is told what is wrong (see ``model``).
         """
 
         settings = self.settings
         if settings.agents.model is not None:
             return settings.agents.model
         candidates = settings.chosen_from()
-        if len(candidates) > 1:
+        if len(candidates) != 1:
             return None
         return candidates[0]
 
@@ -679,11 +696,13 @@ class Workspace:
         ``usual_model_name``).
 
         Raises:
-            ManifestError: if there is no model of that name, or there are
-                several and none is chosen.
+            ManifestError: if there is no model of that name, there are
+                several and none is chosen, or the model's table was left
+                out because it is wrong.
         """
 
-        models = self.settings.models
+        settings = self.settings
+        models = settings.models
 
         chosen = name or self.usual_model_name()
         if chosen is None:
@@ -691,14 +710,22 @@ class Workspace:
             # settings. A model that runs a specialist (the tool run_agent)
             # has an argument, and the settings are the user's (see errors.py).
             names = ", ".join(sorted(models))
+            # If a table was left out, that may be why none is chosen: say it.
+            left_out = "".join(f". Left out: {wrong.said}" for wrong in settings.left_out.values())
             raise ManifestError(
                 "there are several models; choose one with --model, "
-                "or set model in [agents]: " + names,
+                "or set model in [agents]: " + names + left_out,
                 for_a_model=(
                     "there are several models; choose one with the argument model, "
-                    "or the user sets model in [agents]: " + names
+                    "or the user sets model in [agents]: " + names + left_out
                 ),
             )
+
+        if chosen in settings.left_out:
+            # Its table is wrong. The tool runs without it, and using it is
+            # what is refused, with what is wrong and where.
+            msg = f"the model '{chosen}' cannot be used: {settings.left_out[chosen].said}"
+            raise ManifestError(msg)
 
         if chosen not in models:
             where = str(self.manifest)
@@ -909,6 +936,12 @@ def config_as_text(
         lines.append(title)
         for name, value, origin in rows:
             lines.append(f"  {name:<16} {value:<{width}}  {origin}")
+    # The models whose table is wrong: not among the models above, and said
+    # here with what is wrong and where.
+    if settings.left_out:
+        lines.append("")
+        for name in sorted(settings.left_out):
+            lines.append(f"Left out: {settings.left_out[name].said}")
     return "\n".join(lines)
 
 
@@ -1129,9 +1162,10 @@ def save_settings(
         )
 
         # Check the result before writing it: a manifest we cannot load again
-        # would lock the user out of their workspace.
+        # would lock the user out of their workspace. (A model's table that
+        # is wrong does not: it is left out when the manifest is read.)
         try:
-            WorkspaceConfig.model_validate(document.unwrap())
+            WorkspaceConfig.read(document.unwrap(), str(workspace.manifest))
         except ValidationError as error:
             problems = describe_problems(error)
             msg = f"these settings would make {workspace.manifest} invalid:\n{problems}"

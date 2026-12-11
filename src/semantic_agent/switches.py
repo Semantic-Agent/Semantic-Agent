@@ -535,7 +535,9 @@ def use_profile(workspace: Workspace, name: str | None) -> None:
         # Check the result before writing it: a manifest we cannot load
         # again would lock the user out of their project.
         try:
-            WorkspaceConfig.model_validate(document.unwrap())
+            # (A model's table that is wrong is left out, as when the
+            # manifest is read: it does not stop this change.)
+            WorkspaceConfig.read(document.unwrap(), str(manifest))
         except ValidationError as error:
             msg = f"this would make {manifest} invalid:\n{describe_problems(error)}"
             raise SwitchesError(msg) from error

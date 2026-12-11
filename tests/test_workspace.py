@@ -379,13 +379,15 @@ def test_effort_is_not_for_a_model_reached_through_a_program_or_a_plan(tmp_path:
         '[models.plan]\nprovider = "chatgpt"\nmodel = "gpt-thinker"\neffort = "high"\n',
     ):
         write_manifest(tmp_path, table)
+        name = "program" if "program" in table else "plan"
 
+        # The table is left out; using the model is what is refused.
         with pytest.raises(
             ManifestError,
             match='effort can only be set for provider = "anthropic", "openai" '
             'and "openai-compatible"',
         ):
-            Workspace.load(tmp_path)
+            Workspace.load(tmp_path).model(name)
 
 
 def test_a_server_of_ones_own_takes_the_levels_of_effort_that_openai_has(tmp_path: Path) -> None:
@@ -423,7 +425,7 @@ def test_a_model_at_openai_takes_two_levels_of_effort_that_claude_does_not(
         match='effort = "minimal" is for a model at OpenAI; '
         "Claude takes low, medium, high, xhigh or max",
     ):
-        Workspace.load(tmp_path)
+        Workspace.load(tmp_path).model("claude")
 
 
 def test_the_starter_manifest_explains_models(tmp_path: Path) -> None:
@@ -474,7 +476,7 @@ def test_openai_itself_takes_no_address(tmp_path: Path) -> None:
         match='provider = "openai" is OpenAI itself and takes no base_url; for a server '
         'at an address of its own, write provider = "openai-compatible"',
     ):
-        Workspace.load(tmp_path)
+        Workspace.load(tmp_path).model("local")
 
 
 def test_a_server_of_ones_own_must_say_where_it_is(tmp_path: Path) -> None:
@@ -485,7 +487,7 @@ def test_a_server_of_ones_own_must_say_where_it_is(tmp_path: Path) -> None:
         match="base_url is missing: write the address of the server, "
         'such as "http://localhost:8000/v1"',
     ):
-        Workspace.load(tmp_path)
+        Workspace.load(tmp_path).model("local")
 
 
 # ----- writing settings back into the manifest ---------------------------------------

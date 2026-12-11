@@ -285,6 +285,9 @@ def chat(
     else:
         where = config.location
         io.show(f"Semantic Agent chat · model '{session.model_name}' ({config.model}, at {where})")
+    # A model whose table in a settings file is wrong is left out, and said here.
+    for line in session.left_out_lines():
+        io.show(line)
     io.show(f"Ontologies: {names}. Nothing changes until you accept it. /help for commands.")
     if earlier is not None:
         io.show(f"Reopened chat {earlier.id}.")

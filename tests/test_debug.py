@@ -408,18 +408,36 @@ def test_a_value_in_a_settings_file_with_a_mistake_reaches_no_log(
     in_the_system_file = runner.invoke(app, ["--debug", "config"])
     (system_home / "config.toml").unlink()
     write_manifest(tmp_path, model_table)
-    in_the_manifest = runner.invoke(app, ["--debug", "status", "--project", str(tmp_path)])
+    in_the_manifest = runner.invoke(app, ["--debug", "config", "--project", str(tmp_path)])
 
-    # Both commands say where the mistake is, and where the error came from...
+    # The table is left out, and both commands say which, without the value...
     for result in (in_the_system_file, in_the_manifest):
-        assert result.exit_code == 1
-        assert "models.local" in result.stderr and "Traceback" in result.stderr
+        assert result.exit_code == 0, result.output
+        assert "Left out: [models.local] in " in result.stdout
         assert KEY_IN_A_FILE not in result.output
-    # ...and neither log holds the value.
-    logs = sorted((system_home / "logs").glob("*.log"))
-    assert len(logs) == 2
-    for log_file in logs:
-        assert KEY_IN_A_FILE not in log_file.read_text(encoding="utf-8")
+    # ...and each log says that it was left out, and holds no value either.
+    for folder in (system_home / "logs", tmp_path / ".semantic-space" / "cache" / "logs"):
+        text = _newest_log(folder)
+        assert "left out, and not to be used: [models.local] in " in text
+        assert KEY_IN_A_FILE not in text
+
+
+def test_a_mistake_outside_a_models_table_still_stops_a_command_and_reaches_no_log(
+    tmp_path: Path, system_home: Path
+) -> None:
+    # A table the file may not hold: pydantic quotes what it holds.
+    (system_home / "config.toml").write_text(
+        f'[keys]\nopenai = "{KEY_IN_A_FILE}"\n', encoding="utf-8"
+    )
+
+    result = runner.invoke(app, ["--debug", "config"])
+
+    # The command says where the mistake is, and where the error came from...
+    assert result.exit_code == 1
+    assert "keys" in result.stderr and "Traceback" in result.stderr
+    assert KEY_IN_A_FILE not in result.output
+    # ...and the log does not hold the value.
+    assert KEY_IN_A_FILE not in _newest_log(system_home / "logs")
 
 
 def test_a_bug_with_a_value_of_a_settings_file_is_logged_without_the_value(

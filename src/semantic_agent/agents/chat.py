@@ -346,11 +346,17 @@ class ChatSession:
         # chosen. That is the case when the settings declare several models
         # and name none of them as the usual one: the chat starts all the
         # same, and the person chooses a model in it (see ``_use_model``).
+        # It is also the case when the usual model's table was left out
+        # because it is wrong (see ``left_out_lines``): no other model is
+        # taken in its place. A model named for this chat is another
+        # matter: if its table is wrong, the chat does not start.
         self.model_name: str | None = None
         self.config: ModelConfig | None = None
         self.provider: Provider | None = None
         if model_name is None:
             model_name = workspace.usual_model_name()
+            if model_name in workspace.settings.left_out:
+                model_name = None
         if model_name is not None:
             self.model_name, self.config = workspace.model(model_name)
             if effort is not None:
@@ -545,6 +551,17 @@ class ChatSession:
 
         names = ", ".join(sorted(self.workspace.settings.models))
         return f"No model is chosen yet. Choose one with /model NAME: {names}."
+
+    def left_out_lines(self) -> list[str]:
+        """Return a line for each model whose table in a settings file is wrong.
+
+        Such a table is left out when its file is read: the chat starts,
+        and that model cannot be used. Each line says which table, in which
+        file, and what is wrong. Shown when a chat starts and by ``/model``.
+        """
+
+        left_out = self.workspace.settings.left_out
+        return [f"Left out: {left_out[name].said}" for name in sorted(left_out)]
 
     def _reopening_note(self) -> str:
         """Write the note that tells the model a conversation was reopened.
@@ -1252,6 +1269,8 @@ class ChatSession:
                     shown += f", and {len(others) - MOST_NAMES} more"
                 self.io.show(f"      also: {shown}")
                 listed_more = listed_more or name
+        for line in self.left_out_lines():
+            self.io.show(line)
         if self.config is None:
             self.io.show("Choose one: /model NAME.")
         else:

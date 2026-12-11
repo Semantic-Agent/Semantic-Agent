@@ -267,12 +267,16 @@ def _the_model(workspace: Workspace, model_name: str | None) -> tuple[str, Model
 
     name = model_name if model_name is not None else workspace.usual_model_name()
     if name is None:
-        names = ", ".join(sorted(workspace.settings.models))
-        msg = (
-            "several models are declared and none is the usual one. "
-            f"Name one with --model NAME: {names}"
-        )
-        raise PModeError(msg)
+        settings = workspace.settings
+        names = ", ".join(sorted(settings.models))
+        # A model whose table is wrong was left out, and may be why there is
+        # no usual one: say which, and what is wrong with it.
+        left_out = "".join(f". Left out: {wrong.said}" for wrong in settings.left_out.values())
+        if settings.chosen_from():
+            msg = "several models are declared and none is the usual one"
+        else:
+            msg = "no model that can be used is declared"
+        raise PModeError(f"{msg}. Name one with --model NAME: {names}{left_out}")
     return workspace.model(name)
 
 

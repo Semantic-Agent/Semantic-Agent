@@ -511,6 +511,11 @@ uv run semantic-agent config                            # every setting in use, 
 `config` lists your name, the models and the agent settings, each with its source: `project`,
 `system` or `built in`. It also works in a folder that is not in a project.
 
+A mistake in the table of one model does not stop the tool. That table is left out, the
+model cannot be used, and `config`, a chat and the chat's `/model` say which table it is and
+what is wrong: `Left out: [models.local] in FILE: ...`. A mistake anywhere else in a settings
+file stops a command, with the place of the mistake.
+
 ```toml
 # ~/.semantic-agent/config.toml
 [you]
