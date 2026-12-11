@@ -446,6 +446,33 @@ def test_a_limit_on_the_reply_goes_to_openai_under_this_protocols_name(server: S
     assert "max_completion_tokens" not in body
 
 
+def test_how_hard_a_model_at_openai_thinks_is_sent_when_its_settings_say_it(
+    server: StandIn,
+) -> None:
+    server.answer_json(responses_answer("Hello."))
+    config = ModelConfig(provider="openai", model="gpt-thinker", effort="minimal")
+
+    at_openai(server, config).start("", TOOLS).send("Hi")
+
+    body = server.requests[0]["body"]
+    assert body["reasoning"] == {"effort": "minimal"}
+    assert "reasoning_effort" not in body  # that is the name in chat completions
+
+
+def test_a_local_server_is_sent_nothing_about_effort(server: StandIn) -> None:
+    server.answer_json(openai_answer("Hello."))
+    config = ModelConfig(provider="openai", model="qwen", base_url=f"{server.url}/v1")
+
+    OpenAIProvider(config).start("", TOOLS).send("Hi")
+
+    body = server.requests[0]["body"]
+    assert "reasoning" not in body
+    assert "reasoning_effort" not in body
+    # And its settings cannot ask for it.
+    with pytest.raises(ValueError, match="effort can only be set"):
+        ModelConfig(provider="openai", model="qwen", base_url=f"{server.url}/v1", effort="high")
+
+
 def test_a_tool_that_failed_is_told_to_a_model_at_openai_in_words(server: StandIn) -> None:
     server.answer_json(responses_answer(None, [("c1", "search_entities", "{}")]))
     server.answer_json(responses_answer("I see."))

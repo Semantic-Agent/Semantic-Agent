@@ -109,7 +109,8 @@ def p_mode(
         str | None,
         typer.Option(
             "--effort",
-            help="How hard Claude thinks: low, medium, high, xhigh or max. "
+            help="How hard the model thinks: low, medium, high, xhigh or max; "
+            "for a model at OpenAI also none and minimal. "
             "Left out: what the model's settings say.",
         ),
     ] = None,

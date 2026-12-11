@@ -141,7 +141,8 @@ Settings
   /model                 the models you can use; the one in use is marked
   /model NAME            go on with another model; it is given the conversation so far
   /model NAME MODEL-ID   go on with another model of the same kind: /model lists which
-  /effort LEVEL          how hard Claude thinks: low, medium, high, xhigh or max
+  /effort LEVEL          how hard the model thinks: low, medium, high, xhigh or max; for a model
+                         at OpenAI also none and minimal
   /steps N               how many steps the assistant may take per turn
   /auto-memory           whether the assistant may ask to verify a block by itself
   /auto-memory on        let it ask whenever it finds a block worth it; you are asked each time
@@ -191,20 +192,25 @@ def _how_it_is_typed(word: str) -> str:
     "Type /accept ID (accept a proposal: ...)."
     """
 
-    for line in HELP.splitlines():
+    lines = HELP.splitlines()
+    for number, line in enumerate(lines):
         # A line of the help is: the command as it is typed, at least two
         # spaces, and what it does.
         typed, _, what_it_does = line.strip().partition("  ")
         if typed.startswith(f"/{word} "):
-            return f"Type {typed} ({what_it_does.strip()})."
+            words = [what_it_does.strip()]
+            # What it does may go on in the lines below. Those begin further
+            # in than a command does, which stands after two spaces.
+            for more in lines[number + 1 :]:
+                if not more.startswith("   "):
+                    break
+                words.append(more.strip())
+            return f"Type {typed} ({' '.join(words)})."
     # Not reached while every word of ``_NEED_SOMETHING`` has its line in
     # the help; a test looks at each.
     msg = f"the help has no line that says how /{word} is typed"
     raise LookupError(msg)
 
-
-# The levels of effort Claude knows (the same as ModelConfig.effort allows).
-EFFORTS = ("low", "medium", "high", "xhigh", "max")
 
 # The answers that count at the question "Accept ...? [y]es / [n]o / [l]ater",
 # compared in small letters. Only these whole words decide; a sentence that
@@ -1411,16 +1417,21 @@ class ChatSession:
         return declared.model_copy(update={"model": model_id})
 
     def _set_effort(self, level: str) -> None:
-        """Set how hard Claude thinks, for the rest of the chat."""
+        """Set how hard the model thinks, for the rest of the chat."""
 
         if self.model_name is None or self.config is None:
             self.io.show(self.how_to_choose_a_model())
             return
-        if self.config.provider != "anthropic":
-            self.io.show("Effort can only be set for Claude; this model has no such setting.")
+        # The levels this model takes (see ``ModelConfig.efforts``).
+        levels = self.config.efforts
+        if not levels:
+            self.io.show(
+                "Effort can only be set for Claude and for a model at OpenAI itself; "
+                "this model has no such setting."
+            )
             return
-        if level not in EFFORTS:
-            self.io.show(f"Effort is one of: {', '.join(EFFORTS)}.")
+        if level not in levels:
+            self.io.show(f"Effort is one of: {', '.join(levels)}.")
             return
         # `model_copy(update=...)` makes a copy with one setting replaced.
         config = self.config.model_copy(update={"effort": level})

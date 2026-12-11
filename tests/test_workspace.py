@@ -9,6 +9,7 @@ import pytest
 from typer.testing import CliRunner
 
 from semantic_agent.cli import app
+from semantic_agent.settings import describe_model
 from semantic_agent.workspace import (
     DEFAULT_MANAGED_PORT,
     ManifestError,
@@ -372,12 +373,44 @@ def test_agents_must_name_a_declared_model(tmp_path: Path) -> None:
         Workspace.load(tmp_path)
 
 
-def test_effort_is_only_for_anthropic(tmp_path: Path) -> None:
+def test_effort_is_only_for_claude_and_for_a_model_at_openai_itself(tmp_path: Path) -> None:
+    # A server at an address of its own is sent nothing about effort.
     write_manifest(
-        tmp_path, '[models.local]\nprovider = "openai"\nmodel = "qwen"\neffort = "high"\n'
+        tmp_path,
+        '[models.local]\nprovider = "openai"\nmodel = "qwen"\neffort = "high"\n'
+        'base_url = "http://localhost:8000/v1"\n',
     )
 
-    with pytest.raises(ManifestError, match="effort can only be set"):
+    with pytest.raises(
+        ManifestError,
+        match='effort can only be set for provider = "anthropic", '
+        'and for provider = "openai" without a base_url',
+    ):
+        Workspace.load(tmp_path)
+
+
+def test_a_model_at_openai_takes_two_levels_of_effort_that_claude_does_not(
+    tmp_path: Path,
+) -> None:
+    write_manifest(
+        tmp_path, '[models.thinker]\nprovider = "openai"\nmodel = "gpt-thinker"\neffort = "none"\n'
+    )
+
+    _name, config = Workspace.load(tmp_path).model("thinker")
+
+    assert config.effort == "none"
+    assert describe_model(config) == "gpt-thinker, at OpenAI, effort none"
+
+    # The same level for Claude is refused, and the message says whose it is.
+    write_manifest(
+        tmp_path,
+        '[models.claude]\nprovider = "anthropic"\nmodel = "claude-opus-5-5"\neffort = "minimal"\n',
+    )
+    with pytest.raises(
+        ManifestError,
+        match='effort = "minimal" is for a model at OpenAI; '
+        "Claude takes low, medium, high, xhigh or max",
+    ):
         Workspace.load(tmp_path)
 
 

@@ -397,7 +397,7 @@ KEY_IN_A_FILE = "sk-FAKE-0123456789"
         # A rule over two fields: pydantic quotes the whole table, whose
         # last field holds the key, as the password of an address.
         '[models.local]\nprovider = "openai"\nmodel = "qwen"\neffort = "high"\n'
-        f'base_url = "http://u:{KEY_IN_A_FILE}@h"\n',
+        f'base_url = "http://u:{KEY_IN_A_FILE}@h"\n',  # effort is not for a model with an address
     ],
 )
 def test_a_value_in_a_settings_file_with_a_mistake_reaches_no_log(

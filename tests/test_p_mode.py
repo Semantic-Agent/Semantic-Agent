@@ -343,15 +343,24 @@ def test_effort_cannot_be_set_for_a_model_that_has_none(workspace: Workspace) ->
     write_manifest(
         workspace.root,
         workspace.manifest.read_text(encoding="utf-8")
-        + '\n[models.local]\nprovider = "openai"\nmodel = "qwen"\nbase_url = "http://x/v1"\n',
+        + '\n[models.local]\nprovider = "openai"\nmodel = "qwen"\nbase_url = "http://x/v1"\n'
+        + '\n[models.claude]\nprovider = "anthropic"\nmodel = "claude-opus-5-5"\n',
     )
     project = Workspace.load(workspace.root)
     model = ScriptedProvider([says("Done.")])
 
-    with pytest.raises(PModeError, match="--effort can only be set for Claude; the model 'local'"):
+    with pytest.raises(
+        PModeError,
+        match="--effort can only be set for Claude and for a model at OpenAI itself; "
+        "the model 'local' has no such setting",
+    ):
         run(project, model, "Look.", model_name="local", effort="high")
+    # A level the model does not take is answered with the levels it takes.
     with pytest.raises(PModeError, match="--effort is one of: low, medium, high, xhigh, max"):
-        run(project, model, "Look.", effort="very")
+        run(project, model, "Look.", model_name="claude", effort="very")
+    # Two levels are for a model at OpenAI only.
+    with pytest.raises(PModeError, match="--effort is one of: low, medium, high, xhigh, max"):
+        run(project, model, "Look.", model_name="claude", effort="none")
 
     assert model.sent == []
 
@@ -749,7 +758,8 @@ def test_continue_goes_on_with_the_run_before(server: StandIn, project: Path) ->
         (["--seconds", "0"], "--seconds must be more than 0"),
         (
             ["--effort", "high"],
-            "--effort can only be set for Claude; the model 'local' has no such setting",
+            "--effort can only be set for Claude and for a model at OpenAI itself; "
+            "the model 'local' has no such setting",
         ),
         (["--model", "other"], "no model named 'other'"),
         (["--file", "no-such-file.txt"], "cannot read no-such-file.txt: No such file or directory"),

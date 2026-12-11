@@ -28,14 +28,14 @@ from semantic_agent.agents import (
     RunStore,
     run_agent,
 )
-from semantic_agent.agents.chat import EFFORTS, ChatIO, ChatSession, latest_chat
+from semantic_agent.agents.chat import ChatIO, ChatSession, latest_chat
 from semantic_agent.agents.provider import Usage
 from semantic_agent.agents.scripted import ScriptedProvider, calls, says
 from semantic_agent.blocks import Block, BlockStore, block_as_text, verify_block, write_block
 from semantic_agent.cli import app
 from semantic_agent.cli_chat import _TurnDisplay, run_command_in_chat
 from semantic_agent.proposals import Proposal, ProposalStore, proposal_as_text, read_change_log
-from semantic_agent.settings import ModelConfig
+from semantic_agent.settings import CLAUDE_EFFORTS, OPENAI_EFFORTS, ModelConfig
 from semantic_agent.system import load_system_config, system_config_path
 from semantic_agent.tools import Arguments, Tool, ToolContext, ToolRegistry, default_registry
 from semantic_agent.workspace import Workspace, manifest_path, write_manifest
@@ -674,7 +674,8 @@ def test_a_command_that_only_looks_leaves_no_note_for_the_assistant(
         ("/unverify", "Type /unverify ID (take a verified block out of long-term memory again)."),
         (
             "/effort",
-            "Type /effort LEVEL (how hard Claude thinks: low, medium, high, xhigh or max).",
+            "Type /effort LEVEL (how hard the model thinks: low, medium, high, xhigh or max; "
+            "for a model at OpenAI also none and minimal).",
         ),
         ("/steps", "Type /steps N (how many steps the assistant may take per turn)."),
         ("/file  ", "Type /file PATH (attach a file to your next message)."),
@@ -1235,12 +1236,39 @@ def test_effort_is_changed_for_the_rest_of_the_chat(two_models: Workspace) -> No
 
     chat.handle("/model local")
     chat.handle("/effort high")
-    assert person.shown[-1] == "Effort can only be set for Claude; this model has no such setting."
+    assert person.shown[-1] == (
+        "Effort can only be set for Claude and for a model at OpenAI itself; "
+        "this model has no such setting."
+    )
+
+
+def test_effort_is_changed_for_a_model_at_openai_with_its_own_levels(
+    workspace: Workspace,
+) -> None:
+    # A model at OpenAI itself: its table names no base_url.
+    write_manifest(
+        workspace.root,
+        workspace.manifest.read_text(encoding="utf-8")
+        + '\n[models.thinker]\nprovider = "openai"\nmodel = "gpt-thinker"\n'
+        + '\n[agents]\nmodel = "thinker"\n',
+    )
+    models = Models(local=ScriptedProvider([]))
+    person = Person()
+    chat = chat_with(Workspace.load(workspace.root), models, person)
+
+    chat.handle("/effort none")  # a level Claude does not have
+    chat.handle("/effort enormous")
+
+    assert models.configs[-1].effort == "none"
+    assert "Effort is now none. /save keeps it for next time." in person.shown
+    assert "Effort is one of: none, minimal, low, medium, high, xhigh, max." in person.shown
 
 
 def test_every_effort_the_chat_offers_is_one_the_manifest_allows() -> None:
-    for level in EFFORTS:
+    for level in CLAUDE_EFFORTS:
         ModelConfig(provider="anthropic", model="claude-opus-5-5", effort=level)
+    for level in OPENAI_EFFORTS:
+        ModelConfig(provider="openai", model="gpt-thinker", effort=level)
 
 
 def test_a_turn_stopped_by_the_limit_on_its_time_says_so(workspace: Workspace) -> None:

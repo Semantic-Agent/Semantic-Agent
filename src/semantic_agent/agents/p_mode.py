@@ -30,7 +30,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from semantic_agent.agents.catalog import AGENTS
-from semantic_agent.agents.chat import EFFORTS, ChatSession
+from semantic_agent.agents.chat import ChatSession
 from semantic_agent.agents.loop import Limits
 from semantic_agent.blocks import BlockStore
 from semantic_agent.errors import SemanticAgentError
@@ -133,11 +133,16 @@ def run_p_mode(
         _require_a_place_for(output, force)
     name, config = _the_model(workspace, model_name)
     if effort is not None:
-        if effort not in EFFORTS:
-            msg = f"--effort is one of: {', '.join(EFFORTS)}"
+        # The levels this model takes (see ``ModelConfig.efforts``).
+        levels = config.efforts
+        if not levels:
+            msg = (
+                "--effort can only be set for Claude and for a model at OpenAI itself; "
+                f"the model '{name}' has no such setting"
+            )
             raise PModeError(msg)
-        if config.provider != "anthropic":
-            msg = f"--effort can only be set for Claude; the model '{name}' has no such setting"
+        if effort not in levels:
+            msg = f"--effort is one of: {', '.join(levels)}"
             raise PModeError(msg)
 
     # What the settings say, unless this run was told otherwise.

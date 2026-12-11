@@ -113,6 +113,13 @@ class StrictModel(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
 
+# The levels of ``effort``, from the least thinking to the most. Claude takes
+# five. A model at OpenAI itself takes those and two below them; OpenAI
+# refuses, in its own words, a level that one of its models does not take.
+CLAUDE_EFFORTS = ("low", "medium", "high", "xhigh", "max")
+OPENAI_EFFORTS = ("none", "minimal", *CLAUDE_EFFORTS)
+
+
 class ModelConfig(StrictModel):
     """One ``[models.<name>]`` table: a language model agents may use.
 
@@ -148,9 +155,10 @@ class ModelConfig(StrictModel):
     # the check below).
     api_key_env: str | None = None
 
-    # Anthropic only: how much effort Claude spends thinking. Leave out for
-    # the model's own default.
-    effort: Literal["low", "medium", "high", "xhigh", "max"] | None = None
+    # How much effort the model spends thinking. Only Claude and a model at
+    # OpenAI itself have this setting, and not with the same levels (see
+    # ``efforts`` below). Leave out for the model's own default.
+    effort: Literal["none", "minimal", "low", "medium", "high", "xhigh", "max"] | None = None
 
     # The most one reply may be, in tokens. Leave out for the usual choice:
     # 32000 for Anthropic (Claude's thinking counts towards it), and the
@@ -189,8 +197,18 @@ class ModelConfig(StrictModel):
         if "model" not in self.model_fields_set and self.provider not in PROGRAMS:
             msg = "model is missing: write the model's name, as the provider knows it"
             raise ValueError(msg)
-        if self.effort is not None and self.provider != "anthropic":
-            msg = 'effort can only be set for provider = "anthropic"'
+        if self.effort is not None and self.effort not in self.efforts:
+            if self.provider == "anthropic":
+                # A level that only a model at OpenAI takes.
+                msg = (
+                    f'effort = "{self.effort}" is for a model at OpenAI; '
+                    "Claude takes low, medium, high, xhigh or max"
+                )
+            else:
+                msg = (
+                    'effort can only be set for provider = "anthropic", '
+                    'and for provider = "openai" without a base_url'
+                )
             raise ValueError(msg)
         # A ChatGPT plan model is reached with the sign-in of
         # 'semantic-agent chatgpt login', at OpenAI's own address, and OpenAI sets
@@ -212,6 +230,20 @@ class ModelConfig(StrictModel):
             )
             raise ValueError(msg)
         return self
+
+    @property
+    def efforts(self) -> tuple[str, ...]:
+        """The levels ``effort`` can be set to for this model; none if it has no such setting.
+
+        Claude has the setting, and so has a model at OpenAI itself. A
+        server at an address of its own is sent nothing about effort.
+        """
+
+        if self.provider == "anthropic":
+            return CLAUDE_EFFORTS
+        if self.provider == "openai" and self.base_url is None:
+            return OPENAI_EFFORTS
+        return ()
 
     @property
     def location(self) -> str:

@@ -23,7 +23,8 @@ A turn joins the list only after its reply has been read whole. A send
 that fails, or that the model refuses, leaves the conversation as it was.
 
 The reply is asked for whole, not piece by piece, as in
-``openai_provider.py``.
+``openai_provider.py``. How hard the model thinks is sent only when the
+model's settings say it (``effort``).
 
 The parts, in the order of the file:
 
@@ -159,6 +160,10 @@ class OpenAIResponsesConversation:
             # This protocol's name for the limit on one reply. The model's
             # reasoning counts towards it.
             request["max_output_tokens"] = self._config.max_tokens
+        if self._config.effort is not None:
+            # How hard the model thinks. Left out of the settings, nothing is
+            # sent, and the model thinks as OpenAI has set it to.
+            request["reasoning"] = {"effort": self._config.effort}
 
         # The debug log: what goes over the wire, and what comes back. The
         # request holds no key: the library sends that in a header of its own.
