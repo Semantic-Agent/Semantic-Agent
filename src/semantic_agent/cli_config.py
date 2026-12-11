@@ -28,6 +28,7 @@ from typing import Annotated
 
 import typer
 
+from semantic_agent.agents.providers import what_models_need
 from semantic_agent.cli_common import ProjectDir, fail, load_workspace, run_tool
 from semantic_agent.lock import LockError
 from semantic_agent.settings import SettingsTables, layer_settings
@@ -77,5 +78,12 @@ def config(
 
     # The listing is written by the function that the tool calls as well, so
     # it reads the same in a project and outside one.
-    text = config_as_text(settings, manifest=None, uses_system=True, folder=workspace or here)
+    text = config_as_text(
+        settings,
+        manifest=None,
+        uses_system=True,
+        folder=workspace or here,
+        # Under each model: whether its key, sign-in or program is there.
+        needs=what_models_need(settings.models),
+    )
     typer.echo(text)

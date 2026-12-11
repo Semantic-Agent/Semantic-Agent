@@ -16,6 +16,7 @@ import pytest
 from typer.testing import CliRunner
 
 from semantic_agent.agents import AGENTS
+from semantic_agent.agents.providers import what_models_need
 from semantic_agent.agents.record import CallRecord, Run, RunStore, StepRecord
 from semantic_agent.blocks import (
     Block,
@@ -368,7 +369,13 @@ def test_config_outside_a_project_prints_the_same_listing_for_the_system_alone(
     # calls, for the settings of the system settings file alone.
     (system_home / "config.toml").write_text('[you]\nname = "Ann"\n', encoding="utf-8")
     system_alone = layer_settings(load_system_config(), SettingsTables())
-    expected = config_as_text(system_alone, manifest=None, uses_system=True, folder=tmp_path)
+    expected = config_as_text(
+        system_alone,
+        manifest=None,
+        uses_system=True,
+        folder=tmp_path,
+        needs=what_models_need(system_alone.models),
+    )
 
     typed = runner.invoke(app, ["config", "--project", str(tmp_path)])
 

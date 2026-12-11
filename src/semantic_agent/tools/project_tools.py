@@ -84,16 +84,25 @@ def show_config(context: ToolContext, _arguments: ShowConfigArguments) -> str:
     The text never holds a password: one written into a model's address is
     shown as ``***`` (see ``config_as_text``). That matters here more than
     anywhere, because what a tool returns is given to a language model.
+    For the same reason a model's key is never in it: only the name of the
+    variable that holds the key, and whether it is set.
     """
 
+    # Imported here, not at the top: the agents use the tools, so the two
+    # folders cannot each import the other at the top.
+    from semantic_agent.agents.providers import what_models_need
+
     workspace = context.workspace
+    settings = workspace.settings
     return config_as_text(
-        workspace.settings,
+        settings,
         manifest=workspace.manifest,
         uses_system=workspace.uses_system,
         folder=workspace.root,
         levels=workspace.config.levels,
         profile=workspace.config.switches.profile,
+        # Under each model: whether its key, sign-in or program is there.
+        needs=what_models_need(settings.models),
     )
 
 

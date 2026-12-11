@@ -144,7 +144,8 @@ class AnthropicProvider:
         try:
             client = self._get_client()
         except ProviderError:
-            return None  # the library is not installed: said when a message is sent
+            # The library is not installed, so only the variable can be looked at.
+            return None if os.environ.get("ANTHROPIC_API_KEY") else "ANTHROPIC_API_KEY"
         found = (
             getattr(client, "api_key", None)
             or getattr(client, "auth_token", None)

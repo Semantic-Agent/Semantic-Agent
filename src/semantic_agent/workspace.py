@@ -848,6 +848,7 @@ def config_as_text(
     folder: Path,
     levels: dict[str, str] | None = None,
     profile: str | None = None,
+    needs: dict[str, str] | None = None,
 ) -> str:
     """Write as text the settings in force, and which file each one comes from.
 
@@ -896,6 +897,17 @@ def config_as_text(
         profile: the profile of switches the project uses (the table
             ``[switches]``). If it names one, a group "Switches" follows,
             with the one row ``profile``.
+        needs: for each model by name, a line that says whether what it
+            needs is there: its key, a sign-in, or a program
+            (``what_models_need`` in ``agents/providers.py``). It stands
+            under the model's row::
+
+                Models
+                  openai           gpt-thinker, at OpenAI                        system
+                                   key: OPENAI_API_KEY is not set in this shell
+
+            The caller hands it over, because this file knows nothing of
+            the providers. A line names a variable and never holds a key.
     """
 
     # The two files.
@@ -936,6 +948,9 @@ def config_as_text(
         lines.append(title)
         for name, value, origin in rows:
             lines.append(f"  {name:<16} {value:<{width}}  {origin}")
+            if title == "Models" and needs and name in needs:
+                # Whether the model's key, sign-in or program is there.
+                lines.append(f"  {'':<16} {needs[name]}")
     # The models whose table is wrong: not among the models above, and said
     # here with what is wrong and where.
     if settings.left_out:

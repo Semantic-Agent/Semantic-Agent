@@ -509,7 +509,10 @@ uv run semantic-agent config                            # every setting in use, 
 
 `config --create` writes a file that sets nothing and explains, in comments, what can be set.
 `config` lists your name, the models and the agent settings, each with its source: `project`,
-`system` or `built in`. It also works in a folder that is not in a project.
+`system` or `built in`. It also works in a folder that is not in a project. Under each model
+it says whether what the model needs is there: its key (`key: OPENAI_API_KEY is set`, or `is
+not set in this shell`), a sign-in, or its program. It names the variable and never shows a
+key.
 
 A mistake in the table of one model does not stop the tool. That table is left out, the
 model cannot be used, and `config`, a chat and the chat's `/model` say which table it is and

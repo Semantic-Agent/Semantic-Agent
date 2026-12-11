@@ -1,16 +1,19 @@
 """Choose the provider for a model named in the manifest.
 
-Three functions: ``provider_for`` returns the provider that reaches a model,
-``names_offered`` the other models that can be had the same way, and
+Four functions: ``provider_for`` returns the provider that reaches a model,
+``names_offered`` the other models that can be had the same way,
 ``missing_key`` the name of the variable that should hold a model's key and
-holds none.
+holds none, and ``what_models_need`` a line for each model that says whether
+what it needs is there: a key, a sign-in, or a program.
 """
 
 from __future__ import annotations
 
 import logging
+import os
 from typing import TYPE_CHECKING
 
+from semantic_agent import chatgpt_auth
 from semantic_agent.agents import program_provider
 from semantic_agent.agents.anthropic_provider import AnthropicProvider
 from semantic_agent.agents.chatgpt_provider import ChatGPTProvider
@@ -18,7 +21,8 @@ from semantic_agent.agents.claude_code_provider import ClaudeCode
 from semantic_agent.agents.codex_provider import Codex
 from semantic_agent.agents.openai_provider import OpenAIProvider
 from semantic_agent.agents.program_provider import ProgramProvider
-from semantic_agent.settings import describe_model
+from semantic_agent.debug import DETAIL
+from semantic_agent.settings import PROGRAMS, describe_model
 
 # Imports under TYPE_CHECKING are only used by the type checker (mypy), not
 # when the program runs.
@@ -74,6 +78,52 @@ def missing_key(config: ModelConfig) -> str | None:
     if config.provider in ("openai", "openai-compatible"):
         return OpenAIProvider(config).missing_key()
     return None
+
+
+def what_models_need(models: dict[str, ModelConfig]) -> dict[str, str]:
+    """Return, for each model by name, a line that says whether what it needs is there.
+
+    What a model needs to be reached is a key in the shell, a sign-in, or a
+    program on this machine. The listing of ``config`` shows the line
+    under each model, so that a missing key is seen before a request
+    fails. Nothing is sent to find this out. A line names a variable and
+    never holds a key.
+    """
+
+    lines = {name: _what_it_needs(config) for name, config in models.items()}
+    for name, line in lines.items():
+        log.log(DETAIL, "what the model '%s' needs: %s", name, line)
+    return lines
+
+
+def _what_it_needs(config: ModelConfig) -> str:
+    """Say whether what one model needs to be reached is there. See ``what_models_need``."""
+
+    if config.provider == "chatgpt":
+        # Whether somebody is signed in is read from this machine; nothing
+        # is asked of OpenAI.
+        if chatgpt_auth.signed_in() is not None:
+            return "sign-in: signed in"
+        return "sign-in: not signed in"
+
+    if config.provider in PROGRAMS:
+        # (Called through the module, so that the tests' replacement is the one used.)
+        if program_provider.find_program(PROGRAMS[config.provider]) is not None:
+            return "program: found"
+        return "program: not found on this machine"
+
+    # Claude, a model at OpenAI, or a server at an address of its own.
+    if config.api_key_env is None and config.base_url is not None:
+        return "key: none is sent"
+    usual = "ANTHROPIC_API_KEY" if config.provider == "anthropic" else "OPENAI_API_KEY"
+    variable = config.api_key_env or usual
+    if os.environ.get(variable):
+        return f"key: {variable} is set"
+    if missing_key(config) is None:
+        # Only Claude comes here: the variable is not set, and the library
+        # found a token or a sign-in made with Anthropic's own program.
+        return f"key: {variable} is not set in this shell; another sign-in with Anthropic is used"
+    return f"key: {variable} is not set in this shell"
 
 
 def names_offered(config: ModelConfig) -> list[str]:

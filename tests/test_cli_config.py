@@ -71,6 +71,61 @@ def test_each_setting_says_which_file_it_comes_from(tmp_path: Path, system_home:
     assert line_about(output, "max_seconds") == ["max_seconds", "600", "built", "in"]
 
 
+def test_config_says_under_each_model_whether_what_it_needs_is_there(
+    tmp_path: Path, system_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # One model of each kind. Of the keys, one is in the shell and the others are not.
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-FAKE-0123456789")
+    monkeypatch.setattr(
+        "semantic_agent.agents.program_provider.find_program",
+        lambda name: "/usr/bin/codex" if name == "codex" else None,
+    )
+    write_manifest(
+        tmp_path,
+        '[models.claude]\nprovider = "anthropic"\nmodel = "claude-opus-5-5"\n\n'
+        '[models.openai]\nprovider = "openai"\nmodel = "gpt-thinker"\n\n'
+        '[models.local]\nprovider = "openai-compatible"\nmodel = "qwen"\n'
+        'base_url = "http://localhost:8000/v1"\n\n'
+        '[models.gateway]\nprovider = "openai-compatible"\nmodel = "qwen"\n'
+        'base_url = "http://gateway.example.org/v1"\napi_key_env = "MY_GATEWAY_KEY"\n\n'
+        '[models.chatgpt]\nprovider = "chatgpt"\nmodel = "gpt-plan"\n\n'
+        '[agents]\nmodel = "claude"\n',
+    )
+
+    lines = config_of(tmp_path).splitlines()
+
+    def under(model: str) -> str:
+        """Return the line that stands under the row of ``model``, without its indent."""
+
+        row = next(i for i, line in enumerate(lines) if line.split()[:1] == [model])
+        return lines[row + 1].strip()
+
+    assert under("claude") == "key: ANTHROPIC_API_KEY is not set in this shell"
+    assert under("openai") == "key: OPENAI_API_KEY is set"
+    assert under("local") == "key: none is sent"
+    assert under("gateway") == "key: MY_GATEWAY_KEY is not set in this shell"
+    assert under("chatgpt") == "sign-in: not signed in"
+    assert under("codex") == "program: found"
+    assert under("claude-code") == "program: not found on this machine"
+    # The name of a variable is said, and never what it holds.
+    assert "sk-FAKE-0123456789" not in "\n".join(lines)
+
+
+def test_what_a_model_needs_is_listed_in_the_detailed_log_without_a_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-FAKE-0123456789")
+    write_manifest(tmp_path, '[models.openai]\nprovider = "openai"\nmodel = "gpt-thinker"\n')
+
+    result = runner.invoke(app, ["--debug-all", "config", "--project", str(tmp_path)])
+
+    assert result.exit_code == 0, result.output
+    (log_file,) = (tmp_path / ".semantic-space" / "cache" / "logs").glob("*.log")
+    text = log_file.read_text(encoding="utf-8")
+    assert "what the model 'openai' needs: key: OPENAI_API_KEY is set" in text
+    assert "sk-FAKE-0123456789" not in text
+
+
 def test_config_finds_the_project_you_are_in(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
