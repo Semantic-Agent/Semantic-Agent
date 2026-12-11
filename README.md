@@ -1148,6 +1148,11 @@ Run these from the project root; `pytest` only finds the tests from there.
 
 Commit `uv.lock` together with any change to `pyproject.toml`.
 
+One development dependency is there for a single test: the `sssom` package, the SSSOM
+format's own tool, with which a test reads a table that `alignment export` wrote and runs
+its validator. It brings about a hundred packages with it. The program itself does not use
+it, and a plain install does not get it.
+
 ## Code style
 
 The code is written to be read. Every file starts by saying what it is for and how its parts fit

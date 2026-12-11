@@ -236,6 +236,46 @@ def test_the_sssom_table_of_a_small_alignment_letter_by_letter(tmp_path: Path) -
     )
 
 
+# (Every warning is a failure in these tests. The package and the libraries
+# it is built on warn about their own code, such as a setting of pandas that
+# is going away, so for this one test warnings are let through.)
+@pytest.mark.filterwarnings("ignore")
+def test_the_sssom_package_reads_the_table_and_finds_nothing_wrong_with_it(tmp_path: Path) -> None:
+    # The format's own tool, used here and nowhere in the program: it reads
+    # the file, hands the lines of the head on to every row, and checks the
+    # whole against the format's schema.
+    from sssom.parsers import parse_sssom_table
+    from sssom.validators import validate
+
+    workspace = a_project(tmp_path)
+    by_an_agent = NewPair(
+        source=CMT + "writePaper", target=CONFERENCE + "contributes", found_by=BY_AN_AGENT
+    )
+    alignment = an_alignment(workspace, [*THREE_PAIRS, by_an_agent])
+    export(workspace, alignment, "out.sssom.tsv")
+
+    read = parse_sssom_table(tmp_path / "out.sssom.tsv")
+    validate(read)  # raises if the table breaks a rule of the format
+
+    rows = read.df.to_dict("records")
+    assert [(row["subject_id"], row["predicate_id"], row["object_id"]) for row in rows] == [
+        ("cmt:Author", "skos:exactMatch", "conference:Author"),
+        ("cmt:Document", "skos:narrowMatch", "conference:Paper"),
+        ("cmt:Paper", "skos:broadMatch", "conference:Contribution"),
+        ("cmt:writePaper", "skos:exactMatch", "conference:contributes"),
+    ]
+    # The newer term for a pair an agent stated is one the package knows.
+    assert rows[3]["mapping_justification"] == "semapv:AgentBasedMatching"
+    assert rows[3]["confidence"] == 0.5
+    assert rows[3]["subject_type"] == "owl object property"
+    # What stands once in the head is read as said of every row.
+    assert {row["mapping_tool"] for row in rows} == {"semantic-agent"}
+    assert read.metadata["license"] == CC_BY
+    assert read.metadata["mapping_set_id"] == f"https://w3id.org/sssom/mappings/{alignment.id}"
+    # Each prefix stands for what the head says.
+    assert read.converter.expand("cmt:Author") == CMT + "Author"
+
+
 def test_two_exports_of_one_alignment_are_the_same_file(tmp_path: Path) -> None:
     workspace = a_project(tmp_path)
     alignment = an_alignment(workspace)
