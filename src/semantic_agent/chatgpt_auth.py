@@ -19,7 +19,8 @@ Three words used below:
 
 * A **registration** is what OpenAI issued when this tool first signed in
   for an account: a client ID. It is kept after sign-out, so that signing
-  in again does not register the tool anew.
+  in again does not register the tool anew. Only a sign-out that is asked
+  to forget the saved accounts removes it.
 * A **session** is a registration with tokens: an access token, which is
   sent with requests and lasts about an hour, and a refresh token, with
   which a new access token is fetched when the old one runs out.
@@ -32,7 +33,8 @@ The functions, in the order of the file:
 * ``active_session``   return the access token to use now, renewing it first
   if it is about to run out;
 * ``available_models`` ask OpenAI which models the account may use;
-* ``sign_out``         end every session, at OpenAI and here.
+* ``sign_out``         end every session, at OpenAI and here; if asked,
+  forget the saved accounts as well.
 
 Every process locks the file before reading or replacing credentials,
 including while it renews a session. A renewal replaces the refresh token,
@@ -513,8 +515,8 @@ def available_models(client_id: str) -> list[tuple[str, str]]:
     return choices
 
 
-def sign_out() -> None:
-    """End every session, at OpenAI and on this machine.
+def sign_out(*, forget: bool = False) -> int:
+    """End every session, at OpenAI and on this machine. Return how many accounts were forgotten.
 
     The tokens are removed here whatever OpenAI answers, also when it cannot
     be reached.
@@ -523,9 +525,16 @@ def sign_out() -> None:
     one: the tokens of an account signed in to before would otherwise stay
     in the file, still valid.
 
+    ``forget`` removes the registrations as well: the saved accounts, which
+    a later sign-in would otherwise offer to choose from. This too is done
+    whatever OpenAI answers. The name of this installation stays in the
+    file. The next sign-in then registers the tool anew. Without ``forget``
+    nothing is forgotten, and 0 is returned.
+
     Raises:
         ProviderError: if OpenAI could not confirm that a session is
-            ended. The tokens are removed from this machine all the same.
+            ended. The tokens are removed from this machine all the same,
+            and so are the saved accounts if that was asked.
     """
 
     with _locked_accounts() as state:
@@ -536,10 +545,15 @@ def sign_out() -> None:
             for client_id, reg in state.registrations.items()
             if reg.tokens is not None or client_id == state.active
         ]
-        if not signed_in_ones and state.active is None:
-            log.debug("nobody is signed in: there is nothing to sign out of")
-            return
+        nothing_to_forget = not forget or not state.registrations
+        if not signed_in_ones and state.active is None and nothing_to_forget:
+            if forget:
+                log.debug("nobody is signed in and no account is saved: there is nothing to do")
+            else:
+                log.debug("nobody is signed in: there is nothing to sign out of")
+            return 0
         unconfirmed = False
+        forgotten = 0
         try:
             for client_id, reg in signed_in_ones:
                 if reg.tokens is not None and reg.tokens.refresh is not None:
@@ -550,20 +564,38 @@ def sign_out() -> None:
                         log.debug("OpenAI did not confirm that the session is ended")
                         unconfirmed = True
         finally:
-            # Whatever OpenAI answered: forget the tokens here. The
-            # registrations themselves stay, for the next sign-in.
+            # Whatever OpenAI answered: forget the tokens here.
             for _client_id, reg in signed_in_ones:
                 reg.tokens = None
                 reg.id_token = None
             state.active = None
+            if forget:
+                # The registrations go too, those that held no tokens
+                # included. The installation's name (host_id) stays.
+                forgotten = len(state.registrations)
+                state.registrations.clear()
             state.save()
-            log.debug(
-                "the tokens of %d registration(s) are removed from this machine; "
-                "the registrations are kept",
-                len(signed_in_ones),
-            )
+            if forget:
+                log.debug(
+                    "the tokens of %d registration(s) are removed from this machine; the %d "
+                    "saved registration(s) are removed too, as asked with --forget: the next "
+                    "sign-in registers the tool anew",
+                    len(signed_in_ones),
+                    forgotten,
+                )
+            else:
+                # The registrations themselves stay, for the next sign-in.
+                log.debug(
+                    "the tokens of %d registration(s) are removed from this machine; "
+                    "the registrations are kept",
+                    len(signed_in_ones),
+                )
         if unconfirmed:
-            raise ProviderError(
+            message = (
                 "Signed out locally. Remote revocation could not be confirmed. "
                 "You can disconnect semantic-agent in ChatGPT Settings → Security and login."
             )
+            if forget:
+                message += " The saved accounts are removed."
+            raise ProviderError(message)
+        return forgotten

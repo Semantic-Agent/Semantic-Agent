@@ -577,6 +577,10 @@ For a project with `system_workspace = false`, declare `[models.chatgpt]` in
 `.semantic-space/config.toml` with `provider = "chatgpt"` and `model` set to an ID from
 the login list. `semantic-agent config` shows which model declaration the project uses.
 To end the active login on this machine, run `uv run --extra chatgpt semantic-agent chatgpt logout`.
+The accounts you signed in for stay in the list that `chatgpt login` shows, without their
+sessions, so that a later login can use one again. To remove them from this machine as well,
+add `--forget`: `uv run --extra chatgpt semantic-agent chatgpt logout --forget`. The next login
+then starts as a first one.
 
 ### Use the `claude` or the `codex` program as the model
 

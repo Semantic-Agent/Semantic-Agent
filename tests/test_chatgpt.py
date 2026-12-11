@@ -746,6 +746,124 @@ def test_signout_mends_a_file_whose_active_account_is_missing(
     assert accounts["registrations"]["issued-id"]["tokens"] is None
 
 
+def test_signout_with_forget_removes_the_saved_accounts_too(
+    plan: PlanServer, tmp_path: Path
+) -> None:
+    # Two accounts are saved; the second is the active one.
+    login()
+    plan.new_client_id = "second-workspace"
+    login("0\n0\n")
+    path = accounts_file(tmp_path)
+    installation = json.loads(path.read_text())["host_id"]
+
+    result = runner.invoke(app, ["chatgpt", "logout", "--forget"])
+
+    assert result.exit_code == 0, (result.output, result.exception)
+    assert (
+        "Signed out of ChatGPT on this computer. "
+        "Removed 2 saved accounts: the next login starts anew." in result.output
+    )
+    # OpenAI was asked to end both sessions, as by a plain logout.
+    assert len([r for r in plan.requests if r.url.path.endswith("/revoke")]) == 2
+    # No account is left in the file; the installation keeps its name.
+    accounts = json.loads(path.read_text())
+    assert accounts["registrations"] == {} and accounts["active"] is None
+    assert accounts["host_id"] == installation
+
+    # The next login has no list to choose from, and registers the tool anew.
+    plan.new_client_id = "issued-anew"
+    output = login()
+    assert "Use another ChatGPT account or workspace" not in output
+    assert plan.authorization["client_id"] == "dynamic_agent_client"
+    assert auth.signed_in() == "issued-anew"
+
+
+def test_signout_with_forget_removes_an_account_that_was_signed_out_before(
+    plan: PlanServer, tmp_path: Path
+) -> None:
+    # After a plain logout the account is still saved, without its session.
+    login()
+    assert runner.invoke(app, ["chatgpt", "logout"]).exit_code == 0
+    path = accounts_file(tmp_path)
+    assert list(json.loads(path.read_text())["registrations"]) == ["issued-id"]
+    requests_before = len(plan.requests)
+
+    result = runner.invoke(app, ["chatgpt", "logout", "--forget"])
+
+    assert result.exit_code == 0, (result.output, result.exception)
+    assert "Removed 1 saved account: the next login starts anew." in result.output
+    assert json.loads(path.read_text())["registrations"] == {}
+    # Nobody was signed in: OpenAI was not asked anything.
+    assert len(plan.requests) == requests_before
+
+    # Once more, with nothing saved: the usual line, and no error.
+    result = runner.invoke(app, ["chatgpt", "logout", "--forget"])
+    assert result.exit_code == 0, (result.output, result.exception)
+    assert result.output.strip() == "Signed out of ChatGPT on this computer."
+
+
+def test_signout_with_forget_removes_the_accounts_also_when_revocation_fails(
+    plan: PlanServer, tmp_path: Path
+) -> None:
+    login()
+
+    # Sign out while OpenAI cannot confirm that the session is ended.
+    plan.revoke_status = 503
+    result = runner.invoke(app, ["chatgpt", "logout", "--forget"])
+
+    # The error says what could not be confirmed, and that the accounts are gone.
+    assert result.exit_code == 1
+    assert "Signed out locally. Remote revocation could not be confirmed." in result.output
+    assert result.output.strip().endswith("The saved accounts are removed.")
+    assert json.loads(accounts_file(tmp_path).read_text())["registrations"] == {}
+
+
+def test_a_plain_signout_does_not_say_that_accounts_are_removed(plan: PlanServer) -> None:
+    login()
+    plan.revoke_status = 503
+
+    result = runner.invoke(app, ["chatgpt", "logout"])
+
+    assert result.exit_code == 1 and "Signed out locally" in result.output
+    assert "The saved accounts are removed." not in result.output
+
+
+def test_the_debug_log_of_a_signout_says_whether_the_accounts_were_kept(
+    plan: PlanServer, system_home: Path
+) -> None:
+    login()
+    result = runner.invoke(app, ["--debug", "chatgpt", "logout"])
+    assert result.exit_code == 0, (result.output, result.exception)
+    result = runner.invoke(app, ["--debug", "chatgpt", "logout", "--forget"])
+    assert result.exit_code == 0, (result.output, result.exception)
+    result = runner.invoke(app, ["--debug", "chatgpt", "logout", "--forget"])
+    assert result.exit_code == 0, (result.output, result.exception)
+
+    logs = all_logs(system_home / "logs")
+    wanted = [
+        # The plain logout: the session is ended, the account stays saved.
+        "chatgpt    OpenAI confirmed the end of the session",
+        "chatgpt    the tokens of 1 registration(s) are removed from this machine; "
+        "the registrations are kept",
+        # With --forget: nobody is signed in any more, and the account goes.
+        "chatgpt    the tokens of 0 registration(s) are removed from this machine; the 1 "
+        "saved registration(s) are removed too, as asked with --forget: the next sign-in "
+        "registers the tool anew",
+        # With --forget again: nothing is left.
+        "chatgpt    nobody is signed in and no account is saved: there is nothing to do",
+    ]
+    position = 0
+    for line in logs.splitlines():
+        if position < len(wanted) and wanted[position] in line:
+            position += 1
+    assert position == len(wanted), f"not found, in this order: {wanted[position:]}"
+    # Each logout is a short account: its command, what it did, how it ended.
+    assert len(logs.splitlines()) <= 12
+    # Neither the account's name nor the ID OpenAI issued is in the log.
+    for secret in ("plan-access", "plan-refresh", "issued-id", "reader@"):
+        assert secret not in logs
+
+
 def test_a_broken_sign_in_file_names_the_file_to_remove(plan: PlanServer, tmp_path: Path) -> None:
     path = accounts_file(tmp_path)
     path.parent.mkdir(parents=True)

@@ -4,8 +4,9 @@ They connect the person's ChatGPT subscription to this tool, so that agents
 can use the models of that plan, counted against its allowance, without an
 API key::
 
-    semantic-agent chatgpt login     sign in through the browser, then choose a model
-    semantic-agent chatgpt logout    end the session on this computer
+    semantic-agent chatgpt login              sign in through the browser, then choose a model
+    semantic-agent chatgpt logout             end the session on this computer
+    semantic-agent chatgpt logout --forget    the same, and remove the saved accounts too
 
 The commands are grouped under ``chatgpt`` because it is ChatGPT that one
 signs in to. Nobody signs in to Semantic Agent itself.
@@ -20,6 +21,7 @@ import os
 from subprocess import DEVNULL, Popen
 from sys import platform
 from threading import Thread
+from typing import Annotated
 
 import typer
 
@@ -142,10 +144,28 @@ def login() -> None:
 
 
 @chatgpt_app.command("logout")
-def logout() -> None:
-    """Disconnect your ChatGPT plan: end its session on this computer."""
+def logout(
+    forget: Annotated[
+        bool,
+        typer.Option(
+            "--forget",
+            help="Also remove the saved accounts from this computer: the next login starts anew.",
+        ),
+    ] = False,
+) -> None:
+    """Disconnect your ChatGPT plan: end its session on this computer.
+
+    The accounts you signed in for stay in the list that 'chatgpt login'
+    shows, without their sessions. With --forget they are removed as well.
+    """
     try:
-        chatgpt_auth.sign_out()
+        forgotten = chatgpt_auth.sign_out(forget=forget)
     except SemanticAgentError as error:
         fail(str(error))
-    typer.echo("Signed out of ChatGPT on this computer.")
+    message = "Signed out of ChatGPT on this computer."
+    # With --forget: say how many saved accounts went. If none was saved,
+    # the first sentence is all there is to say.
+    if forgotten:
+        accounts = "account" if forgotten == 1 else "accounts"
+        message += f" Removed {forgotten} saved {accounts}: the next login starts anew."
+    typer.echo(message)
