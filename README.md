@@ -159,6 +159,14 @@ uv run semantic-agent describe people Author
 uv run semantic-agent tree people
 ```
 
+For a class, `describe` says where it stands in the hierarchy: its `parents`, its
+`ancestors` (every class above it, the nearest first), its `children`, and how many classes
+lie `below` it. No reasoner is used. A class is a kind of another where the file says so
+(`rdfs:subClassOf`, or `skos:broader` for a SKOS concept), and where it is defined as exactly
+that class and something more: `CheesyPizza equivalentTo Pizza and (hasTopping some
+CheeseTopping)` makes CheesyPizza a kind of Pizza, and so does `subClassOf` in the place of
+`equivalentTo`. `tree` draws the same hierarchy.
+
 Show the JSON Schema of the Python class that is generated for one ontology class:
 
 ```bash

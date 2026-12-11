@@ -50,6 +50,7 @@ from semantic_agent.ontology import (
     export_ontology,
 )
 from semantic_agent.ontology.formats import rdflib_format_of
+from semantic_agent.ontology.hierarchy import hierarchy_of
 from semantic_agent.ontology.records import short_name
 from semantic_agent.ontology.tree import class_tree, classes_standing_alone
 from semantic_agent.state import add_ontology, name_to_add_as, shown_path
@@ -258,12 +259,24 @@ def _describe_class(record: ClassRecord, ontology: Ontology) -> str:
     if record.deprecated:
         lines.append("  deprecated")
     _add_common_lines(lines, record)
-    _add_line(lines, "parents", _names(record.parents))
 
-    # The records only say who a class's parents are. Its children are the
-    # classes that name it as a parent.
-    children = [other.iri for other in ontology.classes.values() if record.iri in other.parents]
-    _add_line(lines, "children", _names(tuple(children)))
+    # Its place in the hierarchy, as hierarchy.py reads it from the records:
+    # what it is directly a kind of; everything above it, the nearest first;
+    # what is directly a kind of it; and how many classes lie below it in
+    # all. The second and the fourth line are left out where they would
+    # only repeat the line before: where the parents are all there is
+    # above, and where the children are all there is below.
+    hierarchy = hierarchy_of(ontology)
+    parents = hierarchy.parents_of(record.iri)
+    ancestors = hierarchy.ancestors_of(record.iri)
+    children = hierarchy.children_of(record.iri)
+    below = len(hierarchy.descendants_of(record.iri))
+    _add_line(lines, "parents", _names(parents))
+    if len(ancestors) > len(parents):
+        _add_line(lines, "ancestors", _names(tuple(ancestors)))
+    _add_line(lines, "children", _names(children))
+    if below > len(children):
+        lines.append(f"  below: {below} classes")
 
     _add_line(lines, "subclass of", _texts(record.superclass_expressions))
     _add_line(lines, "equivalent to", _texts(record.equivalent_to))
@@ -285,7 +298,7 @@ def _describe_class(record: ClassRecord, ontology: Ontology) -> str:
             ending.append(f"{short_name(prop.iri)} (from {source})")
     _add_line(lines, "properties from here", sorted(starting))
     _add_line(lines, "properties to here", sorted(ending))
-    if record.parents and (starting or ending):
+    if parents and (starting or ending):
         lines.append("  (the properties of its parents apply to it as well)")
     return "\n".join(lines)
 
@@ -851,7 +864,8 @@ TOOLS = [
         command="describe",
         description=(
             "Describe one class, property or individual: its labels, "
-            "definition, parents and children, the formulas it is a subclass "
+            "definition, parents, ancestors and children, how many classes lie "
+            "below it, the formulas it is a subclass "
             "of or equivalent to, what it is disjoint with, and the properties "
             "that start or end at it; for a property its kind, domain and range. "
             "The formulas are written in a readable form such as "

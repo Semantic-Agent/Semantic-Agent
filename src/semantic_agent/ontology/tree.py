@@ -24,6 +24,11 @@ is written out under the first one only; later it says "(shown above)".
 A class with no parent and nothing below it has no place in the tree: there
 is no line to draw from it or to it. ``classes_standing_alone`` finds these
 classes, so that whoever shows the tree can list them below it.
+
+Which class is a kind of which is not decided here: ``hierarchy.py`` says
+it, for the tree and for ``describe`` alike. A class that is defined as
+"exactly Pizza and something more", or stated as a subclass of that, stands
+under Pizza.
 """
 
 from __future__ import annotations
@@ -31,6 +36,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from semantic_agent.ontology.hierarchy import hierarchy_of
 from semantic_agent.ontology.records import short_name
 
 # Imports under TYPE_CHECKING are only used by the type checker (mypy), not
@@ -72,21 +78,17 @@ def class_tree(
     depth; the tree is cut at the deepest level that respects both.
     """
 
-    # Who are the children of each class? The records only say who the
-    # parents are, so we turn that around. Children are kept in order of name.
-    children_of: dict[str, list[str]] = {}
-    for record in ontology.classes.values():
-        for parent in record.parents:
-            children_of.setdefault(parent, []).append(record.iri)
-    for children in children_of.values():
-        children.sort(key=short_name)
+    # Who is a kind of what, and so who the children of each class are, in
+    # order of name (see hierarchy.py).
+    hierarchy = hierarchy_of(ontology)
+    children_of = {parent: list(children) for parent, children in hierarchy.children.items()}
 
     # The classes of the hierarchy: every class that has a parent or a child.
     # (A class with no parent and nothing below it is not part of it.)
     in_hierarchy = [
         record
         for record in ontology.classes.values()
-        if record.parents or record.iri in children_of
+        if hierarchy.parents_of(record.iri) or record.iri in children_of
     ]
 
     whole_hierarchy = roots is None
@@ -97,7 +99,7 @@ def class_tree(
         roots = [
             record.iri
             for record in in_hierarchy
-            if not any(parent in ontology.classes for parent in record.parents)
+            if not any(parent in ontology.classes for parent in hierarchy.parents_of(record.iri))
         ]
         roots.sort(key=short_name)
 
@@ -143,15 +145,15 @@ def classes_standing_alone(ontology: Ontology) -> list[str]:
     """Return the IRIs of the classes with no parent and nothing below them.
 
     These are the classes that ``class_tree`` leaves out. (A class that is
-    only defined by a formula, such as "a pizza with a meat topping", often
-    has no named parent.) The list is in order of name.
+    only defined by a formula with no named class in it, such as "whatever
+    has a meat topping", has no parent.) The list is in order of name.
     """
 
-    has_children = {parent for record in ontology.classes.values() for parent in record.parents}
+    hierarchy = hierarchy_of(ontology)
     alone = [
         record.iri
         for record in ontology.classes.values()
-        if not record.parents and record.iri not in has_children
+        if not hierarchy.parents_of(record.iri) and not hierarchy.children_of(record.iri)
     ]
     alone.sort(key=short_name)
     return alone
