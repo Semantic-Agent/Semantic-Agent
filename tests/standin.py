@@ -8,6 +8,7 @@ is a stand-in, and no request leaves this machine.
 * ``StandIn``        the server
 * ``claude_stream``  the events of one streamed reply, as Anthropic's API sends them
 * ``openai_answer``  one reply of an OpenAI-style server
+* ``responses_answer``  one reply of OpenAI itself, in its Responses protocol
 """
 
 import json
@@ -181,4 +182,72 @@ def openai_answer(content: str | None, calls: list[tuple[str, str, str]] = ()) -
             {"index": 0, "finish_reason": "tool_calls" if calls else "stop", "message": message}
         ],
         "usage": {"prompt_tokens": 50, "completion_tokens": 7, "total_tokens": 57},
+    }
+
+
+def responses_answer(
+    text: str | None,
+    calls: list[tuple[str, str, str]] = (),  # type: ignore[assignment]
+    *,
+    sealed: str | None = None,
+    refusal: str | None = None,
+    cut_off_by: str | None = None,
+) -> dict[str, Any]:
+    """One reply of OpenAI itself, in its Responses protocol. Each call is (id, name, JSON text).
+
+    ``sealed`` is the model's reasoning as OpenAI hands it over: a text we
+    cannot read, which comes first in the reply. ``refusal`` is what the
+    model says when it declines. ``cut_off_by`` names why the reply did not
+    come to its end, such as "max_output_tokens".
+    """
+
+    output: list[dict[str, Any]] = []
+    if sealed is not None:
+        output.append(
+            {"id": "rs_1", "type": "reasoning", "summary": [], "encrypted_content": sealed}
+        )
+    parts: list[dict[str, Any]] = []
+    if text is not None:
+        parts.append({"type": "output_text", "text": text, "annotations": []})
+    if refusal is not None:
+        parts.append({"type": "refusal", "refusal": refusal})
+    if parts:
+        output.append(
+            {
+                "id": "msg_1",
+                "type": "message",
+                "role": "assistant",
+                "status": "completed",
+                "content": parts,
+            }
+        )
+    for call_id, name, arguments in calls:
+        output.append(
+            {
+                "id": f"fc_{call_id}",
+                "type": "function_call",
+                "call_id": call_id,
+                "name": name,
+                "arguments": arguments,
+                "status": "completed",
+            }
+        )
+    return {
+        "id": "resp_1",
+        "object": "response",
+        "created_at": 1,
+        "status": "incomplete" if cut_off_by else "completed",
+        "incomplete_details": {"reason": cut_off_by} if cut_off_by else None,
+        "model": "gpt-thinker-2026-01-01",
+        "output": output,
+        "parallel_tool_calls": True,
+        "tool_choice": "auto",
+        "tools": [],
+        "usage": {
+            "input_tokens": 50,
+            "input_tokens_details": {"cached_tokens": 20},
+            "output_tokens": 7,
+            "output_tokens_details": {"reasoning_tokens": 3},
+            "total_tokens": 57,
+        },
     }

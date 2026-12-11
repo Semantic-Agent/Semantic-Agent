@@ -29,7 +29,7 @@ from semantic_agent.agents import (
     run_agent,
 )
 from semantic_agent.agents.anthropic_provider import AnthropicProvider
-from semantic_agent.agents.openai_provider import OpenAIProvider
+from semantic_agent.agents.openai_provider import OpenAIConversation, OpenAIProvider
 from semantic_agent.agents.provider import UNREADABLE_CALL
 from semantic_agent.blocks import BlockStore
 from semantic_agent.settings import ModelConfig
@@ -676,16 +676,13 @@ def test_a_reply_with_one_call_id_twice_is_not_taken() -> None:
 
 def test_a_limit_on_the_reply_is_sent_only_when_the_manifest_sets_one() -> None:
     local = ModelConfig(provider="openai", model="qwen", base_url="http://x/v1", max_tokens=2000)
-    openai_own = ModelConfig(provider="openai", model="gpt-something", max_tokens=2000)
-    local_client = FakeOpenAI([openai_reply("Hello.")])
-    own_client = FakeOpenAI([openai_reply("Hello.")])
+    client = FakeOpenAI([openai_reply("Hello.")])
 
-    OpenAIProvider(local, local_client).start("", TOOLS).send("Hi")
-    OpenAIProvider(openai_own, own_client).start("", TOOLS).send("Hi")
+    OpenAIProvider(local, client).start("", TOOLS).send("Hi")
 
-    # Local servers know the limit as max_tokens; OpenAI's newer models by another name.
-    assert local_client.requests[0]["max_tokens"] == 2000
-    assert own_client.requests[0]["max_completion_tokens"] == 2000
+    # Local servers know the limit as max_tokens. (For a model at OpenAI
+    # itself, see test_providers_wire.py: it is reached in another protocol.)
+    assert client.requests[0]["max_tokens"] == 2000
 
 
 def test_a_request_too_large_for_the_model_is_explained() -> None:
@@ -1072,6 +1069,7 @@ def test_an_openai_style_model_gets_the_answer_to_a_call_of_an_earlier_conversat
 def test_ctrl_c_while_the_words_are_shown_leaves_the_conversation_as_it_was() -> None:
     client = FakeOpenAI([openai_reply("Hello.")])
     conversation = OpenAIProvider(LOCAL, client).start("Be useful.", TOOLS)
+    assert isinstance(conversation, OpenAIConversation)  # a server at its own address
     messages_before = len(conversation._messages)  # the instructions alone
 
     def the_person_presses_ctrl_c(_words: str) -> None:

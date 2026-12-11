@@ -35,7 +35,7 @@ from semantic_agent.endpoints.process import ManagedProcess
 from semantic_agent.lock import LockError, project_lock
 from semantic_agent.settings import ModelConfig
 from semantic_agent.workspace import Workspace, space_dir, write_manifest
-from standin import StandIn, claude_stream, openai_answer
+from standin import StandIn, claude_stream, openai_answer, responses_answer
 
 runner = CliRunner()
 
@@ -1238,6 +1238,77 @@ def test_the_less_detailed_log_follows_a_chat_step_by_step(
     assert "There is one class, Book." not in text
     assert MADE_UP_KEY not in text
     assert len(text.splitlines()) < 20
+
+
+def test_the_log_says_that_a_model_at_openai_is_reached_by_the_responses_protocol(
+    tmp_path: Path, server: StandIn, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The settings name no address: the model is at OpenAI itself. The
+    # library is sent to the stand-in by its own environment variable.
+    monkeypatch.setenv("OPENAI_BASE_URL", f"{server.url}/v1")
+    monkeypatch.setenv("OPENAI_API_KEY", MADE_UP_KEY)
+    (tmp_path / "library.ttl").write_text(LIBRARY, encoding="utf-8")
+    write_manifest(
+        tmp_path,
+        '[ontologies.library]\nsource = "library.ttl"\n\n'
+        '[models.thinker]\nprovider = "openai"\nmodel = "gpt-thinker"\n',
+    )
+    search = json.dumps({"ontology": "library", "text": "book"})
+    server.answer_json(
+        responses_answer(None, [("c1", "search_entities", search)], sealed="what-it-thought")
+    )
+    server.answer_json(responses_answer("There is one class, Book."))
+
+    def chat(level: str) -> str:
+        result = runner.invoke(
+            app,
+            [level, "chat", "--plain", "--project", str(tmp_path)],
+            input=f"{QUESTION}\n/quit\n",
+        )
+        assert result.exit_code == 0, result.output
+        assert "There is one class, Book." in result.output
+        return _newest_log(tmp_path / ".semantic-space" / "cache" / "logs")
+
+    text = chat("--debug")
+
+    _in_this_order(
+        text,
+        [
+            "model      the model: gpt-thinker, at OpenAI (provider 'openai')",
+            "model      the model is at OpenAI itself: the Responses protocol is used",
+            "model      request to gpt-thinker at OpenAI: 1 item(s), ",
+            "model      reply 1 from gpt-thinker-2026-01-01: stopped for 'tools'; ",
+            # Our words, the sealed reasoning, the call, and the answer to it.
+            "model      request to gpt-thinker at OpenAI: 4 item(s), ",
+            "model      reply 2 from gpt-thinker-2026-01-01: stopped for 'end'; ",
+        ],
+    )
+    # The less detailed log holds neither the conversation nor the sealed
+    # reasoning nor the key, and stays short.
+    assert QUESTION not in text
+    assert "what-it-thought" not in text
+    assert MADE_UP_KEY not in text
+    assert len(text.splitlines()) < 20
+
+    # The detailed log holds each request and each reply in full.
+    server.answer_json(
+        responses_answer(None, [("c1", "search_entities", search)], sealed="what-it-thought")
+    )
+    server.answer_json(responses_answer("There is one class, Book."))
+
+    detailed = chat("--debug-all")
+
+    _in_this_order(
+        detailed,
+        [
+            "model      the request in full:",
+            QUESTION,  # the person's words, as they were sent
+            '"store": false',
+            "model      the reply in full, after ",
+            '"encrypted_content": "what-it-thought"',
+        ],
+    )
+    assert MADE_UP_KEY not in detailed
 
 
 def test_the_detailed_log_holds_each_request_and_reply_in_full(

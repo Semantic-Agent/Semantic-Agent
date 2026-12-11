@@ -17,16 +17,25 @@ import openai
 import pytest
 from typer.testing import CliRunner
 
-from semantic_agent.agents import AGENTS, ProviderError, RunStore, ToolAnswer, ToolSpec
+from semantic_agent.agents import (
+    AGENTS,
+    Exchange,
+    ProviderError,
+    RunStore,
+    ToolAnswer,
+    ToolCall,
+    ToolSpec,
+)
 from semantic_agent.agents.anthropic_provider import AnthropicProvider
 from semantic_agent.agents.chat import ChatIO, ChatSession
 from semantic_agent.agents.openai_provider import OpenAIProvider
+from semantic_agent.agents.provider import UNREADABLE_CALL
 from semantic_agent.agents.providers import names_offered
 from semantic_agent.cli import app
 from semantic_agent.settings import ModelConfig
 from semantic_agent.tools import default_registry
 from semantic_agent.workspace import Workspace, write_manifest
-from standin import StandIn, claude_stream, openai_answer
+from standin import StandIn, claude_stream, openai_answer, responses_answer
 
 runner = CliRunner()
 
@@ -346,7 +355,7 @@ def test_a_vllm_server_without_tool_calling_is_explained(server: StandIn) -> Non
 
 
 # ---------------------------------------------------------------------------
-# A model at OpenAI itself, with the real library
+# A model at OpenAI itself: the Responses protocol, with the real library
 # ---------------------------------------------------------------------------
 
 # A model at OpenAI itself is one whose settings name no base_url.
@@ -364,6 +373,217 @@ def at_openai(server: StandIn, config: ModelConfig = AT_OPENAI) -> OpenAIProvide
     return OpenAIProvider(config, client)
 
 
+def test_a_conversation_with_a_model_at_openai_goes_by_the_responses_protocol(
+    server: StandIn,
+) -> None:
+    call = ("c1", "search_entities", '{"text": "x"}')
+    server.answer_json(responses_answer(None, [call], sealed="what-it-thought"))
+    server.answer_json(responses_answer("Found it."))
+    conversation = at_openai(server).start("Be useful.", TOOLS)
+    pieces: list[str] = []
+
+    first = conversation.send("Find x.")
+    second = conversation.send(answers=[ToolAnswer("c1", True, "class X")], on_text=pieces.append)
+
+    assert first.stop == "tools"
+    assert [(call.id, call.name, call.arguments) for call in first.calls] == [
+        ("c1", "search_entities", {"text": "x"})
+    ]
+    assert second.stop == "end"
+    assert second.text == "Found it."
+    assert pieces == ["Found it."]  # the reply is asked for whole
+    assert second.model == "gpt-thinker-2026-01-01"  # the model that answered
+    assert (second.usage.input_tokens, second.usage.output_tokens) == (50, 7)
+    assert second.usage.cached_tokens == 20
+
+    request = server.requests[0]
+    assert request["path"] == "/v1/responses"
+    body = request["body"]
+    assert body["model"] == "gpt-thinker"
+    assert body["instructions"] == "Be useful."
+    assert body["input"] == [{"role": "user", "content": "Find x."}]
+    assert body["tools"] == [
+        {
+            "type": "function",
+            "name": "search_entities",
+            "description": "Find things by words.",
+            "parameters": TOOLS[0].schema,
+            "strict": False,
+        }
+    ]
+    # OpenAI keeps nothing, and hands the model's reasoning back sealed.
+    assert body["store"] is False
+    assert body["include"] == ["reasoning.encrypted_content"]
+    # Nothing is said about how hard to think, about the length of a reply,
+    # or about a stream.
+    assert "reasoning" not in body
+    assert "reasoning_effort" not in body
+    assert "max_output_tokens" not in body
+    assert "stream" not in body
+
+    # The second request carries the whole conversation: our words, the
+    # sealed reasoning as it came, the call, and our answer to it.
+    items = server.requests[1]["body"]["input"]
+    assert [item.get("type") or item["role"] for item in items] == [
+        "user",
+        "reasoning",
+        "function_call",
+        "function_call_output",
+    ]
+    assert items[1]["encrypted_content"] == "what-it-thought"
+    assert items[3] == {"type": "function_call_output", "call_id": "c1", "output": "class X"}
+
+
+def test_a_limit_on_the_reply_goes_to_openai_under_this_protocols_name(server: StandIn) -> None:
+    server.answer_json(responses_answer("Hello."))
+    config = ModelConfig(provider="openai", model="gpt-thinker", max_tokens=2000)
+
+    at_openai(server, config).start("", TOOLS).send("Hi")
+
+    body = server.requests[0]["body"]
+    assert body["max_output_tokens"] == 2000
+    assert "max_tokens" not in body
+    assert "max_completion_tokens" not in body
+
+
+def test_a_tool_that_failed_is_told_to_a_model_at_openai_in_words(server: StandIn) -> None:
+    server.answer_json(responses_answer(None, [("c1", "search_entities", "{}")]))
+    server.answer_json(responses_answer("I see."))
+    conversation = at_openai(server).start("", TOOLS)
+
+    conversation.send("Find x.")
+    conversation.send("Never mind.", answers=[ToolAnswer("c1", False, "no such ontology")])
+
+    # The answer first, then the person's words.
+    assert server.requests[1]["body"]["input"][-2:] == [
+        {"type": "function_call_output", "call_id": "c1", "output": "Error: no such ontology"},
+        {"role": "user", "content": "Never mind."},
+    ]
+
+
+def test_a_reply_a_model_at_openai_refuses_is_not_kept(server: StandIn) -> None:
+    server.answer_json(responses_answer(None, refusal="I cannot help with that."))
+    server.answer_json(responses_answer(None, cut_off_by="content_filter"))
+    server.answer_json(responses_answer("Hello."))
+    conversation = at_openai(server).start("", TOOLS)
+
+    refused = conversation.send("Something it declines.")
+    filtered = conversation.send("Something the filter stops.")
+    conversation.send("Hi")
+
+    assert refused.stop == "refused"
+    assert refused.text == "I cannot help with that."
+    assert filtered.stop == "refused"
+    # Neither refused exchange is in the conversation that goes on.
+    assert server.requests[2]["body"]["input"] == [{"role": "user", "content": "Hi"}]
+
+
+def test_a_reply_of_a_model_at_openai_that_is_cut_off_is_read_as_cut_off(server: StandIn) -> None:
+    # The limit was reached while the model was still thinking: the reply
+    # holds its sealed reasoning and nothing else.
+    server.answer_json(
+        responses_answer(None, sealed="half-a-thought", cut_off_by="max_output_tokens")
+    )
+    server.answer_json(responses_answer("Hello."))
+    conversation = at_openai(server).start("", TOOLS)
+
+    reply = conversation.send("Think hard.")
+    conversation.send("Go on.")
+
+    assert reply.stop == "cut_off"
+    assert reply.text == ""
+    # Reasoning with nothing after it is not sent back: OpenAI would refuse
+    # every later request.
+    assert server.requests[1]["body"]["input"] == [
+        {"role": "user", "content": "Think hard."},
+        {"role": "user", "content": "Go on."},
+    ]
+
+
+def test_a_call_a_model_at_openai_wrote_unreadably_is_not_sent_back_as_it_came(
+    server: StandIn,
+) -> None:
+    server.answer_json(responses_answer(None, [("c1", "search_entities", '{"text": "x')]))
+    server.answer_json(responses_answer("Sorry."))
+    conversation = at_openai(server).start("", TOOLS)
+
+    reply = conversation.send("Find x.")
+    conversation.send(answers=[ToolAnswer("c1", False, "the arguments were not valid JSON")])
+
+    # The loop is handed a call under a name no tool has, and does not run it.
+    assert [(call.id, call.name, call.arguments) for call in reply.calls] == [
+        ("c1", UNREADABLE_CALL, {})
+    ]
+    # The call is kept with empty arguments, under its own name.
+    kept = server.requests[1]["body"]["input"][1]
+    assert (kept["type"], kept["name"], kept["arguments"]) == (
+        "function_call",
+        "search_entities",
+        "{}",
+    )
+
+
+def test_two_calls_with_one_id_from_a_model_at_openai_are_not_taken(server: StandIn) -> None:
+    twice = [("c1", "search_entities", "{}"), ("c1", "search_entities", "{}")]
+    server.answer_json(responses_answer(None, twice))
+
+    with pytest.raises(ProviderError, match="two tool calls with the same id"):
+        at_openai(server).start("", TOOLS).send("Find x.")
+
+
+def test_a_send_to_openai_that_fails_leaves_the_conversation_as_it_was(server: StandIn) -> None:
+    server.answer_json({"error": {"message": "The server had an error."}}, status=500)
+    server.answer_json(responses_answer("Hello."))
+    conversation = at_openai(server).start("", TOOLS)
+
+    with pytest.raises(ProviderError, match=r"OpenAI answered with an error \(500\)"):
+        conversation.send("Hi")
+    conversation.send("Hi")
+
+    # The same message was sent again, and is there once.
+    assert server.requests[1]["body"]["input"] == [{"role": "user", "content": "Hi"}]
+
+
+def test_a_response_openai_says_failed_is_an_error(server: StandIn) -> None:
+    failed = responses_answer(None)
+    failed["status"] = "failed"
+    failed["error"] = {"code": "server_error", "message": "The model could not answer."}
+    server.answer_json(failed)
+
+    with pytest.raises(
+        ProviderError, match=r"OpenAI reported an error: The model could not answer\."
+    ):
+        at_openai(server).start("", TOOLS).send("Hi")
+
+
+def test_an_earlier_conversation_is_handed_to_a_model_at_openai_as_items(server: StandIn) -> None:
+    server.answer_json(responses_answer("It has no parent."))
+    history = [
+        Exchange(
+            text="Find x.",
+            reply="Let me look.",
+            calls=(ToolCall("call.1", "search_entities", {"text": "x"}),),
+        ),
+        Exchange(answers=(ToolAnswer("call.1", True, "class X"),), reply="There is one class, X."),
+    ]
+
+    at_openai(server).start("Be useful.", TOOLS, history).send("And its parent?")
+
+    assert server.requests[0]["body"]["input"] == [
+        {"role": "user", "content": "Find x."},
+        {"role": "assistant", "content": "Let me look."},
+        {
+            "type": "function_call",
+            "call_id": "call.1",
+            "name": "search_entities",
+            "arguments": '{"text": "x"}',
+        },
+        {"type": "function_call_output", "call_id": "call.1", "output": "class X"},
+        {"role": "assistant", "content": "There is one class, X."},
+        {"role": "user", "content": "And its parent?"},
+    ]
+
+
 def test_a_refusal_of_openai_about_tools_is_not_explained_as_a_vllm_server(
     server: StandIn,
 ) -> None:
@@ -377,6 +597,53 @@ def test_a_refusal_of_openai_about_tools_is_not_explained_as_a_vllm_server(
 
     # OpenAI's own words, and nothing about how to start a vLLM server.
     assert str(caught.value) == f"OpenAI refused the request: Error code: 400 - {said}"
+
+
+def test_agent_run_from_the_command_line_to_openai_and_back(
+    server: StandIn, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The settings name no address: the model is at OpenAI itself. The
+    # library is sent to the stand-in by its own environment variable.
+    monkeypatch.setenv("OPENAI_BASE_URL", f"{server.url}/v1")
+    monkeypatch.setenv("OPENAI_API_KEY", "not-a-real-key")
+    (tmp_path / "library.ttl").write_text(
+        "@prefix : <http://example.org/lib#> .\n"
+        "@prefix owl: <http://www.w3.org/2002/07/owl#> .\n"
+        ":Book a owl:Class .\n",
+        encoding="utf-8",
+    )
+    write_manifest(
+        tmp_path,
+        '[ontologies.library]\nsource = "library.ttl"\n\n'
+        '[models.thinker]\nprovider = "openai"\nmodel = "gpt-thinker"\n',
+    )
+    search = '{"ontology": "library", "text": "book"}'
+    finish = json.dumps({"answer": "There is one class, Book.", "terms": [NS + "Book"]})
+    server.answer_json(responses_answer(None, [("c1", "search_entities", search)], sealed="s1"))
+    server.answer_json(responses_answer(None, [("c2", "finish", finish)], sealed="s2"))
+
+    result = runner.invoke(
+        app, ["agent", "run", "explorer", "What is there?", "--project", str(tmp_path)]
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "Running explorer with model 'thinker' (gpt-thinker, at OpenAI)." in result.output
+    assert "Finished." in result.output
+    assert "answer: There is one class, Book." in result.output
+    # Both requests went by the Responses protocol, with all the explorer's tools.
+    assert [request["path"] for request in server.requests] == ["/v1/responses"] * 2
+    first = server.requests[0]["body"]
+    assert first["input"][0]["content"].endswith("Your task:\nWhat is there?")
+    assert [tool["name"] for tool in first["tools"]][-2:] == ["finish", "give_up"]
+    # The tool's real answer went back to the model, after its sealed reasoning and its call.
+    items = server.requests[1]["body"]["input"]
+    assert [item.get("type") or item["role"] for item in items] == [
+        "user",
+        "reasoning",
+        "function_call",
+        "function_call_output",
+    ]
+    assert "class  Book" in items[-1]["output"]
 
 
 # ---------------------------------------------------------------------------

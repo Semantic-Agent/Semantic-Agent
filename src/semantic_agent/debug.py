@@ -229,10 +229,12 @@ def _part_of(logger_name: str) -> str:
         return "chatgpt"  # the two files of the ChatGPT sign-in
     if name == "agents":
         # The folder holds two things: the connections to the models (the
-        # files whose names end in "provider" or "providers"), which speak
-        # as "model", and the loop and the chat, which speak as "agent".
+        # files whose names end in "provider" or "providers", and
+        # "openai_responses", the second half of the OpenAI provider),
+        # which speak as "model", and the loop and the chat, which speak
+        # as "agent".
         file = names[2] if len(names) > 2 else ""
-        if file.endswith(("provider", "providers")):
+        if file.endswith(("provider", "providers")) or file == "openai_responses":
             return "model"
         return "agent"
     return _PART_OF_FILE.get(name, name)

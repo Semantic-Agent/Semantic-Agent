@@ -895,10 +895,12 @@ A vLLM server must be started with tool calling switched on, for example
 the model). No limit on the length of a reply is sent to such a server unless you set
 `max_tokens` in the model's table, because a model with a small context refuses a request that
 asks for more than fits. For `provider = "openai"`, set `OPENAI_API_KEY` to use OpenAI's
-API billing. A local server can run without a key. If it requires one, name its environment
-variable with `api_key_env`. The same holds for a Claude model declared with a `base_url`, a
-gateway or a proxy: `ANTHROPIC_API_KEY` goes to Anthropic only. Select among configured models
-with `--model NAME`.
+API billing. A model at OpenAI itself is reached with OpenAI's Responses protocol, and OpenAI
+is asked to keep nothing of the conversation. A server at an address of its own is reached
+with chat completions. A local server can run without a key. If it requires one, name its
+environment variable with `api_key_env`. The same holds for a Claude model declared with a
+`base_url`, a gateway or a proxy: `ANTHROPIC_API_KEY` goes to Anthropic only. Select among
+configured models with `--model NAME`.
 
 For Claude, `effort` (`low` to `max`) sets how hard it thinks, and is `medium` by default.
 `max_tokens` is 32000 unless you set it; Claude's thinking counts towards it, and replies are

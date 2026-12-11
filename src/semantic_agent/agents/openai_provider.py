@@ -6,6 +6,19 @@ only the address differs. This file fits the ``openai`` package (an
 optional extra: ``uv sync --extra openai``) to the interface in
 ``provider.py``.
 
+Two protocols, one provider
+---------------------------
+* A server at an address of its own (the settings name a ``base_url``) is
+  reached with the protocol called "chat completions", which every such
+  server speaks. That conversation is ``OpenAIConversation``, in this file.
+* A model at OpenAI itself (no ``base_url``) is reached with OpenAI's newer
+  "Responses" protocol: OpenAI's models that reason before they answer
+  refuse tools with chat completions. That conversation is in
+  ``openai_responses.py``.
+
+``OpenAIProvider.start`` chooses between the two. Both use the same client
+of the library, the same key, and ``explained`` for the library's errors.
+
 How a conversation is kept
 --------------------------
 The API keeps no conversation: every request sends all of it again. The
@@ -54,6 +67,7 @@ from semantic_agent.agents.provider import (
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
 
+    from semantic_agent.agents.openai_responses import OpenAIResponsesConversation
     from semantic_agent.agents.provider import Exchange, ToolAnswer, ToolSpec
     from semantic_agent.settings import ModelConfig
 
@@ -83,13 +97,26 @@ class OpenAIProvider:
         instructions: str,
         tools: Sequence[ToolSpec],
         history: Sequence[Exchange] = (),
-    ) -> OpenAIConversation:
+    ) -> OpenAIConversation | OpenAIResponsesConversation:
         """Begin a conversation in which the model has these instructions and tools.
 
         ``history`` is an earlier conversation to go on from (see ``Exchange``).
+
+        A model at OpenAI itself gets a conversation that speaks the
+        Responses protocol; a server at an address of its own gets one
+        that speaks chat completions (see the top of the file).
         """
 
-        return OpenAIConversation(self._get_client(), self.config, instructions, tools, history)
+        client = self._get_client()
+        if self.config.base_url is not None:
+            return OpenAIConversation(client, self.config, instructions, tools, history)
+
+        # Imported here, not at the top: that file imports ``explained`` from
+        # this one, and two files cannot each import the other at the top.
+        from semantic_agent.agents.openai_responses import OpenAIResponsesConversation
+
+        log.debug("the model is at OpenAI itself: the Responses protocol is used")
+        return OpenAIResponsesConversation(client, self.config, instructions, tools, history)
 
     def offered(self) -> list[str]:
         """Return the IDs of the models the server offers, as far as known.
@@ -154,7 +181,10 @@ class OpenAIProvider:
 
 
 class OpenAIConversation:
-    """One conversation with a model. It keeps every message sent so far."""
+    """One conversation in chat completions, with a server at an address of its own.
+
+    It keeps every message sent so far.
+    """
 
     def __init__(
         self,
@@ -233,10 +263,10 @@ class OpenAIConversation:
         if self._tools:
             request["tools"] = self._tools
         if self._config.max_tokens is not None:
-            # OpenAI's own newer models call this limit "max_completion_tokens";
-            # local servers know it as "max_tokens".
-            name = "max_tokens" if self._config.base_url else "max_completion_tokens"
-            request[name] = self._config.max_tokens
+            # Servers at an address of their own know the limit as "max_tokens".
+            # (A model at OpenAI itself has its conversation in
+            # ``openai_responses.py``, where the limit has another name.)
+            request["max_tokens"] = self._config.max_tokens
 
         # The debug log: what goes over the wire, and what comes back. The
         # request holds no key: the library sends that in a header of its own.
@@ -251,7 +281,7 @@ class OpenAIConversation:
         started = monotonic()
 
         try:
-            response = _explained(
+            response = explained(
                 lambda: self._client.chat.completions.create(**request), self._config
             )
             log_reply(log, started, response)
@@ -392,11 +422,12 @@ def _reply_from(response: Any, choice: Any, message: Any) -> Reply:
     )
 
 
-def _explained(ask: Any, config: ModelConfig) -> Any:
+def explained(ask: Any, config: ModelConfig) -> Any:
     """Call ``ask()``, turning the library's errors into readable ones.
 
     The library already retries what is worth retrying a few times before
-    it gives up.
+    it gives up. Both conversations use this: the one in this file and the
+    one in ``openai_responses.py``.
     """
 
     import openai
