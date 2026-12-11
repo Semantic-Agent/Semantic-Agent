@@ -41,6 +41,10 @@ What to expect from a local server
 * No limit on the length of a reply is sent unless the manifest sets
   ``max_tokens``: a model with a small context refuses a request that asks
   for more than fits.
+* How hard the model thinks is sent only when the manifest sets ``effort``,
+  as ``reasoning_effort``. vLLM hands it to the model's chat template, so
+  what a level does depends on the model: some take only some levels and
+  refuse the others, and some ignore the setting.
 """
 
 from __future__ import annotations
@@ -269,6 +273,11 @@ class OpenAIConversation:
             # (A model at OpenAI itself has its conversation in
             # ``openai_responses.py``, where the limit has another name.)
             request["max_tokens"] = self._config.max_tokens
+        if self._config.effort is not None:
+            # How hard the model thinks, under this protocol's name for it.
+            # Sent only when the model's settings say it: a server whose
+            # model knows no such thing is sent nothing new.
+            request["reasoning_effort"] = self._config.effort
 
         # The debug log: what goes over the wire, and what comes back. The
         # request holds no key: the library sends that in a header of its own.

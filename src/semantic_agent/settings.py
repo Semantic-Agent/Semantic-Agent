@@ -114,7 +114,8 @@ class StrictModel(BaseModel):
 
 
 # The levels of ``effort``, from the least thinking to the most. Claude takes
-# five. A model at OpenAI takes those and two below them; OpenAI
+# five. A model at OpenAI, or on a server that speaks OpenAI's protocol,
+# takes those and two below them; OpenAI
 # refuses, in its own words, a level that one of its models does not take.
 CLAUDE_EFFORTS = ("low", "medium", "high", "xhigh", "max")
 OPENAI_EFFORTS = ("none", "minimal", *CLAUDE_EFFORTS)
@@ -158,9 +159,10 @@ class ModelConfig(StrictModel):
     # the name of a variable (see the check below).
     api_key_env: str | None = None
 
-    # How much effort the model spends thinking. Only Claude and a model at
-    # OpenAI have this setting, and not with the same levels (see ``efforts``
-    # below). Leave out for the model's own default.
+    # How much effort the model spends thinking. Claude, a model at OpenAI
+    # and a server at an address of its own have this setting, and not all
+    # with the same levels (see ``efforts`` below). Leave out for the model's
+    # own default: nothing is sent then.
     effort: Literal["none", "minimal", "low", "medium", "high", "xhigh", "max"] | None = None
 
     # The most one reply may be, in tokens. Leave out for the usual choice:
@@ -222,7 +224,10 @@ class ModelConfig(StrictModel):
                     "Claude takes low, medium, high, xhigh or max"
                 )
             else:
-                msg = 'effort can only be set for provider = "anthropic" and provider = "openai"'
+                msg = (
+                    'effort can only be set for provider = "anthropic", "openai" '
+                    'and "openai-compatible"'
+                )
             raise ValueError(msg)
         # A ChatGPT plan model is reached with the sign-in of
         # 'semantic-agent chatgpt login', at OpenAI's own address, and OpenAI sets
@@ -249,13 +254,19 @@ class ModelConfig(StrictModel):
     def efforts(self) -> tuple[str, ...]:
         """The levels ``effort`` can be set to for this model; none if it has no such setting.
 
-        Claude has the setting, and so has a model at OpenAI. A server at
-        an address of its own is sent nothing about effort.
+        Claude has the setting, and so have a model at OpenAI and a server
+        at an address of its own. A model of a ChatGPT plan, and one
+        reached through a program on this machine, have none.
+
+        A server is given the levels OpenAI has, because it speaks OpenAI's
+        protocol. What a level does there is the matter of the model the
+        server runs: some models take only some levels, and some ignore
+        the setting. The tool keeps no list for each model.
         """
 
         if self.provider == "anthropic":
             return CLAUDE_EFFORTS
-        if self.provider == "openai":
+        if self.provider in ("openai", "openai-compatible"):
             return OPENAI_EFFORTS
         return ()
 

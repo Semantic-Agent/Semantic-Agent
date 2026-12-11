@@ -142,7 +142,7 @@ Settings
   /model NAME            go on with another model; it is given the conversation so far
   /model NAME MODEL-ID   go on with another model of the same kind: /model lists which
   /effort LEVEL          how hard the model thinks: low, medium, high, xhigh or max; for a model
-                         at OpenAI also none and minimal
+                         at OpenAI or on a server of your own also none and minimal
   /steps N               how many steps the assistant may take per turn
   /auto-memory           whether the assistant may ask to verify a block by itself
   /auto-memory on        let it ask whenever it finds a block worth it; you are asked each time
@@ -1426,8 +1426,8 @@ class ChatSession:
         levels = self.config.efforts
         if not levels:
             self.io.show(
-                "Effort can only be set for Claude and for a model at OpenAI itself; "
-                "this model has no such setting."
+                "Effort can only be set for Claude, for a model at OpenAI and for a server "
+                "of your own; this model has no such setting."
             )
             return
         if level not in levels:

@@ -137,7 +137,8 @@ def run_p_mode(
         levels = config.efforts
         if not levels:
             msg = (
-                "--effort can only be set for Claude and for a model at OpenAI itself; "
+                "--effort can only be set for Claude, for a model at OpenAI and for a server "
+                "of your own; "
                 f"the model '{name}' has no such setting"
             )
             raise PModeError(msg)

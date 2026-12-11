@@ -722,7 +722,7 @@ Lines that start with `/` are carried out by the program and never sent to the m
 | `/status` | the project, its ontologies and endpoints, as `semantic-agent status` shows them |
 | `/model`, `/model NAME` | list the models; go on with another one, which is given the conversation so far and a note that the model was changed |
 | `/model NAME MODEL-ID` | go on with another model that is reached the same way as `NAME`: another model of your ChatGPT plan, of the `codex` program, of the same server. `/model` lists the ones it can find out, under each model after `also:`: a plan's when you are signed in, a program's when it is installed, a server's and Anthropic's when they answer. For that, `/model` sends one small question to each server and, if a key is set, to Anthropic or OpenAI; none goes to a model |
-| `/effort LEVEL` | how hard the model thinks: `low`, `medium`, `high`, `xhigh` or `max`; for a model at OpenAI also `none` and `minimal` |
+| `/effort LEVEL` | how hard the model thinks: `low`, `medium`, `high`, `xhigh` or `max`; for a model at OpenAI or on a server of your own also `none` and `minimal` |
 | `/steps N` | how many steps the assistant may take per turn |
 | `/auto-memory`, `/auto-memory on`, `/auto-memory off` | whether the assistant may ask to verify a block by itself: on, whenever it finds one worth it; off, only when you have said so. You are asked either way |
 | `/config` | show the settings in use |
@@ -915,6 +915,8 @@ models with `--model NAME`.
 For Claude, `effort` (`low` to `max`) sets how hard it thinks, and is `medium` by default.
 For a model at OpenAI itself, `effort` takes the same levels and also `none` and `minimal`.
 Left out, OpenAI's own default holds. OpenAI refuses a level that a model does not take.
+For a server of your own, `effort` is sent as `reasoning_effort`. What it does depends on
+the model the server runs: some models take only some levels, and some ignore it.
 `max_tokens` is 32000 unless you set it; Claude's thinking counts towards it, and replies are
 read as a stream, so a long reply does not time out. If
 Claude's safety filter declines a request, the API answers it with another Claude model

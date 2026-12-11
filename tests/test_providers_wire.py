@@ -461,20 +461,52 @@ def test_how_hard_a_model_at_openai_thinks_is_sent_when_its_settings_say_it(
     assert "reasoning_effort" not in body  # that is the name in chat completions
 
 
-def test_a_local_server_is_sent_nothing_about_effort(server: StandIn) -> None:
+def test_a_server_is_sent_nothing_about_effort_unless_its_settings_say_it(
+    server: StandIn,
+) -> None:
     server.answer_json(openai_answer("Hello."))
     config = ModelConfig(provider="openai-compatible", model="qwen", base_url=f"{server.url}/v1")
 
     OpenAIProvider(config).start("", TOOLS).send("Hi")
 
+    # A local model whose table says nothing about effort is sent what it always was.
     body = server.requests[0]["body"]
-    assert "reasoning" not in body
     assert "reasoning_effort" not in body
-    # And its settings cannot ask for it.
-    with pytest.raises(ValueError, match="effort can only be set"):
-        ModelConfig(
-            provider="openai-compatible", model="qwen", base_url=f"{server.url}/v1", effort="high"
-        )
+    assert "reasoning" not in body
+
+
+def test_how_hard_a_model_on_a_server_thinks_is_sent_under_the_name_chat_completions_has(
+    server: StandIn,
+) -> None:
+    server.answer_json(openai_answer("Hello."))
+    config = ModelConfig(
+        provider="openai-compatible", model="qwen", base_url=f"{server.url}/v1", effort="low"
+    )
+
+    OpenAIProvider(config).start("", TOOLS).send("Hi")
+
+    request = server.requests[0]
+    assert request["path"] == "/v1/chat/completions"
+    assert request["body"]["reasoning_effort"] == "low"
+    assert "reasoning" not in request["body"]  # that is the name in the Responses protocol
+
+
+def test_a_server_that_does_not_take_a_level_of_effort_answers_in_its_own_words(
+    server: StandIn,
+) -> None:
+    # As a model's chat template on a vLLM server refuses a level it does not know.
+    said = "reasoning_effort must be one of ('xhigh', 'medium', 'low'), got 'high'"
+    server.answer_json({"error": {"message": said, "code": 400}}, status=400)
+    config = ModelConfig(
+        provider="openai-compatible", model="qwen", base_url=f"{server.url}/v1", effort="high"
+    )
+
+    with pytest.raises(ProviderError) as caught:
+        OpenAIProvider(config).start("", TOOLS).send("Hi")
+
+    assert f"{server.url}/v1 refused the request: " in str(caught.value)
+    assert said in str(caught.value)
+    assert "vLLM" not in str(caught.value)  # the hint about tool calling is not for this
 
 
 def test_a_tool_that_failed_is_told_to_a_model_at_openai_in_words(server: StandIn) -> None:

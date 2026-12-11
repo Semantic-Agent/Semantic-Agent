@@ -373,19 +373,32 @@ def test_agents_must_name_a_declared_model(tmp_path: Path) -> None:
         Workspace.load(tmp_path)
 
 
-def test_effort_is_only_for_claude_and_for_a_model_at_openai_itself(tmp_path: Path) -> None:
-    # A server at an address of its own is sent nothing about effort.
+def test_effort_is_not_for_a_model_reached_through_a_program_or_a_plan(tmp_path: Path) -> None:
+    for table in (
+        '[models.program]\nprovider = "codex"\neffort = "high"\n',
+        '[models.plan]\nprovider = "chatgpt"\nmodel = "gpt-thinker"\neffort = "high"\n',
+    ):
+        write_manifest(tmp_path, table)
+
+        with pytest.raises(
+            ManifestError,
+            match='effort can only be set for provider = "anthropic", "openai" '
+            'and "openai-compatible"',
+        ):
+            Workspace.load(tmp_path)
+
+
+def test_a_server_of_ones_own_takes_the_levels_of_effort_that_openai_has(tmp_path: Path) -> None:
     write_manifest(
         tmp_path,
-        '[models.local]\nprovider = "openai-compatible"\nmodel = "qwen"\neffort = "high"\n'
+        '[models.local]\nprovider = "openai-compatible"\nmodel = "qwen"\neffort = "none"\n'
         'base_url = "http://localhost:8000/v1"\n',
     )
 
-    with pytest.raises(
-        ManifestError,
-        match='effort can only be set for provider = "anthropic" and provider = "openai"',
-    ):
-        Workspace.load(tmp_path)
+    _name, config = Workspace.load(tmp_path).model("local")
+
+    assert config.effort == "none"
+    assert describe_model(config) == "qwen, at http://localhost:8000/v1, effort none"
 
 
 def test_a_model_at_openai_takes_two_levels_of_effort_that_claude_does_not(

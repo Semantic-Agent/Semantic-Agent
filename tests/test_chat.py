@@ -675,7 +675,7 @@ def test_a_command_that_only_looks_leaves_no_note_for_the_assistant(
         (
             "/effort",
             "Type /effort LEVEL (how hard the model thinks: low, medium, high, xhigh or max; "
-            "for a model at OpenAI also none and minimal).",
+            "for a model at OpenAI or on a server of your own also none and minimal).",
         ),
         ("/steps", "Type /steps N (how many steps the assistant may take per turn)."),
         ("/file  ", "Type /file PATH (attach a file to your next message)."),
@@ -1234,11 +1234,19 @@ def test_effort_is_changed_for_the_rest_of_the_chat(two_models: Workspace) -> No
     assert "Effort is now high. /save keeps it for next time." in person.shown
     assert "Effort is one of: low, medium, high, xhigh, max." in person.shown
 
+    # A server of one's own takes the levels OpenAI has.
     chat.handle("/model local")
+    chat.handle("/effort minimal")
+    on_the_server = models.configs[-1]  # the model the chat asked for last
+    assert (on_the_server.provider, on_the_server.effort) == ("openai-compatible", "minimal")
+    assert person.shown[-1] == "Effort is now minimal. /save keeps it for next time."
+
+    # A model reached through a program has no such setting.
+    chat.handle("/model codex")
     chat.handle("/effort high")
     assert person.shown[-1] == (
-        "Effort can only be set for Claude and for a model at OpenAI itself; "
-        "this model has no such setting."
+        "Effort can only be set for Claude, for a model at OpenAI and for a server "
+        "of your own; this model has no such setting."
     )
 
 
@@ -1269,6 +1277,9 @@ def test_every_effort_the_chat_offers_is_one_the_manifest_allows() -> None:
         ModelConfig(provider="anthropic", model="claude-opus-5-5", effort=level)
     for level in OPENAI_EFFORTS:
         ModelConfig(provider="openai", model="gpt-thinker", effort=level)
+        ModelConfig(
+            provider="openai-compatible", model="qwen", base_url="http://x/v1", effort=level
+        )
 
 
 def test_a_turn_stopped_by_the_limit_on_its_time_says_so(workspace: Workspace) -> None:

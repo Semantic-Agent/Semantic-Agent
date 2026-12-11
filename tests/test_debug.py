@@ -396,8 +396,8 @@ KEY_IN_A_FILE = "sk-FAKE-0123456789"
         f'[models.local]\nprovider = "openai"\nmodel = "qwen"\napi_key = "{KEY_IN_A_FILE}"\n',
         # A rule over two fields: pydantic quotes the whole table, whose
         # last field holds the key, as the password of an address.
-        '[models.local]\nprovider = "openai-compatible"\nmodel = "qwen"\neffort = "high"\n'
-        f'base_url = "http://u:{KEY_IN_A_FILE}@h"\n',  # effort is not for a model with an address
+        '[models.local]\nprovider = "openai"\nmodel = "qwen"\n'
+        f'base_url = "http://u:{KEY_IN_A_FILE}@h"\n',  # OpenAI itself takes no address
     ],
 )
 def test_a_value_in_a_settings_file_with_a_mistake_reaches_no_log(
