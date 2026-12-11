@@ -517,8 +517,8 @@ what is wrong: `Left out: [models.local] in FILE: ...`. A mistake anywhere else 
 file stops a command, with the place of the mistake.
 
 A chat also starts when the key of its model is not in your shell. It says which variable is
-missing; a message is not sent until the key is there, and `/model NAME` goes on with another
-model.
+missing, at its start and when you go on with such a model; a message is not sent until the
+key is there, and `/model NAME` goes on with another model.
 
 ```toml
 # ~/.semantic-agent/config.toml

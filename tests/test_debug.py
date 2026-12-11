@@ -1345,8 +1345,7 @@ def test_the_log_says_that_a_chat_started_though_its_model_has_no_key(tmp_path: 
     assert result.exit_code == 0, result.output
     text = _newest_log(tmp_path / ".semantic-space" / "cache" / "logs")
     assert (
-        "command    the model 'thinker' has no key: OPENAI_API_KEY is not set; "
-        "the chat starts all the same"
+        "agent      the model 'thinker' has no key: OPENAI_API_KEY is not set; the person is told"
     ) in text
     assert len(text.splitlines()) < 20  # the less detailed log stays short
 

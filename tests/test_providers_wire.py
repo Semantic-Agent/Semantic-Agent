@@ -697,6 +697,38 @@ def test_a_chat_starts_though_its_model_has_no_key_and_says_which_variable_is_mi
     assert server.requests == []
 
 
+def test_going_on_with_a_model_that_has_no_key_says_which_variable_is_missing(
+    server: StandIn, tmp_path: Path
+) -> None:
+    # The chat begins with a server that is sent no key; the other model's
+    # table names a variable, and the shell does not hold it.
+    (tmp_path / "library.ttl").write_text(LIBRARY_TTL, encoding="utf-8")
+    write_manifest(
+        tmp_path,
+        '[ontologies.library]\nsource = "library.ttl"\n\n'
+        '[models.local]\nprovider = "openai-compatible"\nmodel = "qwen"\n'
+        f'base_url = "{server.url}/v1"\n\n'
+        '[models.thinker]\nprovider = "openai"\nmodel = "gpt-thinker"\n'
+        'api_key_env = "MY_OPENAI_KEY"\n\n'
+        '[agents]\nmodel = "local"\n',
+    )
+
+    result = runner.invoke(
+        app, ["chat", "--plain", "--project", str(tmp_path)], input="/model thinker\n/quit\n"
+    )
+
+    assert result.exit_code == 0, result.output
+    said = " ".join(result.output.split())  # the terminal may break a long line
+    # Nothing about a key at the start; after the switch, the line follows the news of it.
+    assert said.count("No key for") == 1
+    assert (
+        "Now using 'thinker': gpt-thinker, at OpenAI. It has been given the conversation so "
+        "far. No key for 'thinker': MY_OPENAI_KEY is not set in this shell. Set it and start "
+        "the chat again, or go on with another model: /model NAME."
+    ) in said
+    assert server.requests == []
+
+
 def test_a_chat_whose_model_has_its_key_says_nothing_about_a_key(
     server: StandIn, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -65,7 +65,7 @@ from semantic_agent.agents.history import answers_owed, history_of
 from semantic_agent.agents.loop import Limits, Turn, take_turn
 from semantic_agent.agents.owed import Owed
 from semantic_agent.agents.provider import Exchange, ProviderError, ToolSpec
-from semantic_agent.agents.providers import names_offered, provider_for
+from semantic_agent.agents.providers import missing_key, names_offered, provider_for
 from semantic_agent.agents.record import RunStore, cost_as_text, new_run
 from semantic_agent.blocks import BlockStore, block_as_text, unverify_block, verify_block
 from semantic_agent.check import check_as_text
@@ -285,6 +285,7 @@ class ChatSession:
         person: str,
         model_name: str | None = None,
         make_provider: Callable[[ModelConfig], Provider] | None = None,
+        key_missing: Callable[[ModelConfig], str | None] | None = None,
         limits: Limits | None = None,
         resume: Run | None = None,
         run_command: RunCommand | None = None,
@@ -300,7 +301,10 @@ class ChatSession:
         without a model, and the person chooses one with /model NAME.
         ``make_provider`` turns a model's
         settings into a provider; by default the real ones (the tests pass a
-        scripted one). ``resume`` is the record of an earlier chat to go on
+        scripted one). ``key_missing`` says which variable should hold a
+        model's key and holds none; by default it is found out as the real
+        providers would, and for providers the caller makes itself nothing
+        is missing. ``resume`` is the record of an earlier chat to go on
         with. ``run_command`` runs a terminal command that the person types
         after "/"; without it, only the chat's own commands are known.
 
@@ -334,7 +338,18 @@ class ChatSession:
             def make_provider(config: ModelConfig) -> Provider:
                 return provider_for(config, report=io.show)
 
+            # The real providers are used, so whether a model's key is in
+            # the shell is found out the real way (see ``no_key_line``).
+            if key_missing is None:
+                key_missing = missing_key
+        elif key_missing is None:
+            # The caller makes the providers itself: a scripted model, in the
+            # tests. None of those needs a key.
+            def key_missing(_config: ModelConfig) -> str | None:
+                return None
+
         self.make_provider = make_provider
+        self.key_missing = key_missing
         # Per turn: how many steps the assistant may take, and for how long.
         self.limits = limits if limits is not None else Limits()
         # Auto memory: may the assistant ask to verify a block by itself?
@@ -551,6 +566,31 @@ class ChatSession:
 
         names = ", ".join(sorted(self.workspace.settings.models))
         return f"No model is chosen yet. Choose one with /model NAME: {names}."
+
+    def no_key_line(self) -> str | None:
+        """Return the line that says the model in use has no key, and what to do.
+
+        ``None`` if there is a key, the model needs none, or no model is
+        chosen. A chat starts, and goes on with another model, though the
+        key is missing: the line is shown at both moments, and a message
+        typed all the same is answered with the provider's own words.
+        """
+
+        if self.model_name is None or self.config is None:
+            return None
+        variable = self.key_missing(self.config)
+        if variable is None:
+            return None
+        # The name of the variable, never a key.
+        log.debug(
+            "the model '%s' has no key: %s is not set; the person is told",
+            self.model_name,
+            variable,
+        )
+        return (
+            f"No key for '{self.model_name}': {variable} is not set in this shell. "
+            "Set it and start the chat again, or go on with another model: /model NAME."
+        )
 
     def left_out_lines(self) -> list[str]:
         """Return a line for each model whose table in a settings file is wrong.
@@ -1379,6 +1419,10 @@ class ChatSession:
                 f"Now using '{name}': {describe_model(config)}. "
                 "It has been given the conversation so far."
             )
+        # A model whose key is not in the shell: said here as at the start of a chat.
+        no_key = self.no_key_line()
+        if no_key is not None:
+            self.io.show(no_key)
 
     def _other_model(self, name: str, model_id: str) -> ModelConfig:
         """Return the settings for the model ``name`` with another model ID.
