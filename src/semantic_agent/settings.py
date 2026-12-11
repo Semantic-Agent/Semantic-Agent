@@ -11,24 +11,30 @@ Settings are written in TOML. The two main tables are::
     model = "claude"
     max_steps = 24
 
-A third, small table says who you are: ``[you]`` with ``name``. The same
-tables may be written in two files:
+A third, small table says who you are: ``[you]`` with ``name``. They are
+written at two levels, and at each level in two files:
 
-* the **system** settings file, ``~/.semantic-agent/config.toml``, for
-  everything you work on (see ``system.py``), and
-* a workspace's manifest, ``.semantic-space/config.toml``, for that one **project**
-  (see ``workspace.py``).
+* the **system**, for everything you work on (see ``system.py``): the
+  settings file ``~/.semantic-agent/config.toml`` holds ``[agents]`` and
+  ``[you]``, and the models file ``models.toml`` beside it holds the
+  ``[models.NAME]`` tables (see ``models_file.py``);
+* one **project** (see ``workspace.py``): its manifest,
+  ``.semantic-space/config.toml``, and the models file beside that.
+
+A table of a model in a settings file is not in its place: it is left out
+and said (``SettingsTables.read``).
 
 This module does three things:
 
 1. it describes what the tables may hold (``YouConfig``, ``ModelConfig``,
    ``AgentsConfig``, and ``SettingsTables`` for all together);
-2. it puts the two files together into the settings in use
+2. it puts the two levels together into the settings in use
    (``layer_settings``). The rule is: what the project says wins over what
    the system says, which wins over what is built in. ``Settings.origins``
    remembers where each value came from, so that it can be shown;
-3. it puts changed settings into the text of either file (``put_settings``),
-   for the chat's ``/save``.
+3. it puts changed settings into the text of a file, for the chat's
+   ``/save``: a model's table into a models file (``put_model``), and the
+   agent settings into a settings file (``put_agent_settings``).
 
 The classes use the pydantic library. A pydantic class lists the fields a
 piece of data may have and their types. When we hand it the data read from a
@@ -40,6 +46,7 @@ person can read.
 import dataclasses
 import re
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Annotated, Any, Literal, Self
 from urllib.parse import urlsplit, urlunsplit
 
@@ -53,6 +60,21 @@ from pydantic import (
     ValidationError,
     field_validator,
     model_validator,
+)
+
+# The name of a models file: the file beside a settings file that holds the
+# [models.NAME] tables (see ``models_file.py``).
+MODELS_FILE_NAME = "models.toml"
+
+# What is said about a [models.NAME] table that stands in a settings file.
+IN_THE_WRONG_FILE = (
+    f"models are declared in {MODELS_FILE_NAME}, beside this file; move this table there"
+)
+# The same, when the models file declares a model of that name itself. That
+# model is used, and this table is only in the way.
+IN_BOTH_FILES = (
+    f"models are declared in {MODELS_FILE_NAME}, beside this file, "
+    "which declares this model too; take this table out"
 )
 
 # The model agents use when no file declares one.
@@ -92,7 +114,8 @@ PROJECT = "project"
 # end up inside graph IRIs and folder names, where spaces or slashes would
 # cause trouble.
 NAME_PATTERN = r"^[a-z0-9][a-z0-9_-]*$"
-Name = Annotated[str, StringConstraints(pattern=NAME_PATTERN, max_length=64)]
+MOST_LETTERS_IN_A_NAME = 64
+Name = Annotated[str, StringConstraints(pattern=NAME_PATTERN, max_length=MOST_LETTERS_IN_A_NAME)]
 
 # The same rule in words, for a message (see `describe_problems`).
 NAME_RULE = (
@@ -431,15 +454,17 @@ class AlignmentsConfig(StrictModel):
 # `frozen=True` makes the object read-only after it is created.
 @dataclass(frozen=True)
 class LeftOut:
-    """A model's table that a settings file holds and that cannot be used.
+    """A model's table that a file holds and that is not used.
 
     One mistake in the table of one model does not stop the tool: the table
-    is left out, the rest of the file counts, and only using that model is
-    refused (see ``SettingsTables.read``).
+    is left out, the rest counts, and only using that model is refused (see
+    ``SettingsTables.read``). The mistake is in the table itself, or in
+    where it stands: models are declared in a models file, and a table in a
+    settings file is left out.
     """
 
     name: str  # the model's name: the table is [models.<name>]
-    file: str  # the settings file that holds the table
+    file: str  # the file that holds the table
     why: str  # what is wrong with it, in the words of the check that refused it
 
     @property
@@ -450,14 +475,16 @@ class LeftOut:
 
 
 class SettingsTables(StrictModel):
-    """The tables a settings file may hold: ``[you]``, models, ``[agents]``, ``[alignments]``.
+    """What a settings file and its models file say: ``[you]``, models, ``[agents]`` and more.
 
     The system settings file and a workspace's manifest both build on this
-    class; the manifest adds tables of its own.
+    class; the manifest adds tables of its own. The models come from the
+    models file that lies beside the settings file (see ``models_file.py``).
 
-    A file is checked with ``read``, which leaves out the model tables that
-    are wrong and remembers them in ``left_out``. (``model_validate``,
-    pydantic's own way, takes no wrong table: it is the strict check.)
+    The two files are checked with ``read``, which leaves out the model
+    tables that are wrong and remembers them in ``left_out``.
+    (``model_validate``, pydantic's own way, takes no wrong table: it is
+    the strict check.)
     """
 
     you: YouConfig = Field(default_factory=YouConfig)
@@ -478,32 +505,53 @@ class SettingsTables(StrictModel):
         return self._left_out
 
     @classmethod
-    def read(cls, data: dict[str, Any], file: str) -> Self:
-        """Check what a settings file holds, leaving out the model tables that are wrong.
+    def read(cls, data: dict[str, Any], file: Path, models: dict[str, Any]) -> Self:
+        """Check what a settings file and its models file hold, leaving out wrong model tables.
 
-        ``data`` is the file as nested dictionaries; ``file`` is its path,
-        for what is said about a table that is left out.
+        ``data`` is the settings file as nested dictionaries, and ``file``
+        its path. ``models`` are the tables of the models file beside it, by
+        the name of the model (see ``read_models_file``).
 
-        Each ``[models.<name>]`` table is checked by itself first. One that
+        Each table of the models file is checked by itself first. One that
         breaks a rule is taken out, and kept in ``left_out`` with what is
-        wrong. Everything else is checked as a whole, as strictly as ever.
+        wrong. A ``[models.NAME]`` table in the settings file is not in its
+        place: it is taken out and kept in ``left_out`` as well. Everything
+        else is checked as a whole, as strictly as ever.
 
         Raises:
             ValidationError: if anything but a model's table is wrong.
         """
 
         wrong: list[LeftOut] = []
-        tables = data.get("models")
-        if isinstance(tables, dict):
-            good = {}
-            for name, table in tables.items():
-                try:
-                    ModelConfig.model_validate(table)
-                except ValidationError as error:
-                    wrong.append(LeftOut(name=str(name), file=file, why=_in_one_line(error)))
-                else:
-                    good[name] = table
-            # A copy: the caller's dictionaries are left as they are.
+
+        # The tables of models in the settings file itself: none is read.
+        in_the_settings_file = data.get("models", {})
+        if isinstance(in_the_settings_file, dict):
+            for name in in_the_settings_file:
+                why = IN_BOTH_FILES if name in models else IN_THE_WRONG_FILE
+                wrong.append(LeftOut(name=str(name), file=str(file), why=why))
+
+        # The tables of the models file, each checked by itself.
+        models_file = str(file.with_name(MODELS_FILE_NAME))
+        good = {}
+        for name, table in models.items():
+            # The name first. (Checked here, and not with the whole below,
+            # so that what is said names the models file.)
+            if not re.search(NAME_PATTERN, name) or len(name) > MOST_LETTERS_IN_A_NAME:
+                wrong.append(LeftOut(name=str(name), file=models_file, why=NAME_RULE))
+                continue
+            try:
+                ModelConfig.model_validate(table)
+            except ValidationError as error:
+                wrong.append(LeftOut(name=str(name), file=models_file, why=_in_one_line(error)))
+            else:
+                good[name] = table
+
+        # The good tables take the place of what the settings file holds
+        # under "models". (Something there that is no table at all is kept,
+        # for the check below to refuse.) A copy is made: the caller's
+        # dictionaries are left as they are.
+        if isinstance(in_the_settings_file, dict):
             data = {**data, "models": good}
 
         # The names of the tables left out are handed to the checks of the
@@ -539,6 +587,22 @@ class Settings:
     # (`default_factory=dict` means: an empty dict, unless one is given.)
     left_out: dict[str, LeftOut] = dataclasses.field(default_factory=dict)
 
+    # The tables that are only in the way: each stands in a settings file,
+    # and the models file beside it declares a model of that name, which is
+    # used. They are said, and nothing is refused because of them.
+    in_the_way: list[LeftOut] = dataclasses.field(default_factory=list)
+
+    def left_out_lines(self) -> list[str]:
+        """Say every table that is not used, one line each: what, where and why.
+
+        First the models that cannot be used, in order of name; then the
+        tables that are only in the way.
+        """
+
+        lines = [f"Left out: {self.left_out[name].said}" for name in sorted(self.left_out)]
+        lines.extend(f"Left out: {table.said}" for table in self.in_the_way)
+        return lines
+
     def chosen_from(self) -> list[str]:
         """Return the names of the models one of which is used when none is named.
 
@@ -572,6 +636,10 @@ def layer_settings(system: SettingsTables, project: SettingsTables) -> Settings:
       and a good one in the project is used though the system's is wrong.
       Claude is not put in by itself while a file declares a model that is
       left out: no model is ever taken in another's place.
+    * **Tables that are only in the way.** A table of a model in a settings
+      file is left out too. If the models file beside it declares a model
+      of that name, that model is used, and the table is only said
+      (``in_the_way``).
     * **Agent settings.** Each one is taken from the project if the project
       wrote it, else from the system if the system wrote it, else it keeps
       its built-in value.
@@ -603,10 +671,18 @@ def layer_settings(system: SettingsTables, project: SettingsTables) -> Settings:
     # The tables that were left out because they are wrong. The system's
     # first; a good table of the project takes the place of such a one.
     left_out: dict[str, LeftOut] = {}
+    in_the_way: list[LeftOut] = []
     for wrong in system.left_out:
-        if wrong.name not in project.models:
+        if wrong.name in system.models:
+            # The system's models file declares the model: that one is used.
+            in_the_way.append(wrong)
+        elif wrong.name not in project.models:
             left_out[wrong.name] = wrong
     for wrong in project.left_out:
+        if wrong.name in project.models:
+            # The project's models file declares the model: that one is used.
+            in_the_way.append(wrong)
+            continue
         left_out[wrong.name] = wrong
         # The project's table wins, and it is wrong: the system's model of
         # that name is not used in its place.
@@ -659,6 +735,7 @@ def layer_settings(system: SettingsTables, project: SettingsTables) -> Settings:
         alignments=alignments,
         origins=origins,
         left_out=left_out,
+        in_the_way=in_the_way,
     )
 
 
@@ -723,34 +800,23 @@ def settings_in_force(settings: Settings) -> str:
 # ---------------------------------------------------------------------------
 
 
-def put_settings(
-    document: Any,
-    *,
-    model_name: str,
-    model: ModelConfig,
-    max_steps: int,
-    auto_memory: bool,
-    declare_model: bool,
-) -> None:
-    """Put agent settings into ``document``, a settings file read with tomlkit.
+def put_model(document: Any, *, model_name: str, model: ModelConfig, declare_model: bool) -> None:
+    """Put the table of one model into ``document``, a models file read with tomlkit.
 
     The ``tomlkit`` library reads a TOML file into something that behaves
     like nested dictionaries, and writes it back with every comment and the
     layout as they were. So only the values set here change in the file.
 
-    Four things are set: which model agents use (``[agents] model``), how
-    many steps they may take (``[agents] max_steps``), whether the assistant
-    may ask to verify a block by itself (``[agents] auto_memory``), and the
-    model's own
-    table, whole, as the model is used now (a chat can have changed its
-    effort, and its ID: a ChatGPT plan offers several models, and a chat
-    can go on with another one of them).
+    The model's own table is written whole, as the model is used now (a
+    chat can have changed its effort, and its ID: a ChatGPT plan offers
+    several models, and a chat can go on with another one of them).
 
     ``declare_model`` says what to do if the file has no table for the model
     yet: true writes one, false leaves the model to be declared elsewhere.
     A table that is there already is always written.
 
-    The caller checks the document afterwards and writes it to its file.
+    The caller checks the document afterwards and writes it to its file
+    (see ``models_file.py``).
     """
 
     import tomlkit
@@ -786,7 +852,23 @@ def put_settings(
                 # did not mention it.
                 table[key] = value
 
-    # What agents use unless told otherwise.
+
+def put_agent_settings(
+    document: Any, *, model_name: str, max_steps: int, auto_memory: bool
+) -> None:
+    """Put agent settings into ``document``, a settings file read with tomlkit.
+
+    Three things are set in the table ``[agents]``: which model agents use
+    (``model``), how many steps they may take (``max_steps``), and whether
+    the assistant may ask to verify a block by itself (``auto_memory``).
+    The model's own table is not written here: it goes into the models file
+    (see ``put_model``).
+
+    The caller checks the document afterwards and writes it to its file.
+    """
+
+    import tomlkit
+
     if "agents" not in document:
         document["agents"] = tomlkit.table()
     document["agents"]["model"] = model_name

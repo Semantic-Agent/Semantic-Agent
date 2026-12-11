@@ -17,6 +17,7 @@ import openai
 import pytest
 from typer.testing import CliRunner
 
+from conftest import write_models_file
 from semantic_agent.agents import (
     AGENTS,
     Exchange,
@@ -676,7 +677,10 @@ def test_a_chat_starts_though_its_model_has_no_key_and_says_which_variable_is_mi
     (tmp_path / "library.ttl").write_text(LIBRARY_TTL, encoding="utf-8")
     write_manifest(
         tmp_path,
-        '[ontologies.library]\nsource = "library.ttl"\n\n'
+        '[ontologies.library]\nsource = "library.ttl"\n\n',
+    )
+    write_models_file(
+        tmp_path,
         '[models.thinker]\nprovider = "openai"\nmodel = "gpt-thinker"\n',
     )
 
@@ -705,12 +709,14 @@ def test_going_on_with_a_model_that_has_no_key_says_which_variable_is_missing(
     (tmp_path / "library.ttl").write_text(LIBRARY_TTL, encoding="utf-8")
     write_manifest(
         tmp_path,
-        '[ontologies.library]\nsource = "library.ttl"\n\n'
+        '[ontologies.library]\nsource = "library.ttl"\n\n[agents]\nmodel = "local"\n',
+    )
+    write_models_file(
+        tmp_path,
         '[models.local]\nprovider = "openai-compatible"\nmodel = "qwen"\n'
         f'base_url = "{server.url}/v1"\n\n'
         '[models.thinker]\nprovider = "openai"\nmodel = "gpt-thinker"\n'
-        'api_key_env = "MY_OPENAI_KEY"\n\n'
-        '[agents]\nmodel = "local"\n',
+        'api_key_env = "MY_OPENAI_KEY"\n\n',
     )
 
     result = runner.invoke(
@@ -736,7 +742,10 @@ def test_a_chat_whose_model_has_its_key_says_nothing_about_a_key(
     (tmp_path / "library.ttl").write_text(LIBRARY_TTL, encoding="utf-8")
     write_manifest(
         tmp_path,
-        '[ontologies.library]\nsource = "library.ttl"\n\n'
+        '[ontologies.library]\nsource = "library.ttl"\n\n',
+    )
+    write_models_file(
+        tmp_path,
         '[models.thinker]\nprovider = "openai"\nmodel = "gpt-thinker"\n\n'
         '[models.local]\nprovider = "openai-compatible"\nmodel = "qwen"\n'
         f'base_url = "{server.url}/v1"\n',
@@ -754,7 +763,10 @@ def test_the_p_mode_stops_when_its_model_has_no_key(server: StandIn, tmp_path: P
     (tmp_path / "library.ttl").write_text(LIBRARY_TTL, encoding="utf-8")
     write_manifest(
         tmp_path,
-        '[ontologies.library]\nsource = "library.ttl"\n\n'
+        '[ontologies.library]\nsource = "library.ttl"\n\n',
+    )
+    write_models_file(
+        tmp_path,
         '[models.thinker]\nprovider = "openai"\nmodel = "gpt-thinker"\n',
     )
 
@@ -782,7 +794,10 @@ def test_agent_run_from_the_command_line_to_openai_and_back(
     )
     write_manifest(
         tmp_path,
-        '[ontologies.library]\nsource = "library.ttl"\n\n'
+        '[ontologies.library]\nsource = "library.ttl"\n\n',
+    )
+    write_models_file(
+        tmp_path,
         '[models.thinker]\nprovider = "openai"\nmodel = "gpt-thinker"\n',
     )
     search = '{"ontology": "library", "text": "book"}'
@@ -830,7 +845,10 @@ def test_agent_run_from_the_command_line_to_the_server_and_back(
     )
     write_manifest(
         tmp_path,
-        '[ontologies.library]\nsource = "library.ttl"\n\n'
+        '[ontologies.library]\nsource = "library.ttl"\n\n',
+    )
+    write_models_file(
+        tmp_path,
         '[models.local]\nprovider = "openai-compatible"\nmodel = "qwen"\n'
         f'base_url = "{server.url}/v1"\n',
     )
@@ -870,7 +888,10 @@ def test_a_call_with_unreadable_arguments_is_explained_and_not_sent_back_as_it_c
     )
     write_manifest(
         tmp_path,
-        '[ontologies.library]\nsource = "library.ttl"\n\n'
+        '[ontologies.library]\nsource = "library.ttl"\n\n',
+    )
+    write_models_file(
+        tmp_path,
         '[models.local]\nprovider = "openai-compatible"\nmodel = "qwen"\n'
         f'base_url = "{server.url}/v1"\n',
     )
@@ -903,7 +924,10 @@ def test_a_chat_from_the_terminal_to_the_server_and_back(server: StandIn, tmp_pa
     )
     write_manifest(
         tmp_path,
-        '[ontologies.library]\nsource = "library.ttl"\n\n'
+        '[ontologies.library]\nsource = "library.ttl"\n\n',
+    )
+    write_models_file(
+        tmp_path,
         '[models.local]\nprovider = "openai-compatible"\nmodel = "qwen"\n'
         f'base_url = "{server.url}/v1"\n',
     )
@@ -943,7 +967,10 @@ def _project_with_claude(folder: Path, server: StandIn) -> None:
     )
     write_manifest(
         folder,
-        '[ontologies.library]\nsource = "library.ttl"\n\n'
+        '[ontologies.library]\nsource = "library.ttl"\n\n',
+    )
+    write_models_file(
+        folder,
         '[models.claude]\nprovider = "anthropic"\nmodel = "claude-opus-5-5"\n'
         f'base_url = "{server.url}"\napi_key_env = "TEST_CLAUDE_KEY"\n',
     )
@@ -1010,7 +1037,10 @@ def test_a_reopened_chat_sends_the_earlier_conversation(server: StandIn, tmp_pat
     )
     write_manifest(
         tmp_path,
-        '[ontologies.library]\nsource = "library.ttl"\n\n'
+        '[ontologies.library]\nsource = "library.ttl"\n\n',
+    )
+    write_models_file(
+        tmp_path,
         '[models.local]\nprovider = "openai-compatible"\nmodel = "qwen"\n'
         f'base_url = "{server.url}/v1"\n',
     )
@@ -1057,12 +1087,14 @@ def test_a_chat_moves_from_a_local_model_to_claude(
     )
     write_manifest(
         tmp_path,
-        '[ontologies.library]\nsource = "library.ttl"\n\n'
+        '[ontologies.library]\nsource = "library.ttl"\n\n[agents]\nmodel = "local"\n',
+    )
+    write_models_file(
+        tmp_path,
         '[models.local]\nprovider = "openai-compatible"\nmodel = "qwen"\n'
         f'base_url = "{server.url}/v1"\n\n'
         f'[models.claude]\nprovider = "anthropic"\nmodel = "claude-opus-5-5"\n'
-        f'base_url = "{server.url}"\napi_key_env = "TEST_CLAUDE_KEY"\n\n'
-        '[agents]\nmodel = "local"\n',
+        f'base_url = "{server.url}"\napi_key_env = "TEST_CLAUDE_KEY"\n\n',
     )
     search = '{"ontology": "library", "text": "book"}'
     server.answer_json(openai_answer(None, [("chatcmpl-tool.1", "search_entities", search)]))
@@ -1179,7 +1211,8 @@ def test_model_lists_what_a_server_offers_and_takes_one_of_it(
     server: StandIn, tmp_path: Path
 ) -> None:
     server.models = ["qwen", *[f"model-{number}" for number in range(1, 16)]]
-    write_manifest(
+    write_manifest(tmp_path, "")
+    write_models_file(
         tmp_path,
         '[models.local]\nprovider = "openai-compatible"\nmodel = "qwen"\n'
         f'base_url = "{server.url}/v1"\n',

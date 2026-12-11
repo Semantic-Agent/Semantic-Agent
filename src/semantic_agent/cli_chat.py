@@ -24,7 +24,7 @@ the terminal:
     semantic-agent chat                  start a chat
     semantic-agent chat --continue       go on with the most recent chat
     semantic-agent chat --resume ID      go on with the chat of that id
-    semantic-agent chat --model NAME     use one of the manifest's models
+    semantic-agent chat --model NAME     use one of the declared models
 """
 
 from __future__ import annotations
@@ -224,7 +224,7 @@ class _LinesAsTheyComplete:
 def chat(
     model: Annotated[
         str | None,
-        typer.Option("--model", help="One of the manifest's [models], by name."),
+        typer.Option("--model", help="One of the declared models, by name."),
     ] = None,
     continue_: Annotated[
         bool,

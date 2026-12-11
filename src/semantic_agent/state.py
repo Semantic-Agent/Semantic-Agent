@@ -63,7 +63,7 @@ from semantic_agent.lock import project_lock
 from semantic_agent.ontology import OntologyError, fingerprint_of, load_graph
 from semantic_agent.ontology.formats import read_text_file, write_safely
 from semantic_agent.settings import describe_problems
-from semantic_agent.workspace import Workspace, WorkspaceConfig
+from semantic_agent.workspace import Workspace, check_manifest
 
 # Imports under TYPE_CHECKING are only used by the type checker (mypy), not
 # when the program runs.
@@ -334,7 +334,7 @@ def _manifest_with(workspace: Workspace, name: str, source: str) -> str:
     """Return the text of the manifest with one more ontology declared in it.
 
     Everything else in the manifest stays as it is, comments and layout
-    included (see ``put_settings`` in ``settings.py`` on the tomlkit library).
+    included (see ``put_model`` in ``settings.py`` on the tomlkit library).
 
     Raises:
         StateError: if the manifest cannot be read, or would not be valid
@@ -364,7 +364,7 @@ def _manifest_with(workspace: Workspace, name: str, source: str) -> str:
     try:
         # (A model's table that is wrong is left out, as when the manifest
         # is read: it does not stop an ontology from being added.)
-        WorkspaceConfig.read(document.unwrap(), "the manifest")
+        check_manifest(document.unwrap(), workspace.manifest)
     except ValidationError as error:
         msg = f"the ontology cannot be added as '{name}':\n{describe_problems(error)}"
         raise StateError(msg) from error

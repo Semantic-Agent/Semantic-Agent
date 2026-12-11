@@ -20,6 +20,7 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
+from conftest import write_models_file
 from program_standin import (
     CLAUDE_MODEL,
     CLAUDE_SESSION,
@@ -72,11 +73,8 @@ def a_workspace(folder: Path, provider: str, model: str = "model-1") -> Workspac
 
     folder.mkdir()
     (folder / "library.ttl").write_text(LIBRARY_TTL, encoding="utf-8")
-    write_manifest(
-        folder,
-        '[ontologies.library]\nsource = "library.ttl"\n\n'
-        f'[models.plan]\nprovider = "{provider}"\nmodel = "{model}"\n',
-    )
+    write_manifest(folder, '[ontologies.library]\nsource = "library.ttl"\n')
+    write_models_file(folder, f'[models.plan]\nprovider = "{provider}"\nmodel = "{model}"\n')
     return Workspace.load(folder)
 
 
@@ -896,7 +894,8 @@ def test_a_programs_model_is_used_only_when_it_is_named(plain_workspace: Workspa
 def test_a_declared_model_is_still_the_only_one_to_choose_from(tmp_path: Path) -> None:
     folder = tmp_path / "one-model"
     folder.mkdir()
-    write_manifest(
+    write_manifest(folder, "")
+    write_models_file(
         folder,
         '[models.local]\nprovider = "openai-compatible"\nmodel = "qwen"\nbase_url = "http://x/v1"\n',
     )
@@ -921,7 +920,8 @@ def test_the_settings_can_name_a_programs_model_as_the_usual_one(tmp_path: Path)
 def test_a_table_takes_the_place_of_the_built_in_model(tmp_path: Path) -> None:
     folder = tmp_path / "own-table"
     folder.mkdir()
-    write_manifest(folder, '[models.codex]\nprovider = "codex"\nmodel = "model-1"\n')
+    write_manifest(folder, "")
+    write_models_file(folder, '[models.codex]\nprovider = "codex"\nmodel = "model-1"\n')
 
     workspace = Workspace.load(folder)
 
@@ -959,9 +959,11 @@ def test_save_keeps_a_programs_model_as_the_usual_one(
     )
     chat.handle("/save project")
 
-    # The manifest names it, and holds no model id: the program's own is used.
+    # The manifest names it, and the project's models file declares it, with
+    # no model id: the program's own is used.
     manifest = tomllib.loads(manifest_path(plain_workspace.root).read_text(encoding="utf-8"))
-    assert manifest["models"]["codex"] == {"provider": "codex"}
+    models = tomllib.loads(plain_workspace.models_file.read_text(encoding="utf-8"))
+    assert models["models"]["codex"] == {"provider": "codex"}
     assert manifest["agents"]["model"] == "codex"
     # The project loads again, and now uses it without being told.
     assert Workspace.load(plain_workspace.root).usual_model_name() == "codex"
@@ -1056,8 +1058,8 @@ def test_the_chat_goes_on_with_another_model_of_the_program(
 
     # /save keeps the choice: the table now names the model.
     chat.handle("/save project")
-    manifest = tomllib.loads(manifest_path(plain_workspace.root).read_text(encoding="utf-8"))
-    assert manifest["models"]["codex"] == {"provider": "codex", "model": "gpt-6.2-sol"}
+    models = tomllib.loads(plain_workspace.models_file.read_text(encoding="utf-8"))
+    assert models["models"]["codex"] == {"provider": "codex", "model": "gpt-6.2-sol"}
 
 
 def test_nothing_is_started_until_a_message_is_sent(

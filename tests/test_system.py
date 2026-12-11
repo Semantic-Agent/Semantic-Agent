@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
+from conftest import write_models_file
 from semantic_agent.cli import app
 from semantic_agent.settings import BUILT_IN, PROJECT, SYSTEM
 from semantic_agent.system import (
@@ -31,20 +32,24 @@ from semantic_agent.workspace import (
 
 runner = CliRunner()
 
-# A model on a local server, as the system settings file would declare it.
+# A model on a local server, as the system's models file would declare it.
 LOCAL_MODEL = '[models.local]\nprovider = "openai-compatible"\nmodel = "qwen"\nbase_url = "http://localhost:8000/v1"\n'
 
 
-def write_system_config(system_home: Path, text: str) -> None:
-    """Write ``text`` as the system settings file."""
+def write_system_config(system_home: Path, text: str, models: str = "") -> None:
+    """Write ``text`` as the system settings file, and ``models`` as its models file."""
 
     (system_home / SYSTEM_CONFIG_NAME).write_text(text, encoding="utf-8")
+    if models:
+        (system_home / "models.toml").write_text(models, encoding="utf-8")
 
 
-def workspace_with(root: Path, manifest_text: str) -> Workspace:
-    """Make ``root`` a workspace with this manifest, and load it."""
+def workspace_with(root: Path, manifest_text: str, models: str = "") -> Workspace:
+    """Make ``root`` a workspace with this manifest and this models file, and load it."""
 
     write_manifest(root, manifest_text)
+    if models:
+        write_models_file(root, models)
     return Workspace.load(root)
 
 
@@ -74,7 +79,7 @@ def test_without_a_system_file_nothing_is_set() -> None:
 
 def test_the_system_file_is_read(system_home: Path) -> None:
     write_system_config(
-        system_home, '[you]\nname = "Ann"\n' + LOCAL_MODEL + "[agents]\nmax_steps = 40\n"
+        system_home, '[you]\nname = "Ann"\n[agents]\nmax_steps = 40\n', models=LOCAL_MODEL
     )
 
     config = load_system_config()
@@ -95,18 +100,20 @@ def test_a_mistake_in_the_system_file_names_the_file(system_home: Path) -> None:
 
 
 def test_a_mistake_in_the_system_file_is_told_in_plain_words(system_home: Path) -> None:
-    # A name with a capital letter in it.
-    write_system_config(system_home, '[models.Local]\nprovider = "openai"\nmodel = "qwen"\n')
-    with pytest.raises(SystemConfigError) as raised:
-        load_system_config()
+    # A model's name with a capital letter in it. Its table is left out, as
+    # a wrong table is, and what is said names the models file.
+    write_system_config(
+        system_home, "", models='[models.Local]\nprovider = "openai"\nmodel = "qwen"\n'
+    )
+    (wrong,) = load_system_config().left_out
 
-    message = str(raised.value)
-    assert "  models.Local: a name starts with a lowercase letter or a digit" in message
-    # Not in the words of the library that checks the file.
-    assert "pattern" not in message
-    assert "[key]" not in message
+    assert wrong.said == (
+        f"[models.Local] in {system_home / 'models.toml'}: a name starts with a lowercase "
+        'letter or a digit, and holds only lowercase letters, digits, "-" and "_"'
+    )
 
     # A rule of our own: its sentence stands as it was written.
+    (system_home / "models.toml").unlink()
     write_system_config(system_home, '[agents]\nmodel = "local"\n')
     with pytest.raises(SystemConfigError) as raised:
         load_system_config()
@@ -124,10 +131,15 @@ def test_a_system_file_saved_in_another_encoding_names_the_file(system_home: Pat
     with pytest.raises(SystemConfigError, match=r"config\.toml: it is not text in UTF-8"):
         load_system_config()
 
-    # Writing settings into it is refused the same way, and leaves it as it was.
-    with pytest.raises(SystemConfigError, match=r"config\.toml: it is not text in UTF-8"):
+    # A models file in another encoding is refused the same way, when it is
+    # read and when a model is to be written into it, and is left as it was.
+    (system_home / SYSTEM_CONFIG_NAME).unlink()
+    (system_home / "models.toml").write_bytes(in_latin_1)
+    with pytest.raises(SystemConfigError, match=r"models\.toml: it is not text in UTF-8"):
+        load_system_config()
+    with pytest.raises(SystemConfigError, match=r"models\.toml: it is not text in UTF-8"):
         save_chatgpt_model("gpt-5")
-    assert (system_home / SYSTEM_CONFIG_NAME).read_bytes() == in_latin_1
+    assert (system_home / "models.toml").read_bytes() == in_latin_1
 
 
 def test_the_system_file_names_only_its_own_models(system_home: Path) -> None:
@@ -142,8 +154,8 @@ def test_the_system_file_names_only_its_own_models(system_home: Path) -> None:
 
 
 def test_a_system_model_can_be_used_in_any_workspace(tmp_path: Path, system_home: Path) -> None:
-    write_system_config(system_home, LOCAL_MODEL)
-    workspace = workspace_with(tmp_path, "")  # the manifest declares no model
+    write_system_config(system_home, "", models=LOCAL_MODEL)
+    workspace = workspace_with(tmp_path, "")  # the project declares no model
 
     name, config = workspace.model()
 
@@ -153,9 +165,9 @@ def test_a_system_model_can_be_used_in_any_workspace(tmp_path: Path, system_home
 
 
 def test_both_files_can_declare_models(tmp_path: Path, system_home: Path) -> None:
-    write_system_config(system_home, LOCAL_MODEL + '[agents]\nmodel = "local"\n')
+    write_system_config(system_home, '[agents]\nmodel = "local"\n', models=LOCAL_MODEL)
     workspace = workspace_with(
-        tmp_path, '[models.claude]\nprovider = "anthropic"\nmodel = "claude-opus-5-5"\n'
+        tmp_path, "", models='[models.claude]\nprovider = "anthropic"\nmodel = "claude-opus-5-5"\n'
     )
 
     # (Beside the two models that are built in for the claude and the codex program.)
@@ -168,10 +180,12 @@ def test_both_files_can_declare_models(tmp_path: Path, system_home: Path) -> Non
 def test_a_workspace_model_replaces_a_system_model_of_the_same_name(
     tmp_path: Path, system_home: Path
 ) -> None:
-    write_system_config(system_home, LOCAL_MODEL)
+    write_system_config(system_home, "", models=LOCAL_MODEL)
     workspace = workspace_with(
         tmp_path,
-        '[models.local]\nprovider = "openai-compatible"\nmodel = "llama"\nbase_url = "http://gpu:8000/v1"\n',
+        "",
+        models='[models.local]\nprovider = "openai-compatible"\nmodel = "llama"\n'
+        'base_url = "http://gpu:8000/v1"\n',
     )
 
     _name, config = workspace.model()
@@ -219,7 +233,7 @@ def test_without_any_settings_everything_is_built_in(tmp_path: Path) -> None:
 
 
 def test_a_manifest_may_name_a_system_model(tmp_path: Path, system_home: Path) -> None:
-    write_system_config(system_home, LOCAL_MODEL)
+    write_system_config(system_home, "", models=LOCAL_MODEL)
 
     workspace = workspace_with(tmp_path, '[agents]\nmodel = "local"\n')
 
@@ -229,14 +243,16 @@ def test_a_manifest_may_name_a_system_model(tmp_path: Path, system_home: Path) -
 def test_a_manifest_naming_an_unknown_model_says_where_models_are_declared(
     tmp_path: Path, system_home: Path
 ) -> None:
-    write_system_config(system_home, LOCAL_MODEL)
+    write_system_config(system_home, "", models=LOCAL_MODEL)
 
     with pytest.raises(ManifestError) as caught:
         workspace_with(tmp_path, '[agents]\nmodel = "gpt"\n')
 
     message = str(caught.value)
     assert "agents.model is 'gpt'" in message
-    assert str(system_config_path()) in message
+    # Both models files are named: the project's and the system's.
+    assert f"in {tmp_path / '.semantic-space' / 'models.toml'} or in " in message
+    assert str(system_home / "models.toml") in message
     assert "(declared: local)" in message
 
 
@@ -262,8 +278,8 @@ def test_the_manifests_name_wins_over_the_systems(tmp_path: Path, system_home: P
 # What a manifest says to turn the system workspace off for its project.
 SYSTEM_OFF = "[system]\nsystem_workspace = false\n"
 
-# A system settings file with something in every table.
-FULL_SYSTEM = '[you]\nname = "Ann"\n' + LOCAL_MODEL + '[agents]\nmodel = "local"\nmax_steps = 40\n'
+# A system settings file with something in every table; its model is LOCAL_MODEL.
+FULL_SYSTEM = '[you]\nname = "Ann"\n[agents]\nmodel = "local"\nmax_steps = 40\n'
 
 
 def test_a_project_uses_the_system_workspace_unless_it_says_otherwise(tmp_path: Path) -> None:
@@ -275,7 +291,7 @@ def test_a_project_uses_the_system_workspace_unless_it_says_otherwise(tmp_path: 
 def test_with_the_system_workspace_off_nothing_of_it_is_read(
     tmp_path: Path, system_home: Path
 ) -> None:
-    write_system_config(system_home, FULL_SYSTEM)
+    write_system_config(system_home, FULL_SYSTEM, models=LOCAL_MODEL)
 
     settings = workspace_with(tmp_path, SYSTEM_OFF).settings
 
@@ -290,14 +306,12 @@ def test_with_the_system_workspace_off_nothing_of_it_is_read(
 def test_such_a_project_keeps_everything_in_its_own_manifest(
     tmp_path: Path, system_home: Path
 ) -> None:
-    write_system_config(system_home, FULL_SYSTEM)
+    write_system_config(system_home, FULL_SYSTEM, models=LOCAL_MODEL)
 
     workspace = workspace_with(
         tmp_path,
-        SYSTEM_OFF
-        + '[you]\nname = "Ada"\n'
-        + '[models.claude]\nprovider = "anthropic"\nmodel = "claude-opus-5-5"\n'
-        + "[agents]\nmax_steps = 10\n",
+        SYSTEM_OFF + '[you]\nname = "Ada"\n[agents]\nmax_steps = 10\n',
+        models='[models.claude]\nprovider = "anthropic"\nmodel = "claude-opus-5-5"\n',
     )
 
     settings = workspace.settings
@@ -319,7 +333,7 @@ def test_a_mistake_in_the_system_file_does_not_stop_such_a_project(
 def test_such_a_project_cannot_name_a_model_of_the_system(
     tmp_path: Path, system_home: Path
 ) -> None:
-    write_system_config(system_home, LOCAL_MODEL)
+    write_system_config(system_home, "", models=LOCAL_MODEL)
 
     with pytest.raises(ManifestError) as caught:
         workspace_with(tmp_path, SYSTEM_OFF + '[agents]\nmodel = "local"\n')

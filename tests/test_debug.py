@@ -25,6 +25,7 @@ import pytest
 from pydantic import ValidationError
 from typer.testing import CliRunner
 
+from conftest import write_models_file
 from semantic_agent import __version__, debug, lock
 from semantic_agent.agents import FINISH, ToolAnswer, ToolSpec
 from semantic_agent.agents.anthropic_provider import AnthropicProvider
@@ -517,10 +518,11 @@ def test_the_log_says_what_each_file_sets_and_where_each_setting_comes_from(
     tmp_path: Path, system_home: Path
 ) -> None:
     (system_home / "config.toml").write_text(
-        '[you]\nname = "Ann"\n'
-        '[models.local]\nprovider = "openai"\nmodel = "qwen"\n'
-        '[agents]\nmodel = "local"\nmax_steps = 40\n',
+        '[you]\nname = "Ann"\n[agents]\nmodel = "local"\nmax_steps = 40\n',
         encoding="utf-8",
+    )
+    (system_home / "models.toml").write_text(
+        '[models.local]\nprovider = "openai"\nmodel = "qwen"\n', encoding="utf-8"
     )
     write_manifest(tmp_path, "[agents]\nmax_steps = 10\n")
 
@@ -544,7 +546,9 @@ def test_the_log_says_what_each_file_sets_and_where_each_setting_comes_from(
 def test_the_log_says_when_there_is_no_system_settings_file(
     tmp_path: Path, system_home: Path
 ) -> None:
-    project = _new_project(tmp_path)
+    # A project made without 'init', which would write the system's files.
+    project = tmp_path
+    write_manifest(project, "")
 
     runner.invoke(app, ["--debug-all", "status", "--project", str(project)])
 
@@ -1162,7 +1166,10 @@ def _project_with_a_model(folder: Path, server: StandIn) -> Path:
     (folder / "library.ttl").write_text(LIBRARY, encoding="utf-8")
     write_manifest(
         folder,
-        '[ontologies.library]\nsource = "library.ttl"\n\n'
+        '[ontologies.library]\nsource = "library.ttl"\n\n',
+    )
+    write_models_file(
+        folder,
         '[models.local]\nprovider = "openai-compatible"\nmodel = "qwen"\n'
         f'base_url = "{server.url}/v1"\napi_key_env = "TEST_KEY"\n',
     )
@@ -1268,7 +1275,10 @@ def test_the_log_says_that_a_model_at_openai_is_reached_by_the_responses_protoco
     (tmp_path / "library.ttl").write_text(LIBRARY, encoding="utf-8")
     write_manifest(
         tmp_path,
-        '[ontologies.library]\nsource = "library.ttl"\n\n'
+        '[ontologies.library]\nsource = "library.ttl"\n\n',
+    )
+    write_models_file(
+        tmp_path,
         '[models.thinker]\nprovider = "openai"\nmodel = "gpt-thinker"\n',
     )
     search = json.dumps({"ontology": "library", "text": "book"})
@@ -1334,7 +1344,10 @@ def test_the_log_says_that_a_chat_started_though_its_model_has_no_key(tmp_path: 
     (tmp_path / "library.ttl").write_text(LIBRARY, encoding="utf-8")
     write_manifest(
         tmp_path,
-        '[ontologies.library]\nsource = "library.ttl"\n\n'
+        '[ontologies.library]\nsource = "library.ttl"\n\n',
+    )
+    write_models_file(
+        tmp_path,
         '[models.thinker]\nprovider = "openai"\nmodel = "gpt-thinker"\n',
     )
 
@@ -1448,7 +1461,10 @@ def test_the_log_says_when_the_model_cannot_be_asked(
     # Nothing listens on port 9 of this machine.
     write_manifest(
         tmp_path,
-        '[ontologies.library]\nsource = "library.ttl"\n\n'
+        '[ontologies.library]\nsource = "library.ttl"\n\n',
+    )
+    write_models_file(
+        tmp_path,
         '[models.local]\nprovider = "openai-compatible"\nmodel = "qwen"\n'
         'base_url = "http://127.0.0.1:9/v1"\n',
     )
@@ -1649,7 +1665,9 @@ def _parts(log_text: str) -> list[str]:
     return [line[14:].split()[0] for line in log_text.splitlines() if not line.startswith(" ")]
 
 
-def test_the_less_detailed_log_of_a_small_command_is_five_lines(tmp_path: Path) -> None:
+def test_the_less_detailed_log_of_a_small_command_is_five_lines(
+    tmp_path: Path, system_home: Path
+) -> None:
     project = _project_with_the_library(tmp_path)
 
     text = _debug(project, "status", level="--debug")
@@ -1658,9 +1676,10 @@ def test_the_less_detailed_log_of_a_small_command_is_five_lines(tmp_path: Path) 
     assert _parts(text) == ["command", "command", "settings", "tools", "command"]
     assert lines[0].endswith(f"· status --project {project}")
     assert f"project: {project}; ontologies: library; endpoints: workspace (port 7878)" in lines[1]
+    # 'init' wrote the project's models file, and the system's two files.
     assert (
         "settings   usual model: claude = claude-opus-5-5, at Anthropic, effort medium "
-        "(built in); no system settings file"
+        f"(project); system settings file: {system_home / 'config.toml'}"
     ) in lines[2]
     # The command does its work by running its tool, which the log names.
     assert "tools      show_status {}: answered 6 line(s)" in lines[3]
@@ -1679,7 +1698,7 @@ def test_the_detailed_log_of_the_same_command_holds_every_step(tmp_path: Path) -
     assert "settings   usual model: claude = " in text
     # ...and the steps it leaves out.
     assert "project    read the manifest " in text
-    assert "settings   there is no system settings file at " in text
+    assert "settings   read the system settings file " in text
     assert "settings   the settings in force, and where each comes from:" in text
     assert "state      'library' is as recorded: base " in text
     assert len(text.splitlines()) > 10

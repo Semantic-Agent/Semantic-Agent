@@ -74,20 +74,25 @@ from semantic_agent.cli_common import (
 from semantic_agent.cli_config import config
 from semantic_agent.cli_login import chatgpt_app
 from semantic_agent.cli_memory import memory_app
+from semantic_agent.cli_models import models_app
 from semantic_agent.cli_p import p_mode
 from semantic_agent.cli_proposal import proposal_app, propose_app
 from semantic_agent.cli_switches import switches
 from semantic_agent.cli_tool import tool_app
 from semantic_agent.endpoints import driver_for
 from semantic_agent.errors import SemanticAgentError
+from semantic_agent.lock import LockError
 from semantic_agent.memory import drop_graphs_of_removed_ontologies
+from semantic_agent.models_file import models_file_beside
 from semantic_agent.proposals import ProposalStore
 from semantic_agent.state import remove_ontology, shown_path
 from semantic_agent.switches import SwitchesError
+from semantic_agent.system import SystemConfigError, create_system_files
 from semantic_agent.workspace import (
     ManifestError,
     Workspace,
     create_manifest,
+    create_models_file,
 )
 
 # Under this name the words typed after "semantic-agent" are kept for the
@@ -189,6 +194,9 @@ app.command("-p")(p_mode)
 
 # "semantic-agent config" is defined in cli_config.py.
 app.command()(config)
+
+# "semantic-agent models" and "... models init" are defined in cli_models.py.
+app.add_typer(models_app, name="models")
 
 # "semantic-agent switches" is defined in cli_switches.py.
 app.command()(switches)
@@ -330,14 +338,25 @@ def init(
 
     Your own files in the folder are not touched. Everything Semantic Agent
     records about the project goes into the hidden folder .semantic-space/.
+
+    Three more files are written where they are missing, and never replaced:
+    the project's models file, and the system's settings file and models
+    file, which count for all your work.
     """
 
+    # Without --project: the folder the command is run in, written ".".
+    root = workspace or Path(".")
     try:
-        # Without --project: the folder the command is run in, written ".".
-        manifest = create_manifest(workspace or Path("."), force=force)
-    except ManifestError as error:
+        manifest = create_manifest(root, force=force)
+        typer.echo(f"Created {manifest}")
+        # The models of the project.
+        if create_models_file(root):
+            typer.echo(f"Created {models_file_beside(manifest)}")
+        # The system's two files.
+        for path in create_system_files():
+            typer.echo(f"Created {path}")
+    except (ManifestError, SystemConfigError, LockError) as error:
         fail(str(error))
-    typer.echo(f"Created {manifest}")
     typer.echo("Take an ontology file of yours into the project with: semantic-agent add FILE")
 
 

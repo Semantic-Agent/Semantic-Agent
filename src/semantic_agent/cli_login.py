@@ -14,7 +14,7 @@ signs in to. Nobody signs in to Semantic Agent itself.
 This file only deals with the terminal: which questions are asked, how the
 sign-in link is shown, what is printed. The sign-in itself is in
 ``chatgpt_auth.py`` and ``chatgpt_oauth.py``. The chosen model is written
-into the system settings file as ``[models.chatgpt]`` (``system.py``).
+into the system's models file as ``[models.chatgpt]`` (``system.py``).
 """
 
 import os
@@ -29,7 +29,7 @@ from semantic_agent import chatgpt_auth
 from semantic_agent.chatgpt_oauth import USAGE_URL
 from semantic_agent.cli_common import fail
 from semantic_agent.errors import SemanticAgentError
-from semantic_agent.system import save_chatgpt_model, system_config_path
+from semantic_agent.system import save_chatgpt_model, system_models_path
 
 # A group of sub-commands: "semantic-agent chatgpt login", "... chatgpt logout".
 chatgpt_app = typer.Typer(
@@ -130,7 +130,7 @@ def login() -> None:
         # Step 2: choose a model of the account, and save it for the commands
         # that use a model. Number 0 leaves the settings as they are.
         models = chatgpt_auth.available_models(client_id)
-        typer.echo(f"Choose a model to save as [models.chatgpt] in {system_config_path()}.")
+        typer.echo(f"Choose a model to save as [models.chatgpt] in {system_models_path()}.")
         typer.echo("If this is the only configured model, commands use it by default.")
         options = ["Keep current model settings"]
         options.extend(f"{label} ({slug})" for slug, label in models)

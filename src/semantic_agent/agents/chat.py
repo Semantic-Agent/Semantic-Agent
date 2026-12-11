@@ -84,7 +84,7 @@ from semantic_agent.proposals import (
 )
 from semantic_agent.settings import PLAN_MODEL_NAME, ModelConfig, describe_model
 from semantic_agent.switches import switches_of
-from semantic_agent.system import load_system_config, save_system_settings, system_config_path
+from semantic_agent.system import load_system_config, save_system_settings, system_models_path
 from semantic_agent.tools import ToolContext, ToolRegistry
 from semantic_agent.tools.levels import changed_by_project, level_of
 from semantic_agent.workspace import Workspace, save_settings, status_as_text
@@ -295,7 +295,7 @@ class ChatSession:
     ) -> None:
         """Start a chat, or reopen one.
 
-        ``model_name`` names one of the manifest's models; without it, the
+        ``model_name`` names one of the declared models; without it, the
         workspace's usual one is used. If there is no usual one (several
         models are declared and none is named in [agents]), the chat starts
         without a model, and the person chooses one with /model NAME.
@@ -593,15 +593,16 @@ class ChatSession:
         )
 
     def left_out_lines(self) -> list[str]:
-        """Return a line for each model whose table in a settings file is wrong.
+        """Return a line for each table of a model that is not used.
 
-        Such a table is left out when its file is read: the chat starts,
-        and that model cannot be used. Each line says which table, in which
-        file, and what is wrong. Shown when a chat starts and by ``/model``.
+        Such a table is left out when its file is read: it is wrong, or it
+        stands in a settings file and not in a models file. The chat
+        starts, and a model declared only there cannot be used. Each line
+        says which table, in which file, and what is wrong. Shown when a
+        chat starts and by ``/model``.
         """
 
-        left_out = self.workspace.settings.left_out
-        return [f"Left out: {left_out[name].said}" for name in sorted(left_out)]
+        return self.workspace.settings.left_out_lines()
 
     def _reopening_note(self) -> str:
         """Write the note that tells the model a conversation was reopened.
@@ -1331,10 +1332,10 @@ class ChatSession:
         self._list_plan_models()
         # Full paths, so that the files can be found.
         if self.workspace.uses_system:
-            self.io.show(f"Models for all your work:     {system_config_path()}")
+            self.io.show(f"Models for all your work:     {system_models_path()}")
         else:
             self.io.show("Models for all your work:     not used (system_workspace = false)")
-        self.io.show(f"Models for this workspace:    {self.workspace.manifest.resolve()}")
+        self.io.show(f"Models for this workspace:    {self.workspace.models_file.resolve()}")
 
     def _list_plan_models(self) -> None:
         """Print the other models of the person's ChatGPT plan, if they are signed in.
@@ -1679,8 +1680,8 @@ class ChatSession:
         )
 
         # The table of this name in the file may have been another model:
-        # the same name can be declared in the system settings file and in a
-        # manifest, as two different models. Say what was written over.
+        # the same name can be declared in the system's models file and in a
+        # project's, as two different models. Say what was written over.
         # (`location` shows a password in an address as "***".)
         if declared_before is not None and _is_another_model(declared_before, self.config):
             self.io.show(

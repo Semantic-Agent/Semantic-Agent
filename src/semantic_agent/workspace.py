@@ -9,6 +9,7 @@ it, the **project workspace**::
     ├── CIDOC_CRM_v7.1.3.owl        your files
     └── .semantic-space/            the project workspace: the tool's
         ├── config.toml             the manifest (see below)
+        ├── models.toml             the models of this project (see models_file.py)
         ├── switches.toml           which tools and agents are on (see switches.py)
         ├── profiles/               profiles: files of switches with a name
         ├── ontologies/crm/         what the tool keeps of the ontology "crm"
@@ -32,7 +33,7 @@ The file ``config.toml`` in the workspace (the "manifest") says:
 
 * which ontology files belong to the project,
 * which SPARQL endpoints Semantic Agent should run for it, and
-* which language models agents may use, and how long a run may take, and
+* which model agents use, and how long a run may take, and
 * which tools the assistant may call less freely here than it is built to
   (the table ``[levels]``; see ``tools/levels.py``), and
 * which profile of switches the project uses, if any (the table
@@ -41,6 +42,11 @@ The file ``config.toml`` in the workspace (the "manifest") says:
 The third of these can also be written once for all projects, in the system
 settings file (see ``system.py``). A workspace reads both; where both say
 something, the manifest wins (``Workspace.settings``).
+
+The models themselves are declared in the file ``models.toml`` beside the
+manifest, and in the one beside the system settings file (see
+``models_file.py``). A ``[models.NAME]`` table in a manifest is left out
+and said.
 
 A project can also stand by itself. With this in its manifest::
 
@@ -89,11 +95,17 @@ from rdflib import Graph
 from semantic_agent.debug import DETAIL
 from semantic_agent.errors import SemanticAgentError
 from semantic_agent.lock import project_lock
+from semantic_agent.models_file import (
+    models_file_beside,
+    open_models_file,
+    read_models_file,
+    save_models_file,
+    write_models_starter,
+)
 from semantic_agent.ontology import Snapshot, load_graph, load_snapshot
 from semantic_agent.ontology.formats import read_text_file, write_safely
 from semantic_agent.settings import (
     BUILT_IN,
-    DEFAULT_MODEL_ID,
     PROGRAM_MODELS,
     PROJECT,
     ModelConfig,
@@ -104,10 +116,16 @@ from semantic_agent.settings import (
     describe_model,
     describe_problems,
     layer_settings,
-    put_settings,
+    put_agent_settings,
+    put_model,
     tables_in_short,
 )
-from semantic_agent.system import SystemConfig, load_system_config, system_config_path
+from semantic_agent.system import (
+    SystemConfig,
+    load_system_config,
+    system_config_path,
+    system_models_path,
+)
 
 # ---------------------------------------------------------------------------
 # Fixed names and defaults
@@ -164,26 +182,12 @@ kind = "managed"
 engine = "oxigraph"
 port = {DEFAULT_MANAGED_PORT}
 
-# The language models agents may use. Keys are never written here: they are
-# read from the environment (ANTHROPIC_API_KEY, OPENAI_API_KEY). Without any
-# [models] table, agents use Claude ({DEFAULT_MODEL_ID}) through Anthropic.
-#
-# [models.claude]
-# provider = "anthropic"
-# model = "{DEFAULT_MODEL_ID}"
-# effort = "medium"
-#
-# [models.openai]
-# provider = "openai"                     # OpenAI itself, with OPENAI_API_KEY
-# model = "the-name-as-OpenAI-lists-it"
-#
-# [models.local]
-# provider = "openai-compatible"          # a server of your own: vLLM, Ollama
-# base_url = "http://localhost:8000/v1"   # where the server listens
-# model = "the-name-the-server-uses"
+# The language models agents may use are declared in models.toml, beside
+# this file. Keys are never written in either file: they are read from the
+# environment (ANTHROPIC_API_KEY, OPENAI_API_KEY).
 #
 # [agents]
-# model = "claude"      # which of the models above agents use unless told otherwise
+# model = "claude"      # which of the models agents use unless told otherwise
 # max_steps = 24
 # max_seconds = 600
 # outline_classes = 150 # how much of each class hierarchy agents are shown up front
@@ -339,7 +343,8 @@ LevelToSet = Annotated[str, AfterValidator(_a_level_to_set)]
 class WorkspaceConfig(SettingsTables):
     """The whole manifest: ontologies and endpoints by name, and the settings tables.
 
-    The tables ``[you]``, ``[models]`` and ``[agents]`` come from ``SettingsTables``.
+    The tables ``[you]`` and ``[agents]`` come from ``SettingsTables``, and so
+    do the models, which are read from the models file beside the manifest.
     """
 
     # `default_factory=dict` means: if the section is missing, use an empty dict.
@@ -425,6 +430,12 @@ class Workspace:
         """Path of the manifest file."""
 
         return manifest_path(self.root)
+
+    @property
+    def models_file(self) -> Path:
+        """Path of the project's models file, beside the manifest. It may not exist."""
+
+        return models_file_beside(self.manifest)
 
     @property
     def cache_dir(self) -> Path:
@@ -524,11 +535,12 @@ class Workspace:
             msg = f"{manifest} is not valid TOML: {error}"
             raise ManifestError(msg) from error
 
-        # Step 2: let pydantic check the dictionaries against WorkspaceConfig.
+        # Step 2: let pydantic check the dictionaries against WorkspaceConfig,
+        # together with the models of the models file beside the manifest.
         # A model's table that is wrong is left out, and does not stop the
         # tool (see ``SettingsTables.read``); any other mistake does.
         try:
-            config = WorkspaceConfig.read(data, str(manifest))
+            config = check_manifest(data, manifest)
         except ValidationError as error:
             msg = f"{manifest} is not valid:\n{describe_problems(error)}"
             raise ManifestError(msg) from error
@@ -542,19 +554,20 @@ class Workspace:
         # Step 3: read the settings shared by all projects, unless this
         # project has turned the system workspace off. An empty SystemConfig
         # stands for "the system says nothing".
+        project_models = models_file_beside(manifest)
         if config.system.system_workspace:
             system = load_system_config()
-            elsewhere = f"here or in {system_config_path()}"
+            elsewhere = f"in {project_models} or in {system_models_path()}"
         else:
             log.log(
                 DETAIL, "this project does not use the system workspace: only its manifest counts"
             )
             system = SystemConfig()
-            elsewhere = "here (this project does not use the system workspace)"
+            elsewhere = f"in {project_models} (this project does not use the system workspace)"
 
-        # Step 4: check a rule that involves both files. The model a manifest
-        # names for agents must be declared, in the manifest or in the
-        # system settings file.
+        # Step 4: check a rule that involves the files of both. The model a
+        # manifest names for agents must be declared, in the project's
+        # models file or in the system's.
         chosen = config.agents.model
         declared_somewhere = chosen in config.models or chosen in system.models
         # A model whose table was left out because it is wrong is declared
@@ -691,8 +704,8 @@ class Workspace:
     def model(self, name: str | None = None) -> tuple[str, ModelConfig]:
         """Return the model agents should use, with its name.
 
-        ``name`` names one of the models declared in the manifest or in the
-        system settings file. Without it, the usual model is taken (see
+        ``name`` names one of the models declared in the project's models
+        file or in the system's. Without it, the usual model is taken (see
         ``usual_model_name``).
 
         Raises:
@@ -849,6 +862,7 @@ def config_as_text(
     levels: dict[str, str] | None = None,
     profile: str | None = None,
     needs: dict[str, str] | None = None,
+    only_models: bool = False,
 ) -> str:
     """Write as text the settings in force, and which file each one comes from.
 
@@ -908,21 +922,34 @@ def config_as_text(
 
             The caller hands it over, because this file knows nothing of
             the providers. A line names a variable and never holds a key.
+        only_models: leave out every group but "Models". The command
+            ``models`` prints the listing so.
     """
 
-    # The two files.
+    # The files: a settings file and a models file, of the system and of the project.
     lines = ["Settings files"]
-    system_path = system_config_path()
     if not uses_system:
-        lines.append("  system   turned off for this project (system_workspace = false)")
-    elif system_path.exists():
-        lines.append(f"  system   {system_path}")
+        lines.append("  system          turned off for this project (system_workspace = false)")
     else:
-        lines.append(f"  system   {system_path}  (not there yet; 'config --create' makes it)")
+        for title, path in (
+            ("system", system_config_path()),
+            ("system models", system_models_path()),
+        ):
+            if path.exists():
+                lines.append(f"  {title:<15} {path}")
+            else:
+                lines.append(f"  {title:<15} {path}  (not there yet; 'config --create' makes it)")
     if manifest is not None:
-        lines.append(f"  project  {manifest.resolve()}")
+        lines.append(f"  {'project':<15} {manifest.resolve()}")
+        models_file = models_file_beside(manifest).resolve()
+        if models_file.exists():
+            lines.append(f"  {'project models':<15} {models_file}")
+        else:
+            lines.append(
+                f"  {'project models':<15} {models_file}  (not there; 'models init' makes it)"
+            )
     else:
-        lines.append(f"  project  none: {folder.resolve()} is not in a project")
+        lines.append(f"  {'project':<15} none: {folder.resolve()} is not in a project")
     lines.append("What the project says wins over the system; what neither says is built in.")
 
     # The settings, in three groups.
@@ -940,6 +967,8 @@ def config_as_text(
     if profile:
         # Only a project names a profile in use.
         groups["Switches"] = [("profile", profile, PROJECT)]
+    if only_models:
+        groups = {"Models": groups["Models"]}
     # Every value is padded to the width of the longest one, so that the
     # sources line up in one column.
     width = max(len(value) for rows in groups.values() for _name, value, _origin in rows)
@@ -951,12 +980,12 @@ def config_as_text(
             if title == "Models" and needs and name in needs:
                 # Whether the model's key, sign-in or program is there.
                 lines.append(f"  {'':<16} {needs[name]}")
-    # The models whose table is wrong: not among the models above, and said
-    # here with what is wrong and where.
-    if settings.left_out:
+    # The tables of models that are not used: said here with what is wrong
+    # and where.
+    left_out = settings.left_out_lines()
+    if left_out:
         lines.append("")
-        for name in sorted(settings.left_out):
-            lines.append(f"Left out: {settings.left_out[name].said}")
+        lines.extend(left_out)
     return "\n".join(lines)
 
 
@@ -1124,20 +1153,57 @@ def create_manifest(root: Path, *, force: bool = False) -> Path:
     return manifest
 
 
+def check_manifest(data: dict[str, Any], manifest: Path) -> WorkspaceConfig:
+    """Check what the manifest ``manifest`` holds, with the models file beside it.
+
+    ``data`` is the manifest as nested dictionaries: as it is in the file,
+    or as a change would leave it. Whoever changes a manifest checks the
+    result with this function before writing it.
+
+    Raises:
+        ValidationError: if anything but a model's table is wrong (see
+            ``SettingsTables.read``).
+        ManifestError: if the models file cannot be read.
+    """
+
+    models = read_models_file(models_file_beside(manifest), ManifestError)
+    return WorkspaceConfig.read(data, manifest, models)
+
+
+def create_models_file(root: Path, *, replace: bool = False) -> bool:
+    """Write the starter models file of the project folder ``root``.
+
+    Returns whether it was written. A file that is there already is left
+    as it is, unless ``replace`` is true: then the starter takes its place,
+    whole (see ``write_models_starter`` in ``models_file.py``).
+
+    Raises:
+        ManifestError: if the file cannot be written.
+        LockError: if another program is changing the project for too long.
+    """
+
+    return write_models_starter(
+        models_file_beside(manifest_path(root)), ManifestError, replace=replace
+    )
+
+
 def save_settings(
     workspace: Workspace, *, model_name: str, model: ModelConfig, max_steps: int, auto_memory: bool
 ) -> None:
-    """Write agent settings into the manifest, as this workspace's defaults.
+    """Write agent settings into the project's files, as this workspace's defaults.
 
-    What is written is described at ``put_settings`` in ``settings.py``.
-    Everything else in the manifest stays as it is, comments and layout
-    included.
+    Which model agents use, and the limits, go into the manifest (see
+    ``put_agent_settings`` in ``settings.py``). The model's own table goes
+    into the project's models file (see ``put_model``), if the project
+    needs one of its own. Everything else in both files stays as it is,
+    comments and layout included.
 
     Raises:
-        ManifestError: if the manifest cannot be read, or would not be valid
-            afterwards. In both cases it is left as it was.
+        ManifestError: if a file cannot be read, or the settings would not
+            be valid afterwards. In both cases the files are left as they
+            were.
         SystemConfigError: if the system settings file has a mistake. The
-            manifest is then left as it was too.
+            project's files are then left as they were too.
     """
 
     import tomlkit
@@ -1154,9 +1220,10 @@ def save_settings(
         except (FileNotFoundError, TOMLKitError) as error:
             msg = f"cannot read {workspace.manifest}: {error}"
             raise ManifestError(msg) from error
+        models_document = open_models_file(workspace.models_file, ManifestError)
 
-        # Does the manifest need a table of its own for this model? Not if the
-        # system settings file declares the model exactly as it is used now: a
+        # Does the project need a table of its own for this model? Not if the
+        # system's models file declares the model exactly as it is used now: a
         # copy here would hide later changes made there. The file is read
         # afresh: it may have changed since the workspace was loaded, and a
         # manifest naming a model that the file no longer declares would not
@@ -1167,25 +1234,31 @@ def save_settings(
             system_models = {}
         known_to_system = system_models.get(model_name) == model
 
-        put_settings(
-            document,
+        put_model(
+            models_document,
             model_name=model_name,
             model=model,
-            max_steps=max_steps,
-            auto_memory=auto_memory,
             declare_model=not known_to_system,
+        )
+        put_agent_settings(
+            document, model_name=model_name, max_steps=max_steps, auto_memory=auto_memory
         )
 
         # Check the result before writing it: a manifest we cannot load again
         # would lock the user out of their workspace. (A model's table that
-        # is wrong does not: it is left out when the manifest is read.)
+        # is wrong does not: it is left out when the files are read.)
+        models_now = models_document.unwrap().get("models", {})
         try:
-            WorkspaceConfig.read(document.unwrap(), str(workspace.manifest))
+            WorkspaceConfig.read(document.unwrap(), workspace.manifest, models_now)
         except ValidationError as error:
             problems = describe_problems(error)
             msg = f"these settings would make {workspace.manifest} invalid:\n{problems}"
             raise ManifestError(msg) from error
 
+        # The models file is written only if it declares the model: a
+        # project that leaves the model to the system gets no file for it.
+        if model_name in models_now:
+            save_models_file(workspace.models_file, models_document)
         write_safely(workspace.manifest, tomlkit.dumps(document).encode("utf-8"))
         log.debug(
             "wrote the agent settings into the manifest %s: model %s, max_steps %d",

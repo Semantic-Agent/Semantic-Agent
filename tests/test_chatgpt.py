@@ -49,6 +49,7 @@ from pydantic import ValidationError
 from typer.testing import CliRunner
 
 from chatgpt_standin import PlanServer
+from conftest import write_models_file
 from semantic_agent import chatgpt_auth as auth
 from semantic_agent import chatgpt_oauth as oauth
 from semantic_agent import cli_login, debug, lock
@@ -57,7 +58,7 @@ from semantic_agent.agents.chatgpt_provider import ChatGPTConversation, ChatGPTP
 from semantic_agent.agents.provider import UNREADABLE_CALL
 from semantic_agent.cli import app
 from semantic_agent.settings import ModelConfig
-from semantic_agent.system import load_system_config, system_config_path
+from semantic_agent.system import load_system_config, system_config_path, system_models_path
 from semantic_agent.workspace import write_manifest
 
 runner = CliRunner()
@@ -272,7 +273,7 @@ def test_browser_login_through_chat_resume_and_an_agent_run(
     assert "Finished." in agent.output and "Using ChatGPT plan" in agent.output
 
     # No token was written into the project or the settings, or printed.
-    for file in [*project.rglob("*.json"), system_config_path()]:
+    for file in [*project.rglob("*.json"), system_models_path()]:
         assert "plan-access" not in file.read_text() and "plan-refresh" not in file.read_text()
     assert "plan-access" not in selection + chat.output + agent.output
 
@@ -932,18 +933,18 @@ def test_login_keeps_credentials_outside_project_and_preserves_other_model_setti
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("XDG_CONFIG_HOME", ".")
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
-    config = system_config_path()
-    config.write_text(
+    models = system_models_path()
+    models.write_text(
         '# Keep this setting.\n[models.local]\nprovider = "openai"\nmodel = "local"\n'
-        '[agents]\nmodel = "local"\n'
     )
+    system_config_path().write_text('[agents]\nmodel = "local"\n')
 
     login()
 
-    # The settings keep their model and their comments.
+    # The settings keep their model, and the models file its comments.
     assert (
         load_system_config().agents.model == "local"
-        and "# Keep this setting." in config.read_text()
+        and "# Keep this setting." in models.read_text()
     )
     # The sign-in is saved under the home folder, not in the folder the command ran in.
     assert (tmp_path / "home/.config/semantic-agent/chatgpt/accounts.json").is_file()
@@ -952,7 +953,7 @@ def test_login_keeps_credentials_outside_project_and_preserves_other_model_setti
 
 def test_existing_alias_for_another_provider_is_preserved(plan: PlanServer) -> None:
     # The settings already use the name "chatgpt" for a model of another provider.
-    config = system_config_path()
+    config = system_models_path()
     existing = '[models.chatgpt]\nprovider = "openai"\nmodel = "existing"\n'
     config.write_text(existing)
 
@@ -1511,11 +1512,11 @@ def test_a_model_id_for_another_model_is_not_asked_of_the_plan(
     project = tmp_path / "project"
     write_manifest(project, "")
     # The project also declares a model on a local server.
-    with (project / ".semantic-space" / "config.toml").open("a") as manifest:
-        manifest.write(
-            '[models.local]\nprovider = "openai-compatible"\nmodel = "qwen"\n'
-            'base_url = "http://localhost:8000/v1"\n'
-        )
+    write_models_file(
+        project,
+        '[models.local]\nprovider = "openai-compatible"\nmodel = "qwen"\n'
+        'base_url = "http://localhost:8000/v1"\n',
+    )
     result = runner.invoke(
         app,
         ["chat", "--plain", "--project", str(project), "--model", "chatgpt"],

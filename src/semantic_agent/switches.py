@@ -101,7 +101,7 @@ from semantic_agent.workspace import (
     PROFILE_NAME_RULE,
     ManifestError,
     Workspace,
-    WorkspaceConfig,
+    check_manifest,
 )
 
 if TYPE_CHECKING:
@@ -537,7 +537,7 @@ def use_profile(workspace: Workspace, name: str | None) -> None:
         try:
             # (A model's table that is wrong is left out, as when the
             # manifest is read: it does not stop this change.)
-            WorkspaceConfig.read(document.unwrap(), str(manifest))
+            check_manifest(document.unwrap(), manifest)
         except ValidationError as error:
             msg = f"this would make {manifest} invalid:\n{describe_problems(error)}"
             raise SwitchesError(msg) from error

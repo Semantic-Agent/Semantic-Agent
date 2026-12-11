@@ -16,6 +16,7 @@ from typing import IO, Any
 import pytest
 from typer.testing import CliRunner
 
+from conftest import write_models_file
 from semantic_agent.agents.chat import ChatError, ChatIO
 from semantic_agent.agents.p_mode import PModeError, Result, run_p_mode
 from semantic_agent.agents.provider import Reply
@@ -340,11 +341,10 @@ def test_a_file_that_cannot_be_read_stops_the_run_before_anything_is_sent(
 
 
 def test_effort_cannot_be_set_for_a_model_that_has_none(workspace: Workspace) -> None:
-    write_manifest(
+    write_models_file(
         workspace.root,
-        workspace.manifest.read_text(encoding="utf-8")
-        + '\n[models.local]\nprovider = "openai-compatible"\nmodel = "qwen"\nbase_url = "http://x/v1"\n'
-        + '\n[models.claude]\nprovider = "anthropic"\nmodel = "claude-opus-5-5"\n',
+        '[models.local]\nprovider = "openai-compatible"\nmodel = "qwen"\nbase_url = "http://x/v1"\n'
+        '\n[models.claude]\nprovider = "anthropic"\nmodel = "claude-opus-5-5"\n',
     )
     project = Workspace.load(workspace.root)
     model = ScriptedProvider([says("Done.")])
@@ -368,11 +368,10 @@ def test_effort_cannot_be_set_for_a_model_that_has_none(workspace: Workspace) ->
 def test_with_several_models_and_no_usual_one_a_model_must_be_named(
     workspace: Workspace,
 ) -> None:
-    write_manifest(
+    write_models_file(
         workspace.root,
-        workspace.manifest.read_text(encoding="utf-8")
-        + '\n[models.one]\nprovider = "openai-compatible"\nmodel = "a"\nbase_url = "http://x/v1"\n'
-        + '\n[models.two]\nprovider = "openai-compatible"\nmodel = "b"\nbase_url = "http://x/v1"\n',
+        '[models.one]\nprovider = "openai-compatible"\nmodel = "a"\nbase_url = "http://x/v1"\n'
+        '\n[models.two]\nprovider = "openai-compatible"\nmodel = "b"\nbase_url = "http://x/v1"\n',
     )
     project = Workspace.load(workspace.root)
     model = ScriptedProvider([says("Done.")])
@@ -526,7 +525,10 @@ def project(server: StandIn, tmp_path: Path) -> Path:
     (tmp_path / "library.ttl").write_text(LIBRARY_TTL, encoding="utf-8")
     write_manifest(
         tmp_path,
-        '[ontologies.library]\nsource = "library.ttl"\n\n'
+        '[ontologies.library]\nsource = "library.ttl"\n\n',
+    )
+    write_models_file(
+        tmp_path,
         '[models.local]\nprovider = "openai-compatible"\nmodel = "qwen"\n'
         f'base_url = "{server.url}/v1"\n',
     )

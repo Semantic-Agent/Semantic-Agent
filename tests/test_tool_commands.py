@@ -29,17 +29,24 @@ def commands_of_the_program() -> dict[str, set[str]]:
 
     found: dict[str, set[str]] = {}
 
+    def options_of(command: object) -> set[str]:
+        options: set[str] = set()
+        for parameter in getattr(command, "params", []):
+            options.update(name for name in parameter.opts if name.startswith("--"))
+        return options
+
     def look_into(command: object, words: tuple[str, ...]) -> None:
         # A group, such as "block", holds commands of its own; a command does not.
         inner = getattr(command, "commands", None)
         if inner:
+            # A group that does something when it is typed alone is a command
+            # as well: "models" lists the models, and "models init" is its own.
+            if words and getattr(command, "invoke_without_command", False):
+                found[" ".join(words)] = options_of(command)
             for name, sub_command in inner.items():
                 look_into(sub_command, (*words, name))
             return
-        options: set[str] = set()
-        for parameter in getattr(command, "params", []):
-            options.update(name for name in parameter.opts if name.startswith("--"))
-        found[" ".join(words)] = options
+        found[" ".join(words)] = options_of(command)
 
     # `get_command` gives the program's commands as Typer has put them together.
     look_into(typer.main.get_command(app), ())
@@ -51,7 +58,9 @@ def test_the_commands_of_the_program_can_be_listed() -> None:
 
     assert "status" in commands
     assert "--about" in commands["block get"]
-    assert "block" not in commands  # a group is not itself a command
+    assert "block" not in commands  # a group is not itself a command...
+    # ...unless it does something when typed alone.
+    assert {"models", "models init"} <= set(commands)
 
 
 def test_every_tool_names_a_command_that_the_program_has() -> None:
@@ -115,8 +124,9 @@ def test_how_many_commands_are_in_each_place_today() -> None:
 
     # (The three "alignment" commands came on 10 December 2026, each with its tool;
     # "switches" came the same day, a person's alone; then "alignment export",
-    # with its tool.)
-    assert len(commands_of_the_program()) == 53
+    # with its tool. "models" and "models init" came on 11 December 2026,
+    # without a tool.)
+    assert len(commands_of_the_program()) == 55
     assert len(of_a_tool) == 42
-    assert len(COMMANDS_WITHOUT_A_TOOL) == 11
-    assert len(of_a_tool) + len(COMMANDS_WITHOUT_A_TOOL) == 53
+    assert len(COMMANDS_WITHOUT_A_TOOL) == 13
+    assert len(of_a_tool) + len(COMMANDS_WITHOUT_A_TOOL) == 55

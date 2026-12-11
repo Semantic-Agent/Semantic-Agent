@@ -74,12 +74,15 @@ uv run semantic-agent status
 `init` creates one hidden folder, `.semantic-space/`, the project's *workspace*. Everything
 Semantic Agent records about the project goes there, so your files and the tool's are never
 mixed, and the folder holds the state of the project: move or copy `my-project`, and it comes
-along.
+along. `init` also writes the settings for all your work where they are missing, in
+`~/.semantic-agent/` (see [Settings](#settings)), and says each file it wrote. It never
+replaces one of them.
 
 | In `my-project/` | Holds |
 |---|---|
 | your files | ontologies, data, documents; arranged as you like, never modified |
 | `.semantic-space/config.toml` | the *manifest*: which ontologies and endpoints, and settings that differ for this project |
+| `.semantic-space/models.toml` | the models of this project |
 | `.semantic-space/ontologies/NAME/` | the tool's own copy of each ontology file, and the changes accepted since |
 | `.semantic-space/alignments/` | alignments: pairs between two ontologies, one file each |
 | `.semantic-space/removed/NAME/` | what the tool kept of an ontology that you took out with `remove` |
@@ -486,38 +489,90 @@ The files stay the truth. The endpoint's store can be deleted and is rebuilt fro
 
 ## Settings
 
-Which models agents may use, how long a run may take, and your name can be written in two
-files:
+How long a run may take, which model agents use, and your name are written in a settings
+file. The models themselves are declared in a models file beside it. There are two of each:
 
 | File | Holds | For |
 |---|---|---|
-| `~/.semantic-agent/config.toml` | `[you]`, `[models.NAME]`, `[agents]`, `[alignments]` | all your work: the *system* settings |
-| `.semantic-space/config.toml` in a project, the manifest | `[you]`, `[models.NAME]`, `[agents]`, `[alignments]` (and the ontologies and endpoints) | that one *project* |
+| `~/.semantic-agent/config.toml` | `[you]`, `[agents]`, `[alignments]` | all your work: the *system* settings |
+| `~/.semantic-agent/models.toml` | `[models.NAME]` | all your work: the models you can reach |
+| `.semantic-space/config.toml` in a project, the manifest | `[you]`, `[agents]`, `[alignments]` (and the ontologies and endpoints) | that one *project* |
+| `.semantic-space/models.toml` in a project | `[models.NAME]` | the models of that project |
 
-A project reads both. Every model of both files can be used; a model in the manifest
-replaces a system model of the same name. Each value of `[agents]` is taken from the manifest
-if it is written there, else from the system file, else it keeps its built-in value. So a
-model server is declared once, in the system file, and a single project can still say
-otherwise. The two lines of `[alignments]`, the licence and the base of an alignment
-written for others, are taken in the same way (see "Writing an alignment as a file for
-others").
+A project reads all four. Every model of both models files can be used; a model of the
+project replaces a system model of the same name. Each value of `[agents]` is taken from the
+manifest if it is written there, else from the system file, else it keeps its built-in
+value. So a model server is declared once, in the system's models file, and a single
+project can still say otherwise. The two lines of `[alignments]`, the licence and the base
+of an alignment written for others, are taken in the same way (see "Writing an alignment as
+a file for others").
+
+Three commands write these files, and each writes a file only where it should:
+
+| Command | Writes |
+|---|---|
+| `semantic-agent init` | a project: its manifest and its models file. And the system's two files, where they are missing |
+| `semantic-agent config --create` | the system's settings file and its models file, each where it is missing |
+| `semantic-agent models init` | the models file of a project; `--force` replaces the one that is there |
 
 ```bash
-uv run semantic-agent config --create                   # write a starter ~/.semantic-agent/config.toml
+uv run semantic-agent config --create                   # write the two files in ~/.semantic-agent/
 uv run semantic-agent config                            # every setting in use, and where it comes from
 ```
 
-`config --create` writes a file that sets nothing and explains, in comments, what can be set.
-`config` lists your name, the models and the agent settings, each with its source: `project`,
+`config --create` never replaces a file: when both are there it says so and stops. `config`
+lists your name, the models and the agent settings, each with its source: `project`,
 `system` or `built in`. It also works in a folder that is not in a project. Under each model
 it says whether what the model needs is there: its key (`key: OPENAI_API_KEY is set`, or `is
 not set in this shell`), a sign-in, or its program. It names the variable and never shows a
 key.
 
-A mistake in the table of one model does not stop the tool. That table is left out, the
-model cannot be used, and `config`, a chat and the chat's `/model` say which table it is and
-what is wrong: `Left out: [models.local] in FILE: ...`. A mistake anywhere else in a settings
-file stops a command, with the place of the mistake.
+**The models file.** A model is a table of three or four lines. A new models file declares
+three, each in force:
+
+```toml
+# models.toml
+[models.claude]
+provider = "anthropic"
+model = "claude-opus-5-5"
+effort = "medium"                       # low, medium, high, xhigh or max
+
+[models.openai]
+provider = "openai"                     # OpenAI itself, with OPENAI_API_KEY
+model = "gpt-6-luna"
+
+[models.local]
+provider = "openai-compatible"          # a server of your own: vLLM, Ollama
+base_url = "http://localhost:8000/v1"   # where the server listens
+model = "the-name-the-server-uses"
+```
+
+Claude and the model at OpenAI need their key in your shell. The third is a server of your
+own: put its address and the name of its model right, or take the table out. To add or
+change a model, edit the file by hand.
+
+```bash
+uv run semantic-agent models                  # the models, and whether each can be reached
+uv run semantic-agent models init             # write the models file of this project
+uv run semantic-agent models init --force     # replace it with the starter file
+```
+
+`models` lists the models, with the line about a key that `config` shows, and the four
+files. `models init` writes a project's models file and refuses when one is there;
+`--force` replaces that file whole and keeps nothing of it. Nothing else of the project is
+touched, and the system's files are never written by it. Neither command is the chat's
+`/model`, which goes on with another model; in a chat they are typed `/models` and
+`/models init`.
+
+A models file holds `[models.NAME]` tables and nothing else, and it is the only place for
+them. A `[models.NAME]` table in a settings file is left out, and `config`, `models` and a
+chat say so: `Left out: [models.local] in FILE: models are declared in models.toml, beside
+this file; move this table there`.
+
+A mistake in the table of one model does not stop the tool either. That table is left out,
+the model cannot be used, and `config`, a chat and the chat's `/model` say which table it is
+and what is wrong: `Left out: [models.local] in FILE: ...`. A mistake anywhere else in a
+settings file stops a command, with the place of the mistake.
 
 A chat also starts when the key of its model is not in your shell. It says which variable is
 missing, at its start and when you go on with such a model; a message is not sent until the
@@ -528,13 +583,8 @@ key is there, and `/model NAME` goes on with another model.
 [you]
 name = "Ann"          # written into what you accept, reject and verify
 
-[models.local]
-provider = "openai-compatible"
-base_url = "http://localhost:8000/v1"
-model = "the-name-the-server-uses"
-
 [agents]
-model = "local"
+model = "local"       # one of the models in models.toml
 ```
 
 **A project that stands by itself.** A project can turn the system workspace off, in its
@@ -550,11 +600,11 @@ name = "Ann"
 ```
 
 Nothing in `~/.semantic-agent/` is then read for that project: no models, no limits, no name,
-no `AGENTS.md`. Everything comes from the manifest and the project folder, the chat's `/save`
-writes to the manifest, and `config` says that the system workspace is turned off. Such a
-project behaves the same on every machine.
+no `AGENTS.md`. Everything comes from the project's own two files and the project folder,
+the chat's `/save` writes to them, and `config` says that the system workspace is turned
+off. Such a project behaves the same on every machine.
 
-API keys are never written in either file; they stay in your shell. Notes for the agents go
+API keys are never written in any of these files; they stay in your shell. Notes for the agents go
 in a file called `AGENTS.md`, in `~/.semantic-agent/` for all your work and in a project folder
 for that project (see [Agents](#agents)). The folder `~/.semantic-agent/` can be put elsewhere
 with the environment variable `SEMANTIC_AGENT_HOME`.
@@ -573,7 +623,7 @@ Run the printed port-forward command in a second terminal on your own computer, 
 open the link there. Choose your ChatGPT account and workspace and approve plan access.
 
 Back in the terminal, choose a numbered model. This saves its ID under `[models.chatgpt]`
-in your system settings. Choosing `0` keeps your settings as they are. From the checkout,
+in `~/.semantic-agent/models.toml`. Choosing `0` keeps your settings as they are. From the checkout,
 these commands use the saved model in an existing ontology project. Replace the project path
 with your own.
 
@@ -594,7 +644,7 @@ The change lasts for that chat; `/save` writes it into your settings, so that la
 start with it.
 
 For a project with `system_workspace = false`, declare `[models.chatgpt]` in
-`.semantic-space/config.toml` with `provider = "chatgpt"` and `model` set to an ID from
+`.semantic-space/models.toml` with `provider = "chatgpt"` and `model` set to an ID from
 the login list. `semantic-agent config` shows which model declaration the project uses.
 To end the active login on this machine, run `uv run --extra chatgpt semantic-agent chatgpt logout`.
 The accounts you signed in for stay in the list that `chatgpt login` shows, without their
@@ -624,8 +674,8 @@ Such a model is used only when you name it; a chat that names no model works as 
 `/model codex MODEL-ID` goes on with one of them, without anything being written by hand.
 
 The program then answers with the model it would use by itself. To ask it for another one,
-declare the model, in `~/.semantic-agent/config.toml` or in a project's
-`.semantic-space/config.toml`:
+declare the model, in `~/.semantic-agent/models.toml` or in a project's
+`.semantic-space/models.toml`:
 
 ```toml
 [models.claude-code]
@@ -738,7 +788,7 @@ Lines that start with `/` are carried out by the program and never sent to the m
 | `/steps N` | how many steps the assistant may take per turn |
 | `/auto-memory`, `/auto-memory on`, `/auto-memory off` | whether the assistant may ask to verify a block by itself: on, whenever it finds one worth it; off, only when you have said so. You are asked either way |
 | `/config` | show the settings in use |
-| `/save`, `/save project` | keep model, effort, steps and auto memory as your defaults for all your work (`~/.semantic-agent/config.toml`); or for this project only (its manifest). If the file declared another model under the same name, a second line says which one was replaced |
+| `/save`, `/save project` | keep model, effort, steps and auto memory as your defaults for all your work (`~/.semantic-agent/config.toml`, and the model's table in `models.toml` beside it); or for this project only (its manifest and its models file). If the file declared another model under the same name, a second line says which one was replaced |
 | `/file PATH` | attach a text file to your next message |
 | `/debug`, `/debug on`, `/debug all`, `/debug off` | whether the debug mode is on; switch it on (a short account, or every detail) or off for the rest of the chat. Its lines go to a log file only; see [Debug mode](#debug-mode) |
 | `/cost`, `/clear` | tokens used so far; start a fresh conversation |
@@ -877,8 +927,8 @@ It exits with status 1 if the agent did not finish. `--max-steps` and `--max-sec
 the limits. The editor only *proposes*: accept or reject its proposals with `proposal accept`
 and `proposal reject`.
 
-Which model is used is set in the system settings file or in the manifest (see
-[Settings](#settings)). Without a `[models]` table in either, agents use Claude
+Which models there are is said in a models file, and which one agents use in a settings
+file (see [Settings](#settings)). Without a model in any models file, agents use Claude
 (`claude-opus-5-5`) through Anthropic, and need `ANTHROPIC_API_KEY` in your shell:
 
 ```bash
@@ -886,14 +936,18 @@ export ANTHROPIC_API_KEY=...
 ```
 
 To use a model on a server of your own that speaks OpenAI's protocol, such as vLLM, declare
-it in either file:
+it in a models file, and name it in a settings file:
 
 ```toml
+# models.toml
 [models.local]
 provider = "openai-compatible"
 base_url = "http://localhost:8000/v1"
 model = "the-name-the-server-uses"
+```
 
+```toml
+# config.toml
 [agents]
 model = "local"        # the model agents use unless --model names another
 max_steps = 24
@@ -915,6 +969,7 @@ to keep nothing of the conversation. A server of your own, such as vLLM or Ollam
 and is sent no key unless its table names one with `api_key_env`.
 
 ```toml
+# models.toml
 [models.openai]
 provider = "openai"
 model = "the-name-as-OpenAI-lists-it"

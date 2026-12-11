@@ -10,8 +10,9 @@ a model is told, and what past runs did::
     semantic-agent run list              the runs kept in the workspace
     semantic-agent run show ID           one run, step by step
 
-The model is chosen in the manifest's [models] and [agents] tables, or with
---model. Without any, agents use Claude through Anthropic.
+The model is one of those declared in a models file; which one is said in
+the table [agents] of a settings file, or with --model. Without any, agents
+use Claude through Anthropic.
 """
 
 from __future__ import annotations
@@ -113,7 +114,7 @@ def agent_run(
     goal: Annotated[str, typer.Argument(help="What the agent should do, in plain words.")],
     model: Annotated[
         str | None,
-        typer.Option("--model", help="One of the manifest's [models], by name."),
+        typer.Option("--model", help="One of the declared models, by name."),
     ] = None,
     max_steps: Annotated[
         int | None, typer.Option("--max-steps", min=1, help="At most this many steps.")

@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
+from conftest import write_models_file
 from semantic_agent.agents import AGENTS
 from semantic_agent.agents.providers import what_models_need
 from semantic_agent.agents.record import CallRecord, Run, RunStore, StepRecord
@@ -321,19 +322,17 @@ def test_status_as_a_tool_tells_a_model_the_problem_and_no_full_path(project: Wo
 def test_config_as_a_tool_never_shows_the_password_in_an_address(
     project: Workspace, system_home: Path
 ) -> None:
-    # Two models whose address holds a password: one declared in the system
-    # settings file, the other in the project's manifest.
-    (system_home / "config.toml").write_text(
+    # Two models whose address holds a password: one declared in the
+    # system's models file, the other in the project's.
+    (system_home / "models.toml").write_text(
         '[models.gateway]\nprovider = "openai-compatible"\nmodel = "qwen"\n'
         'base_url = "https://ann:PASSWORD123@gateway.example.org/v1"\n',
         encoding="utf-8",
     )
-    manifest = project.manifest
-    manifest.write_text(
-        manifest.read_text(encoding="utf-8")
-        + '\n[models.local]\nprovider = "openai-compatible"\nmodel = "llama"\n'
+    write_models_file(
+        project.root,
+        '[models.local]\nprovider = "openai-compatible"\nmodel = "llama"\n'
         'base_url = "http://ann:PASSWORD456@localhost:8000/v1"\n',
-        encoding="utf-8",
     )
     context = ToolContext(workspace=Workspace.load(project.root))
 
@@ -357,7 +356,7 @@ def test_config_as_a_tool_tells_a_model_the_manifest_and_no_full_path_of_the_pro
     result = default_registry().run(context, "show_config", {})
 
     assert result.ok
-    assert "  project  <workspace>/.semantic-space/config.toml" in result.text
+    assert "  project         <workspace>/.semantic-space/config.toml" in result.text
     assert str(project.root) not in result.text
 
 
@@ -381,7 +380,7 @@ def test_config_outside_a_project_prints_the_same_listing_for_the_system_alone(
 
     assert typed.output == f"{expected}\n"
     assert typed.exit_code == 0
-    assert f"  project  none: {tmp_path.resolve()} is not in a project\n" in typed.output
+    assert f"  project         none: {tmp_path.resolve()} is not in a project\n" in typed.output
     assert "  name             Ann" in typed.output
 
 

@@ -26,8 +26,24 @@ from semantic_agent.agents import program_provider
 from semantic_agent.endpoints import EndpointDriver, driver_for
 from semantic_agent.endpoints import oxigraph as oxigraph_module
 from semantic_agent.endpoints import process as process_module
+from semantic_agent.models_file import models_file_beside
 from semantic_agent.system import HOME_VARIABLE
-from semantic_agent.workspace import MANAGED_HOST, Workspace, write_manifest
+from semantic_agent.workspace import MANAGED_HOST, Workspace, manifest_path, write_manifest
+
+
+def write_models_file(root: Path, text: str) -> Path:
+    """Write ``text`` as the models file of the project folder ``root`` and return its path.
+
+    A project's models are declared there, and not in its manifest (see
+    ``models_file.py``). The project workspace is created if it does not
+    exist yet. (The system's models file is written as any file is:
+    ``(system_home / "models.toml").write_text(...)``.)
+    """
+
+    path = models_file_beside(manifest_path(root))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    return path
 
 
 def servers_started_so_far() -> set[int]:

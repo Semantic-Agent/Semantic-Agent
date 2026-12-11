@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
+from conftest import write_models_file
 from semantic_agent.agents import AGENTS, FINISH, GIVE_UP, RunStore, run_agent
 from semantic_agent.agents.chat import ChatIO, ChatSession
 from semantic_agent.agents.scripted import ScriptedProvider, calls, says
@@ -396,9 +397,9 @@ def test_the_assistant_may_name_the_model_and_the_limits_and_the_user_sees_them(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     (tmp_path / "library.ttl").write_text(LIBRARY_TTL, encoding="utf-8")
-    write_manifest(
+    write_manifest(tmp_path, '[ontologies.library]\nsource = "library.ttl"\n')
+    write_models_file(
         tmp_path,
-        '[ontologies.library]\nsource = "library.ttl"\n'
         '[models.local]\nprovider = "openai-compatible"\nmodel = "qwen"\n'
         'base_url = "http://localhost:8000/v1"\n'
         '[models.claude]\nprovider = "anthropic"\nmodel = "claude-opus-5-5"\n',

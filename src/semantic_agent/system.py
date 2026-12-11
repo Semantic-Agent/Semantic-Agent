@@ -3,11 +3,12 @@
 A project has a workspace of its own. The system workspace is the tool's:
 there is one per person and machine, and every project can read it. It holds
 what describes you and your machine rather than one project. Today that is
-two files of yours, both optional, and two things the tool makes when it
+three files of yours, all optional, and two things the tool makes when it
 needs them::
 
     ~/.semantic-agent/
-        config.toml        which models you can reach, the usual limits, your name
+        config.toml        the usual model, the usual limits, your name
+        models.toml        the models you can reach (see ``models_file.py``)
         AGENTS.md          notes for the agents, passed on in every project
                            (read by ``agents/context.py``)
         logs/              the debug logs of commands run outside any project
@@ -21,16 +22,20 @@ Example ``config.toml``::
     [alignments]
     license = "https://creativecommons.org/licenses/by/4.0/"
 
+    [agents]
+    model = "local"
+
+and ``models.toml`` beside it::
+
     [models.local]
     provider = "openai-compatible"
     base_url = "http://localhost:8000/v1"
     model = "the-name-the-server-uses"
 
-    [agents]
-    model = "local"
-
-The tables are the same as in a workspace's manifest (see ``settings.py``);
-a manifest's values win over these. A project can also turn the system
+The tables are the same as in a workspace's manifest and in a project's
+models file (see ``settings.py``); a project's values win over these. Both
+files are written by 'semantic-agent config --create', and by
+'semantic-agent init' where they are missing. A project can also turn the system
 workspace off for itself, with ``[system] system_workspace = false`` in its
 manifest; nothing in this folder is then read for it (see ``workspace.py``).
 
@@ -45,25 +50,31 @@ real one.
 import logging
 import os
 import tomllib
-from collections.abc import Iterator
-from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Self
+from typing import Self
 
 from pydantic import ValidationError, ValidationInfo, model_validator
 
 from semantic_agent.debug import DETAIL
 from semantic_agent.errors import SemanticAgentError
 from semantic_agent.lock import project_lock
+from semantic_agent.models_file import (
+    models_file_beside,
+    open_models_file,
+    read_models_file,
+    save_models_file,
+    write_models_starter,
+)
 from semantic_agent.ontology.formats import read_text_file, write_safely
 from semantic_agent.settings import (
-    DEFAULT_MODEL_ID,
+    DEFAULT_MODEL_NAME,
     PLAN_MODEL_NAME,
     PROGRAM_MODELS,
     ModelConfig,
     SettingsTables,
     describe_problems,
-    put_settings,
+    put_agent_settings,
+    put_model,
     tables_in_short,
 )
 
@@ -79,8 +90,15 @@ HOME_VARIABLE = "SEMANTIC_AGENT_HOME"
 # The settings file inside the folder.
 SYSTEM_CONFIG_NAME = "config.toml"
 
-# The text a new system settings file starts with. Everything in it is a
-# comment, so it sets nothing; it shows what can be set.
+# The line of the starter file that names the usual model, and the same
+# line as a comment. The starter file is written with the comment when the
+# models file does not declare that model (see ``create_system_files``).
+_USUAL_MODEL_LINE = f'model = "{DEFAULT_MODEL_NAME}"       # one of the models in models.toml'
+_USUAL_MODEL_AS_COMMENT = "# " + _USUAL_MODEL_LINE
+
+# The text a new system settings file starts with. One line of it is in
+# force: the model agents use. Everything else is a comment, and shows what
+# can be set.
 DEFAULT_SYSTEM_CONFIG = f"""\
 # Semantic Agent: settings for all your work.
 #
@@ -91,27 +109,13 @@ DEFAULT_SYSTEM_CONFIG = f"""\
 # [you]
 # name = "Your Name"
 
-# The language models agents may use. Keys are never written here: they are
-# read from the environment (ANTHROPIC_API_KEY, OPENAI_API_KEY). Without any
-# [models] table, agents use Claude ({DEFAULT_MODEL_ID}) through Anthropic.
+# The language models agents may use are declared in models.toml, beside
+# this file. Keys are never written in either file: they are read from the
+# environment (ANTHROPIC_API_KEY, OPENAI_API_KEY).
 # To use your ChatGPT plan, run 'semantic-agent chatgpt login' and choose a model.
-#
-# [models.claude]
-# provider = "anthropic"
-# model = "{DEFAULT_MODEL_ID}"
-# effort = "medium"
-#
-# [models.openai]
-# provider = "openai"                     # OpenAI itself, with OPENAI_API_KEY
-# model = "the-name-as-OpenAI-lists-it"
-#
-# [models.local]
-# provider = "openai-compatible"          # a server of your own: vLLM, Ollama
-# base_url = "http://localhost:8000/v1"   # where the server listens
-# model = "the-name-the-server-uses"
-#
-# [agents]
-# model = "claude"      # which of the models above agents use unless told otherwise
+
+[agents]
+{_USUAL_MODEL_LINE}
 # max_steps = 24
 # max_seconds = 600
 # outline_classes = 150 # how much of each class hierarchy agents are shown up front
@@ -136,7 +140,7 @@ class SystemConfigError(SemanticAgentError):
 
 
 class SystemConfig(SettingsTables):
-    """The whole system settings file: ``[you]``, and the models and agent settings.
+    """The system's settings: ``[you]`` and the agent settings, and the models of its models file.
 
     These are exactly the tables of ``SettingsTables``; this class adds one rule.
     """
@@ -180,35 +184,47 @@ def system_config_path() -> Path:
     return system_dir() / SYSTEM_CONFIG_NAME
 
 
+def system_models_path() -> Path:
+    """Return the path of the system's models file. It may not exist yet."""
+
+    return models_file_beside(system_config_path())
+
+
 def load_system_config() -> SystemConfig:
-    """Read and check the system settings file.
+    """Read and check the system settings file and the models file beside it.
 
     A missing file is not a mistake: it means "nothing is set", and every
     setting keeps its built-in value.
 
     Raises:
-        SystemConfigError: if the file cannot be read, is not valid TOML, or
+        SystemConfigError: if a file cannot be read, is not valid TOML, or
             breaks one of the rules described by the config classes.
     """
 
     path = system_config_path()
 
-    # Step 1: read the TOML file into plain Python dictionaries. (A file
+    # Step 1: the models, from the models file. They are plain dictionaries
+    # here, and are checked in step 3.
+    models = read_models_file(system_models_path(), SystemConfigError)
+
+    # Step 2: read the settings file into plain Python dictionaries. (A file
     # that cannot be read, or is not UTF-8, is a SystemConfigError.)
     try:
         data = tomllib.loads(read_text_file(path, SystemConfigError))
     except FileNotFoundError:
         log.log(DETAIL, "there is no system settings file at %s: it sets nothing", path)
-        return SystemConfig()
+        if not models:
+            return SystemConfig()
+        data = {}
     except tomllib.TOMLDecodeError as error:
         msg = f"{path} is not valid TOML: {error}"
         raise SystemConfigError(msg) from error
 
-    # Step 2: let pydantic check the dictionaries against SystemConfig. A
+    # Step 3: let pydantic check the dictionaries against SystemConfig. A
     # model's table that is wrong is left out, and does not stop the tool
     # (see ``SettingsTables.read``); any other mistake does.
     try:
-        config = SystemConfig.read(data, str(path))
+        config = SystemConfig.read(data, path, models)
     except ValidationError as error:
         msg = f"{path} is not valid:\n{describe_problems(error)}"
         raise SystemConfigError(msg) from error
@@ -221,137 +237,110 @@ def load_system_config() -> SystemConfig:
     return config
 
 
-def create_system_config() -> Path:
-    """Write a starter system settings file and return its path.
+def create_system_files() -> list[Path]:
+    """Write the starter system settings file and the starter models file, where missing.
 
-    The file sets nothing: it explains, in comments, what can be set. The
-    folder is created if it does not exist yet.
+    Neither file is ever replaced here. The folder is created if it does
+    not exist yet. The models file comes first: the settings file names
+    one of its models as the usual one.
+
+    Returns:
+        The paths of the files that were written: both, one, or none.
 
     Raises:
-        SystemConfigError: if there is a file already. We refuse so that
-            nobody loses their settings by accident.
+        SystemConfigError: if a file cannot be written, or the models file
+            that is there cannot be read.
+        LockError: if another program is changing the folder for too long.
     """
+
+    written = []
+    models_path = system_models_path()
+    if write_models_starter(models_path, SystemConfigError):
+        written.append(models_path)
 
     path = system_config_path()
     try:
         # One program writes the file at a time. The lock is the same kind
         # as a project's (see lock.py), taken on the system workspace.
         with project_lock(path.parent):
-            if path.exists():
-                msg = f"{path} already exists; open it in an editor to change your settings"
-                raise SystemConfigError(msg)
-            write_safely(path, DEFAULT_SYSTEM_CONFIG.encode("utf-8"))
+            if not path.exists():
+                write_safely(path, _starter_settings().encode("utf-8"))
+                written.append(path)
+                log.debug("wrote a starter system settings file: %s", path)
+            else:
+                log.debug("the system settings file %s is there already: nothing is written", path)
     except OSError as error:
         msg = f"cannot write {path}: {error}"
         raise SystemConfigError(msg) from error
-    log.debug("wrote a starter system settings file: %s", path)
-    return path
+    return written
+
+
+def _starter_settings() -> str:
+    """Return the text a new system settings file starts with.
+
+    It names Claude as the model agents use. If the models file that is
+    there does not declare that model, the line is written as a comment: a
+    settings file that names a model nobody declares would stop every
+    command.
+    """
+
+    declared = read_models_file(system_models_path(), SystemConfigError)
+    if DEFAULT_MODEL_NAME in declared:
+        return DEFAULT_SYSTEM_CONFIG
+    return DEFAULT_SYSTEM_CONFIG.replace(_USUAL_MODEL_LINE, _USUAL_MODEL_AS_COMMENT)
 
 
 def save_system_settings(
     *, model_name: str, model: ModelConfig, max_steps: int, auto_memory: bool
 ) -> Path:
-    """Write agent settings into the system settings file, as your defaults from now on.
+    """Write agent settings into the system's files, as your defaults from now on.
 
-    What is written is described at ``put_settings`` in ``settings.py``. A
-    model the file does not declare yet gets a table there, so that every
-    workspace can use it. If there is no file yet, it is created, starting
-    from the text that explains what can be set.
-
-    Returns:
-        The path of the file.
-
-    Raises:
-        SystemConfigError: if the file cannot be read or written, or would
-            not be valid afterwards. In each case it is left as it was.
-    """
-
-    path = system_config_path()
-    with _edit_settings(path) as document:
-        put_settings(
-            document,
-            model_name=model_name,
-            model=model,
-            max_steps=max_steps,
-            auto_memory=auto_memory,
-            declare_model=True,
-        )
-    return path
-
-
-def save_chatgpt_model(slug: str) -> Path:
-    """Save the public model ID selected at login, keeping existing choices and comments.
-
-    The model is declared as ``[models.chatgpt]`` in the system settings
-    file. Nothing else in the file changes: which model agents use by
-    default stays as it was.
+    Two files are written. The model's own table goes into the models file
+    (see ``put_model`` in ``settings.py``); a model the file does not
+    declare yet gets a table there, so that every workspace can use it.
+    Which model agents use, and the limits, go into the settings file (see
+    ``put_agent_settings``). A file that is not there yet is created.
 
     Returns:
-        The path of the file.
+        The path of the settings file.
 
     Raises:
-        SystemConfigError: if the file declares another kind of model under
-            the name "chatgpt", or cannot be read or written.
-    """
-
-    path = system_config_path()
-    with _edit_settings(path) as document:
-        # `setdefault` returns the table if it is there, and adds an empty
-        # one first if it is not.
-        models = document.setdefault("models", {})
-        taken = PLAN_MODEL_NAME in models and models[PLAN_MODEL_NAME].get("provider") != "chatgpt"
-        if taken:
-            msg = (
-                f"The name '{PLAN_MODEL_NAME}' is already used in {path} for a model of another "
-                "provider. Give that model another name there, then run "
-                "'semantic-agent chatgpt login' again."
-            )
-            raise SystemConfigError(msg)
-        table = models.setdefault(PLAN_MODEL_NAME, {})
-        table["provider"] = "chatgpt"
-        table["model"] = slug
-    return path
-
-
-@contextmanager
-def _edit_settings(path: Path) -> Iterator[Any]:
-    """Share the read, check and atomic write between login and the chat's /save.
-
-    Used as ``with _edit_settings(path) as document:``. The block changes
-    ``document``, which behaves like nested dictionaries; on leaving the
-    block the result is checked and written. If the block raises, or the
-    result is not valid, the file is left as it was. A missing file starts
-    from the text that explains what can be set.
-
-    The ``tomlkit`` library keeps every comment and the layout of the file,
-    so only the values that the block sets change in it.
-
-    Raises:
-        SystemConfigError: if the file cannot be read or written, or is not
-            valid before or after the change.
+        SystemConfigError: if a file cannot be read or written, or the
+            settings would not be valid afterwards. In each case both are
+            left as they were.
     """
 
     import tomlkit
     from tomlkit.exceptions import TOMLKitError
 
+    path = system_config_path()
+    models_path = system_models_path()
     try:
-        # One program writes the file at a time (see lock.py).
+        # One program writes the files at a time (see lock.py).
         with project_lock(path.parent):
             if path.exists():
                 # A file that cannot be read, or is not UTF-8, is a SystemConfigError.
                 text = read_text_file(path, SystemConfigError)
             else:
                 text = DEFAULT_SYSTEM_CONFIG
+            # tomlkit keeps every comment and the layout of a file, so only
+            # the values set below change in it.
             document = tomlkit.parse(text)
-            # Check the file as it is: we do not build on a file with a mistake in it.
-            # (A model's table that is wrong is no such mistake: it is left
-            # out when the file is read, and stays in the file as it is.)
-            SystemConfig.read(document.unwrap(), str(path))
-            # Here the caller's block runs and makes its changes.
-            yield document
-            # Check the result before writing it: every project reads this
-            # file, so a mistake in it would stop every command.
-            changed = SystemConfig.read(document.unwrap(), str(path))
+            models_document = open_models_file(models_path, SystemConfigError)
+
+            put_model(models_document, model_name=model_name, model=model, declare_model=True)
+            put_agent_settings(
+                document, model_name=model_name, max_steps=max_steps, auto_memory=auto_memory
+            )
+
+            # Check the result before writing it: every project reads these
+            # files, so a mistake in them would stop every command. (A
+            # model's table that is wrong is no such mistake: it is left
+            # out when the files are read, and stays as it is.)
+            changed = SystemConfig.read(
+                document.unwrap(), path, models_document.unwrap().get("models", {})
+            )
+            save_models_file(models_path, models_document)
             write_safely(path, tomlkit.dumps(document).encode("utf-8"))
             log.debug("wrote the system settings file %s: %s", path, tables_in_short(changed))
     except ValidationError as error:
@@ -360,3 +349,53 @@ def _edit_settings(path: Path) -> Iterator[Any]:
     except (OSError, TOMLKitError) as error:
         msg = f"cannot edit {path}: {error}"
         raise SystemConfigError(msg) from error
+    return path
+
+
+def save_chatgpt_model(slug: str) -> Path:
+    """Save the public model ID selected at login, keeping existing choices and comments.
+
+    The model is declared as ``[models.chatgpt]`` in the system's models
+    file. Nothing else changes: which model agents use by default stays as
+    it was.
+
+    Returns:
+        The path of the models file.
+
+    Raises:
+        SystemConfigError: if the file declares another kind of model under
+            the name "chatgpt", or cannot be read or written.
+    """
+
+    import tomlkit
+
+    path = system_models_path()
+    try:
+        # One program writes the file at a time (see lock.py).
+        with project_lock(path.parent):
+            document = open_models_file(path, SystemConfigError)
+            if "models" not in document:
+                # A "super table" is one that only holds other tables: it
+                # gets no [models] line of its own in the file.
+                document["models"] = tomlkit.table(is_super_table=True)
+            models = document["models"]
+            taken = (
+                PLAN_MODEL_NAME in models and models[PLAN_MODEL_NAME].get("provider") != "chatgpt"
+            )
+            if taken:
+                msg = (
+                    f"The name '{PLAN_MODEL_NAME}' is already used in {path} for a model of "
+                    "another provider. Give that model another name there, then run "
+                    "'semantic-agent chatgpt login' again."
+                )
+                raise SystemConfigError(msg)
+            if PLAN_MODEL_NAME not in models:
+                models[PLAN_MODEL_NAME] = tomlkit.table()
+            table = models[PLAN_MODEL_NAME]
+            table["provider"] = "chatgpt"
+            table["model"] = slug
+            save_models_file(path, document)
+    except OSError as error:
+        msg = f"cannot edit {path}: {error}"
+        raise SystemConfigError(msg) from error
+    return path

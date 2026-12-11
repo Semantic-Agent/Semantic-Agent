@@ -94,7 +94,7 @@ def p_mode(
     ] = None,
     model: Annotated[
         str | None,
-        typer.Option("--model", help="One of the manifest's [models], by name."),
+        typer.Option("--model", help="One of the declared models, by name."),
     ] = None,
     continue_: Annotated[
         bool,

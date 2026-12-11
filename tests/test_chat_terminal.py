@@ -23,6 +23,7 @@ from pathlib import Path
 import pytest
 from prompt_toolkit.history import FileHistory, InMemoryHistory
 
+from conftest import write_models_file
 from semantic_agent.cli_chat import _history, _line_reader
 from semantic_agent.workspace import write_manifest
 from standin import StandIn, openai_answer
@@ -62,9 +63,9 @@ def project(server: StandIn, tmp_path: Path) -> Path:
         ":Book a owl:Class .\n",
         encoding="utf-8",
     )
-    write_manifest(
+    write_manifest(tmp_path, '[ontologies.library]\nsource = "library.ttl"\n')
+    write_models_file(
         tmp_path,
-        '[ontologies.library]\nsource = "library.ttl"\n\n'
         '[models.local]\nprovider = "openai-compatible"\nmodel = "qwen"\n'
         f'base_url = "{server.url}/v1"\n',
     )

@@ -147,4 +147,8 @@ COMMANDS_WITHOUT_A_TOOL = (
     # alone to see and to change: an assistant is given its tools, and is
     # not told what else there is (see switches.py).
     "switches",
+    # The models and their files. An assistant is shown the models by its
+    # tool show_config; writing a models file is a person's.
+    "models",
+    "models init",
 )

@@ -18,6 +18,7 @@ from pydantic import Field
 from rich.console import Console
 from typer.testing import CliRunner
 
+from conftest import write_models_file
 from semantic_agent.agents import (
     AGENTS,
     FINISH,
@@ -36,7 +37,7 @@ from semantic_agent.cli import app
 from semantic_agent.cli_chat import _TurnDisplay, run_command_in_chat
 from semantic_agent.proposals import Proposal, ProposalStore, proposal_as_text, read_change_log
 from semantic_agent.settings import CLAUDE_EFFORTS, OPENAI_EFFORTS, ModelConfig
-from semantic_agent.system import load_system_config, system_config_path
+from semantic_agent.system import load_system_config, system_config_path, system_models_path
 from semantic_agent.tools import Arguments, Tool, ToolContext, ToolRegistry, default_registry
 from semantic_agent.workspace import Workspace, manifest_path, write_manifest
 
@@ -1069,12 +1070,15 @@ def test_the_assistant_is_only_for_chat(workspace: Workspace) -> None:
 
 # ----- settings: the model, effort, steps ---------------------------------------------
 
+# A project's models file with two models, and the manifest that names the usual one.
 TWO_MODELS = (
-    '[ontologies.library]\nsource = "library.ttl"\n\n'
     "# my models\n"
     '[models.claude]\nprovider = "anthropic"\nmodel = "claude-opus-5-5"\n\n'
-    '[models.local]\nprovider = "openai-compatible"\nmodel = "qwen"\nbase_url = "http://localhost:8000/v1"\n\n'
-    '[agents]\nmodel = "claude"\n'
+    '[models.local]\nprovider = "openai-compatible"\nmodel = "qwen"\n'
+    'base_url = "http://localhost:8000/v1"\n'
+)
+MANIFEST_OF_TWO_MODELS = (
+    '[ontologies.library]\nsource = "library.ttl"\n\n# my settings\n[agents]\nmodel = "claude"\n'
 )
 
 
@@ -1082,7 +1086,8 @@ TWO_MODELS = (
 def two_models(workspace: Workspace) -> Workspace:
     """The library workspace, with two models declared: claude (the usual one) and local."""
 
-    write_manifest(workspace.root, TWO_MODELS)
+    write_manifest(workspace.root, MANIFEST_OF_TWO_MODELS)
+    write_models_file(workspace.root, TWO_MODELS)
     return Workspace.load(workspace.root)
 
 
@@ -1172,9 +1177,9 @@ def test_the_models_are_listed_with_the_one_in_use_marked(two_models: Workspace)
     assert "    local      qwen, at http://localhost:8000/v1  [project]" in person.shown
     assert "Go on with another one: /model NAME." in person.shown
     # It says where models are declared, with full paths.
-    manifest = manifest_path(two_models.root).resolve()
-    assert person.shown[-2] == f"Models for all your work:     {system_config_path()}"
-    assert person.shown[-1] == f"Models for this workspace:    {manifest}"
+    models_file = two_models.models_file.resolve()
+    assert person.shown[-2] == f"Models for all your work:     {system_models_path()}"
+    assert person.shown[-1] == f"Models for this workspace:    {models_file}"
 
 
 def test_with_one_model_the_chat_says_how_to_add_another(workspace: Workspace) -> None:
@@ -1191,7 +1196,7 @@ def test_with_one_model_the_chat_says_how_to_add_another(workspace: Workspace) -
     )
     assert "To add a model, for example a vLLM server, put these lines" in person.shown
     assert "  [models.local]" in person.shown
-    assert person.shown[-2] == f"Models for all your work:     {system_config_path()}"
+    assert person.shown[-2] == f"Models for all your work:     {system_models_path()}"
 
 
 def test_a_model_that_cannot_be_used_leaves_the_chat_as_it_was(two_models: Workspace) -> None:
@@ -1254,11 +1259,12 @@ def test_effort_is_changed_for_a_model_at_openai_with_its_own_levels(
     workspace: Workspace,
 ) -> None:
     # A model at OpenAI itself: its table names no base_url.
+    write_models_file(
+        workspace.root, '[models.thinker]\nprovider = "openai"\nmodel = "gpt-thinker"\n'
+    )
     write_manifest(
         workspace.root,
-        workspace.manifest.read_text(encoding="utf-8")
-        + '\n[models.thinker]\nprovider = "openai"\nmodel = "gpt-thinker"\n'
-        + '\n[agents]\nmodel = "thinker"\n',
+        workspace.manifest.read_text(encoding="utf-8") + '\n[agents]\nmodel = "thinker"\n',
     )
     models = Models(local=ScriptedProvider([]))
     person = Person()
@@ -1358,6 +1364,9 @@ def test_save_keeps_the_settings_for_all_your_work(
     assert system.models["claude"].effort == "low"
     assert (system.agents.model, system.agents.max_steps) == ("claude", 40)
     assert "# [you]" in system_config_path().read_text(encoding="utf-8")  # with its explanations
+    # The model's own table is in the models file, and nowhere else.
+    assert "[models.claude]" in system_models_path().read_text(encoding="utf-8")
+    assert "[models." not in system_config_path().read_text(encoding="utf-8")
     # The manifest was not touched, and another workspace gets the same settings.
     assert manifest_path(workspace.root).read_text(encoding="utf-8") == manifest_before
     elsewhere = tmp_path_factory.mktemp("elsewhere")  # another, empty workspace
@@ -1448,8 +1457,9 @@ def test_save_project_keeps_the_settings_in_the_manifest(two_models: Workspace) 
     saved = Workspace.load(two_models.root)
     assert saved.model()[0] == "local"
     assert saved.config.agents.max_steps == 40
-    # The rest of the manifest is as it was, comments included.
-    text = manifest_path(two_models.root).read_text(encoding="utf-8")
+    # The rest of both files is as it was, comments included.
+    assert "# my settings" in manifest_path(two_models.root).read_text(encoding="utf-8")
+    text = two_models.models_file.read_text(encoding="utf-8")
     assert "# my models" in text
     assert 'base_url = "http://localhost:8000/v1"' in text
 
@@ -1470,7 +1480,7 @@ def test_save_project_writes_a_table_for_the_built_in_model(workspace: Workspace
 def test_save_project_does_not_copy_a_model_of_the_system(
     workspace: Workspace, system_home: Path
 ) -> None:
-    (system_home / "config.toml").write_text(
+    (system_home / "models.toml").write_text(
         '[models.local]\nprovider = "openai"\nmodel = "qwen"\n', encoding="utf-8"
     )
     person = Person()
@@ -1478,18 +1488,19 @@ def test_save_project_does_not_copy_a_model_of_the_system(
 
     chat.handle("/save project")
 
-    # The manifest names the model; its table stays in the system file alone.
+    # The manifest names the model; its table stays in the system's models
+    # file alone, and the project gets no models file for it.
     manifest = manifest_path(workspace.root).read_text(encoding="utf-8")
     assert 'model = "local"' in manifest
-    assert "[models.local]" not in manifest
+    assert not workspace.models_file.exists()
     assert Workspace.load(workspace.root).settings.origins["models.local"] == "system"
 
 
 def test_save_writes_the_whole_model_over_another_of_the_same_name(
     two_models: Workspace, system_home: Path
 ) -> None:
-    # The system file has a model called "local" too, but another one: a Claude model.
-    (system_home / "config.toml").write_text(
+    # The system's models file has a model called "local" too, but another one: a Claude model.
+    (system_home / "models.toml").write_text(
         '[models.local]\nprovider = "anthropic"\nmodel = "claude-a"\neffort = "high"\n',
         encoding="utf-8",
     )
@@ -1510,8 +1521,8 @@ def test_save_writes_the_whole_model_over_another_of_the_same_name(
 def test_save_says_which_model_of_the_same_name_it_replaced(
     two_models: Workspace, system_home: Path
 ) -> None:
-    # The system file has a model called "local" too, but another one: a Claude model.
-    (system_home / "config.toml").write_text(
+    # The system's models file has a model called "local" too, but another one: a Claude model.
+    (system_home / "models.toml").write_text(
         '[models.local]\nprovider = "anthropic"\nmodel = "claude-a"\neffort = "high"\n',
         encoding="utf-8",
     )
@@ -1535,7 +1546,7 @@ def test_save_says_which_model_of_the_same_name_it_replaced(
 def test_save_shows_no_password_of_the_model_it_replaced(
     two_models: Workspace, system_home: Path
 ) -> None:
-    (system_home / "config.toml").write_text(
+    (system_home / "models.toml").write_text(
         '[models.local]\nprovider = "openai-compatible"\nmodel = "other"\n'
         'base_url = "https://ann:secret@gateway.example.org/v1"\n',
         encoding="utf-8",
@@ -1574,8 +1585,8 @@ def test_save_project_says_which_model_of_the_same_name_it_replaced(
     person = Person()
     chat = chat_with(two_models, models, person)
     chat.handle("/model local")
-    # While the chat is open, the manifest is changed: "local" is now another model.
-    write_manifest(two_models.root, TWO_MODELS.replace('model = "qwen"', 'model = "qwen-3"'))
+    # While the chat is open, the models file is changed: "local" is now another model.
+    write_models_file(two_models.root, TWO_MODELS.replace('model = "qwen"', 'model = "qwen-3"'))
 
     chat.handle("/save project")
 
@@ -1587,18 +1598,18 @@ def test_save_project_says_which_model_of_the_same_name_it_replaced(
 
 
 def test_save_project_reads_the_system_file_afresh(workspace: Workspace, system_home: Path) -> None:
-    (system_home / "config.toml").write_text(
+    (system_home / "models.toml").write_text(
         '[models.local]\nprovider = "openai"\nmodel = "qwen"\n', encoding="utf-8"
     )
     person = Person()
     chat = start_chat(Workspace.load(workspace.root), ScriptedProvider([]), person)
     in_use = chat.config
-    # While the chat is open, another program takes the model out of the system file.
-    (system_home / "config.toml").write_text("", encoding="utf-8")
+    # While the chat is open, another program takes the model out of the system's file.
+    (system_home / "models.toml").write_text("", encoding="utf-8")
 
     chat.handle("/save project")
 
-    # The manifest now declares the model itself, and the project opens with it.
+    # The project's models file now declares the model, and the project opens with it.
     assert person.shown[-1].startswith("Saved to ")
     assert Workspace.load(workspace.root).model() == ("local", in_use)
 
@@ -1610,7 +1621,10 @@ def test_save_project_reads_the_system_file_afresh(workspace: Workspace, system_
 def no_usual_model(workspace: Workspace) -> Workspace:
     """The library workspace, with two models declared and none named as the usual one."""
 
-    write_manifest(workspace.root, TWO_MODELS.replace('[agents]\nmodel = "claude"\n', ""))
+    write_manifest(
+        workspace.root, MANIFEST_OF_TWO_MODELS.replace('[agents]\nmodel = "claude"\n', "")
+    )
+    write_models_file(workspace.root, TWO_MODELS)
     return Workspace.load(workspace.root)
 
 

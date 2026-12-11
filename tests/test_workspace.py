@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
+from conftest import write_models_file
 from semantic_agent.cli import app
 from semantic_agent.settings import describe_model
 from semantic_agent.workspace import (
@@ -15,6 +16,7 @@ from semantic_agent.workspace import (
     ManifestError,
     Workspace,
     create_manifest,
+    create_models_file,
     find_project,
     manifest_path,
     save_settings,
@@ -319,7 +321,8 @@ def test_without_models_agents_use_claude(tmp_path: Path) -> None:
 
 
 def test_the_only_model_declared_is_used(tmp_path: Path) -> None:
-    write_manifest(
+    write_manifest(tmp_path, "")
+    write_models_file(
         tmp_path,
         '[models.local]\nprovider = "openai-compatible"\nmodel = "qwen"\n'
         'base_url = "http://localhost:8000/v1"\n',
@@ -336,14 +339,15 @@ def test_with_several_models_one_must_be_chosen(tmp_path: Path) -> None:
         '[models.claude]\nprovider = "anthropic"\nmodel = "claude-opus-5-5"\n'
         '[models.local]\nprovider = "openai"\nmodel = "qwen"\n'
     )
-    write_manifest(tmp_path, models)
+    write_manifest(tmp_path, "")
+    write_models_file(tmp_path, models)
     workspace = Workspace.load(tmp_path)
 
     with pytest.raises(ManifestError, match="several models; choose one with --model"):
         workspace.model()
     assert workspace.model("local")[0] == "local"
 
-    write_manifest(tmp_path, models + '[agents]\nmodel = "claude"\n')
+    write_manifest(tmp_path, '[agents]\nmodel = "claude"\n')
     assert Workspace.load(tmp_path).model()[0] == "claude"
 
 
@@ -358,11 +362,11 @@ def test_the_usual_model_is_the_one_named_or_the_only_one(tmp_path: Path) -> Non
     assert Workspace.load(tmp_path).usual_model_name() == "claude"
 
     # Several, and none named in [agents]: there is no usual one.
-    write_manifest(tmp_path, models)
+    write_models_file(tmp_path, models)
     assert Workspace.load(tmp_path).usual_model_name() is None
 
     # Several, and one named in [agents].
-    write_manifest(tmp_path, models + '[agents]\nmodel = "local"\n')
+    write_manifest(tmp_path, '[agents]\nmodel = "local"\n')
     assert Workspace.load(tmp_path).usual_model_name() == "local"
 
 
@@ -378,7 +382,8 @@ def test_effort_is_not_for_a_model_reached_through_a_program_or_a_plan(tmp_path:
         '[models.program]\nprovider = "codex"\neffort = "high"\n',
         '[models.plan]\nprovider = "chatgpt"\nmodel = "gpt-thinker"\neffort = "high"\n',
     ):
-        write_manifest(tmp_path, table)
+        write_manifest(tmp_path, "")
+        write_models_file(tmp_path, table)
         name = "program" if "program" in table else "plan"
 
         # The table is left out; using the model is what is refused.
@@ -391,7 +396,8 @@ def test_effort_is_not_for_a_model_reached_through_a_program_or_a_plan(tmp_path:
 
 
 def test_a_server_of_ones_own_takes_the_levels_of_effort_that_openai_has(tmp_path: Path) -> None:
-    write_manifest(
+    write_manifest(tmp_path, "")
+    write_models_file(
         tmp_path,
         '[models.local]\nprovider = "openai-compatible"\nmodel = "qwen"\neffort = "none"\n'
         'base_url = "http://localhost:8000/v1"\n',
@@ -406,7 +412,8 @@ def test_a_server_of_ones_own_takes_the_levels_of_effort_that_openai_has(tmp_pat
 def test_a_model_at_openai_takes_two_levels_of_effort_that_claude_does_not(
     tmp_path: Path,
 ) -> None:
-    write_manifest(
+    write_manifest(tmp_path, "")
+    write_models_file(
         tmp_path, '[models.thinker]\nprovider = "openai"\nmodel = "gpt-thinker"\neffort = "none"\n'
     )
 
@@ -416,7 +423,7 @@ def test_a_model_at_openai_takes_two_levels_of_effort_that_claude_does_not(
     assert describe_model(config) == "gpt-thinker, at OpenAI, effort none"
 
     # The same level for Claude is refused, and the message says whose it is.
-    write_manifest(
+    write_models_file(
         tmp_path,
         '[models.claude]\nprovider = "anthropic"\nmodel = "claude-opus-5-5"\neffort = "minimal"\n',
     )
@@ -428,44 +435,70 @@ def test_a_model_at_openai_takes_two_levels_of_effort_that_claude_does_not(
         Workspace.load(tmp_path).model("claude")
 
 
-def test_the_starter_manifest_explains_models(tmp_path: Path) -> None:
+def test_the_starter_manifest_says_where_models_are_declared(tmp_path: Path) -> None:
     create_manifest(tmp_path)
 
     text = manifest_path(tmp_path).read_text(encoding="utf-8")
 
-    assert "# [models.claude]" in text
+    # It declares no model itself, not even as an example.
+    assert "declared in models.toml, beside" in text
+    assert "[models." not in text
     assert "ANTHROPIC_API_KEY" in text
     assert Workspace.load(tmp_path).model()[0] == "claude"  # still valid as written
 
 
-def test_the_models_the_starter_manifest_shows_are_tables_the_tool_takes(tmp_path: Path) -> None:
+def test_the_starter_models_file_declares_three_models_the_tool_takes(tmp_path: Path) -> None:
     create_manifest(tmp_path)
-    lines = manifest_path(tmp_path).read_text(encoding="utf-8").splitlines()
 
-    # The three examples, from "# [models.claude]" to the line before
-    # "# [agents]", with the sign that makes them comments taken away.
-    first = lines.index("# [models.claude]")
-    last = lines.index("# [agents]", first)
-    examples = "\n".join(line.removeprefix("#").removeprefix(" ") for line in lines[first:last])
-    project = tmp_path / "another"
-    project.mkdir()
-    write_manifest(project, examples)
+    assert create_models_file(tmp_path) is True
 
-    models = Workspace.load(project).settings.models
-
+    workspace = Workspace.load(tmp_path)
+    models = workspace.settings.models
     assert {name: model.provider for name, model in models.items() if name != "claude-code"} == {
         "claude": "anthropic",
         "openai": "openai",  # OpenAI itself: no address
         "local": "openai-compatible",  # a server of one's own, with its address
         "codex": "codex",  # built in
     }
+    assert models["openai"].model == "gpt-6-luna"
     assert models["openai"].base_url is None
     assert models["local"].base_url == "http://localhost:8000/v1"
+    # None of the three tables is left out, and each comes from the project.
+    assert workspace.settings.left_out == {}
+    assert workspace.settings.origins["models.local"] == "project"
+
+
+def test_a_models_file_that_is_there_is_replaced_only_when_asked(tmp_path: Path) -> None:
+    create_manifest(tmp_path)
+    mine = '[models.mine]\nprovider = "anthropic"\nmodel = "claude-opus-5-5"\n'
+    path = write_models_file(tmp_path, mine)
+
+    # Left as it is ...
+    assert create_models_file(tmp_path) is False
+    assert path.read_text(encoding="utf-8") == mine
+
+    # ... unless the starter is to take its place: then nothing of it is kept.
+    assert create_models_file(tmp_path, replace=True) is True
+    assert sorted(Workspace.load(tmp_path).config.models) == ["claude", "local", "openai"]
+
+
+def test_a_models_file_holds_models_only(tmp_path: Path) -> None:
+    write_manifest(tmp_path, "")
+    path = write_models_file(tmp_path, '[agents]\nmodel = "claude"\n')
+
+    with pytest.raises(ManifestError) as refused:
+        Workspace.load(tmp_path)
+
+    assert str(refused.value) == (
+        f"{path} is not valid: a models file holds [models.NAME] tables only (found: agents). "
+        f"Everything else is set in {manifest_path(tmp_path)}"
+    )
 
 
 def test_openai_itself_takes_no_address(tmp_path: Path) -> None:
     # How a server of one's own was declared until 11 December 2026.
-    write_manifest(
+    write_manifest(tmp_path, "")
+    write_models_file(
         tmp_path,
         '[models.local]\nprovider = "openai"\nmodel = "qwen"\n'
         'base_url = "http://localhost:8000/v1"\n',
@@ -480,7 +513,8 @@ def test_openai_itself_takes_no_address(tmp_path: Path) -> None:
 
 
 def test_a_server_of_ones_own_must_say_where_it_is(tmp_path: Path) -> None:
-    write_manifest(tmp_path, '[models.local]\nprovider = "openai-compatible"\nmodel = "qwen"\n')
+    write_manifest(tmp_path, "")
+    write_models_file(tmp_path, '[models.local]\nprovider = "openai-compatible"\nmodel = "qwen"\n')
 
     with pytest.raises(
         ManifestError,
@@ -517,17 +551,27 @@ def test_settings_are_saved_and_the_rest_of_the_manifest_is_kept(tmp_path: Path)
 
 
 def test_settings_that_would_break_the_manifest_are_not_written(tmp_path: Path) -> None:
-    write_manifest(tmp_path, '[models.local]\nprovider = "openai"\nmodel = "qwen"\n')
+    write_manifest(tmp_path, "")
+    models_file = write_models_file(
+        tmp_path, '[models.local]\nprovider = "openai"\nmodel = "qwen"\n'
+    )
     workspace = Workspace.load(tmp_path)
     before = manifest_path(tmp_path).read_text(encoding="utf-8")
+    models_before = models_file.read_text(encoding="utf-8")
     _name, model = workspace.model()
 
     with pytest.raises(ManifestError, match=r"would make .* invalid"):
         save_settings(
-            workspace, model_name="local", model=model, max_steps=100000, auto_memory=False
+            workspace,
+            model_name="local",
+            model=model.model_copy(update={"effort": "high"}),
+            max_steps=100000,
+            auto_memory=False,
         )
 
+    # Neither file was written: not the manifest, and not the models file.
     assert manifest_path(tmp_path).read_text(encoding="utf-8") == before
+    assert models_file.read_text(encoding="utf-8") == models_before
 
 
 def test_settings_are_not_saved_into_a_manifest_in_another_encoding(tmp_path: Path) -> None:
