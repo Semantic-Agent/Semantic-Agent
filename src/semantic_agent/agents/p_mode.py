@@ -136,11 +136,7 @@ def run_p_mode(
         # The levels this model takes (see ``ModelConfig.efforts``).
         levels = config.efforts
         if not levels:
-            msg = (
-                "--effort can only be set for Claude, for a model at OpenAI and for a server "
-                "of your own; "
-                f"the model '{name}' has no such setting"
-            )
+            msg = f"--effort cannot be set for a model of a ChatGPT plan; the model '{name}' is one"
             raise PModeError(msg)
         if effort not in levels:
             msg = f"--effort is one of: {', '.join(levels)}"

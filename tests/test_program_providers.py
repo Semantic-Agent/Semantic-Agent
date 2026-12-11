@@ -19,6 +19,7 @@ from typing import Any
 
 import pytest
 from pydantic import ValidationError
+from typer.testing import CliRunner
 
 from conftest import write_models_file
 from program_standin import (
@@ -45,6 +46,7 @@ from semantic_agent.agents.chat import ChatIO, ChatSession
 from semantic_agent.agents.claude_code_provider import ClaudeCode
 from semantic_agent.agents.codex_provider import Codex
 from semantic_agent.agents.program_provider import ProgramProvider, _meant
+from semantic_agent.cli import app
 from semantic_agent.settings import ModelConfig, describe_model
 from semantic_agent.tools import default_registry
 from semantic_agent.workspace import Workspace, manifest_path, write_manifest
@@ -199,6 +201,8 @@ def test_the_claude_program_is_told_what_it_needs(
         "--include-partial-messages",
     ]
     assert option(arguments, "--model") == "model-1"
+    # No effort is set for the model: the program is handed none, and its own holds.
+    assert "--effort" not in arguments
     # Our instructions take the place of the program's own.
     assert option(arguments, "--system-prompt") == instructions_for("assistant", ending="chat")
     # None of the program's own tools, and no MCP server but ours.
@@ -607,6 +611,8 @@ def test_the_codex_program_is_told_what_it_needs(
     ]
     assert settings["mcp_servers.semantic-agent.required"] is True
     assert settings["mcp_servers.semantic-agent.default_tools_approval_mode"] == "approve"
+    # No effort is set for the model: the program is handed none, and its own holds.
+    assert "model_reasoning_effort" not in settings
 
     # The second run goes on with the conversation the first one began.
     assert second["argv"][:2] == ["exec", "resume"]
@@ -749,6 +755,91 @@ def test_a_name_that_fits_two_models_is_left_as_it_is() -> None:
     assert _meant("anything", []) == "anything"  # a program that cannot say
 
 
+# ----- how hard the model thinks ------------------------------------------------------------
+
+
+def with_effort(workspace: Workspace, level: str) -> Workspace:
+    """Set ``effort`` in the table of the project's one model, and load the project again."""
+
+    models_file = workspace.models_file
+    text = models_file.read_text(encoding="utf-8")
+    models_file.write_text(text + f'effort = "{level}"\n', encoding="utf-8")
+    return Workspace.load(workspace.root)
+
+
+def test_the_claude_program_is_handed_the_effort_of_the_models_table(
+    workspace: Workspace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    claude = a_program(tmp_path, monkeypatch, "claude", [[ANSWER], [{"say": "You're welcome."}]])
+    chat = start_chat(with_effort(workspace, "high"), Person())
+
+    chat.handle("Is there a class for novels?")
+    chat.handle("Thanks!")
+
+    # Each run is handed the level, the one that goes on with the conversation too.
+    first, second = claude.seen("start")
+    assert option(first["argv"], "--effort") == "high"
+    assert option(second["argv"], "--effort") == "high"
+    assert option(second["argv"], "--resume") == CLAUDE_SESSION
+
+
+def test_the_codex_program_is_handed_the_effort_as_one_more_setting(
+    codex_workspace: Workspace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    codex = a_program(tmp_path, monkeypatch, "codex", [[ANSWER], [{"say": "You're welcome."}]])
+    chat = start_chat(with_effort(codex_workspace, "ultra"), Person())
+
+    chat.handle("Is there a class for novels?")
+    chat.handle("Thanks!")
+
+    first, second = codex.seen("start")
+    assert codex_settings(first["argv"])["model_reasoning_effort"] == "ultra"
+    assert codex_settings(second["argv"])["model_reasoning_effort"] == "ultra"
+    assert second["argv"][:2] == ["exec", "resume"]
+
+
+def test_effort_set_in_a_chat_reaches_the_program_and_save_keeps_it(
+    codex_workspace: Workspace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    codex = a_program(tmp_path, monkeypatch, "codex", [[ANSWER]])
+    person = Person()
+    chat = start_chat(codex_workspace, person)
+
+    chat.handle("/effort high")
+    assert person.shown[-1] == "Effort is now high. /save keeps it for next time."
+    chat.handle("Is there a class for novels?")
+
+    (start,) = codex.seen("start")
+    assert codex_settings(start["argv"])["model_reasoning_effort"] == "high"
+
+    # /save writes the level into the model's table, in the project's models file.
+    chat.handle("/save project")
+    models = tomllib.loads(codex_workspace.models_file.read_text(encoding="utf-8"))
+    assert models["models"]["plan"] == {"provider": "codex", "model": "model-1", "effort": "high"}
+    assert Workspace.load(codex_workspace.root).model()[1].effort == "high"
+
+
+def test_the_debug_log_says_which_effort_a_program_is_started_with(
+    codex_workspace: Workspace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    a_program(tmp_path, monkeypatch, "codex", [[ANSWER], [ANSWER]])
+    project = str(codex_workspace.root)
+    typed = "Is there a class for novels?\n/quit\n"
+
+    # Once with the model as it is declared, once with a level in its table.
+    CliRunner().invoke(app, ["--debug", "chat", "--plain", "--project", project], input=typed)
+    with_effort(codex_workspace, "high")
+    CliRunner().invoke(app, ["--debug", "chat", "--plain", "--project", project], input=typed)
+
+    logs = sorted(
+        (codex_workspace.cache_dir / "logs").glob("*.log"),
+        key=lambda file: file.stat().st_mtime_ns,
+    )
+    without, with_a_level = (file.read_text(encoding="utf-8") for file in logs)
+    assert "starting the codex program for the model model-1, its own effort, anew: " in without
+    assert "starting the codex program for the model model-1, effort high, anew: " in with_a_level
+
+
 def test_codex_that_cannot_be_asked_offers_no_names(tmp_path: Path) -> None:
     assert Codex().offered(str(tmp_path / "no-such-program")) == []
 
@@ -758,7 +849,7 @@ def test_text_for_codex_is_written_as_toml() -> None:
 
     (setting,) = [
         argument
-        for argument in Codex().command("codex", "m", text, [], ["python", "-m", "x"], "")
+        for argument in Codex().command("codex", "m", "", text, [], ["python", "-m", "x"], "")
         if argument.startswith("developer_instructions=")
     ]
 

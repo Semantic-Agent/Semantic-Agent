@@ -30,6 +30,7 @@ What the program is told, and why:
 ``--verbose``                  happen (the format needs ``--verbose``)
 ``--include-partial-messages``  include the words while they are written
 ``--model``                    the model, if the settings name one
+``--effort``                   how hard it thinks, if the settings say so
 ``--system-prompt``            our instructions, in place of the program's own
 ``--tools ""``                 none of the program's own tools: no shell, no
                                reading or writing of files, no web
@@ -83,6 +84,7 @@ class ClaudeCode:
         self,
         path: str,
         model: str,
+        effort: str,
         instructions: str,
         tools: Sequence[ToolSpec],
         tools_command: Sequence[str],
@@ -114,6 +116,8 @@ class ClaudeCode:
         ]
         if model:
             command += ["--model", model]
+        if effort:
+            command += ["--effort", effort]
         if allowed:
             command += ["--allowedTools", allowed]
         if session:

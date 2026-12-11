@@ -110,7 +110,8 @@ def p_mode(
         typer.Option(
             "--effort",
             help="How hard the model thinks: low, medium, high, xhigh or max; "
-            "for a model at OpenAI or on a server of your own also none and minimal. "
+            "for a model at OpenAI or on a server of your own also none and minimal; "
+            "for the codex program also ultra. "
             "Left out: what the model's settings say.",
         ),
     ] = None,

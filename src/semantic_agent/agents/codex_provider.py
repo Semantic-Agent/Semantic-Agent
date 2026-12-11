@@ -35,6 +35,8 @@ written ``-c KEY=VALUE`` with the value in TOML:
 ``features.shell_tool = false``          no shell of its own
 ``web_search = "disabled"``              no web search of its own
 ``developer_instructions``               our instructions, added to its own
+``model_reasoning_effort``               how hard the model thinks, if the
+                                         settings say so
 ``mcp_servers.semantic-agent.command``   one more MCP server, ours
 ``... .args``                            (``program_tools.py``)
 ``... .required = true``                 a run without our tools is a failure
@@ -98,6 +100,7 @@ class Codex:
         self,
         path: str,
         model: str,
+        effort: str,
         instructions: str,
         tools: Sequence[ToolSpec],
         tools_command: Sequence[str],
@@ -120,6 +123,8 @@ class Codex:
             f"{server}.required=true",
             f'{server}.default_tools_approval_mode="approve"',
         ]
+        if effort:
+            settings.append(f"model_reasoning_effort={_toml(effort)}")
 
         command = [path, "exec"]
         if session:

@@ -139,11 +139,24 @@ class StrictModel(BaseModel):
 
 
 # The levels of ``effort``, from the least thinking to the most. Claude takes
-# five. A model at OpenAI, or on a server that speaks OpenAI's protocol,
-# takes those and two below them; OpenAI
-# refuses, in its own words, a level that one of its models does not take.
+# five, and so does the ``claude`` program. A model at OpenAI, or on a
+# server that speaks OpenAI's protocol, takes those and two below them;
+# OpenAI refuses, in its own words, a level that one of its models does not
+# take. The ``codex`` program takes Claude's five and one above them; it
+# lists for each of its models which levels that model takes, and refuses
+# the others in its own words.
 CLAUDE_EFFORTS = ("low", "medium", "high", "xhigh", "max")
 OPENAI_EFFORTS = ("none", "minimal", *CLAUDE_EFFORTS)
+CODEX_EFFORTS = (*CLAUDE_EFFORTS, "ultra")
+
+# Who takes those levels, in the words of a message, by provider.
+_WHO_TAKES_EFFORT = {
+    "anthropic": "Claude",
+    "openai": "a model at OpenAI",
+    "openai-compatible": "a server of your own",
+    "claude-code": "the claude program",
+    "codex": "the codex program",
+}
 
 
 class ModelConfig(StrictModel):
@@ -184,11 +197,13 @@ class ModelConfig(StrictModel):
     # the name of a variable (see the check below).
     api_key_env: str | None = None
 
-    # How much effort the model spends thinking. Claude, a model at OpenAI
-    # and a server at an address of its own have this setting, and not all
-    # with the same levels (see ``efforts`` below). Leave out for the model's
-    # own default: nothing is sent then.
-    effort: Literal["none", "minimal", "low", "medium", "high", "xhigh", "max"] | None = None
+    # How much effort the model spends thinking. Every kind of model but a
+    # ChatGPT plan's has this setting, and not all with the same levels (see
+    # ``efforts`` below). Leave out for the model's own default: nothing is
+    # sent then, and a program is handed no level.
+    effort: Literal["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"] | None = (
+        None
+    )
 
     # The most one reply may be, in tokens. Leave out for the usual choice:
     # 32000 for Anthropic (Claude's thinking counts towards it), and the
@@ -242,16 +257,22 @@ class ModelConfig(StrictModel):
             )
             raise ValueError(msg)
         if self.effort is not None and self.effort not in self.efforts:
-            if self.provider == "anthropic":
+            levels = self.efforts
+            if not levels:
+                # The one kind of model that has no such setting.
+                msg = f'effort cannot be set for provider = "{self.provider}"'
+            elif self.provider == "anthropic" and self.effort in OPENAI_EFFORTS:
                 # A level that only a model at OpenAI takes.
                 msg = (
                     f'effort = "{self.effort}" is for a model at OpenAI; '
                     "Claude takes low, medium, high, xhigh or max"
                 )
             else:
+                # "low, medium, high, xhigh, max or ultra"
+                listed = ", ".join(levels[:-1]) + " or " + levels[-1]
                 msg = (
-                    'effort can only be set for provider = "anthropic", "openai" '
-                    'and "openai-compatible"'
+                    f'effort = "{self.effort}" is not a level of '
+                    f"{_WHO_TAKES_EFFORT[self.provider]}; it takes {listed}"
                 )
             raise ValueError(msg)
         # A ChatGPT plan model is reached with the sign-in of
@@ -279,20 +300,24 @@ class ModelConfig(StrictModel):
     def efforts(self) -> tuple[str, ...]:
         """The levels ``effort`` can be set to for this model; none if it has no such setting.
 
-        Claude has the setting, and so have a model at OpenAI and a server
-        at an address of its own. A model of a ChatGPT plan, and one
-        reached through a program on this machine, have none.
+        Claude has the setting, and so have a model at OpenAI, a server at
+        an address of its own, and a model reached through the ``claude``
+        or the ``codex`` program, which is handed the level when it is
+        started. A model of a ChatGPT plan has none.
 
         A server is given the levels OpenAI has, because it speaks OpenAI's
         protocol. What a level does there is the matter of the model the
         server runs: some models take only some levels, and some ignore
-        the setting. The tool keeps no list for each model.
+        the setting. The same holds for ``codex``: not each of its models
+        takes each level. The tool keeps no list for each model.
         """
 
-        if self.provider == "anthropic":
+        if self.provider in ("anthropic", "claude-code"):
             return CLAUDE_EFFORTS
         if self.provider in ("openai", "openai-compatible"):
             return OPENAI_EFFORTS
+        if self.provider == "codex":
+            return CODEX_EFFORTS
         return ()
 
     @property

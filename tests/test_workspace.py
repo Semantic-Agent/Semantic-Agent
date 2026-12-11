@@ -377,22 +377,72 @@ def test_agents_must_name_a_declared_model(tmp_path: Path) -> None:
         Workspace.load(tmp_path)
 
 
-def test_effort_is_not_for_a_model_reached_through_a_program_or_a_plan(tmp_path: Path) -> None:
-    for table in (
-        '[models.program]\nprovider = "codex"\neffort = "high"\n',
-        '[models.plan]\nprovider = "chatgpt"\nmodel = "gpt-thinker"\neffort = "high"\n',
-    ):
-        write_manifest(tmp_path, "")
-        write_models_file(tmp_path, table)
-        name = "program" if "program" in table else "plan"
+def test_effort_is_not_for_a_model_of_a_chatgpt_plan(tmp_path: Path) -> None:
+    write_manifest(tmp_path, "")
+    write_models_file(
+        tmp_path, '[models.plan]\nprovider = "chatgpt"\nmodel = "gpt-thinker"\neffort = "high"\n'
+    )
 
-        # The table is left out; using the model is what is refused.
-        with pytest.raises(
-            ManifestError,
-            match='effort can only be set for provider = "anthropic", "openai" '
-            'and "openai-compatible"',
-        ):
-            Workspace.load(tmp_path).model(name)
+    # The table is left out; using the model is what is refused.
+    with pytest.raises(ManifestError, match='effort cannot be set for provider = "chatgpt"'):
+        Workspace.load(tmp_path).model("plan")
+
+
+def test_a_model_reached_through_a_program_takes_the_levels_of_its_program(
+    tmp_path: Path,
+) -> None:
+    write_manifest(tmp_path, "")
+    write_models_file(
+        tmp_path,
+        '[models.claude-code]\nprovider = "claude-code"\neffort = "max"\n'
+        '[models.codex]\nprovider = "codex"\neffort = "ultra"\n',
+    )
+
+    models = Workspace.load(tmp_path).settings.models
+
+    assert models["claude-code"].effort == "max"
+    assert models["codex"].effort == "ultra"  # a level that only the codex program has
+    assert describe_model(models["codex"]) == (
+        "its usual model, at the codex program on this machine, effort ultra"
+    )
+
+
+@pytest.mark.parametrize(
+    ("table", "why"),
+    [
+        (
+            'provider = "codex"\neffort = "none"\n',
+            'effort = "none" is not a level of the codex program; '
+            "it takes low, medium, high, xhigh, max or ultra",
+        ),
+        (
+            'provider = "claude-code"\neffort = "ultra"\n',
+            'effort = "ultra" is not a level of the claude program; '
+            "it takes low, medium, high, xhigh or max",
+        ),
+        (
+            'provider = "anthropic"\nmodel = "claude-opus-5-5"\neffort = "ultra"\n',
+            'effort = "ultra" is not a level of Claude; it takes low, medium, high, xhigh or max',
+        ),
+        (
+            'provider = "openai"\nmodel = "gpt-thinker"\neffort = "ultra"\n',
+            'effort = "ultra" is not a level of a model at OpenAI; '
+            "it takes none, minimal, low, medium, high, xhigh or max",
+        ),
+    ],
+)
+def test_a_level_that_a_model_does_not_take_says_which_it_takes(
+    tmp_path: Path, table: str, why: str
+) -> None:
+    write_manifest(tmp_path, "")
+    models_file = write_models_file(tmp_path, "[models.mine]\n" + table)
+
+    with pytest.raises(ManifestError) as refused:
+        Workspace.load(tmp_path).model("mine")
+
+    assert str(refused.value) == (
+        f"the model 'mine' cannot be used: [models.mine] in {models_file}: {why}"
+    )
 
 
 def test_a_server_of_ones_own_takes_the_levels_of_effort_that_openai_has(tmp_path: Path) -> None:

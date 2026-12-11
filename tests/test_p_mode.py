@@ -344,17 +344,22 @@ def test_effort_cannot_be_set_for_a_model_that_has_none(workspace: Workspace) ->
     write_models_file(
         workspace.root,
         '[models.local]\nprovider = "openai-compatible"\nmodel = "qwen"\nbase_url = "http://x/v1"\n'
-        '\n[models.claude]\nprovider = "anthropic"\nmodel = "claude-opus-5-5"\n',
+        '\n[models.claude]\nprovider = "anthropic"\nmodel = "claude-opus-5-5"\n'
+        '\n[models.plan]\nprovider = "chatgpt"\nmodel = "gpt-plan"\n',
     )
     project = Workspace.load(workspace.root)
     model = ScriptedProvider([says("Done.")])
 
     with pytest.raises(
         PModeError,
-        match="--effort can only be set for Claude, for a model at OpenAI and for a server "
-        "of your own; the model 'codex' has no such setting",
+        match="--effort cannot be set for a model of a ChatGPT plan; the model 'plan' is one",
     ):
-        run(project, model, "Look.", model_name="codex", effort="high")
+        run(project, model, "Look.", model_name="plan", effort="high")
+    # A program has levels of its own: codex has no "none".
+    with pytest.raises(
+        PModeError, match="--effort is one of: low, medium, high, xhigh, max, ultra"
+    ):
+        run(project, model, "Look.", model_name="codex", effort="none")
     # A level the model does not take is answered with the levels it takes.
     with pytest.raises(PModeError, match="--effort is one of: low, medium, high, xhigh, max"):
         run(project, model, "Look.", model_name="claude", effort="very")
@@ -760,10 +765,9 @@ def test_continue_goes_on_with_the_run_before(server: StandIn, project: Path) ->
         (["--steps", "501"], "--steps must be between 1 and 500"),
         (["--seconds", "0"], "--seconds must be more than 0"),
         (
-            # A model reached through a program has no such setting.
-            ["--model", "codex", "--effort", "high"],
-            "--effort can only be set for Claude, for a model at OpenAI and for a server "
-            "of your own; the model 'codex' has no such setting",
+            # A model reached through a program takes the levels of its program.
+            ["--model", "codex", "--effort", "none"],
+            "--effort is one of: low, medium, high, xhigh, max, ultra",
         ),
         # The levels of a server of one's own are those OpenAI has.
         (["--effort", "very"], "--effort is one of: none, minimal, low, medium, high, xhigh, max"),

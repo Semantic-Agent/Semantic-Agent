@@ -128,6 +128,7 @@ class Program(Protocol):
         self,
         path: str,
         model: str,
+        effort: str,
         instructions: str,
         tools: Sequence[ToolSpec],
         tools_command: Sequence[str],
@@ -136,7 +137,9 @@ class Program(Protocol):
         """Return the command line for one run of the program.
 
         ``path`` is where the program is. ``model`` is the model to ask
-        for, or "" for the one the program uses by itself. ``tools_command``
+        for, or "" for the one the program uses by itself. ``effort`` is
+        how hard the model is to think, or "" for the program's own
+        setting. ``tools_command``
         is the command that starts the MCP server with our tools. ``session`` is the id of
         the conversation to go on with, or "" for a new one. The message is
         not part of the command: it is written to the program's standard
@@ -172,15 +175,18 @@ def find_program(name: str) -> str | None:
 class ProgramProvider:
     """Reaches a model through a program on this machine."""
 
-    def __init__(self, program: Program, model: str) -> None:
-        """Remember the program and the model. Nothing is started yet.
+    def __init__(self, program: Program, model: str, effort: str | None = None) -> None:
+        """Remember the program, the model and the effort. Nothing is started yet.
 
         ``model`` is the model as the settings name it. If they name none
         (``USUAL_MODEL``), the program is asked for none and uses its own.
+        ``effort`` is the level the settings set for the model; without
+        one the program is handed none, and its own setting holds.
         """
 
         self.program = program
         self.model = model
+        self.effort = effort
 
     def start(
         self,
@@ -190,7 +196,9 @@ class ProgramProvider:
     ) -> ProgramConversation:
         """Begin a conversation. The program is first started when a message is sent."""
 
-        return ProgramConversation(self.program, self.model, instructions, tools, history)
+        return ProgramConversation(
+            self.program, self.model, instructions, tools, history, effort=self.effort
+        )
 
 
 class ProgramConversation:
@@ -203,7 +211,12 @@ class ProgramConversation:
         instructions: str,
         tools: Sequence[ToolSpec],
         history: Sequence[Exchange] = (),
+        *,
+        effort: str | None = None,
     ) -> None:
+        # How hard the model is to think: the level the settings set, or ""
+        # if they set none. The program is then handed none.
+        self._effort = effort or ""
         # The model the program is asked for: the one the settings name,
         # or "" if they name none. And the model that answers, as the
         # program reports it (it may write the same model with a longer
@@ -338,13 +351,20 @@ class ProgramConversation:
             raise ProviderError(msg) from error
         tools_command = [sys.executable, "-m", "semantic_agent.agents.program_tools", door.address]
         command = self._program.command(
-            path, self._model_asked, self._instructions, self._tools, tools_command, self._session
+            path,
+            self._model_asked,
+            self._effort,
+            self._instructions,
+            self._tools,
+            tools_command,
+            self._session,
         )
         log.debug(
-            "starting the %s program for the model %s, %s: %d tool(s), a message of %d "
+            "starting the %s program for the model %s, %s, %s: %d tool(s), a message of %d "
             "character(s)",
             name,
             self._model_asked or USUAL_MODEL,
+            f"effort {self._effort}" if self._effort else "its own effort",
             f"to go on with its conversation {self._session}" if self._session else "anew",
             len(self._tools),
             len(message),

@@ -53,9 +53,9 @@ def provider_for(config: ModelConfig, *, report: Callable[[str], None] | None = 
     if config.provider == "chatgpt":
         return ChatGPTProvider(config.model, report)
     if config.provider == "claude-code":
-        return ProgramProvider(ClaudeCode(), config.model)
+        return ProgramProvider(ClaudeCode(), config.model, config.effort)
     if config.provider == "codex":
-        return ProgramProvider(Codex(), config.model)
+        return ProgramProvider(Codex(), config.model, config.effort)
     # "openai" and "openai-compatible": one class reaches both, each in its
     # own protocol (see openai_provider.py).
     return OpenAIProvider(config)

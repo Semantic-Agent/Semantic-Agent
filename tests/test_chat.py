@@ -676,7 +676,8 @@ def test_a_command_that_only_looks_leaves_no_note_for_the_assistant(
         (
             "/effort",
             "Type /effort LEVEL (how hard the model thinks: low, medium, high, xhigh or max; "
-            "for a model at OpenAI or on a server of your own also none and minimal).",
+            "for a model at OpenAI or on a server of your own also none and minimal; "
+            "for the codex program also ultra).",
         ),
         ("/steps", "Type /steps N (how many steps the assistant may take per turn)."),
         ("/file  ", "Type /file PATH (attach a file to your next message)."),
@@ -1246,13 +1247,30 @@ def test_effort_is_changed_for_the_rest_of_the_chat(two_models: Workspace) -> No
     assert (on_the_server.provider, on_the_server.effort) == ("openai-compatible", "minimal")
     assert person.shown[-1] == "Effort is now minimal. /save keeps it for next time."
 
-    # A model reached through a program has no such setting.
+    # A model reached through a program takes the levels of its program:
+    # the codex program has one that no other has, and not the lowest two.
     chat.handle("/model codex")
+    chat.handle("/effort ultra")
+    through_codex = models.configs[-1]
+    assert (through_codex.provider, through_codex.effort) == ("codex", "ultra")
+    assert person.shown[-1] == "Effort is now ultra. /save keeps it for next time."
+    chat.handle("/effort minimal")
+    assert person.shown[-1] == "Effort is one of: low, medium, high, xhigh, max, ultra."
+    chat.handle("/model claude-code")
+    chat.handle("/effort ultra")
+    assert person.shown[-1] == "Effort is one of: low, medium, high, xhigh, max."
+
+
+def test_effort_cannot_be_set_for_a_model_of_a_chatgpt_plan(workspace: Workspace) -> None:
+    write_models_file(workspace.root, '[models.plan]\nprovider = "chatgpt"\nmodel = "gpt-plan"\n')
+    models = Models(local=ScriptedProvider([]))
+    person = Person()
+    chat = chat_with(Workspace.load(workspace.root), models, person)
+
     chat.handle("/effort high")
-    assert person.shown[-1] == (
-        "Effort can only be set for Claude, for a model at OpenAI and for a server "
-        "of your own; this model has no such setting."
-    )
+
+    assert person.shown[-1] == "Effort cannot be set for a model of a ChatGPT plan."
+    assert models.configs[-1].effort is None
 
 
 def test_effort_is_changed_for_a_model_at_openai_with_its_own_levels(
