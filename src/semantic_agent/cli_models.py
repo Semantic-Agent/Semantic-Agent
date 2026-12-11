@@ -14,7 +14,9 @@ The system's models file, for all your work, is written by 'semantic-agent
 config --create', and by 'semantic-agent init' where it is missing.
 
 Neither is the chat's ``/model``, which goes on with another model in a
-chat. In a chat these two are typed as ``/models`` and ``/models init``.
+chat. In a chat the listing is typed as ``/models``; ``models init`` cannot
+be run there, because it could replace the models file of the project the
+chat is working on (``cli_chat.py``).
 
 How the parts fit together: nothing is decided here. The listing is
 ``config_as_text`` (``workspace.py``), the same text that ``config``

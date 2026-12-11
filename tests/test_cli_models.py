@@ -296,3 +296,23 @@ def test_in_a_chat_models_is_typed_after_a_slash_and_is_not_the_chats_own_model(
     assert "'semantic-agent models init' writes one for a project." in said
     # The chat's own /model lists the models another way, and was not what ran.
     assert "Models (the one in use is marked with *):" not in said
+
+
+@pytest.mark.parametrize("typed", ["/models init", "/models init --force"])
+def test_models_init_cannot_be_run_inside_a_chat(tmp_path: Path, typed: str) -> None:
+    write_manifest(tmp_path, "")
+    mine = '[models.claude]\nprovider = "anthropic"\nmodel = "claude-opus-5-5"\n'
+    path = write_models_file(tmp_path, mine)
+
+    result = runner.invoke(
+        app, ["chat", "--plain", "--project", str(tmp_path)], input=f"{typed}\n/quit\n"
+    )
+
+    assert result.exit_code == 0, result.output
+    said = " ".join(result.output.split())  # the terminal may break a long line
+    assert (
+        "Error: /models init cannot be run inside a chat: it could replace the models file "
+        "of the project this chat is working on"
+    ) in said
+    # The models file the chat works with is as it was.
+    assert path.read_text(encoding="utf-8") == mine

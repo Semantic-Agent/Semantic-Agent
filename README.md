@@ -561,8 +561,8 @@ uv run semantic-agent models init --force     # replace it with the starter file
 files. `models init` writes a project's models file and refuses when one is there;
 `--force` replaces that file whole and keeps nothing of it. Nothing else of the project is
 touched, and the system's files are never written by it. Neither command is the chat's
-`/model`, which goes on with another model; in a chat they are typed `/models` and
-`/models init`.
+`/model`, which goes on with another model. In a chat the listing is typed `/models`;
+`models init` cannot be run there, as `init` cannot.
 
 A models file holds `[models.NAME]` tables and nothing else, and it is the only place for
 them. A `[models.NAME]` table in a settings file is left out, and `config`, `models` and a
@@ -794,7 +794,7 @@ Lines that start with `/` are carried out by the program and never sent to the m
 | `/cost`, `/clear` | tokens used so far; start a fresh conversation |
 | `/resume`, `/resume ID` | list the earlier chats; reopen one |
 | `/help`, `/quit` | `/exit` and `/q` end the chat too |
-| `/` and any other terminal command | `/block list`, `/proposal accept ID`, `/run show ID`, `/tool list`: the command is run for the chat's project and prints what it prints at the terminal. The words above are tried first. If the command changed something, the assistant is told at your next message. `/chat`, `/mcp` and `/init` are refused, and so is `--project` |
+| `/` and any other terminal command | `/block list`, `/proposal accept ID`, `/run show ID`, `/tool list`: the command is run for the chat's project and prints what it prints at the terminal. The words above are tried first. If the command changed something, the assistant is told at your next message. `/chat`, `/mcp`, `/init` and `/models init` are refused, and so is `--project` |
 
 **Continuing a conversation.** Every chat is kept in `.semantic-space/runs/`, and can be reopened:
 

@@ -79,6 +79,7 @@ _NOT_IN_A_CHAT = {
     "chat": "it would start a second chat on this terminal",
     "mcp": "it would take this terminal for a conversation with another program",
     "init": "it could replace the manifest of the project this chat is working on",
+    "models init": "it could replace the models file of the project this chat is working on",
     "-p": "it would start a run of the assistant beside this chat",
 }
 
