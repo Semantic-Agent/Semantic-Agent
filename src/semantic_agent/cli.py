@@ -84,6 +84,7 @@ from semantic_agent.errors import SemanticAgentError
 from semantic_agent.lock import LockError
 from semantic_agent.memory import drop_graphs_of_removed_ontologies
 from semantic_agent.models_file import models_file_beside
+from semantic_agent.ontology.card import SIZES
 from semantic_agent.proposals import ProposalStore
 from semantic_agent.state import remove_ontology, shown_path
 from semantic_agent.switches import SwitchesError
@@ -578,19 +579,36 @@ def describe(
             help="A class, property or individual: its IRI, short name or label.",
         ),
     ],
+    size: Annotated[
+        str,
+        typer.Option(
+            "--size",
+            metavar="SIZE",
+            help=(
+                "How much to say: line (one line), paragraph (a few lines) or "
+                "full (everything the records hold)."
+            ),
+        ),
+    ] = "full",
     workspace: ProjectDir = None,
 ) -> None:
     """Say what an ontology holds about one class, property or individual.
 
-    Below it stand the blocks that were written about the thing, if any.
+    In full, unless --size says otherwise. Below a full description stand
+    the blocks that were written about the thing, if any.
     """
+
+    # (The tool would refuse it too, in words about its argument; here it
+    # is said in the words of the command.)
+    if size not in SIZES:
+        fail("--size must be line, paragraph or full")
 
     ws = load_workspace(workspace)
 
     # The work is the tool's (see tools/ontology_tools.py). A name that
     # nothing has, or that several things have, is printed as an error and
     # ends the command with status 1.
-    run_tool(ws, "describe_entity", ontology=name, entity=thing)
+    run_tool(ws, "describe_entity", ontology=name, entity=thing, size=size)
 
 
 @app.command()

@@ -181,13 +181,47 @@ the same. The beginning of a word counts at half (`produc` finds `Production` wi
 letters from the middle of a word (`duct`) find nothing. A thing has the score of its best
 name or label. `--limit` says how many things are listed, 20 unless you say otherwise.
 
-For a class, `describe` says where it stands in the hierarchy: its `parents`, its
-`ancestors` (every class above it, the nearest first), its `children`, and how many classes
-lie `below` it. No reasoner is used. A class is a kind of another where the file says so
-(`rdfs:subClassOf`, or `skos:broader` for a SKOS concept), and where it is defined as exactly
-that class and something more: `CheesyPizza equivalentTo Pizza and (hasTopping some
-CheeseTopping)` makes CheesyPizza a kind of Pizza, and so does `subClassOf` in the place of
-`equivalentTo`. `tree` draws the same hierarchy.
+For a class, `describe` says where it stands in the hierarchy: what it is a `subclass of`,
+its `ancestors` (every class above it, the nearest first), its `subclasses`, and how many
+`descendants` it has. No reasoner is used. A class is a subclass of another where the file
+says so (`rdfs:subClassOf`, or `skos:broader` for a SKOS concept), and where it is defined as
+exactly that class and something more: `CheesyPizza equivalentTo Pizza and (hasTopping some
+CheeseTopping)` makes CheesyPizza a subclass of Pizza, and so does `subClassOf` in the place
+of `equivalentTo`. `tree` draws the same hierarchy.
+
+`describe` writes a thing in one of three sizes, and says everything unless told otherwise:
+
+```bash
+uv run semantic-agent describe people Author --size line
+uv run semantic-agent describe people Author --size paragraph
+uv run semantic-agent describe people Author --size full
+```
+
+A `line` is one line: the sort of thing, its name, one label, and what it is a subclass of.
+For a property it has what it is a subproperty of, its domain and its range; for an
+individual, its types:
+
+```
+class E22_Human-Made_Object "E22 Human-Made Object": subclass of E19_Physical_Object, E24_Physical_Human-Made_Thing
+object property P108_has_produced "P108 has produced": subproperty of P31_has_modified, P92_brought_into_existence; domain E12_Production; range E24_Physical_Human-Made_Thing
+```
+
+A `paragraph` is a few lines: the IRI, one label, the direct superclasses, up to ten of the
+`indirect superclasses` above them, the beginning of the definition (at most 200
+characters), the formulas, and up to three `siblings` (the other subclasses of its
+superclasses):
+
+```
+class E22_Human-Made_Object  <http://www.cidoc-crm.org/cidoc-crm/E22_Human-Made_Object>
+  label: E22 Human-Made Object
+  subclass of: E19_Physical_Object, E24_Physical_Human-Made_Thing
+  indirect superclasses: E18_Physical_Thing, E71_Human-Made_Thing, E70_Thing, E72_Legal_Object, E77_Persistent_Item, E1_CRM_Entity
+  definition: This class comprises all persistent physical objects of any size that are purposely created by human activity and have physical boundaries that separate them completely in an objective way from other ...
+  siblings: E20_Biological_Object, E25_Human-Made_Feature, E78_Curated_Holding
+```
+
+The one label is the English one if there is one, and of several English ones the first by
+the alphabet. Below a `full` description stand the blocks that were written about the thing.
 
 Show the JSON Schema of the Python class that is generated for one ontology class:
 

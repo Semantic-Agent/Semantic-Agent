@@ -435,13 +435,13 @@ def test_describe_a_class(context: ToolContext) -> None:
         f"class Person  <{NS}Person>",
         '  labels: "Person"@en, "Personne"@fr',
         "  definition: A human being.",
-        "  children: Author",
+        "  subclasses: Author",
     ]
-    assert "  parents: Person" in author
-    assert "  subclass of: writes some Book" in author
+    # What it is a subclass of, on one line: the named class, then the formula.
+    assert "  subclass of: Person, writes some Book" in author
     # The properties that start at the class, and where they lead.
     assert "  properties from here: writes (to Book)" in author
-    assert "  (the properties of its parents apply to it as well)" in author
+    assert "  (the properties of its superclasses apply to it as well)" in author
     book = run(context, "describe_entity", ontology="library", entity="Book").text
     assert "  properties to here: writes (from Author)" in book
 

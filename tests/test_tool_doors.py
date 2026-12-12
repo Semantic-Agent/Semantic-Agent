@@ -2535,7 +2535,7 @@ def test_describe_names_what_was_written_about_the_thing(project: Workspace) -> 
     assert typed.exit_code == 0
     assert typed.output == expected
     assert typed.output.startswith(f"class Book  <{BOOK}>\n")
-    assert "  children: Novel\n" in typed.output
+    assert "  subclasses: Novel\n" in typed.output
     assert typed.output.endswith(
         "\n\nWritten about this (read one with 'semantic-agent block show ID'):\n"
         f"  {written.id}  not verified  Books are works.\n"

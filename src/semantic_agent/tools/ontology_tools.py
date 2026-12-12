@@ -2,7 +2,7 @@
 
 * ``list_ontologies``   which ontologies the workspace has
 * ``search_entities``   find classes, properties and individuals by the words of their names
-* ``describe_entity``   everything the records say about one thing
+* ``describe_entity``   one thing, as its card: in a line, in a paragraph, or in full
 * ``class_tree``        the class hierarchy, or a part of it, as an indented tree
 * ``class_schema``      the JSON Schema of the Python class built for a class
 * ``inspect_ontology``  one ontology whole: a summary, then everything in it
@@ -49,8 +49,8 @@ from semantic_agent.ontology import (
     PropertyRecord,
     export_ontology,
 )
+from semantic_agent.ontology.card import Size, card_of, names_of, texts_of
 from semantic_agent.ontology.formats import rdflib_format_of
-from semantic_agent.ontology.hierarchy import hierarchy_of
 from semantic_agent.ontology.index import score_as_text, word_index_of, words_of
 from semantic_agent.ontology.records import short_name
 from semantic_agent.ontology.tree import class_tree, classes_standing_alone
@@ -67,7 +67,6 @@ from semantic_agent.tools.registry import (
 # Imports under TYPE_CHECKING are only used by the type checker (mypy), not
 # when the program runs.
 if TYPE_CHECKING:
-    from semantic_agent.ontology import Expression
     from semantic_agent.workspace import Workspace
 
 # A record of any of the three sorts of named thing.
@@ -201,20 +200,32 @@ class DescribeEntityArguments(Arguments):
             "A class, property or individual: its IRI, the last part of its IRI, or a label."
         )
     )
+    size: Size = Field(
+        default="full",
+        description=(
+            'How much to say. "line": one line with the sort, the name, the label '
+            "and the direct superclasses (for a property its domain and range). "
+            '"paragraph": a few lines with the label, the superclasses, the '
+            "beginning of the definition, the formulas and the siblings. "
+            '"full": everything the records hold. "full" unless given.'
+        ),
+    )
 
 
 def describe_entity(context: ToolContext, arguments: DescribeEntityArguments) -> str:
-    """Say what the ontology's records hold about one class, property or individual."""
+    """Say what the ontology's records hold about one class, property or individual.
+
+    The text is the thing's card (``ontology/card.py``), in the size asked
+    for. A full card is followed by the blocks that were written about the
+    thing; a line and a paragraph are the card alone.
+    """
 
     ontology = context.workspace.load_snapshot(arguments.ontology).ontology
     iri = find_one_thing(context, ontology, arguments.entity, arguments.ontology)
 
-    if iri in ontology.classes:
-        text = _describe_class(ontology.classes[iri], ontology)
-    elif iri in ontology.properties:
-        text = _describe_property(ontology.properties[iri])
-    else:
-        text = _describe_individual(ontology.individuals[iri])
+    text = card_of(ontology, iri, arguments.size)
+    if arguments.size != "full":
+        return text
 
     # Tell the reader what has been written about this thing before.
     return text + notes_about(context, iri)
@@ -241,125 +252,6 @@ def notes_about(context: ToolContext, iri: str) -> str:
         lines.append(f"  {block.id}  {mark}  {block.title}")
     # An empty line separates the notes from what came before.
     return "\n\n" + "\n".join(lines)
-
-
-def _describe_class(record: ClassRecord, ontology: Ontology) -> str:
-    """Describe one class, one fact per line."""
-
-    lines = [f"class {short_name(record.iri)}  <{record.iri}>"]
-    if record.deprecated:
-        lines.append("  deprecated")
-    _add_common_lines(lines, record)
-
-    # Its place in the hierarchy, as hierarchy.py reads it from the records:
-    # what it is directly a kind of; everything above it, the nearest first;
-    # what is directly a kind of it; and how many classes lie below it in
-    # all. The second and the fourth line are left out where they would
-    # only repeat the line before: where the parents are all there is
-    # above, and where the children are all there is below.
-    hierarchy = hierarchy_of(ontology)
-    parents = hierarchy.parents_of(record.iri)
-    ancestors = hierarchy.ancestors_of(record.iri)
-    children = hierarchy.children_of(record.iri)
-    below = len(hierarchy.descendants_of(record.iri))
-    _add_line(lines, "parents", _names(parents))
-    if len(ancestors) > len(parents):
-        _add_line(lines, "ancestors", _names(tuple(ancestors)))
-    _add_line(lines, "children", _names(children))
-    if below > len(children):
-        lines.append(f"  below: {below} classes")
-
-    _add_line(lines, "subclass of", _texts(record.superclass_expressions))
-    _add_line(lines, "equivalent to", _texts(record.equivalent_to))
-    _add_line(lines, "disjoint with", _names(record.disjoint_with))
-    for key in record.keys:
-        _add_line(lines, "key", _names(key))
-
-    # The properties that start at this class (it is their domain) and the
-    # ones that end at it (it is their range). Only those stated for this
-    # very class: what its parents have, it has too.
-    starting = []
-    ending = []
-    for prop in ontology.properties.values():
-        if record.iri in prop.domains:
-            target = ", ".join(_names(prop.ranges)) or "anything"
-            starting.append(f"{short_name(prop.iri)} (to {target})")
-        if record.iri in prop.ranges:
-            source = ", ".join(_names(prop.domains)) or "anything"
-            ending.append(f"{short_name(prop.iri)} (from {source})")
-    _add_line(lines, "properties from here", sorted(starting))
-    _add_line(lines, "properties to here", sorted(ending))
-    if parents and (starting or ending):
-        lines.append("  (the properties of its parents apply to it as well)")
-    return "\n".join(lines)
-
-
-def _describe_property(record: PropertyRecord) -> str:
-    """Describe one property, one fact per line."""
-
-    lines = [f"{record.kind} property {short_name(record.iri)}  <{record.iri}>"]
-    if record.deprecated:
-        lines.append("  deprecated")
-    _add_common_lines(lines, record)
-    _add_line(lines, "characteristics", list(record.characteristics))
-    _add_line(lines, "parents", _names(record.parents))
-    _add_line(lines, "domain", _names(record.domains) + _texts(record.domain_expressions))
-    _add_line(lines, "range", _names(record.ranges) + _texts(record.range_expressions))
-    _add_line(lines, "inverse of", _names(record.inverse_of))
-    _add_line(lines, "equivalent to", _names(record.equivalent_to))
-    _add_line(lines, "disjoint with", _names(record.disjoint_with))
-    for chain in record.chains:
-        # "o" is the usual sign for "followed by" in a property chain.
-        _add_line(lines, "chain", [" o ".join(_names(chain))])
-    return "\n".join(lines)
-
-
-def _describe_individual(record: IndividualRecord) -> str:
-    """Describe one individual, one fact per line."""
-
-    lines = [f"individual {short_name(record.iri)}  <{record.iri}>"]
-    _add_line(lines, "labels", _label_texts(record))
-    _add_line(lines, "types", _names(record.types))
-    return "\n".join(lines)
-
-
-def _add_common_lines(lines: list[str], record: ClassRecord | PropertyRecord) -> None:
-    """Add the lines that classes and properties share: labels and definition."""
-
-    _add_line(lines, "labels", _label_texts(record))
-    if record.definition:
-        lines.append(f"  definition: {record.definition}")
-
-
-def _label_texts(record: Record) -> list[str]:
-    """Write each label the Turtle way: "Margherita"@en, or "Margherita" with no language."""
-
-    texts = []
-    for label in record.labels:
-        if label.language:
-            texts.append(f'"{label.text}"@{label.language}')
-        else:
-            texts.append(f'"{label.text}"')
-    return texts
-
-
-def _add_line(lines: list[str], title: str, items: list[str]) -> None:
-    """Add one indented line such as "  parents: Person, Agent"; nothing if ``items`` is empty."""
-
-    if items:
-        lines.append(f"  {title}: " + ", ".join(items))
-
-
-def _names(iris: tuple[str, ...]) -> list[str]:
-    """Shorten each IRI to its last part, e.g. ".../people#Person" to "Person"."""
-
-    return [short_name(iri) for iri in iris]
-
-
-def _texts(expressions: tuple[Expression, ...]) -> list[str]:
-    """Turn each formula into readable text, e.g. "reviews some Paper"."""
-
-    return [expression.text() for expression in expressions]
 
 
 # ---------------------------------------------------------------------------
@@ -553,12 +445,12 @@ def inspect_ontology(context: ToolContext, arguments: InspectOntologyArguments) 
     for record in ontology.classes.values():
         flag = "  [deprecated]" if record.deprecated else ""
         lines.append(f"  {record.label()}  <{record.iri}>{flag}")
-        _add_detail(lines, "parents", _names(record.parents))
-        _add_detail(lines, "subclass of", _texts(record.superclass_expressions))
-        _add_detail(lines, "equivalent to", _texts(record.equivalent_to))
-        _add_detail(lines, "disjoint with", _names(record.disjoint_with))
+        _add_detail(lines, "parents", names_of(record.parents))
+        _add_detail(lines, "subclass of", texts_of(record.superclass_expressions))
+        _add_detail(lines, "equivalent to", texts_of(record.equivalent_to))
+        _add_detail(lines, "disjoint with", names_of(record.disjoint_with))
         for key in record.keys:
-            _add_detail(lines, "key", _names(key))
+            _add_detail(lines, "key", names_of(key))
 
     # Each property: its name, its kind and characteristics, then the details.
     lines.append("Properties:")
@@ -566,20 +458,20 @@ def inspect_ontology(context: ToolContext, arguments: InspectOntologyArguments) 
         words = ", ".join([prop.kind, *prop.characteristics])
         flag = "  [deprecated]" if prop.deprecated else ""
         lines.append(f"  {prop.label()} ({words})  <{prop.iri}>{flag}")
-        _add_detail(lines, "parents", _names(prop.parents))
-        _add_detail(lines, "domain", _names(prop.domains) + _texts(prop.domain_expressions))
-        _add_detail(lines, "range", _names(prop.ranges) + _texts(prop.range_expressions))
-        _add_detail(lines, "inverse of", _names(prop.inverse_of))
-        _add_detail(lines, "equivalent to", _names(prop.equivalent_to))
-        _add_detail(lines, "disjoint with", _names(prop.disjoint_with))
+        _add_detail(lines, "parents", names_of(prop.parents))
+        _add_detail(lines, "domain", names_of(prop.domains) + texts_of(prop.domain_expressions))
+        _add_detail(lines, "range", names_of(prop.ranges) + texts_of(prop.range_expressions))
+        _add_detail(lines, "inverse of", names_of(prop.inverse_of))
+        _add_detail(lines, "equivalent to", names_of(prop.equivalent_to))
+        _add_detail(lines, "disjoint with", names_of(prop.disjoint_with))
         for chain in prop.chains:
             # "o" is the usual sign for "followed by" in a property chain.
-            _add_detail(lines, "chain", [" o ".join(_names(chain))])
+            _add_detail(lines, "chain", [" o ".join(names_of(chain))])
 
     lines.append("Individuals:")
     for individual in ontology.individuals.values():
         lines.append(f"  {individual.label()}  <{individual.iri}>")
-        _add_detail(lines, "types", _names(individual.types))
+        _add_detail(lines, "types", names_of(individual.types))
 
     return "\n".join(lines)
 
@@ -856,12 +748,14 @@ TOOLS = [
         command="describe",
         description=(
             "Describe one class, property or individual: its labels, "
-            "definition, parents, ancestors and children, how many classes lie "
-            "below it, the formulas it is a subclass "
-            "of or equivalent to, what it is disjoint with, and the properties "
-            "that start or end at it; for a property its kind, domain and range. "
+            "definition, what it is a subclass of (classes and formulas), its "
+            "ancestors and subclasses, how many descendants it has, the formulas "
+            "it is equivalent to, what it is disjoint with, and the properties "
+            "that have it as their domain or range; for a property its kind, "
+            "what it is a subproperty of, its domain and range. "
             "The formulas are written in a readable form such as "
-            "'hasTopping some TomatoTopping'."
+            "'hasTopping some TomatoTopping'. With 'size' it is said in one "
+            "line or in a few."
         ),
         parameters=DescribeEntityArguments,
         handler=describe_entity,

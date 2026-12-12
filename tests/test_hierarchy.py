@@ -226,28 +226,28 @@ def test_a_parent_from_outside_the_ontology_is_named_and_nothing_is_known_above_
 # ----- what 'describe' says -----------------------------------------------------------
 
 
-def test_describe_names_the_ancestors_above_the_parents(tmp_path: Path) -> None:
+def test_describe_names_the_ancestors_above_the_direct_superclasses(tmp_path: Path) -> None:
     the_ontology(tmp_path, PIZZAS)
 
     lines = describe(tmp_path, "Margherita")
 
-    assert "  parents: NamedPizza, VegetarianDish" in lines
-    # Everything above, the nearest first: the parents, then what is above them.
+    assert "  subclass of: NamedPizza, VegetarianDish" in lines
+    # Everything above, the nearest first: the direct ones, then what is above them.
     assert "  ancestors: NamedPizza, VegetarianDish, Food, Pizza" in lines
 
 
-def test_describe_leaves_the_ancestors_out_where_the_parents_are_all_there_is(
+def test_describe_leaves_the_ancestors_out_where_the_direct_superclasses_are_all_there_is(
     tmp_path: Path,
 ) -> None:
     the_ontology(tmp_path, PIZZAS)
 
     lines = describe(tmp_path, "Pizza")
 
-    assert "  parents: Food" in lines
+    assert "  subclass of: Food" in lines
     assert not [line for line in lines if line.startswith("  ancestors:")]
 
 
-def test_describe_says_how_many_classes_lie_below_where_that_is_more_than_the_children(
+def test_describe_says_how_many_descendants_there_are_where_that_is_more_than_the_subclasses(
     tmp_path: Path,
 ) -> None:
     the_ontology(tmp_path, PIZZAS)
@@ -255,11 +255,11 @@ def test_describe_says_how_many_classes_lie_below_where_that_is_more_than_the_ch
     of_food = describe(tmp_path, "Food")
     of_a_named_pizza = describe(tmp_path, "NamedPizza")
 
-    assert "  children: Pizza, VegetarianDish" in of_food
-    assert "  below: 4 classes" in of_food
-    # One child and nothing below it: the line would only repeat the one before.
-    assert "  children: Margherita" in of_a_named_pizza
-    assert not [line for line in of_a_named_pizza if line.startswith("  below:")]
+    assert "  subclasses: Pizza, VegetarianDish" in of_food
+    assert "  descendants: 4 classes" in of_food
+    # One subclass and nothing below it: the line would only repeat the one before.
+    assert "  subclasses: Margherita" in of_a_named_pizza
+    assert not [line for line in of_a_named_pizza if line.startswith("  descendants:")]
 
 
 def test_describe_follows_a_definition_by_and(tmp_path: Path) -> None:
@@ -273,10 +273,10 @@ def test_describe_follows_a_definition_by_and(tmp_path: Path) -> None:
     of_the_defined_class = describe(tmp_path, "CheesyPizza")
     of_pizza = describe(tmp_path, "Pizza")
 
-    assert "  parents: Pizza" in of_the_defined_class
+    assert "  subclass of: Pizza" in of_the_defined_class
     assert "  ancestors: Pizza, Food" in of_the_defined_class
     assert "  equivalent to: (Pizza and hasTopping some Topping)" in of_the_defined_class
-    assert "  children: CheesyPizza, NamedPizza" in of_pizza
+    assert "  subclasses: CheesyPizza, NamedPizza" in of_pizza
 
 
 # ----- the tree -----------------------------------------------------------------------
