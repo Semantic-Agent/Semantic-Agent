@@ -102,6 +102,7 @@ def models(context: typer.Context, workspace: ProjectDir = None) -> None:
 
 @models_app.command("init")
 def models_init(
+    context: typer.Context,
     workspace: ProjectDir = None,
     force: Annotated[
         bool, typer.Option("--force", help="Replace an existing models file.")
@@ -109,11 +110,31 @@ def models_init(
 ) -> None:
     """Write a starter models file for the project, to change by hand."""
 
+    # "--project" may stand before "init" as well: "models --project FOLDER
+    # init". There it is an option of the group (the function `models`
+    # above), and this command would not see it: it would write into the
+    # project of the folder one is in, which is another one. So the group's
+    # is looked at here. (`context.parent` is the group as it was typed.)
+    before_init: Path | None = None
+    if context.parent is not None:
+        # (The group's options are kept as they were typed: as text.)
+        typed = context.parent.params.get("workspace")
+        before_init = Path(typed) if typed is not None else None
+    if (
+        workspace is not None
+        and before_init is not None
+        and workspace.resolve() != before_init.resolve()
+    ):
+        fail(
+            f"--project is given twice, with two folders: {before_init} and {workspace}. "
+            "Give it once"
+        )
+
     # Which project? The one --project names; without it, the one the
     # current folder belongs to. The project's files are not read here: a
     # models file with a mistake in it can then still be replaced.
     here = Path.cwd()
-    project = workspace or find_project(here)
+    project = workspace or before_init or find_project(here)
     if project is None:
         fail(
             f"{here} is not inside a project: there is no {SPACE_DIR_NAME}/ here "

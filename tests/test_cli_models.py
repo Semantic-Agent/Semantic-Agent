@@ -160,6 +160,67 @@ def test_models_init_with_force_replaces_the_file_whole(tmp_path: Path) -> None:
     assert manifest_path(tmp_path).read_text(encoding="utf-8") == manifest_before
 
 
+def two_projects(folder: Path) -> tuple[Path, Path, Path, Path]:
+    """Make two projects, A and B, each with a models file of its own.
+
+    Returns the two project folders and the two models files.
+    """
+
+    a, b = folder / "a", folder / "b"
+    create_manifest(a)
+    create_manifest(b)
+    table = '\nprovider = "anthropic"\nmodel = "claude-opus-5-5"\n'
+    models_a = write_models_file(a, "# of A\n[models.mine-a]" + table)
+    models_b = write_models_file(b, "# of B\n[models.mine-b]" + table)
+    return a, b, models_a, models_b
+
+
+@pytest.mark.parametrize("before_init", [True, False])
+def test_models_init_writes_into_the_project_that_is_named_wherever_it_is_named(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, before_init: bool
+) -> None:
+    a, b, models_a, models_b = two_projects(tmp_path)
+    of_a = models_a.read_bytes()
+    monkeypatch.chdir(a)  # the command is run from inside A, and names B
+
+    if before_init:
+        typed = ["models", "--project", str(b), "init", "--force"]
+    else:
+        typed = ["models", "init", "--force", "--project", str(b)]
+    result = runner.invoke(app, typed)
+
+    assert result.exit_code == 0, result.output
+    assert result.output.startswith(f"Replaced {models_b}\n")
+    assert models_b.read_text(encoding="utf-8") == DEFAULT_MODELS_FILE
+    # The project one is in was not named, and is as it was, to the byte.
+    assert models_a.read_bytes() == of_a
+
+
+def test_models_init_refuses_two_different_projects_and_writes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    a, b, models_a, models_b = two_projects(tmp_path)
+    of_a, of_b = models_a.read_bytes(), models_b.read_bytes()
+    monkeypatch.chdir(a)
+
+    result = runner.invoke(
+        app, ["models", "--project", str(a), "init", "--force", "--project", str(b)]
+    )
+
+    assert result.exit_code == 1
+    assert (f"--project is given twice, with two folders: {a} and {b}. Give it once") in " ".join(
+        result.output.split()
+    )
+    assert (models_a.read_bytes(), models_b.read_bytes()) == (of_a, of_b)
+
+    # The same folder named twice is no contradiction.
+    again = runner.invoke(
+        app, ["models", "--project", str(b), "init", "--force", "--project", str(b)]
+    )
+    assert again.exit_code == 0, again.output
+    assert models_a.read_bytes() == of_a
+
+
 def test_models_init_with_force_replaces_a_file_that_cannot_be_read_as_toml(
     tmp_path: Path,
 ) -> None:
