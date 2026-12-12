@@ -17,11 +17,14 @@ from rdflib import Graph, URIRef
 from semantic_agent.blocks import (
     BlockError,
     BlockStore,
+    BlockVersion,
     Selector,
     block_id,
     fetch_block,
     file_fingerprint,
     form_in_words,
+    unverify_block,
+    verify_block,
 )
 from semantic_agent.blocks.select import Selection, select
 from semantic_agent.ontology import load_graph
@@ -560,6 +563,61 @@ def test_a_block_whose_statements_left_the_ontology_can_no_longer_be_rewritten(
     )
     assert outcome == "unchanged"
     assert len(third.versions) == 2
+
+
+@pytest.mark.parametrize("named_with_its_version", [False, True])
+def test_verifying_keeps_what_each_record_of_the_same_content_says_of_itself(
+    library: Library, named_with_its_version: bool
+) -> None:
+    # The same content taken twice, as in the test above: once while the
+    # ontology said it, and once after it had stopped saying it.
+    built = query("CONSTRUCT { :Novel rdfs:subClassOf :Book } WHERE { :Novel a owl:Class }")
+    fetch_block(library.store, "library", library.graph, library.fingerprint, built, library.root)
+    changed_graph, _fingerprint = load_graph(library.source)
+    changed_graph.remove((URIRef(NS + "Novel"), URIRef(SUBCLASS_OF), URIRef(NS + "Book")))
+    block, _ = fetch_block(library.store, "library", changed_graph, "changed", built, library.root)
+    earlier, later = block.versions
+    assert earlier.version == later.version  # one fingerprint, two records
+    assert (earlier.editable, later.editable) == (True, False)
+
+    def what_it_says_of_itself(version: BlockVersion) -> tuple[object, ...]:
+        return (version.captured_at, version.ontology_fingerprint, version.editable)
+
+    # The block is named alone (its latest record), or with the fingerprint
+    # (which both records have).
+    ref = f"{block.id}@{later.version}" if named_with_its_version else block.id
+    verify_block(library.store, ref, by="ann")
+
+    # It is the content that is verified: both records carry the mark, and
+    # each still says of itself what it said before.
+    first, second = library.store.get(block.id).versions
+    assert (first.verified_by, second.verified_by) == ("ann", "ann")
+    assert what_it_says_of_itself(first) == what_it_says_of_itself(earlier)
+    assert what_it_says_of_itself(second) == what_it_says_of_itself(later)
+    # The block is still read-only: the earlier record was not written over the later.
+    assert library.store.get(block.id).latest.editable is False
+
+    # Taking the mark off takes it off both, and again nothing else changes.
+    unverify_block(library.store, ref)
+    assert library.store.get(block.id).versions == (earlier, later)
+
+
+def test_a_record_that_is_verified_keeps_who_verified_it_when_the_content_is_verified_again(
+    library: Library,
+) -> None:
+    # Ann verifies the content. Then it is taken once more, as a new record
+    # without a mark, and Ben verifies that.
+    built = query("CONSTRUCT { :Novel rdfs:subClassOf :Book } WHERE { :Novel a owl:Class }")
+    fetch_block(library.store, "library", library.graph, library.fingerprint, built, library.root)
+    block, _ = verify_block(library.store, block_id("library", built), by="ann")
+    changed_graph, _fingerprint = load_graph(library.source)
+    changed_graph.remove((URIRef(NS + "Novel"), URIRef(SUBCLASS_OF), URIRef(NS + "Book")))
+    fetch_block(library.store, "library", changed_graph, "changed", built, library.root)
+
+    verify_block(library.store, block.id, by="ben")
+
+    first, second = library.store.get(block.id).versions
+    assert (first.verified_by, second.verified_by) == ("ann", "ben")
 
 
 def test_asking_for_a_version_the_block_never_had_is_an_error(library: Library) -> None:

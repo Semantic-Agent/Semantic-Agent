@@ -59,7 +59,9 @@ def verify_block(
         }
     )
     log.debug("marking the block %s@%s as verified by %s", block.id, version.version, by)
-    return _save_with(store, block, marked), marked
+    # The mark goes on every record of this content that has none yet. One
+    # that was verified before keeps who verified it, and when.
+    return _save_with_mark(store, block, marked, only_unmarked=True), marked
 
 
 def unverify_block(store: BlockStore, block_ref: str) -> tuple[Block, BlockVersion]:
@@ -80,7 +82,8 @@ def unverify_block(store: BlockStore, block_ref: str) -> tuple[Block, BlockVersi
         update={"verified_by": "", "verified_at": None, "asked_by": "", "mode": ""}
     )
     log.debug("taking the verified mark off the block %s@%s", block.id, version.version)
-    return _save_with(store, block, unmarked), unmarked
+    # The mark comes off every record of this content.
+    return _save_with_mark(store, block, unmarked, only_unmarked=False), unmarked
 
 
 def version_to_verify(store: BlockStore, block_ref: str) -> tuple[Block, BlockVersion]:
@@ -125,12 +128,37 @@ def _find(store: BlockStore, block_ref: str) -> tuple[Block, BlockVersion]:
     return block, version
 
 
-def _save_with(store: BlockStore, block: Block, changed: BlockVersion) -> Block:
-    """Save ``block`` with one of its versions replaced by ``changed``."""
+# What a verification writes into a record of a block, and takes out again.
+_THE_MARK = ("verified_by", "verified_at", "asked_by", "mode")
 
-    versions = tuple(
-        changed if version.version == changed.version else version for version in block.versions
-    )
-    updated = block.model_copy(update={"versions": versions})
+
+def _save_with_mark(
+    store: BlockStore, block: Block, changed: BlockVersion, *, only_unmarked: bool
+) -> Block:
+    """Save ``block`` with the verification of ``changed`` on every record of its content.
+
+    A block can hold the same content more than once: taken at two moments,
+    once while its statements were in the ontology and once after they had
+    left it, or said again after something else was said in between. Such
+    records have the same fingerprint, and each has a time, an ontology and
+    a "can be rewritten" of its own.
+
+    It is the content that a person verifies, and that long-term memory
+    keeps. So the mark is set on each record of that content, or taken off
+    each, and nothing else of a record is touched: only the four fields of
+    ``_THE_MARK`` are written. With ``only_unmarked`` a record that is
+    verified already keeps the mark it has.
+    """
+
+    mark = {field: getattr(changed, field) for field in _THE_MARK}
+    versions = []
+    for version in block.versions:
+        same_content = version.version == changed.version
+        if same_content and not (only_unmarked and version.verified):
+            # `model_copy(update=...)` makes a copy with some fields replaced.
+            versions.append(version.model_copy(update=mark))
+        else:
+            versions.append(version)
+    updated = block.model_copy(update={"versions": tuple(versions)})
     store.save(updated)
     return updated
