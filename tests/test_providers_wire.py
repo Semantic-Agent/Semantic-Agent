@@ -670,6 +670,38 @@ def test_a_refusal_of_openai_about_tools_is_not_explained_as_a_vllm_server(
     assert str(caught.value) == f"OpenAI refused the request: Error code: 400 - {said}"
 
 
+def test_a_model_at_openai_that_takes_no_effort_says_how_to_take_it_off(server: StandIn) -> None:
+    # What OpenAI answered on 11 December 2026, when a model that does not
+    # reason was sent a level.
+    said = "Unsupported parameter: 'reasoning.effort' is not supported with this model."
+    server.answer_json({"error": {"message": said, "code": None}}, status=400)
+    with_a_level = AT_OPENAI.model_copy(update={"effort": "high"})
+
+    with pytest.raises(ProviderError) as caught:
+        at_openai(server, with_a_level).start("", TOOLS).send("Hi")
+
+    assert server.requests[0]["body"]["reasoning"] == {"effort": "high"}
+    assert str(caught.value) == (
+        "OpenAI refused the request: Error code: 400 - Unsupported parameter: "
+        "'reasoning.effort' is not supported with this model. This model takes no effort: "
+        "type /effort off, or take the effort line out of the model's table"
+    )
+
+
+def test_a_level_that_a_model_at_openai_does_not_take_is_left_in_openais_words(
+    server: StandIn,
+) -> None:
+    # The model takes an effort, and not this level: the hint would be false.
+    said = "Unsupported value: 'reasoning.effort' does not support 'max' with this model."
+    server.answer_json({"error": {"message": said, "code": None}}, status=400)
+    with_a_level = AT_OPENAI.model_copy(update={"effort": "max"})
+
+    with pytest.raises(ProviderError) as caught:
+        at_openai(server, with_a_level).start("", TOOLS).send("Hi")
+
+    assert str(caught.value) == f"OpenAI refused the request: Error code: 400 - {said}"
+
+
 def test_a_chat_starts_though_its_model_has_no_key_and_says_which_variable_is_missing(
     server: StandIn, tmp_path: Path
 ) -> None:

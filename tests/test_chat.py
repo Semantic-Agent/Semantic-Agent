@@ -1261,6 +1261,56 @@ def test_effort_is_changed_for_the_rest_of_the_chat(two_models: Workspace) -> No
     assert person.shown[-1] == "Effort is one of: low, medium, high, xhigh, max."
 
 
+def test_effort_off_takes_the_level_off_again_and_save_takes_it_out_of_the_table(
+    two_models: Workspace,
+) -> None:
+    models = Models(claude=ScriptedProvider([]), local=ScriptedProvider([]))
+    person = Person()
+    chat = chat_with(two_models, models, person)
+    took_off = (
+        "Effort is no longer set: the model's own default holds. /save keeps it for next time."
+    )
+
+    # A level is set and kept: the model's table holds it.
+    chat.handle("/effort high")
+    chat.handle("/save project")
+    assert 'effort = "high"' in two_models.models_file.read_text(encoding="utf-8")
+
+    # It is taken off: the model is asked for without any level ...
+    chat.handle("/effort off")
+    assert person.shown[-1] == took_off
+    assert models.configs[-1].effort is None
+    # ... and /save takes the line out of the table. The rest of it stays.
+    chat.handle("/save project")
+    text = two_models.models_file.read_text(encoding="utf-8")
+    assert "effort" not in text
+    assert Workspace.load(two_models.root).model()[1].model == "claude-opus-5-5"
+
+    # Typed again, there is nothing to take off: the same words, and the
+    # model is not asked for anew.
+    asked_for = len(models.configs)
+    chat.handle("/effort off")
+    assert person.shown[-1] == took_off
+    assert len(models.configs) == asked_for
+
+
+def test_effort_off_is_not_the_level_none(workspace: Workspace) -> None:
+    # A model at OpenAI has a level called "none", which is sent. "off"
+    # sends nothing.
+    write_models_file(
+        workspace.root,
+        '[models.thinker]\nprovider = "openai"\nmodel = "gpt-thinker"\neffort = "high"\n',
+    )
+    models = Models(local=ScriptedProvider([]))
+    person = Person()
+    chat = chat_with(Workspace.load(workspace.root), models, person)
+
+    chat.handle("/effort none")
+    assert models.configs[-1].effort == "none"
+    chat.handle("/effort off")
+    assert models.configs[-1].effort is None
+
+
 def test_effort_cannot_be_set_for_a_model_of_a_chatgpt_plan(workspace: Workspace) -> None:
     write_models_file(workspace.root, '[models.plan]\nprovider = "chatgpt"\nmodel = "gpt-plan"\n')
     models = Models(local=ScriptedProvider([]))
@@ -1271,6 +1321,9 @@ def test_effort_cannot_be_set_for_a_model_of_a_chatgpt_plan(workspace: Workspace
 
     assert person.shown[-1] == "Effort cannot be set for a model of a ChatGPT plan."
     assert models.configs[-1].effort is None
+    # Taking a level off is answered as for any model: there is none.
+    chat.handle("/effort off")
+    assert person.shown[-1].startswith("Effort is no longer set: ")
 
 
 def test_effort_is_changed_for_a_model_at_openai_with_its_own_levels(

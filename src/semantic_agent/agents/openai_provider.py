@@ -508,6 +508,14 @@ def explained(ask: Any, config: ModelConfig) -> Any:
                 ". If this is a vLLM server, it must be started with "
                 "--enable-auto-tool-choice and a --tool-call-parser"
             )
+        if "reasoning.effort" in error.message and "unsupported parameter" in error.message.lower():
+            # A model that takes no effort at all was sent one, because the
+            # model's settings set a level. (A level that a model does not
+            # take is another refusal, and is left in OpenAI's words.)
+            msg = msg.rstrip(".") + (
+                ". This model takes no effort: type /effort off, "
+                "or take the effort line out of the model's table"
+            )
         if "context length" in error.message.lower() or "max_tokens" in error.message.lower():
             msg += ". The conversation, or max_tokens in the manifest, is too large for this model"
     except openai.APIStatusError as error:

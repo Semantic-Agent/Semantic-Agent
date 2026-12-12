@@ -144,6 +144,7 @@ Settings
   /effort LEVEL          how hard the model thinks: low, medium, high, xhigh or max; for a model
                          at OpenAI or on a server of your own also none and minimal; for
                          the codex program also ultra
+  /effort off            take the level off again: the model's own default holds
   /steps N               how many steps the assistant may take per turn
   /auto-memory           whether the assistant may ask to verify a block by itself
   /auto-memory on        let it ask whenever it finds a block worth it; you are asked each time
@@ -1486,6 +1487,19 @@ class ChatSession:
 
         if self.model_name is None or self.config is None:
             self.io.show(self.how_to_choose_a_model())
+            return
+        if level == "off":
+            # No level at all: nothing is sent, and a program is handed
+            # none. (Not the same as the level "none", which is sent.) A
+            # model that never had a level is left as it is.
+            if self.config.effort is not None:
+                config = self.config.model_copy(update={"effort": None})
+                if not self._switch(self.model_name, config):
+                    return
+            self.io.show(
+                "Effort is no longer set: the model's own default holds. "
+                "/save keeps it for next time."
+            )
             return
         # The levels this model takes (see ``ModelConfig.efforts``).
         levels = self.config.efforts
