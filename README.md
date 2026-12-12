@@ -796,6 +796,7 @@ Lines that start with `/` are carried out by the program and never sent to the m
 | `/status` | the project, its ontologies and endpoints, as `semantic-agent status` shows them |
 | `/model`, `/model NAME` | list the models; go on with another one, which is given the conversation so far and a note that the model was changed |
 | `/model NAME MODEL-ID` | go on with another model that is reached the same way as `NAME`: another model of your ChatGPT plan, of the `codex` program, of the same server. `/model` lists the ones it can find out, under each model after `also:`: a plan's when you are signed in, a program's when it is installed, a server's and Anthropic's when they answer. For that, `/model` sends one small question to each server and, if a key is set, to Anthropic or OpenAI; none goes to a model |
+| `/effort` | the model in use, its provider, its effort, and the levels the effort can be set to; the first three lines are those `/config` begins with |
 | `/effort LEVEL` | how hard the model thinks: `low`, `medium`, `high`, `xhigh` or `max`; for a model at OpenAI or on a server of your own also `none` and `minimal`; for the `codex` program also `ultra`. `/effort off` takes the level off again, so that nothing is sent and the model's own default holds |
 | `/steps N` | how many steps the assistant may take per turn |
 | `/auto-memory`, `/auto-memory on`, `/auto-memory off` | whether the assistant may ask to verify a block by itself: on, whenever it finds one worth it; off, only when you have said so. You are asked either way |

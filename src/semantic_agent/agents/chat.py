@@ -141,6 +141,7 @@ Settings
   /model                 the models you can use; the one in use is marked
   /model NAME            go on with another model; it is given the conversation so far
   /model NAME MODEL-ID   go on with another model of the same kind: /model lists which
+  /effort                the model in use, its effort, and the levels it can be set to
   /effort LEVEL          how hard the model thinks: low, medium, high, xhigh or max; for a model
                          at OpenAI or on a server of your own also none and minimal; for
                          the codex program also ultra
@@ -183,7 +184,7 @@ _TOOLS_THAT_CHANGE_THE_PROJECT = ("add_ontology",)
 # The chat's own commands that are nothing without what follows them: an
 # id, a level, a number, a path. Typed alone, each is answered with how it
 # is typed (see ``_how_it_is_typed``).
-_NEED_SOMETHING = ("show", "accept", "reject", "verify", "unverify", "effort", "steps", "file")
+_NEED_SOMETHING = ("show", "accept", "reject", "verify", "unverify", "steps", "file")
 
 
 def _how_it_is_typed(word: str) -> str:
@@ -1078,8 +1079,11 @@ class ChatSession:
                 self._use_model(rest)
             else:
                 self._list_models()
-        elif word == "effort" and rest:
-            self._set_effort(rest)
+        elif word == "effort":
+            if rest:
+                self._set_effort(rest)
+            else:
+                self._show_effort()
         elif word == "steps" and rest:
             self._set_steps(rest)
         elif word == "auto-memory":
@@ -1604,13 +1608,57 @@ class ChatSession:
             )
             self._note(f"The user switched auto memory off. {_AUTO_MEMORY_IS_OFF}")
 
+    def _model_lines(self) -> list[str]:
+        """Return the lines that say which model is in use, its provider and its effort.
+
+        Both ``/config`` and ``/effort`` begin with them, so that the two
+        say the same thing in the same words::
+
+              model:      openai: gpt-4o, at OpenAI
+              provider:   openai
+              effort:     high
+
+        A chat without a model yet has one line, which says how to choose one.
+        """
+
+        if self.model_name is None or self.config is None:
+            return ["  model:      none chosen yet; choose one with /model NAME"]
+        config = self.config
+        if not config.efforts:
+            effort = "cannot be set for a model of a ChatGPT plan"
+        elif config.effort is None:
+            effort = "not set (the model's own default holds)"
+        else:
+            effort = config.effort
+        return [
+            # (`location` shows a password in an address as "***".)
+            f"  model:      {self.model_name}: {config.model}, at {config.location}",
+            f"  provider:   {config.provider}",
+            f"  effort:     {effort}",
+        ]
+
+    def _show_effort(self) -> None:
+        """Print the model in use, its effort, and the levels it can be set to.
+
+        The levels are those of the kind of model (see
+        ``ModelConfig.efforts``): the tool keeps no list for each model,
+        and says so.
+        """
+
+        for line in self._model_lines():
+            self.io.show(line)
+        if self.config is None or not self.config.efforts:
+            return  # no model yet, or one that has no such setting
+        levels = ", ".join(self.config.efforts)
+        self.io.show(f"  levels:     {levels} (not every model takes every level)")
+        self.io.show("Type /effort LEVEL to set one, or /effort off to take it off.")
+
     def _show_config(self) -> None:
         """Print the settings in use."""
 
-        if self.model_name is None or self.config is None:
-            self.io.show("  model:      none chosen yet; choose one with /model NAME")
-        else:
-            self.io.show(f"  model:      {self.model_name}: {describe_model(self.config)}")
+        for line in self._model_lines():
+            self.io.show(line)
+        if self.config is not None:
             if self.config.provider == "anthropic":
                 state = "on" if self.config.fallback else "off"
                 self.io.show(

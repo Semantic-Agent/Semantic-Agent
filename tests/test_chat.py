@@ -673,12 +673,6 @@ def test_a_command_that_only_looks_leaves_no_note_for_the_assistant(
         ("/reject", "Type /reject ID [reason] (reject a proposal)."),
         ("/verify", "Type /verify ID (keep a block in long-term memory)."),
         ("/unverify", "Type /unverify ID (take a verified block out of long-term memory again)."),
-        (
-            "/effort",
-            "Type /effort LEVEL (how hard the model thinks: low, medium, high, xhigh or max; "
-            "for a model at OpenAI or on a server of your own also none and minimal; "
-            "for the codex program also ultra).",
-        ),
         ("/steps", "Type /steps N (how many steps the assistant may take per turn)."),
         ("/file  ", "Type /file PATH (attach a file to your next message)."),
     ],
@@ -1311,6 +1305,57 @@ def test_effort_off_is_not_the_level_none(workspace: Workspace) -> None:
     assert models.configs[-1].effort is None
 
 
+def test_effort_typed_alone_shows_the_model_its_effort_and_the_levels(
+    two_models: Workspace,
+) -> None:
+    models = Models(claude=ScriptedProvider([]), local=ScriptedProvider([]))
+    person = Person()
+    chat = chat_with(two_models, models, person)
+
+    # No level is set for the model.
+    chat.handle("/effort")
+    assert person.shown == [
+        "  model:      claude: claude-opus-5-5, at Anthropic",
+        "  provider:   anthropic",
+        "  effort:     not set (the model's own default holds)",
+        "  levels:     low, medium, high, xhigh, max (not every model takes every level)",
+        "Type /effort LEVEL to set one, or /effort off to take it off.",
+    ]
+
+    # With a level, and for another kind of model, which has other levels.
+    chat.handle("/model local")
+    chat.handle("/effort minimal")
+    person.shown.clear()
+    chat.handle("/effort")
+    assert person.shown == [
+        "  model:      local: qwen, at http://localhost:8000/v1",
+        "  provider:   openai-compatible",
+        "  effort:     minimal",
+        "  levels:     none, minimal, low, medium, high, xhigh, max "
+        "(not every model takes every level)",
+        "Type /effort LEVEL to set one, or /effort off to take it off.",
+    ]
+    # /config says the same three lines, in the same words.
+    person.shown.clear()
+    chat.handle("/config")
+    assert person.shown[:3] == [
+        "  model:      local: qwen, at http://localhost:8000/v1",
+        "  provider:   openai-compatible",
+        "  effort:     minimal",
+    ]
+
+
+def test_effort_typed_alone_without_a_model_says_how_to_choose_one(
+    no_usual_model: Workspace,
+) -> None:
+    person = Person()
+    chat = chat_with(no_usual_model, Models(local=ScriptedProvider([])), person)
+
+    chat.handle("/effort")
+
+    assert person.shown == ["  model:      none chosen yet; choose one with /model NAME"]
+
+
 def test_effort_cannot_be_set_for_a_model_of_a_chatgpt_plan(workspace: Workspace) -> None:
     write_models_file(workspace.root, '[models.plan]\nprovider = "chatgpt"\nmodel = "gpt-plan"\n')
     models = Models(local=ScriptedProvider([]))
@@ -1324,6 +1369,14 @@ def test_effort_cannot_be_set_for_a_model_of_a_chatgpt_plan(workspace: Workspace
     # Taking a level off is answered as for any model: there is none.
     chat.handle("/effort off")
     assert person.shown[-1].startswith("Effort is no longer set: ")
+    # Typed alone, it says so for this model, and lists no levels.
+    person.shown.clear()
+    chat.handle("/effort")
+    assert person.shown == [
+        "  model:      plan: gpt-plan, at OpenAI (ChatGPT plan)",
+        "  provider:   chatgpt",
+        "  effort:     cannot be set for a model of a ChatGPT plan",
+    ]
 
 
 def test_effort_is_changed_for_a_model_at_openai_with_its_own_levels(
@@ -1409,7 +1462,13 @@ def test_config_shows_the_settings_in_use(two_models: Workspace) -> None:
 
     chat.handle("/config")
 
-    assert "  model:      claude: claude-opus-5-5, at Anthropic" in person.shown
+    # The model, its provider and its effort, each on a line of its own:
+    # the lines that /effort shows as well.
+    assert person.shown[:3] == [
+        "  model:      claude: claude-opus-5-5, at Anthropic",
+        "  provider:   anthropic",
+        "  effort:     not set (the model's own default holds)",
+    ]
     assert "  limits:     16 steps and 300 seconds per turn" in person.shown
     assert "  you:        ann (written into what you accept and verify)" in person.shown
     assert "  this chat:  not kept yet" in person.shown
