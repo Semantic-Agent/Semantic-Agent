@@ -356,9 +356,13 @@ def _checked_graph(
             )
             raise ProposalError(msg)
 
-        # The addition may also refer to a thing that was deleted after it
-        # was proposed: a new subclass of a class that another proposal has
-        # taken out since. Put in now, it would hang from nothing.
+    # What a proposal puts in may refer to a thing that was deleted after
+    # it was proposed: a new subclass of a class that another proposal has
+    # taken out since. Put in now, it would hang from nothing. That holds
+    # for an addition, and for a rewrite as well, which puts statements in
+    # too. The block a rewrite is based on does not show it: the block is
+    # about another thing, and says the same as before.
+    if proposal.kind in ("add", "replace"):
         deleted = _deleted_since(workspace, proposal, additions, changed)
         if deleted:
             named = [f"<{thing}>, which proposal {remover} took out" for thing, remover in deleted]
@@ -397,8 +401,9 @@ def _checked_graph(
 def _deleted_since(
     workspace: Workspace, proposal: Proposal, additions: Graph, changed: Graph
 ) -> list[tuple[str, str]]:
-    """Find the things an addition refers to that were deleted after it was proposed.
+    """Find the things a proposal newly refers to that were deleted after it was proposed.
 
+    The proposal is an addition or a rewrite: both put statements in.
     ``additions`` are the statements the proposal puts in, and ``changed`` is
     the ontology with them put in (what ``try_change`` returns).
 

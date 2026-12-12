@@ -660,6 +660,55 @@ def test_an_addition_is_refused_if_a_thing_it_refers_to_was_deleted_meanwhile(
     assert str(looked_at.value) == str(caught.value)
 
 
+def test_a_rewrite_is_refused_if_a_thing_it_newly_refers_to_was_deleted_meanwhile(
+    workspace: Workspace,
+) -> None:
+    # A rewrite puts statements in as well. Here it makes Novel a kind of
+    # Draft too. Before it is accepted, another proposal takes Draft out. The
+    # block about Novel is as it was, so it is not what shows the change.
+    novel = about(workspace, "Novel")
+    rewrite = propose_replace(
+        workspace, novel.id, novel.latest.content + "\n:Novel rdfs:subClassOf :Draft .\n"
+    )
+    removal = propose_remove(workspace, about(workspace, "Draft").id)
+    accept_proposal(workspace, removal.id)
+
+    with pytest.raises(ProposalError, match="no longer fits the ontology") as caught:
+        accept_proposal(workspace, rewrite.id)
+
+    # The same words as for an addition: the thing, and the proposal that took it out.
+    assert (
+        f"it refers to <{NS}Draft>, which proposal {removal.id} took out of 'library' "
+        "after this one was made"
+    ) in str(caught.value)
+    # Novel does not hang under a class that is no longer there.
+    assert records(workspace).classes[NS + "Novel"].parents == (NS + "Book",)
+    assert ProposalStore(workspace.proposals_dir).get(rewrite.id).status == "proposed"
+    # Looking at the proposal says the same, before an accept is tried.
+    with pytest.raises(ProposalError) as looked_at:
+        check_proposal(workspace, rewrite)
+    assert str(looked_at.value) == str(caught.value)
+
+
+def test_a_rewrite_may_newly_refer_to_a_thing_from_outside_the_ontology(
+    workspace: Workspace,
+) -> None:
+    # foaf:Document was never a class of the library: it is not "deleted".
+    # A removal is accepted in between, to see that it is not blamed.
+    novel = about(workspace, "Novel")
+    rewrite = propose_replace(
+        workspace,
+        novel.id,
+        novel.latest.content + "\n:Novel rdfs:subClassOf <http://xmlns.com/foaf/0.1/Document> .\n",
+    )
+    removal = propose_remove(workspace, about(workspace, "Draft").id)
+    accept_proposal(workspace, removal.id)
+
+    accept_proposal(workspace, rewrite.id)
+
+    assert "http://xmlns.com/foaf/0.1/Document" in records(workspace).classes[NS + "Novel"].parents
+
+
 def test_an_addition_may_refer_to_a_thing_from_outside_the_ontology(
     workspace: Workspace,
 ) -> None:
