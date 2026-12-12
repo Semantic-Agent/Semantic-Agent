@@ -186,20 +186,22 @@ def _class_in_full(record: ClassRecord, ontology: Ontology, hierarchy: Hierarchy
     for key in record.keys:
         _add_line(lines, "key", names_of(key))
 
-    # The properties that have this class as their domain, and the ones
-    # that have it as their range. Only those stated for this very class:
-    # what its superclasses have, it has too.
+    # The properties that have this class as their domain, each with its
+    # range, and the ones that have it as their range, each with its
+    # domain. Only those stated for this very class: what its superclasses
+    # have, it has too. Where a property states no other side, it is named
+    # alone.
     as_domain = []
     as_range = []
     for prop in ontology.properties.values():
         if record.iri in prop.domains:
-            target = ", ".join(names_of(prop.ranges)) or "anything"
-            as_domain.append(f"{short_name(prop.iri)} (to {target})")
+            its_range = ", ".join(names_of(prop.ranges))
+            as_domain.append(_with_the_other_side(prop.iri, "range", its_range))
         if record.iri in prop.ranges:
-            source = ", ".join(names_of(prop.domains)) or "anything"
-            as_range.append(f"{short_name(prop.iri)} (from {source})")
-    _add_line(lines, "properties from here", sorted(as_domain))
-    _add_line(lines, "properties to here", sorted(as_range))
+            its_domain = ", ".join(names_of(prop.domains))
+            as_range.append(_with_the_other_side(prop.iri, "domain", its_domain))
+    _add_line(lines, "domain of", sorted(as_domain))
+    _add_line(lines, "range of", sorted(as_range))
     if direct and (as_domain or as_range):
         lines.append("  (the properties of its superclasses apply to it as well)")
     return "\n".join(lines)
@@ -359,6 +361,15 @@ def texts_of(expressions: Sequence[Expression]) -> list[str]:
     """Turn each formula into readable text, e.g. "reviews some Paper"."""
 
     return [expression.text() for expression in expressions]
+
+
+def _with_the_other_side(property_iri: str, term: str, classes: str) -> str:
+    """Name a property with its other side: ``writes (range Book)``; ``writes`` if it has none."""
+
+    name = short_name(property_iri)
+    if classes:
+        return f"{name} ({term} {classes})"
+    return name
 
 
 def _name_and_label(

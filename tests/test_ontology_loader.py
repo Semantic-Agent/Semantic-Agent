@@ -320,7 +320,7 @@ def test_inspect_lists_classes_and_properties(tmp_path: Path) -> None:
     assert result.exit_code == 0
     assert "people: 2 classes, 3 properties, 0 individuals" in result.output
     # A class line, followed by an indented detail line.
-    assert f"  Author  <{AUTHOR}>\n      parents: Person\n" in result.output
+    assert f"  Author  <{AUTHOR}>\n      subclass of: Person\n" in result.output
     assert f"  Person  <{PERSON}>" in result.output
     assert (
         f"  knows (object)  <{KNOWS}>\n      domain: Person\n      range: Person\n" in result.output

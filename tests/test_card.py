@@ -203,7 +203,12 @@ def test_a_class_in_full(tmp_path: Path) -> None:
     assert "- every pizza of the restaurant by the harbour" in of_pizza
     assert "  subclasses: CheesyPizza, NamedPizza, OldPizza, SpicyPizza" in of_pizza
     assert "  descendants: 9 classes" in of_pizza
-    assert "  properties from here: hasTopping (to Topping)" in of_pizza
+    # The properties it is the domain of, each with its range; one that
+    # states no range would be named alone.
+    assert "  domain of: hasTopping (range Topping)" in of_pizza
+    assert "  domain of: hasPrice" in card_of(ontology, NS + "Food", "full").splitlines()
+    # The properties it is the range of, each with its domain.
+    assert "  range of: hasTopping (domain Pizza)" in card_of(ontology, NS + "Topping", "full")
     assert "  (the properties of its superclasses apply to it as well)" in of_pizza
 
 

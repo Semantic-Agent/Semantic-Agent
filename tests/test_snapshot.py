@@ -138,7 +138,7 @@ def test_inspect_and_schema_include_accepted_changes(tmp_path: Path) -> None:
     assert inspected.exit_code == 0
     assert "library: 3 classes" in inspected.output
     assert "Added statements: " in inspected.output
-    assert f"  Novel  <{NS}Novel>\n      parents: Book\n" in inspected.output
+    assert f"  Novel  <{NS}Novel>\n      subclass of: Book\n" in inspected.output
 
     schema = runner.invoke(app, ["schema", "library", "Novel", "--project", str(tmp_path)])
     assert schema.exit_code == 0

@@ -837,7 +837,7 @@ PRESS_LISTING = """\
 Imports (listed only, not loaded): http://example.org/base
 Classes:
   Author  <http://example.org/press#Author>
-      parents: Person
+      subclass of: Person
       subclass of: writes some Book
   Book  <http://example.org/press#Book>
       disjoint with: Person

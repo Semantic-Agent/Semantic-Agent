@@ -439,11 +439,11 @@ def test_describe_a_class(context: ToolContext) -> None:
     ]
     # What it is a subclass of, on one line: the named class, then the formula.
     assert "  subclass of: Person, writes some Book" in author
-    # The properties that start at the class, and where they lead.
-    assert "  properties from here: writes (to Book)" in author
+    # The properties it is the domain of, each with its range.
+    assert "  domain of: writes (range Book)" in author
     assert "  (the properties of its superclasses apply to it as well)" in author
     book = run(context, "describe_entity", ontology="library", entity="Book").text
-    assert "  properties to here: writes (from Author)" in book
+    assert "  range of: writes (domain Author)" in book
 
 
 def test_describe_a_property_and_an_individual(context: ToolContext) -> None:

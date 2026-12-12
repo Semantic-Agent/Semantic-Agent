@@ -445,7 +445,8 @@ def inspect_ontology(context: ToolContext, arguments: InspectOntologyArguments) 
     for record in ontology.classes.values():
         flag = "  [deprecated]" if record.deprecated else ""
         lines.append(f"  {record.label()}  <{record.iri}>{flag}")
-        _add_detail(lines, "parents", names_of(record.parents))
+        # Two lines with one title: the named classes, then the formulas.
+        _add_detail(lines, "subclass of", names_of(record.parents))
         _add_detail(lines, "subclass of", texts_of(record.superclass_expressions))
         _add_detail(lines, "equivalent to", texts_of(record.equivalent_to))
         _add_detail(lines, "disjoint with", names_of(record.disjoint_with))
@@ -458,7 +459,7 @@ def inspect_ontology(context: ToolContext, arguments: InspectOntologyArguments) 
         words = ", ".join([prop.kind, *prop.characteristics])
         flag = "  [deprecated]" if prop.deprecated else ""
         lines.append(f"  {prop.label()} ({words})  <{prop.iri}>{flag}")
-        _add_detail(lines, "parents", names_of(prop.parents))
+        _add_detail(lines, "subproperty of", names_of(prop.parents))
         _add_detail(lines, "domain", names_of(prop.domains) + texts_of(prop.domain_expressions))
         _add_detail(lines, "range", names_of(prop.ranges) + texts_of(prop.range_expressions))
         _add_detail(lines, "inverse of", names_of(prop.inverse_of))
@@ -477,7 +478,7 @@ def inspect_ontology(context: ToolContext, arguments: InspectOntologyArguments) 
 
 
 def _add_detail(lines: list[str], title: str, items: list[str]) -> None:
-    """Add one detail line of ``inspect_ontology``, e.g. "      parents: Person, Agent".
+    """Add one detail line of ``inspect_ontology``, e.g. "      subclass of: Person, Agent".
 
     The line starts six spaces in, so that it stands under the name of the
     thing it belongs to. Nothing is added when ``items`` is empty.
@@ -751,7 +752,7 @@ TOOLS = [
             "definition, what it is a subclass of (classes and formulas), its "
             "ancestors and subclasses, how many descendants it has, the formulas "
             "it is equivalent to, what it is disjoint with, and the properties "
-            "that have it as their domain or range; for a property its kind, "
+            "it is the domain or the range of; for a property its kind, "
             "what it is a subproperty of, its domain and range. "
             "The formulas are written in a readable form such as "
             "'hasTopping some TomatoTopping'. With 'size' it is said in one "
