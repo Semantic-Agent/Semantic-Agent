@@ -2459,34 +2459,43 @@ def test_ontologies_gives_each_ontology_a_line_with_its_size(project: Workspace)
 
 
 def test_search_takes_every_word_after_the_ontology_as_a_search_word(project: Workspace) -> None:
-    arguments: dict[str, object] = {"ontology": "library", "text": "no vel"}
+    arguments: dict[str, object] = {"ontology": "library", "text": "novel book"}
     expected = what_the_command_should_print(project, "search_entities", arguments)
 
-    # Two words, typed without quotes: a thing is found if both occur in its name.
-    typed = runner.invoke(app, ["search", "library", "no", "vel", "--project", str(project.root)])
+    # Two words, typed without quotes: a thing is found if it shares one of them.
+    typed = runner.invoke(
+        app, ["search", "library", "novel", "book", "--project", str(project.root)]
+    )
 
     assert typed.exit_code == 0
     assert typed.output == expected
-    assert typed.output == f"class  Novel  <{NOVEL}>\n"
+    # Each shares one word of the two, and the two words are as rare as each
+    # other: half. Things with the same score come in order of their names.
+    assert typed.output == f"0.50  class  Book  <{BOOK}>\n0.50  class  Novel  <{NOVEL}>\n"
 
 
 def test_search_says_how_to_see_more_in_the_readers_words(project: Workspace) -> None:
-    # "o" occurs in Book and in Novel; one of the two is shown.
-    arguments: dict[str, object] = {"ontology": "library", "text": "o", "limit": 1}
+    # Book and Novel each share a word with what is typed; one of the two is shown.
+    arguments: dict[str, object] = {"ontology": "library", "text": "book novel", "limit": 1}
     expected = what_the_command_should_print(project, "search_entities", arguments)
 
     typed = runner.invoke(
-        app, ["search", "library", "o", "--limit", "1", "--project", str(project.root)]
+        app,
+        ["search", "library", "book", "novel", "--limit", "1", "--project", str(project.root)],
     )
 
     assert typed.exit_code == 0
     assert typed.output == expected
     # A person is told the option ...
-    assert typed.output == (f"class  Book  <{BOOK}>\n... and 1 more; raise --limit to see them\n")
+    assert typed.output == (
+        f"0.50  class  Book  <{BOOK}>\n... and 1 more; raise --limit to see them\n"
+    )
     # ... and a model the argument.
     context = ToolContext(workspace=Workspace.load(project.root))
     for_a_model = default_registry().run(context, "search_entities", arguments)
-    assert for_a_model.text == (f"class  Book  <{BOOK}>\n... and 1 more; raise 'limit' to see them")
+    assert for_a_model.text == (
+        f"0.50  class  Book  <{BOOK}>\n... and 1 more; raise 'limit' to see them"
+    )
 
 
 def test_search_says_so_when_nothing_matches(project: Workspace) -> None:

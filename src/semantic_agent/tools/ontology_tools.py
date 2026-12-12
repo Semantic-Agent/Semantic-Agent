@@ -1,7 +1,7 @@
 """Tools for looking at an ontology, for writing one out as a file, and for taking one in.
 
 * ``list_ontologies``   which ontologies the workspace has
-* ``search_entities``   find classes, properties and individuals by name
+* ``search_entities``   find classes, properties and individuals by the words of their names
 * ``describe_entity``   everything the records say about one thing
 * ``class_tree``        the class hierarchy, or a part of it, as an indented tree
 * ``class_schema``      the JSON Schema of the Python class built for a class
@@ -51,6 +51,7 @@ from semantic_agent.ontology import (
 )
 from semantic_agent.ontology.formats import rdflib_format_of
 from semantic_agent.ontology.hierarchy import hierarchy_of
+from semantic_agent.ontology.index import score_as_text, word_index_of, words_of
 from semantic_agent.ontology.records import short_name
 from semantic_agent.ontology.tree import class_tree, classes_standing_alone
 from semantic_agent.state import add_ontology, name_to_add_as, shown_path
@@ -136,61 +137,51 @@ class SearchEntitiesArguments(Arguments):
     ontology: str = Field(description="Name of the ontology to search.")
     text: str = Field(
         description=(
-            "One or more words. A thing is found if every word occurs in its "
-            "name or in one of its labels. Upper and lower case do not matter."
+            "One or more words. Names are taken apart into words "
+            "(ConferenceMember: conference, member), so their order and the way "
+            "they are written do not matter. The beginning of a word counts too, "
+            "at half."
         )
     )
     limit: int = Field(default=20, ge=1, le=200, description="At most this many results.")
 
 
 def search_entities(context: ToolContext, arguments: SearchEntitiesArguments) -> str:
-    """Find classes, properties and individuals whose name or label contains the words."""
+    """Find classes, properties and individuals by the words of their name or labels.
+
+    The work is the word index's (``ontology/index.py``): it says what a
+    word is, which things share one with the text, and what score each has.
+    Here its findings are written as lines, the best first.
+    """
 
     ontology = context.workspace.load_snapshot(arguments.ontology).ontology
-    words = arguments.text.lower().split()
-    if not words:
+    if not words_of(arguments.text):
         msg = "give at least one word to search for"
         raise ToolError(msg)
 
-    # Go through every thing of the ontology and keep the ones that match.
-    # Each match is remembered with a rank, so that the best can come first.
-    found: list[tuple[int, str, str]] = []  # (rank, name, line to print)
-    every_record: list[tuple[str, Record]] = [
-        *[("class", record) for record in ontology.classes.values()],
-        *[("property", record) for record in ontology.properties.values()],
-        *[("individual", record) for record in ontology.individuals.values()],
-    ]
-    for sort, record in every_record:
-        name = short_name(record.iri)
-        # The texts a word may occur in: the name and every label.
-        texts = [name.lower()] + [label.text.lower() for label in record.labels]
-
-        matches = all(any(word in text for text in texts) for word in words)
-        if not matches:
-            continue
-
-        # Rank 0: the whole search text is exactly a name or label.
-        # Rank 1: a name or label starts with it.
-        # Rank 2: the words merely occur somewhere.
-        wanted = arguments.text.lower().strip()
-        if wanted in texts:
-            rank = 0
-        elif any(text.startswith(wanted) for text in texts):
-            rank = 1
-        else:
-            rank = 2
-
-        line = f"{sort}  {name}  <{record.iri}>"
-        labels = sorted({label.text for label in record.labels} - {name})
-        if labels:
-            line += "  labels: " + ", ".join(labels)
-        found.append((rank, name.lower(), line))
-
+    found = word_index_of(ontology, arguments.ontology).search(arguments.text)
     if not found:
         return f"Nothing in '{arguments.ontology}' matches '{arguments.text}'."
 
-    found.sort()  # by rank, then by name
-    lines = [line for _rank, _name, line in found[: arguments.limit]]
+    lines = []
+    for one in found[: arguments.limit]:
+        record: Record
+        if one.sort == "class":
+            record = ontology.classes[one.iri]
+        elif one.sort == "property":
+            record = ontology.properties[one.iri]
+        else:
+            record = ontology.individuals[one.iri]
+
+        # The score, the sort of thing, its name and IRI, and its labels
+        # where they say more than the name.
+        name = short_name(one.iri)
+        line = f"{score_as_text(one.score)}  {one.sort}  {name}  <{one.iri}>"
+        labels = sorted({label.text for label in record.labels} - {name})
+        if labels:
+            line += "  labels: " + ", ".join(labels)
+        lines.append(line)
+
     if len(found) > arguments.limit:
         # How to see the rest: an option for a person, an argument for a model.
         raise_it = context.words(for_a_person="raise --limit", for_a_model="raise 'limit'")
@@ -849,10 +840,11 @@ TOOLS = [
         effect="read",
         command="search",
         description=(
-            "Find classes, properties and individuals of an ontology by words "
-            "in their name or labels. Returns one line per match: its sort, "
-            "name, IRI and labels. Use this when you do not know the exact "
-            "name of something."
+            "Find classes, properties and individuals of an ontology by the "
+            "words of their name or labels. Returns one line per thing found, "
+            "the best first: a score from 0 to 1 (1: the same words), its sort, "
+            "name, IRI and labels. A thing is listed if it shares at least one "
+            "word. Use this when you do not know the exact name of something."
         ),
         parameters=SearchEntitiesArguments,
         handler=search_entities,

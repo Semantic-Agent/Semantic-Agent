@@ -379,28 +379,36 @@ def test_search_finds_things_by_words_in_names_and_labels(context: ToolContext) 
     by_other_language = run(context, "search_entities", ontology="library", text="personne")
     two_words = run(context, "search_entities", ontology="library", text="short book")
 
-    # The exact name comes before the name that merely contains the word.
+    # Each line starts with a score. The same words: 1. A name that has the
+    # word among others comes after, with less.
     assert by_name.text.splitlines() == [
-        f"class  Book  <{NS}Book>",
-        f"class  ShortStoryBook  <{NS}ShortStoryBook>  labels: Story collection",
+        f"1.00  class  Book  <{NS}Book>",
+        f"0.26  class  ShortStoryBook  <{NS}ShortStoryBook>  labels: Story collection",
     ]
-    assert f"<{NS}ShortStoryBook>" in by_label.text
-    assert by_other_language.text == f"class  Person  <{NS}Person>  labels: Personne"
-    assert two_words.text.startswith("class  ShortStoryBook")
+    # One word of the two of its label.
+    assert by_label.text == (
+        f"0.50  class  ShortStoryBook  <{NS}ShortStoryBook>  labels: Story collection"
+    )
+    assert by_other_language.text == f"1.00  class  Person  <{NS}Person>  labels: Personne"
+    # Two of the three words of ShortStoryBook; Book shares one of the two typed.
+    assert two_words.text.splitlines() == [
+        f"0.63  class  ShortStoryBook  <{NS}ShortStoryBook>  labels: Story collection",
+        f"0.41  class  Book  <{NS}Book>",
+    ]
 
 
 def test_search_finds_properties_and_individuals_too(context: ToolContext) -> None:
     assert run(context, "search_entities", ontology="library", text="writes").text == (
-        f"property  writes  <{NS}writes>"
+        f"1.00  property  writes  <{NS}writes>"
     )
     assert run(context, "search_entities", ontology="library", text="anna").text == (
-        f"individual  anna  <{NS}anna>"
+        f"1.00  individual  anna  <{NS}anna>"
     )
 
 
 def test_search_says_when_nothing_matches_or_more_is_left(context: ToolContext) -> None:
     nothing = run(context, "search_entities", ontology="library", text="pizza")
-    limited = run(context, "search_entities", ontology="library", text="o", limit=1)
+    limited = run(context, "search_entities", ontology="library", text="book", limit=1)
 
     assert nothing.ok
     assert nothing.text == "Nothing in 'library' matches 'pizza'."

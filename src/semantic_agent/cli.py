@@ -536,16 +536,24 @@ def search(
         list[str],
         typer.Argument(
             metavar="WORD...",
-            help="One or more words. A thing is found if every word occurs in its name or a label.",
+            help=(
+                "One or more words. A thing is found if its name or a label shares a word "
+                "with them; the beginning of a word counts too, at half."
+            ),
         ),
     ],
     limit: Annotated[int, typer.Option("--limit", help="At most this many results.")] = 20,
     workspace: ProjectDir = None,
 ) -> None:
-    """Find the classes, properties and individuals whose name or label holds the words.
+    """Find classes, properties and individuals by the words of their name or labels.
 
     Every word after the ontology's name is a search word; no quotes are
-    needed. Upper and lower case do not matter.
+    needed. Names are taken apart into words (ConferenceMember: conference,
+    member), so their order and the way they are written do not matter.
+
+    One line per thing found, the best first, with a score from 0 to 1 in
+    front: 1 means the same words. A thing is listed if it shares at least
+    one word.
     """
 
     # (The tool would refuse it too, in words about its argument; here it

@@ -116,7 +116,7 @@ def test_run_prints_the_result(workspace: Path) -> None:
     )
 
     assert result.exit_code == 0
-    assert result.output.strip() == "class  Novel  <http://example.org/lib#Novel>"
+    assert result.output.strip() == "1.00  class  Novel  <http://example.org/lib#Novel>"
 
 
 def run_tool_with(workspace: Path, *words: str) -> tuple[int, str]:
@@ -130,15 +130,18 @@ def test_run_takes_the_arguments_as_words_too(workspace: Path) -> None:
     code, output = run_tool_with(workspace, "search_entities", "ontology=library", "text=novel")
 
     assert code == 0
-    assert output.strip() == "class  Novel  <http://example.org/lib#Novel>"
+    assert output.strip() == "1.00  class  Novel  <http://example.org/lib#Novel>"
 
 
 def test_a_word_is_read_as_the_kind_of_value_its_argument_takes(workspace: Path) -> None:
     # `text` takes text, so "2" stays text; `limit` takes a number, so "1" is the number 1.
     as_text = run_tool_with(workspace, "search_entities", "ontology=library", "text=2")
-    as_number = run_tool_with(workspace, "search_entities", "ontology=library", "text=o", "limit=1")
+    # (Two words in one value: both Book and Novel share a word with them.)
+    as_number = run_tool_with(
+        workspace, "search_entities", "ontology=library", "text=book novel", "limit=1"
+    )
     not_a_number = run_tool_with(
-        workspace, "search_entities", "ontology=library", "text=o", "limit=few"
+        workspace, "search_entities", "ontology=library", "text=book", "limit=few"
     )
 
     assert as_text == (0, "Nothing in 'library' matches '2'.\n")
@@ -150,10 +153,10 @@ def test_a_word_is_read_as_the_kind_of_value_its_argument_takes(workspace: Path)
 
 
 def test_a_value_may_hold_an_equals_sign(workspace: Path) -> None:
-    code, output = run_tool_with(workspace, "search_entities", "ontology=library", "text=a=b")
+    code, output = run_tool_with(workspace, "search_entities", "ontology=library", "text=x=y")
 
     assert code == 0
-    assert output == "Nothing in 'library' matches 'a=b'.\n"
+    assert output == "Nothing in 'library' matches 'x=y'.\n"
 
 
 def test_a_word_that_names_no_argument_is_answered_with_what_to_type(workspace: Path) -> None:
@@ -252,7 +255,7 @@ def test_run_gives_the_same_result_however_the_project_is_named(
     named_as_a_dot = runner.invoke(app, [*command, "--project", "."])
     named_in_full = runner.invoke(app, [*command, "--project", str(workspace)])
 
-    assert found_by_itself.output.strip() == "class  Novel  <http://example.org/lib#Novel>"
+    assert found_by_itself.output.strip() == "1.00  class  Novel  <http://example.org/lib#Novel>"
     assert named_as_a_dot.output == found_by_itself.output
     assert named_in_full.output == found_by_itself.output
 

@@ -162,6 +162,25 @@ uv run semantic-agent describe people Author
 uv run semantic-agent tree people
 ```
 
+`search` finds things by the words of their names and labels. A name is taken apart into
+words: `ConferenceMember` gives `conference` and `member`, and `E22_Human-Made_Object` gives
+`e22`, `human`, `made` and `object`. So the order of the words, and the way they are written,
+do not matter. Every thing that shares at least one word with what you type is listed, the
+best first, with a score from 0 to 1 in front:
+
+```
+0.63  class  E22_Human-Made_Object  <http://www.cidoc-crm.org/cidoc-crm/E22_Human-Made_Object>  labels: ...
+0.31  property  P19i_was_made_for  <http://www.cidoc-crm.org/cidoc-crm/P19i_was_made_for>  labels: ...
+0.28  class  E19_Physical_Object  <http://www.cidoc-crm.org/cidoc-crm/E19_Physical_Object>  labels: ...
+```
+
+Those are the first lines of `search crm made object` for CIDOC-CRM. The score is the weight of the
+words that are shared, divided by the weight of all words of the two together; a word that is
+rare in the ontology weighs more than a common one. `1.00` stands only where the words are
+the same. The beginning of a word counts at half (`produc` finds `Production` with `0.50`);
+letters from the middle of a word (`duct`) find nothing. A thing has the score of its best
+name or label. `--limit` says how many things are listed, 20 unless you say otherwise.
+
 For a class, `describe` says where it stands in the hierarchy: its `parents`, its
 `ancestors` (every class above it, the nearest first), its `children`, and how many classes
 lie `below` it. No reasoner is used. A class is a kind of another where the file says so

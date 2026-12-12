@@ -146,7 +146,7 @@ def test_a_tool_can_be_called(workspace: Workspace) -> None:
     is_error, text = anyio.run(scenario)
 
     assert not is_error
-    assert text == f"class  Novel  <{NS}Novel>"
+    assert text == f"1.00  class  Novel  <{NS}Novel>"
 
 
 def test_a_failed_call_comes_back_as_an_explanation(workspace: Workspace) -> None:

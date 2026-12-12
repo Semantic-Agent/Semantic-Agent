@@ -531,8 +531,8 @@ def test_the_words_after_a_slash_are_read_as_a_terminal_reads_them(workspace: Wo
     chat.handle("/tool run search_entities ontology=library text=book")
 
     assert person.shown == [
-        "class  Novel  <http://example.org/lib#Novel>",
-        "class  Book  <http://example.org/lib#Book>",
+        "1.00  class  Novel  <http://example.org/lib#Novel>",
+        "1.00  class  Book  <http://example.org/lib#Book>",
     ]
 
 

@@ -175,7 +175,7 @@ def test_a_question_is_looked_up_and_answered(
     first, second = chat.record.steps
     (call,) = first.calls
     assert (call.name, call.arguments["text"], call.ok) == ("search_entities", "novel", True)
-    assert call.answer == f"class  Novel  <{NS}Novel>"
+    assert call.answer == f"1.00  class  Novel  <{NS}Novel>"
     assert (first.stop, second.stop) == ("tools", "end")
     assert second.reply == "Novel is a kind of Book."
     # And the program's model was given that same answer, through MCP.
@@ -568,7 +568,7 @@ def test_a_question_is_looked_up_and_answered_through_codex(
     assert (call.name, call.ok, call.answer) == (
         "search_entities",
         True,
-        f"class  Novel  <{NS}Novel>",
+        f"1.00  class  Novel  <{NS}Novel>",
     )
     assert second.reply == "Novel is a kind of Book."
     assert codex.seen("answer") == [{"what": "answer", "failed": False, "text": call.answer}]

@@ -115,7 +115,7 @@ def test_run_list_and_show(workspace: Workspace) -> None:
     assert "  goal:    Which books?" in shown
     assert "Your task:\n        Which books?" in shown  # what the model was sent
     assert 'calls search_entities {"ontology": "library", "text": "novel"}' in shown
-    assert f"-> ok: class  Novel  <{NS}Novel>" in shown
+    assert f"-> ok: 1.00  class  Novel  <{NS}Novel>" in shown
     assert "Outcome: finished" in shown
     assert '"answer": "Novel."' in shown
 
