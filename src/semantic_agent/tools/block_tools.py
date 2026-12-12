@@ -463,7 +463,9 @@ def _memory_brought_up_to_date(context: ToolContext) -> str:
 def _to_verify(context: ToolContext, arguments: VerifyBlockArguments) -> Question:
     """Say what verifying the block would do, as a question for the user.
 
-    The user is shown the block whole: they verify what they have read.
+    The user is shown the block whole: they verify what they have read. So
+    their yes holds for the version that is shown, and for no other: while
+    the question is open, another program may give the block a newer one.
     """
 
     store = BlockStore(context.workspace.blocks_dir)
@@ -474,6 +476,9 @@ def _to_verify(context: ToolContext, arguments: VerifyBlockArguments) -> Questio
         line=f"The assistant asks to verify {named}, which keeps it in long-term memory.",
         not_done=f"{named} was not verified, and is still working material.",
         undecided=f"{named} is still working material.",
+        subject=named,
+        # `model_copy(update=...)` makes a copy with one argument replaced.
+        said_yes_to=arguments.model_copy(update={"block": named}),
     )
 
 
@@ -488,6 +493,9 @@ def _to_unverify(context: ToolContext, arguments: UnverifyBlockArguments) -> Que
         line=f"The assistant asks to take {named} out of long-term memory.",
         not_done=f"{named} was not taken out, and is still verified.",
         undecided=f"{named} is still verified.",
+        subject=named,
+        # The yes holds for the version that is shown (see ``_to_verify``).
+        said_yes_to=arguments.model_copy(update={"block": named}),
     )
 
 

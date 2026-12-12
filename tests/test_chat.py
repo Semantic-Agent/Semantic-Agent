@@ -33,7 +33,14 @@ from semantic_agent.agents import (
 from semantic_agent.agents.chat import ChatIO, ChatSession, latest_chat
 from semantic_agent.agents.provider import Usage
 from semantic_agent.agents.scripted import ScriptedProvider, calls, says
-from semantic_agent.blocks import Block, BlockStore, block_as_text, verify_block, write_block
+from semantic_agent.blocks import (
+    Block,
+    BlockStore,
+    block_as_text,
+    revise_block,
+    verify_block,
+    write_block,
+)
 from semantic_agent.cli import app
 from semantic_agent.cli_chat import _TurnDisplay, run_command_in_chat
 from semantic_agent.ontology.formats import write_safely
@@ -2735,6 +2742,71 @@ def test_the_assistant_asks_to_take_a_block_out_of_the_memory(workspace: Workspa
     assert not version.verified
     # Nothing is kept of a verification that was taken back.
     assert (version.verified_by, version.asked_by, version.mode) == ("", "", "")
+
+
+class RevisesWhileAsked(Person):
+    """A person who answers yes, while another program gives the block a new version.
+
+    The question of a tool is open for as long as the person thinks. This
+    stands in for a second chat, or a command in another terminal, that
+    changes the same block in that time.
+    """
+
+    def __init__(self, workspace: Workspace, block_id: str) -> None:
+        super().__init__(answers=["yes"])
+        self._store = BlockStore(workspace.blocks_dir)
+        self._block_id = block_id
+
+    def ask(self, question: str) -> str:
+        revise_block(self._store, self._block_id, text="Books are bound, and some are sewn.")
+        return super().ask(question)
+
+
+def test_a_yes_verifies_the_version_that_was_shown_and_no_newer_one(
+    workspace: Workspace, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG, logger="semantic_agent.tools.registry")
+    note = a_note_about_books(workspace)
+    shown = note.latest.version
+    # The assistant names the block alone, which means its latest version.
+    model = ScriptedProvider([calls(("verify_block", {"block": note.id})), says("It is kept.")])
+    person = RevisesWhileAsked(workspace, note.id)
+    chat = start_chat(workspace, model, person)
+
+    chat.handle("Keep the note about books.")
+
+    # The person read "Books are bound." and said yes to that.
+    assert block_as_text(note, note.latest) in person.shown
+    earlier, newer = BlockStore(workspace.blocks_dir).get(note.id).versions
+    assert (earlier.version, earlier.verified_by) == (shown, "ann")
+    # The version that came while they were asked was never shown to them.
+    assert newer.version != shown
+    assert not newer.verified
+    assert model.sent[1].answers[0].text == (
+        f"Verified {note.id}@{shown}: it is kept in long-term memory."
+    )
+    # The debug log says which version the yes held for.
+    assert (f"the user's yes to verify_block holds for what was shown: {note.id}@{shown}") in [
+        record.getMessage() for record in caplog.records
+    ]
+
+
+def test_a_yes_takes_the_mark_off_the_version_that_was_shown(workspace: Workspace) -> None:
+    note = a_note_about_books(workspace)
+    shown = note.latest.version
+    verify_block(BlockStore(workspace.blocks_dir), note.id, by="ann")
+    model = ScriptedProvider([calls(("unverify_block", {"block": note.id})), says("Done.")])
+    chat = start_chat(workspace, model, RevisesWhileAsked(workspace, note.id))
+
+    chat.handle("Take the note about books out of the memory.")
+
+    earlier, newer = BlockStore(workspace.blocks_dir).get(note.id).versions
+    assert earlier.version == shown
+    assert not earlier.verified  # the one that was shown
+    assert not newer.verified  # and the newer one was never verified
+    assert model.sent[1].answers[0].text == (
+        f"No longer verified: {note.id}@{shown} is working material again."
+    )
 
 
 def test_a_verification_the_assistant_asked_for_says_so_when_shown(workspace: Workspace) -> None:

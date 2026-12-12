@@ -221,6 +221,12 @@ class Question:
     not_done: str
     undecided: str  # what holds if the user does not decide: "p-1 is still open."
     subject: str = ""  # the id of what the question is about, such as p-1, if it has one
+    # The arguments the tool is run with after a yes, where they must be more
+    # exact than those it was asked with. A model may name a block alone,
+    # which means its latest version; the user is shown one version, and it
+    # is that one their yes holds for, also if the block has a newer one by
+    # the time they answer. ``None``: the arguments as they were asked.
+    said_yes_to: Any = None
 
 
 @dataclass(frozen=True)
@@ -427,7 +433,7 @@ class ToolRegistry:
         # with the user's yes. Whatever else the user answers, the tool is
         # not run, and the model is told what the user said.
         if context.mode is not None and not context.read_by_a_person:
-            not_run = _the_users_answer(tool, context, checked)
+            not_run, checked = _the_users_answer(tool, context, checked)
             if not_run is not None:
                 return ToolResult(ok=False, text=not_run)
 
@@ -499,12 +505,15 @@ _YES = ("y", "yes")
 _NO = ("n", "no")
 
 
-def _the_users_answer(tool: Tool, context: ToolContext, arguments: Any) -> str | None:
-    """Ask the user about a tool of the level "ask". Return None if they said yes.
+def _the_users_answer(tool: Tool, context: ToolContext, arguments: Any) -> tuple[str | None, Any]:
+    """Ask the user about a tool of the level "ask".
 
-    Otherwise the tool is not to be run, and what is returned is what the
-    model is told: that the user said no, did not decide, or wrote
-    something else, with their words.
+    Returns two things. The first is ``None`` if the tool is to be run: the
+    user said yes, or the tool needs no yes. Otherwise it is what the model
+    is told: that the user said no, did not decide, or wrote something
+    else, with their words. The second is the arguments to run the tool
+    with: those it was asked with, or, after a yes, what the user was
+    shown and said yes to (``Question.said_yes_to``).
 
     A yes holds for this one call. The next call of the same tool is asked
     about again.
@@ -516,13 +525,13 @@ def _the_users_answer(tool: Tool, context: ToolContext, arguments: Any) -> str |
 
     assert context.mode is not None
     if level_of(tool, context.mode, context.workspace.config.levels) != "ask":
-        return None
+        return None, arguments
 
     if context.ask is None:
         nobody = f"{tool.name} needs the user's yes, and the user cannot be asked here."
         if tool.command:
             nobody += f" The user can do it with 'semantic-agent {tool.command}'"
-        return nobody
+        return nobody, arguments
 
     if tool.question is None:
         # A tool that is built free, and asks because the project's
@@ -534,18 +543,26 @@ def _the_users_answer(tool: Tool, context: ToolContext, arguments: Any) -> str |
         except SemanticAgentError as error:
             # What the tool was asked to do cannot be said, so it cannot be
             # done either: the proposal it names is not there, for example.
-            return error.for_a_model or str(error)
+            return error.for_a_model or str(error), arguments
 
     typed = context.ask(question).strip()
     answer = typed.lower()  # "Yes" and "yes" are the same answer
     log.debug("asked the user about %s; the answer was '%s'", tool.name, typed)
     if answer in _YES:
-        return None
+        if question.said_yes_to is not None and question.said_yes_to != arguments:
+            # The yes is for what was shown, which is more exact than what
+            # was asked: one version of a block, where the block was named.
+            log.debug(
+                "the user's yes to %s holds for what was shown: %s", tool.name, question.subject
+            )
+            return None, question.said_yes_to
+        return None, arguments
     if answer in _NO:
-        return f"The user said no: {question.not_done}"
+        return f"The user said no: {question.not_done}", arguments
     if not typed:
-        return f"The user did not decide: {question.undecided}"
-    return f'The user did not say yes, and wrote: "{typed}". {_as_a_sentence(question.not_done)}'
+        return f"The user did not decide: {question.undecided}", arguments
+    not_done = _as_a_sentence(question.not_done)
+    return f'The user did not say yes, and wrote: "{typed}". {not_done}', arguments
 
 
 def _as_a_sentence(text: str) -> str:
