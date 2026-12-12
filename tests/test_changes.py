@@ -8,7 +8,7 @@ original file must never change. See ``ontology/changes.py``.
 from pathlib import Path
 
 import pytest
-from rdflib import Graph, URIRef
+from rdflib import Graph, Literal, URIRef
 
 from semantic_agent.ontology import (
     OntologyError,
@@ -93,6 +93,26 @@ def test_read_turtle_refuses_a_relative_iri(library: Library) -> None:
 
     with pytest.raises(OntologyError, match="relative IRI <#Essay>"):
         read_turtle("<#Essay> a owl:Class .", graph)
+
+
+def test_read_turtle_refuses_a_relative_iri_as_the_type_of_a_value(library: Library) -> None:
+    graph, _fingerprint = load_graph(library.source)
+
+    # The type of a value is an IRI too. Not refused, it would be saved in a
+    # proposal with the made-up address the text is read with.
+    with pytest.raises(OntologyError) as refused:
+        read_turtle(':Book :pages "12"^^<#count> .', graph)
+    assert str(refused.value) == (
+        "the Turtle text uses the relative IRI <#count>; "
+        "write a full IRI or a prefixed name instead"
+    )
+
+    # A type written in full is taken, and kept as it is written.
+    statements = read_turtle(':Book :pages "12"^^<http://example.org/lib#count> .', graph)
+    (value,) = statements.objects()
+    assert isinstance(value, Literal)
+    assert str(value.datatype) == "http://example.org/lib#count"
+    assert "relative.invalid" not in statements.serialize(format="turtle")
 
 
 def test_try_change_leaves_the_ontology_as_it_is(library: Library) -> None:

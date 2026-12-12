@@ -32,13 +32,13 @@ of proposals (``proposals/``).
 import logging
 from pathlib import Path
 
-from rdflib import Graph, URIRef
+from rdflib import Graph
 
 from semantic_agent.debug import DETAIL
 from semantic_agent.ontology.classes import build_class_core
 from semantic_agent.ontology.formats import OntologyError, write_safely
 from semantic_agent.ontology.formulas import NOT_KEPT_AS_TURTLE, kept_as_turtle
-from semantic_agent.ontology.graph import load_graph
+from semantic_agent.ontology.graph import load_graph, relative_iris
 from semantic_agent.ontology.loader import read_records
 from semantic_agent.ontology.records import same_records
 from semantic_agent.ontology.removals import (
@@ -85,15 +85,16 @@ def read_turtle(text: str, ontology: Graph) -> Graph:
         msg = f"the Turtle text cannot be read: {error}"
         raise OntologyError(msg) from error
 
-    for triple in statements:
-        for term in triple:
-            if isinstance(term, URIRef) and term.startswith(_RELATIVE_BASE):
-                relative = term[len(_RELATIVE_BASE) :]
-                msg = (
-                    f"the Turtle text uses the relative IRI <{relative}>; "
-                    "write a full IRI or a prefixed name instead"
-                )
-                raise OntologyError(msg)
+    # A relative IRI anywhere in the text is refused: as a thing, and as the
+    # type of a value ("12"^^<#count>). The same look as an ontology file gets.
+    relative = relative_iris(statements, _RELATIVE_BASE)
+    if relative:
+        # `min` picks the same one every time, so the message does not vary.
+        msg = (
+            f"the Turtle text uses the relative IRI <{min(relative)}>; "
+            "write a full IRI or a prefixed name instead"
+        )
+        raise OntologyError(msg)
 
     # Give the result the same prefixes, so that it is written out with the
     # same short names.

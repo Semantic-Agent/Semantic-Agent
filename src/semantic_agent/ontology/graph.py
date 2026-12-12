@@ -245,6 +245,26 @@ def _refuse_named_graphs(source: Path, graph: Graph) -> None:
             raise OntologyError(msg)
 
 
+def relative_iris(graph: Graph, base: str) -> set[str]:
+    """Return the relative IRIs in ``graph``, each as it was written: ``#Book``.
+
+    ``graph`` was read with ``base`` as the address that a relative IRI is
+    completed with, so every such IRI begins with it. Both an ontology file
+    and Turtle text handed to the tool (``read_turtle`` in ``changes.py``)
+    are looked through with this function, so that the two never differ in
+    what they notice.
+    """
+
+    relative = set()
+    for triple in graph:
+        for term in triple:
+            # The type of a value, as in "12"^^<#count>, is an IRI too.
+            iri = term.datatype if isinstance(term, Literal) else term
+            if isinstance(iri, URIRef) and iri.startswith(base):
+                relative.add(iri[len(base) :])
+    return relative
+
+
 def _refuse_relative_iris(source: Path, graph: Graph) -> None:
     """Refuse an ontology file whose relative IRIs have nothing to be relative to.
 
@@ -262,13 +282,7 @@ def _refuse_relative_iris(source: Path, graph: Graph) -> None:
             says how to give the file a base.
     """
 
-    relative = set()
-    for triple in graph:
-        for term in triple:
-            # The type of a value, as in "12"^^<#count>, is an IRI too.
-            iri = term.datatype if isinstance(term, Literal) else term
-            if isinstance(iri, URIRef) and iri.startswith(RELATIVE_BASE):
-                relative.add(iri[len(RELATIVE_BASE) :])
+    relative = relative_iris(graph, RELATIVE_BASE)
     if not relative:
         return
 
