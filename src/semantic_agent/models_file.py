@@ -35,6 +35,8 @@ How the parts fit together:
 * ``open_models_file`` and ``save_models_file`` are for changing one table
   and keeping the rest of the file, comments included (``/save`` in a chat,
   and 'semantic-agent chatgpt login').
+* ``save_with_settings`` writes a models file and the settings file beside
+  it as one step: both, or neither (``/save``).
 * ``write_models_starter`` writes the file a person starts from.
 
 The error a mistake in the file is said with is the caller's: a
@@ -49,6 +51,7 @@ import tomllib
 from typing import TYPE_CHECKING, Any
 
 from semantic_agent.lock import project_lock
+from semantic_agent.ontology.changes import contents_of, put_back
 from semantic_agent.ontology.formats import read_text_file, write_safely
 from semantic_agent.settings import DEFAULT_MODEL_ID, MODELS_FILE_NAME
 
@@ -194,6 +197,62 @@ def save_models_file(path: Path, document: Any) -> None:
     # The names only: a table can hold the address of a server.
     names = ", ".join(sorted(document.get("models", {}))) or "none"
     log.debug("wrote the models file %s: models %s", path, names)
+
+
+def save_with_settings(
+    models_path: Path,
+    models_document: Any | None,
+    settings_path: Path,
+    settings_text: str,
+    error: type[SemanticAgentError],
+) -> None:
+    """Write a models file and the settings file beside it: both, or neither.
+
+    ``/save`` in a chat changes two files, the model's table in the one and
+    which model agents use in the other. The models file is written first.
+    If the settings file then cannot be written, the models file is made
+    what it was, or taken away again if it was not there before: half a
+    save would leave a table that nothing names, or one changed without
+    anybody having been told. Accepting a proposal treats its files the
+    same way (``proposals/decide.py``).
+
+    ``models_document`` is the changed models file, or ``None`` if only
+    the settings file is to be written. The caller holds the lock of the
+    folder.
+
+    Raises:
+        OSError: if a file cannot be written. Both are then as they were.
+        error: if the settings file could not be written and the models
+            file could not be put back either. The message names the file
+            that is left changed.
+    """
+
+    before = contents_of(models_path)
+    if models_document is not None:
+        save_models_file(models_path, models_document)
+    try:
+        write_safely(settings_path, settings_text.encode("utf-8"))
+    except BaseException as failure:
+        # The write failed, or the person pressed Ctrl-C (`BaseException`
+        # covers both). The models file is put back if it is no longer
+        # what it was.
+        if contents_of(models_path) != before:
+            try:
+                put_back(models_path, before)
+            except OSError as problem:
+                msg = (
+                    f"cannot write {settings_path}: {failure}. And {models_path}, which was "
+                    f"written first, could not be put back as it was: {problem}. It is left "
+                    "changed: look at the table of the model in it"
+                )
+                raise error(msg) from failure
+            log.debug(
+                "the settings file %s could not be written: the models file %s is put back "
+                "as it was",
+                settings_path,
+                models_path,
+            )
+        raise  # pass the same error on to the caller
 
 
 def write_models_starter(

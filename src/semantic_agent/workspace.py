@@ -99,11 +99,11 @@ from semantic_agent.models_file import (
     models_file_beside,
     open_models_file,
     read_models_file,
-    save_models_file,
+    save_with_settings,
     write_models_starter,
 )
 from semantic_agent.ontology import Snapshot, load_graph, load_snapshot
-from semantic_agent.ontology.formats import read_text_file, write_safely
+from semantic_agent.ontology.formats import read_text_file
 from semantic_agent.settings import (
     BUILT_IN,
     PROGRAM_MODELS,
@@ -1199,9 +1199,9 @@ def save_settings(
     comments and layout included.
 
     Raises:
-        ManifestError: if a file cannot be read, or the settings would not
-            be valid afterwards. In both cases the files are left as they
-            were.
+        ManifestError: if a file cannot be read or written, or the settings
+            would not be valid afterwards. In each case both files are left
+            as they were (see ``save_with_settings`` in ``models_file.py``).
         SystemConfigError: if the system settings file has a mistake. The
             project's files are then left as they were too.
     """
@@ -1257,9 +1257,18 @@ def save_settings(
 
         # The models file is written only if it declares the model: a
         # project that leaves the model to the system gets no file for it.
-        if model_name in models_now:
-            save_models_file(workspace.models_file, models_document)
-        write_safely(workspace.manifest, tomlkit.dumps(document).encode("utf-8"))
+        # The two files are written as one step: both, or neither.
+        try:
+            save_with_settings(
+                workspace.models_file,
+                models_document if model_name in models_now else None,
+                workspace.manifest,
+                tomlkit.dumps(document),
+                ManifestError,
+            )
+        except OSError as error:
+            msg = f"cannot write {workspace.manifest}: {error.strerror or error}"
+            raise ManifestError(msg) from error
         log.debug(
             "wrote the agent settings into the manifest %s: model %s, max_steps %d",
             workspace.manifest,

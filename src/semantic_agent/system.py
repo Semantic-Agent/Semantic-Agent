@@ -63,6 +63,7 @@ from semantic_agent.models_file import (
     open_models_file,
     read_models_file,
     save_models_file,
+    save_with_settings,
     write_models_starter,
 )
 from semantic_agent.ontology.formats import read_text_file, write_safely
@@ -340,8 +341,10 @@ def save_system_settings(
             changed = SystemConfig.read(
                 document.unwrap(), path, models_document.unwrap().get("models", {})
             )
-            save_models_file(models_path, models_document)
-            write_safely(path, tomlkit.dumps(document).encode("utf-8"))
+            # The two files are written as one step: both, or neither.
+            save_with_settings(
+                models_path, models_document, path, tomlkit.dumps(document), SystemConfigError
+            )
             log.debug("wrote the system settings file %s: %s", path, tables_in_short(changed))
     except ValidationError as error:
         msg = f"invalid settings in {path}:\n{describe_problems(error)}"

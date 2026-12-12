@@ -7,6 +7,7 @@ without a real model.
 """
 
 import io
+import logging
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -35,6 +36,7 @@ from semantic_agent.agents.scripted import ScriptedProvider, calls, says
 from semantic_agent.blocks import Block, BlockStore, block_as_text, verify_block, write_block
 from semantic_agent.cli import app
 from semantic_agent.cli_chat import _TurnDisplay, run_command_in_chat
+from semantic_agent.ontology.formats import write_safely
 from semantic_agent.proposals import Proposal, ProposalStore, proposal_as_text, read_change_log
 from semantic_agent.settings import CLAUDE_EFFORTS, OPENAI_EFFORTS, ModelConfig
 from semantic_agent.system import load_system_config, system_config_path, system_models_path
@@ -1605,6 +1607,112 @@ def test_save_project_writes_a_table_for_the_built_in_model(workspace: Workspace
     name, config = Workspace.load(workspace.root).model()
     assert (name, config.model, config.effort) == ("claude", "claude-opus-5-5", "low")
     assert Workspace.load(workspace.root).settings.origins["models.claude"] == "project"
+
+
+def refuse_to_write(monkeypatch: pytest.MonkeyPatch, settings_file: Path) -> None:
+    """Make the write of ``settings_file`` fail, as a full disk would; every other write works.
+
+    ``/save`` writes two files, the models file first (``save_with_settings``
+    in ``models_file.py``). This lets the second write fail after the first.
+    """
+
+    def write(target: Path, content: bytes) -> None:
+        if target.resolve() == settings_file.resolve():
+            raise OSError(28, "No space left on device")
+        write_safely(target, content)
+
+    monkeypatch.setattr("semantic_agent.models_file.write_safely", write)
+
+
+def test_a_save_that_fails_half_way_leaves_both_of_the_systems_files_as_they_were(
+    two_models: Workspace,
+    system_home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.DEBUG, logger="semantic_agent.models_file")
+    settings_file, models = system_home / "config.toml", system_home / "models.toml"
+    settings_file.write_text("# my settings\n[agents]\nmax_steps = 30\n", encoding="utf-8")
+    models.write_text(
+        '# my models\n[models.other]\nprovider = "anthropic"\nmodel = "claude-opus-5-5"\n',
+        encoding="utf-8",
+    )
+    before = (settings_file.read_bytes(), models.read_bytes())
+    person = Person()
+    chat = chat_with(Workspace.load(two_models.root), Models(claude=ScriptedProvider([])), person)
+    refuse_to_write(monkeypatch, settings_file)
+
+    chat.handle("/save")
+
+    assert person.shown[-1] == (
+        f"Error: cannot edit {settings_file}: [Errno 28] No space left on device"
+    )
+    # The models file was written first, with the model's table; it is put back.
+    assert (settings_file.read_bytes(), models.read_bytes()) == before
+    # The debug log says what was done about it, with the two paths and nothing
+    # of what the files hold. (A failed write cannot be had by running a
+    # command, so the line is read where it is written.)
+    assert (
+        f"the settings file {settings_file} could not be written: the models file "
+        f"{models} is put back as it was"
+    ) in [record.getMessage() for record in caplog.records]
+
+
+def test_a_save_that_fails_half_way_takes_a_new_models_file_away_again(
+    two_models: Workspace, system_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Neither of the system's files is there yet.
+    settings_file, models = system_home / "config.toml", system_home / "models.toml"
+    person = Person()
+    chat = chat_with(two_models, Models(claude=ScriptedProvider([])), person)
+    refuse_to_write(monkeypatch, settings_file)
+
+    chat.handle("/save")
+
+    assert person.shown[-1].startswith(f"Error: cannot edit {settings_file}: ")
+    assert not models.exists()
+    assert not settings_file.exists()
+
+
+def test_a_save_project_that_fails_half_way_leaves_both_of_the_projects_files_as_they_were(
+    two_models: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    manifest, models = two_models.manifest, two_models.models_file
+    before = (manifest.read_bytes(), models.read_bytes())
+    person = Person()
+    chat = chat_with(two_models, Models(claude=ScriptedProvider([])), person)
+    chat.handle("/effort high")  # so that /save has a table to change
+    refuse_to_write(monkeypatch, manifest)
+
+    chat.handle("/save project")
+
+    assert person.shown[-1] == f"Error: cannot write {manifest}: No space left on device"
+    assert (manifest.read_bytes(), models.read_bytes()) == before
+
+
+def test_a_save_says_so_when_the_models_file_cannot_be_put_back_either(
+    two_models: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    manifest, models = two_models.manifest, two_models.models_file
+    person = Person()
+    chat = chat_with(two_models, Models(claude=ScriptedProvider([])), person)
+    chat.handle("/effort high")
+    refuse_to_write(monkeypatch, manifest)
+
+    def cannot_put_back(_path: Path, _contents: bytes | None) -> None:
+        raise OSError(13, "Permission denied")
+
+    monkeypatch.setattr("semantic_agent.models_file.put_back", cannot_put_back)
+
+    chat.handle("/save project")
+
+    # The error names the file that is left changed.
+    assert person.shown[-1] == (
+        f"Error: cannot write {manifest}: [Errno 28] No space left on device. And {models}, "
+        "which was written first, could not be put back as it was: [Errno 13] Permission "
+        "denied. It is left changed: look at the table of the model in it"
+    )
+    assert 'effort = "high"' in models.read_text(encoding="utf-8")
 
 
 def test_save_project_does_not_copy_a_model_of_the_system(
