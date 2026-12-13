@@ -341,10 +341,42 @@ def test_a_profile_named_for_one_run_and_not_there_is_refused_too(tmp_path: Path
         switches_of(workspace)
 
     message = str(refused.value)
+    # There is no profile to name: it says to make one, and how.
     assert message.startswith(
         "there is no profile called 'reading' (named by --profile). "
-        "There are no profiles yet. Name one of them, or leave --profile out."
+        "There are no profiles yet. Make one first, or leave --profile out."
     )
+    assert message.endswith("'semantic-agent switches --create --profile NAME' makes one")
+
+
+def test_a_profile_that_is_not_there_names_the_ones_that_are(tmp_path: Path) -> None:
+    a_project(tmp_path)
+    workspace = Workspace.load(tmp_path, profile="reading")
+    workspace.profiles_dir.mkdir(parents=True)
+    (workspace.profiles_dir / "matching.toml").write_text('others = "on"\n', encoding="utf-8")
+
+    with pytest.raises(SwitchesError) as refused:
+        switches_of(workspace)
+
+    assert str(refused.value).startswith(
+        "there is no profile called 'reading' (named by --profile). "
+        "Profiles: matching. Name one of them, or leave --profile out."
+    )
+
+
+def test_a_manifest_that_names_a_profile_where_there_is_none_says_to_make_one(
+    tmp_path: Path,
+) -> None:
+    a_project(tmp_path, '\n[switches]\nprofile = "matching"\n')
+    workspace = Workspace.load(tmp_path)
+
+    with pytest.raises(SwitchesError) as refused:
+        switches_of(workspace)
+
+    assert (
+        "There are no profiles yet. Make one first, or go back to the project's own "
+        "switches with 'semantic-agent switches --use-none'."
+    ) in str(refused.value)
 
 
 def test_a_profile_cannot_be_called_by_a_path(tmp_path: Path) -> None:

@@ -387,15 +387,23 @@ def _the_profile(workspace: Workspace, name: str, named_by: str) -> Path:
     if name in there_are:
         return there_are[name]
 
+    # What there is to choose from, and the two ways on: another profile, or
+    # none. Where there is no profile at all, "name one of them" would ask
+    # for what cannot be done: the first way is then to make one, and the
+    # end of the message says how.
     if there_are:
         listed = "Profiles: " + ", ".join(there_are)
+        another = "Name one of them"
+        with_the_command = " with 'semantic-agent switches --use NAME'"
     else:
         listed = "There are no profiles yet"
+        another = "Make one first"
+        with_the_command = ""
     if named_by == "--profile":
-        way_on = "Name one of them, or leave --profile out"
+        way_on = f"{another}, or leave --profile out"
     else:
         way_on = (
-            "Name one of them with 'semantic-agent switches --use NAME', or go back to "
+            f"{another}{with_the_command}, or go back to "
             "the project's own switches with 'semantic-agent switches --use-none'"
         )
     msg = (
