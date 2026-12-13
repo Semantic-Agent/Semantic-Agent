@@ -27,6 +27,7 @@ from semantic_agent.agents import (
     provider_for,
     run_agent,
 )
+from semantic_agent.agents.catalog import switches_in_words
 from semantic_agent.agents.describe import (
     agent_as_text,
     agent_called,
@@ -161,6 +162,11 @@ def agent_run(
 
     # Say where the workspace's data is about to be sent, before anything is sent.
     typer.echo(f"Running {agent.name} with model {model_in_words(model_name, config, effort)}.")
+    # Which profile is in use, and which of the agent's tools are off:
+    # a run with a profile must not look like a run without one.
+    switched = switches_in_words(agent, default_registry(), switches)
+    if switched:
+        typer.echo(f"Switches: {switched}")
     typer.echo("")
 
     limits = Limits(

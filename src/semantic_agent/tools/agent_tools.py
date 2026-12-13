@@ -154,6 +154,7 @@ def run_agent_tool(context: ToolContext, arguments: RunAgentArguments) -> str:
     """
 
     from semantic_agent.agents import providers
+    from semantic_agent.agents.catalog import switches_in_words
     from semantic_agent.agents.describe import model_in_words, outcome_as_lines, step_as_lines
     from semantic_agent.agents.loop import run_agent
     from semantic_agent.tools import default_registry
@@ -165,6 +166,9 @@ def run_agent_tool(context: ToolContext, arguments: RunAgentArguments) -> str:
     context.show_line(
         f"Running {agent.name} with model {model_in_words(model_name, config, arguments.effort)}."
     )
+    switched = switches_in_words(agent, default_registry(), switches)
+    if switched:
+        context.show_line(f"Switches: {switched}")
     context.show_line("")
     steps = 0
 

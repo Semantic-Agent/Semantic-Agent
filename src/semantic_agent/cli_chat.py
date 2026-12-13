@@ -295,6 +295,9 @@ def chat(
     # A model whose table in a settings file is wrong is left out, and said here.
     for line in session.left_out_lines():
         io.show(line)
+    # Which profile is in use, and which of the assistant's tools are off.
+    if session.switches_in_words:
+        io.show(f"Switches: {session.switches_in_words}")
     io.show(f"Ontologies: {names}. Nothing changes until you accept it. /help for commands.")
     if earlier is not None:
         io.show(f"Reopened chat {earlier.id}.")

@@ -108,6 +108,47 @@ def tools_given_to(agent: Agent, registry: ToolRegistry, switches: Switches) -> 
     return given
 
 
+def switches_in_words(agent: Agent, registry: ToolRegistry, switches: Switches) -> str:
+    """Say which switches hold for an agent in a project, in one sentence; "" if none do.
+
+    It is what a run and a chat say at their start, after the word
+    "Switches:", so that nobody has to guess whether a profile was used::
+
+        profile '2026-12-13' (named by --profile); 11 of the matcher's 12 tools are on;
+        off: judge_pairs.
+
+    Something is said where a profile is in use, also if it leaves every
+    tool of the agent on, and where a file of switches turns a tool of the
+    agent off. Where neither holds the text is empty: nothing is switched.
+    """
+
+    built = [name for name in agent.tools if registry.find(name) is not None]
+    off = [name for name in built if not switches.tool_is_on(name)]
+    if switches.profile is None and not off:
+        return ""
+
+    # Where the switches come from: the profile, and each file that turns
+    # a tool of this agent off.
+    sources = []
+    for file in switches.files:
+        if file.where == "profile":
+            named_by = switches.profile_named_by
+            if named_by != "--profile":
+                named_by = "the project's manifest"
+            sources.append(f"profile '{switches.profile}' (named by {named_by})")
+        elif any(file.contents.says("tools", name) == "off" for name in built):
+            sources.append(f"the {file.where}'s switches.toml")
+
+    if off:
+        tools = (
+            f"{len(built) - len(off)} of the {agent.name}'s {len(built)} tools are on; "
+            f"off: {', '.join(off)}"
+        )
+    else:
+        tools = f"all {len(built)} tools of the {agent.name} are on"
+    return f"{' and '.join(sources)}; {tools}."
+
+
 # ---------------------------------------------------------------------------
 # explorer: answers questions
 # ---------------------------------------------------------------------------

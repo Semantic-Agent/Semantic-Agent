@@ -134,6 +134,10 @@ class Run(BaseModel):
     model: str  # the model it ran on
     instructions: str  # the exact instructions it was given
     tools: list[str]  # the names of the tools it could use
+    # Which switches held for it, in a sentence: the profile in use, and
+    # the tools of the agent that were off (``switches_in_words``). Empty
+    # where nothing was switched.
+    switches: str = ""
     version: str = __version__  # the version of this program
     started_at: datetime
     ended_at: datetime | None = None
@@ -315,6 +319,7 @@ def run_as_text(run: Run, *, full: bool = False) -> str:
         f"  agent:   {run.agent}",
         f"  model:   {run.model}",
         f"  goal:    {run.goal}",
+        *([f"  switches: {run.switches}"] if run.switches else []),
         f"  started: {run.started_at.strftime('%Y-%m-%d %H:%M:%S')} UTC",
         f"  tokens:  {input_tokens} in ({cached_tokens} of them cached), {output_tokens} out",
     ]

@@ -1475,6 +1475,7 @@ uv run semantic-agent mcp --profile reading
 | Where the one in use is written | the project's `config.toml`: `[switches]`, `profile = "matching"`. `--use` writes the line and `--use-none` takes it out; `config` lists it in a group `Switches` |
 | Which wins | `--profile` on a command, for that run; then the project's `config.toml` |
 | A profile that is named and not there | the command stops, lists the profiles there are, and says how to go on without one. A run never goes on with other tools than you meant |
+| What a run says | `agent run` and `chat` print a second line at their start where a profile is in use or a tool of the agent is off, such as `Switches: profile 'reading' (named by --profile); 11 of the matcher's 12 tools are on; off: judge_pairs.` The run's record keeps it, and `run show` prints it. Where nothing is switched there is no such line |
 
 ## Export
 

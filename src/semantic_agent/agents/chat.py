@@ -57,7 +57,7 @@ from time import monotonic
 from typing import TYPE_CHECKING
 
 from semantic_agent import debug
-from semantic_agent.agents.catalog import tools_given_to
+from semantic_agent.agents.catalog import switches_in_words, tools_given_to
 from semantic_agent.agents.chatgpt_provider import plan_models
 from semantic_agent.agents.context import briefing, instructions_for
 from semantic_agent.agents.describe import agent_must_be_on
@@ -388,6 +388,9 @@ class ChatSession:
         switches = switches_of(workspace)
         agent_must_be_on(agent, switches)
         self.tools = tools_given_to(agent, registry, switches)
+        # Which profile is in use and which tools are off, in a sentence:
+        # said at the start of the chat, and kept in its record.
+        self.switches_in_words = switches_in_words(agent, registry, switches)
         self.specs = [
             ToolSpec(tool.name, tool.description, tool.schema()) for tool in self.tools.all()
         ]
@@ -429,6 +432,7 @@ class ChatSession:
                 [spec.name for spec in self.specs],
             )
             self.record.kind = "chat"
+            self.record.switches = self.switches_in_words
             self.owed = Owed(
                 text=briefing(self.workspace) + self._about_auto_memory() + self._about_the_levels()
             )

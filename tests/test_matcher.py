@@ -17,12 +17,12 @@ from typer.testing import CliRunner
 
 from semantic_agent import prompts
 from semantic_agent.agents import AGENTS, Limits, missing_tools, run_agent
-from semantic_agent.agents.catalog import tools_given_to
+from semantic_agent.agents.catalog import switches_in_words, tools_given_to
 from semantic_agent.agents.context import instructions_for
 from semantic_agent.agents.describe import outcome_as_lines
 from semantic_agent.agents.judge import ANSWER, JudgmentStore
 from semantic_agent.agents.provider import Reply
-from semantic_agent.agents.record import Run, run_as_text
+from semantic_agent.agents.record import Run, RunStore, run_as_text
 from semantic_agent.agents.scripted import ScriptedProvider, calls
 from semantic_agent.alignments import AlignmentStore, NewPair, alignment_as_text, keep_alignment
 from semantic_agent.cli import app
@@ -443,3 +443,71 @@ def test_a_run_that_keeps_nothing_still_says_what_it_asked(
 
     assert run.outcome == "gave up"
     assert run.notes == ["Second opinions: 1 of 20 questions asked; no pair was kept."]
+
+
+# ----- which switches a run had ----------------------------------------------------------
+
+
+def test_a_run_with_a_profile_says_so_at_its_start_and_in_its_record(
+    workspace: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workspace.profiles_dir.mkdir(parents=True)
+    (workspace.profiles_dir / "2026-12-13.toml").write_text(AS_THE_SNAPSHOT, encoding="utf-8")
+    model = ScriptedProvider([calls((GIVE_UP, {"reason": "Only a look."}))])
+    monkeypatch.setattr("semantic_agent.cli_agent.provider_for", lambda _config, *, report: model)
+    words = ["agent", "run", "matcher", GOAL, "--project", str(workspace.root)]
+
+    with_it = runner.invoke(app, [*words, "--profile", "2026-12-13"]).output.splitlines()
+    model.replies = [calls((GIVE_UP, {"reason": "Only a look."}))]
+    without_it = runner.invoke(app, words).output.splitlines()
+
+    # The second line says which profile is in use and what it leaves off ...
+    said = (
+        "profile '2026-12-13' (named by --profile); 11 of the matcher's 12 tools are on; "
+        "off: judge_pairs."
+    )
+    assert with_it[0].startswith("Running matcher with model ")
+    assert with_it[1] == f"Switches: {said}"
+    # ... and a run without a profile has no such line: nothing is switched.
+    assert without_it[1] == ""
+    assert not any(line.startswith("Switches:") for line in without_it)
+    # The record keeps it, so that the run can be told apart later.
+    first, second = sorted(RunStore(workspace.runs_dir).all(), key=lambda run: run.started_at)
+    assert (first.switches, second.switches) == (said, "")
+    shown = runner.invoke(
+        app, ["run", "show", first.id, "--project", str(workspace.root)]
+    ).output.splitlines()
+    assert f"  switches: {said}" in shown
+
+
+def test_the_sentence_about_the_switches_names_where_they_come_from(
+    workspace: Workspace,
+) -> None:
+    matcher, registry = AGENTS["matcher"], default_registry()
+
+    # Nothing is switched: nothing is said.
+    assert switches_in_words(matcher, registry, switches_of(workspace)) == ""
+
+    # The project's own file turns two tools off.
+    workspace.switches_file.write_text(
+        '[tools]\njudge_pairs = "off"\nwrite_block = "off"\n', encoding="utf-8"
+    )
+    assert switches_in_words(matcher, registry, switches_of(workspace)) == (
+        "the project's switches.toml; 10 of the matcher's 12 tools are on; "
+        "off: judge_pairs, write_block."
+    )
+
+    # A profile that the manifest names, and that leaves every tool on:
+    # it is still said that a profile is in use.
+    workspace.profiles_dir.mkdir(parents=True)
+    (workspace.profiles_dir / "all.toml").write_text('others = "on"\n', encoding="utf-8")
+    write_manifest(
+        workspace.root,
+        '[ontologies.cmt]\nsource = "cmt.ttl"\n\n'
+        '[ontologies.conference]\nsource = "conference.ttl"\n\n'
+        '[switches]\nprofile = "all"\n',
+    )
+    named_in_the_manifest = Workspace.load(workspace.root)
+    assert switches_in_words(matcher, registry, switches_of(named_in_the_manifest)) == (
+        "profile 'all' (named by the project's manifest); all 12 tools of the matcher are on."
+    )

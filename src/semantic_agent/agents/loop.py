@@ -37,7 +37,7 @@ from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from semantic_agent.agents.catalog import tools_given_to
+from semantic_agent.agents.catalog import switches_in_words, tools_given_to
 from semantic_agent.agents.context import briefing, instructions_for
 from semantic_agent.agents.provider import (
     UNREADABLE_CALL,
@@ -452,6 +452,9 @@ def run_agent(
 
     instructions = instructions_for(agent.name)
     run = new_run(agent.name, goal, provider.model, instructions, [spec.name for spec in specs])
+    # Which profile was in use and which tools were off, for whoever reads
+    # the record later.
+    run.switches = switches_in_words(agent, registry, switches)
     store = RunStore(workspace.runs_dir)
     # Nobody can be asked during a run: its tools are run as in the -p
     # mode, in which a tool that decides, or reaches outside the project,

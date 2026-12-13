@@ -1018,6 +1018,24 @@ def test_an_empty_reply_after_a_tool_is_said_to_be_empty(workspace: Workspace) -
 # ----- the command ----------------------------------------------------------------------
 
 
+def test_a_chat_says_at_its_start_which_tools_are_switched_off(
+    workspace: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workspace.switches_file.write_text('[tools]\nwrite_block = "off"\n', encoding="utf-8")
+    model = ScriptedProvider([says("Hello.")])
+    monkeypatch.setattr("semantic_agent.agents.chat.provider_for", lambda _config, *, report: model)
+    built = [name for name in AGENTS["assistant"].tools if default_registry().find(name)]
+
+    result = runner.invoke(
+        app, ["chat", "--by", "ann", "--project", str(workspace.root)], input="Hi\n/quit\n"
+    )
+
+    assert (
+        f"Switches: the project's switches.toml; {len(built) - 1} of the assistant's "
+        f"{len(built)} tools are on; off: write_block."
+    ) in result.output.splitlines()
+
+
 def test_the_chat_command(workspace: Workspace, monkeypatch: pytest.MonkeyPatch) -> None:
     model = ScriptedProvider([says("Hello, I can help with the library ontology.")])
     monkeypatch.setattr("semantic_agent.agents.chat.provider_for", lambda _config, *, report: model)
