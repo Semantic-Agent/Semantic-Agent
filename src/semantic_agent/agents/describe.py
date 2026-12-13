@@ -22,6 +22,8 @@ project's switches says so in its text:
 * ``agent_called``      find an agent by its name
 * ``agent_to_run``      the same, for an agent that is to be run on a goal
 * ``agent_must_be_on``  refuse an agent that the project's switches turn off
+* ``model_to_run``      the model a run uses, with the effort it was given for this run
+* ``model_in_words``    that model as a run names it before anything is sent
 * ``step_as_lines``     one step of a run, as it is shown while the run goes on
 * ``outcome_as_lines``  how a run ended: its result and what it used
 """
@@ -42,8 +44,10 @@ from semantic_agent.errors import SemanticAgentError
 if TYPE_CHECKING:
     from semantic_agent.agents.catalog import Agent
     from semantic_agent.agents.record import Run, StepRecord
+    from semantic_agent.settings import ModelConfig
     from semantic_agent.switches import Switches
     from semantic_agent.tools import ToolRegistry
+    from semantic_agent.workspace import Workspace
 
 
 log = logging.getLogger(__name__)
@@ -159,6 +163,64 @@ def agent_must_be_on(agent: Agent, switches: Switches) -> None:
             "only the user can switch it on"
         ),
     )
+
+
+def model_to_run(
+    workspace: Workspace, model: str | None, effort: str | None, *, word: str
+) -> tuple[str, ModelConfig]:
+    """Return the model a run of an agent uses: its name, and what it is, as it is used.
+
+    ``model`` is the name of one of the project's models, or None for the
+    one the settings name for agents. ``effort`` is how hard the model is
+    to think in this run, or None for the level of its own table. ``word``
+    is how the caller names the effort in a message: ``--effort`` for a
+    command, ``effort`` for a tool.
+
+    The same for the command ``agent run`` and for the tool ``run_agent``.
+
+    Raises:
+        ManifestError: if the project has no model of that name, or has
+            several and none is chosen.
+        AgentError: if the model has no such setting, or does not take
+            that level.
+    """
+
+    name, config = workspace.model(model)
+    if effort is None:
+        return name, config
+
+    # The levels this model takes (see ``ModelConfig.efforts``).
+    levels = config.efforts
+    if not levels:
+        msg = f"{word} cannot be set for a model of a ChatGPT plan; the model '{name}' is one"
+        log.debug("not started: %s", msg)
+        raise AgentError(msg)
+    if effort not in levels:
+        msg = f"{word} is one of: {', '.join(levels)}; '{effort}' is not a level of '{name}'"
+        log.debug("not started: %s", msg)
+        raise AgentError(msg)
+
+    log.debug(
+        "the model '%s' runs with effort %s for this run, in place of %s",
+        name,
+        effort,
+        config.effort or "its own default",
+    )
+    # (`model_copy(update=...)` makes a copy with one value replaced.)
+    return name, config.model_copy(update={"effort": effort})
+
+
+def model_in_words(name: str, config: ModelConfig, effort: str | None) -> str:
+    """Name the model of a run before anything is sent: ``'claude' (claude-..., at Anthropic)``.
+
+    ``effort`` is the effort the run was given, if it was given one: then
+    it is named too, ``..., effort high``.
+    """
+
+    text = f"'{name}' ({config.model}, at {config.location})"
+    if effort is not None:
+        text += f", effort {effort}"
+    return text
 
 
 def agent_to_run(name: str, registry: ToolRegistry, switches: Switches | None = None) -> Agent:

@@ -1141,7 +1141,18 @@ uv run semantic-agent agent run matcher "Match cmt with conference." --max-steps
 `agent run` first says which model and which service the project's data will be sent to,
 then prints each step as it happens, and ends with the result, the tokens used and the run id.
 It exits with status 1 if the agent did not finish. `--max-steps` and `--max-seconds` override
-the limits. The editor only *proposes*: accept or reject its proposals with `proposal accept`
+the limits. `--model NAME` chooses one of your models for this run, and `--effort LEVEL` says
+how hard it thinks in this run, in place of the level of its table; a level the model does not
+take is refused before anything is sent:
+
+```bash
+uv run semantic-agent agent run matcher "Match cmt with conference." --model openai --effort high
+```
+
+In a chat the same command is typed after `/`. The assistant can also start a specialist
+itself (`run_agent`), with a model and an effort if you name them; you are asked first, and
+the question names both. A specialist started from a chat does not follow the chat's own
+`/model` and `/effort`: without your word it uses what the settings say for agents. The editor only *proposes*: accept or reject its proposals with `proposal accept`
 and `proposal reject`.
 
 Which models there are is said in a models file, and which one agents use in a settings

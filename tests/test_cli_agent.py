@@ -565,3 +565,178 @@ def test_in_a_chat_the_specialists_steps_are_shown_and_ctrl_c_stops_both(
     assert shown[-1] == "(Stopped. Type your next message.)"
     outcomes = [kept.outcome for kept in RunStore(workspace.runs_dir).all() if kept.kind != "chat"]
     assert outcomes == ["finished", "stopped"]
+
+
+# ----- the effort of a run ----------------------------------------------------------
+
+
+def a_model_that_remembers_how_it_was_asked_for(
+    monkeypatch: pytest.MonkeyPatch, where: str
+) -> list[object]:
+    """Put a scripted model in the place of a real one, and keep the settings it was made with.
+
+    ``where`` names the function that makes the model: the one the command
+    uses, or the one the tool uses. Returns the list the settings go into.
+    """
+
+    made_with: list[object] = []
+
+    def make(config: object, *, report: object) -> ScriptedProvider:
+        made_with.append(config)
+        return ScriptedProvider(list(A_RUN_THAT_FINISHES))
+
+    monkeypatch.setattr(where, make)
+    return made_with
+
+
+def test_agent_run_takes_an_effort_for_this_run(
+    workspace: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    made_with = a_model_that_remembers_how_it_was_asked_for(
+        monkeypatch, "semantic_agent.cli_agent.provider_for"
+    )
+
+    code, output = run(workspace, "agent", "run", "explorer", GOAL, "--effort", "high")
+
+    assert code == 0
+    # It says the effort with the model, before anything is sent ...
+    assert output.splitlines()[0] == (
+        "Running explorer with model 'claude' (claude-opus-5-5, at Anthropic), effort high."
+    )
+    # ... and the model is asked with it, in place of the level of its table.
+    (config,) = made_with
+    assert config.effort == "high"  # type: ignore[attr-defined]
+    assert workspace.model(None)[1].effort == "medium"
+
+
+def test_agent_run_without_an_effort_uses_the_level_of_the_models_table(
+    workspace: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    made_with = a_model_that_remembers_how_it_was_asked_for(
+        monkeypatch, "semantic_agent.cli_agent.provider_for"
+    )
+
+    code, output = run(workspace, "agent", "run", "explorer", GOAL)
+
+    assert code == 0
+    assert output.splitlines()[0] == (
+        "Running explorer with model 'claude' (claude-opus-5-5, at Anthropic)."
+    )
+    (config,) = made_with
+    assert config.effort == "medium"  # type: ignore[attr-defined]
+
+
+def test_agent_run_refuses_a_level_the_model_does_not_take(
+    workspace: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    made_with = a_model_that_remembers_how_it_was_asked_for(
+        monkeypatch, "semantic_agent.cli_agent.provider_for"
+    )
+
+    code, output = run(workspace, "agent", "run", "explorer", GOAL, "--effort", "utmost")
+
+    assert code == 1
+    assert output == (
+        "Error: --effort is one of: low, medium, high, xhigh, max; "
+        "'utmost' is not a level of 'claude'\n"
+    )
+    # Nothing was started.
+    assert made_with == []
+
+
+def test_the_assistant_can_name_an_effort_for_a_specialist(
+    workspace: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    made_with = a_model_that_remembers_how_it_was_asked_for(
+        monkeypatch, "semantic_agent.agents.providers.provider_for"
+    )
+    user = User("yes")
+
+    result = default_registry().run(
+        in_a_chat(workspace, user),
+        "run_agent",
+        {"agent": "explorer", "goal": GOAL, "effort": "high"},
+    )
+
+    assert result.ok
+    # The user says yes to the model and the effort.
+    (question,) = user.asked
+    assert question.line == (
+        "The assistant asks to run the agent 'explorer' with the model 'claude' "
+        "(claude-opus-5-5, at Anthropic), effort high: up to 24 steps and 600 seconds."
+    )
+    assert user.shown[0] == (
+        "Running explorer with model 'claude' (claude-opus-5-5, at Anthropic), effort high."
+    )
+    (config,) = made_with
+    assert config.effort == "high"  # type: ignore[attr-defined]
+
+
+def test_a_level_the_model_does_not_take_is_refused_before_the_user_is_asked(
+    workspace: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    made_with = a_model_that_remembers_how_it_was_asked_for(
+        monkeypatch, "semantic_agent.agents.providers.provider_for"
+    )
+    user = User("yes")
+
+    result = default_registry().run(
+        in_a_chat(workspace, user),
+        "run_agent",
+        {"agent": "explorer", "goal": GOAL, "effort": "utmost"},
+    )
+
+    # The model reads the refusal, in the words of its own argument.
+    assert not result.ok
+    assert result.text == (
+        "effort is one of: low, medium, high, xhigh, max; 'utmost' is not a level of 'claude'"
+    )
+    assert user.asked == []
+    assert made_with == []
+
+
+def test_the_debug_log_says_which_effort_a_run_was_given(
+    workspace: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    a_model_that_remembers_how_it_was_asked_for(
+        monkeypatch, "semantic_agent.cli_agent.provider_for"
+    )
+
+    run(workspace, "--debug", "agent", "run", "explorer", GOAL, "--effort", "high")
+
+    logs = sorted(
+        (workspace.cache_dir / "logs").glob("*.log"), key=lambda file: file.stat().st_mtime_ns
+    )
+    log = logs[-1].read_text(encoding="utf-8")
+    # A step that decides something: it is in the less detailed log.
+    assert "the model 'claude' runs with effort high for this run, in place of medium" in log
+
+
+def test_in_a_chat_the_command_takes_the_model_and_the_effort_too(
+    workspace: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from semantic_agent.agents.chat import ChatIO, ChatSession
+    from semantic_agent.cli_chat import run_command_in_chat
+
+    made_with = a_model_that_remembers_how_it_was_asked_for(
+        monkeypatch, "semantic_agent.cli_agent.provider_for"
+    )
+    shown: list[str] = []
+    chat = ChatSession(
+        workspace,
+        AGENTS["assistant"],
+        default_registry(),
+        ChatIO(show=shown.append, ask=lambda _question: ""),
+        person="ann",
+        make_provider=lambda _config: ScriptedProvider([]),
+        run_command=run_command_in_chat,  # as the terminal's chat has it
+    )
+
+    # A terminal command typed after "/", with its options as at the terminal.
+    chat.handle(f'/agent run explorer "{GOAL}" --model claude --effort max')
+
+    assert shown[0] == (
+        "Running explorer with model 'claude' (claude-opus-5-5, at Anthropic), effort max."
+    )
+    (config,) = made_with
+    assert config.effort == "max"  # type: ignore[attr-defined]

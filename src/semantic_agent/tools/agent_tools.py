@@ -114,6 +114,13 @@ class RunAgentArguments(Arguments):
             "settings name for agents."
         ),
     )
+    effort: str | None = Field(
+        default=None,
+        description=(
+            "How hard the model thinks, for this run: one of the levels the model takes, "
+            "such as low, medium or high. Leave out for the level of the model's table."
+        ),
+    )
     max_steps: int | None = Field(
         default=None,
         ge=1,
@@ -147,7 +154,7 @@ def run_agent_tool(context: ToolContext, arguments: RunAgentArguments) -> str:
     """
 
     from semantic_agent.agents import providers
-    from semantic_agent.agents.describe import outcome_as_lines, step_as_lines
+    from semantic_agent.agents.describe import model_in_words, outcome_as_lines, step_as_lines
     from semantic_agent.agents.loop import run_agent
     from semantic_agent.tools import default_registry
 
@@ -156,7 +163,7 @@ def run_agent_tool(context: ToolContext, arguments: RunAgentArguments) -> str:
 
     # Say where the project's data is about to be sent, before anything is sent.
     context.show_line(
-        f"Running {agent.name} with model '{model_name}' ({config.model}, at {config.location})."
+        f"Running {agent.name} with model {model_in_words(model_name, config, arguments.effort)}."
     )
     context.show_line("")
     steps = 0
@@ -203,13 +210,15 @@ def _to_run(context: ToolContext, arguments: RunAgentArguments) -> Question:
             user is not asked, and the model reads the error.
     """
 
+    from semantic_agent.agents.describe import model_in_words
+
     agent, model_name, config, limits, _switches = _what_would_run(context, arguments)
     not_run = f"the agent '{agent.name}' was not run."
     return Question(
         shown=arguments.goal,
         line=(
             f"The assistant asks to run the agent '{agent.name}' with the model "
-            f"'{model_name}' ({config.model}, at {config.location}): up to "
+            f"{model_in_words(model_name, config, arguments.effort)}: up to "
             f"{limits.max_steps} steps and {limits.max_seconds:g} seconds."
         ),
         not_done=not_run,
@@ -235,9 +244,10 @@ def _what_would_run(
             that is named is not there.
         ManifestError: if the project has no model of that name, or has
             several and none is chosen.
+        AgentError: also if the model does not take the effort that is asked for.
     """
 
-    from semantic_agent.agents.describe import agent_to_run
+    from semantic_agent.agents.describe import agent_to_run, model_to_run
     from semantic_agent.agents.loop import Limits
     from semantic_agent.switches import switches_of
     from semantic_agent.tools import default_registry
@@ -245,7 +255,8 @@ def _what_would_run(
     workspace = context.workspace
     switches = switches_of(workspace)
     agent = agent_to_run(arguments.agent, default_registry(), switches)
-    model_name, config = workspace.model(arguments.model)
+    # The model, with the effort this run was given, if it was given one.
+    model_name, config = model_to_run(workspace, arguments.model, arguments.effort, word="effort")
     settings = workspace.settings.agents
     limits = Limits(
         max_steps=arguments.max_steps or settings.max_steps,

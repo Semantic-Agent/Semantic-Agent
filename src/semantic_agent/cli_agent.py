@@ -32,6 +32,8 @@ from semantic_agent.agents.describe import (
     agent_called,
     agent_to_run,
     agents_as_text,
+    model_in_words,
+    model_to_run,
     outcome_as_lines,
     step_as_lines,
 )
@@ -116,6 +118,15 @@ def agent_run(
         str | None,
         typer.Option("--model", help="One of the declared models, by name."),
     ] = None,
+    effort: Annotated[
+        str | None,
+        typer.Option(
+            "--effort",
+            metavar="LEVEL",
+            help="How hard the model thinks, for this run: one of the levels the model "
+            "takes, such as low, medium or high. Without it: the level of the model's table.",
+        ),
+    ] = None,
     max_steps: Annotated[
         int | None, typer.Option("--max-steps", min=1, help="At most this many steps.")
     ] = None,
@@ -142,13 +153,14 @@ def agent_run(
         # Which agents can be run, and the words for those that cannot, are
         # the same for this command and for the tool run_agent.
         agent = agent_to_run(name, default_registry(), switches)
-        model_name, config = ws.model(model)
+        # The model, with the effort this run was given, if it was given
+        # one. A level the model does not take is refused here.
+        model_name, config = model_to_run(ws, model, effort, word="--effort")
     except SemanticAgentError as error:
         fail(str(error))
 
     # Say where the workspace's data is about to be sent, before anything is sent.
-    where = config.location
-    typer.echo(f"Running {agent.name} with model '{model_name}' ({config.model}, at {where}).")
+    typer.echo(f"Running {agent.name} with model {model_in_words(model_name, config, effort)}.")
     typer.echo("")
 
     limits = Limits(
