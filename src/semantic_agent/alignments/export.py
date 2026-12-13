@@ -210,14 +210,19 @@ class Export:
     why_left_out: str  # "rejected", or "not accepted"
     # The ontologies that are not as they were when the alignment was made.
     changed: tuple[str, ...]
+    # What was done in a way round, each as one sentence: an ontology that
+    # states no IRI of its own, and how it was named all the same.
+    notes: tuple[str, ...] = ()
 
     def in_words(self, to: str) -> str:
-        """Say in one line what was written, for whoever asked for the export."""
+        """Say what was written, for whoever asked: one line, and a line for each note."""
 
         pairs = "1 pair" if self.written == 1 else f"{self.written} pairs"
         text = f"Exported {self.alignment.id}: {pairs} to {to}, as {FORM_IN_WORDS[self.form]}"
         if self.left_out:
             text += f"; {self.left_out} left out ({self.why_left_out})"
+        for note in self.notes:
+            text += "\n" + note
         return text
 
 
@@ -240,7 +245,7 @@ def prepare_export(
             form; the options do not go together or leave no pair; an
             ontology is no longer in the project; for an SSSOM table, no
             licence is set or a thing has no short name; for the OAEI's
-            form, an ontology has no IRI.
+            form, an ontology that cannot be named by any address.
     """
 
     try:
@@ -316,10 +321,11 @@ def _prepare(
         if has_changed
     )
 
+    notes: tuple[str, ...] = ()
     if form == "sssom":
         text = _as_sssom(workspace, alignment, pairs, first, second)
     else:
-        text = _as_oaei(alignment, pairs, first, second)
+        text, notes = _as_oaei(workspace, alignment, pairs, first, second)
 
     return Export(
         alignment=alignment,
@@ -329,6 +335,7 @@ def _prepare(
         left_out=len(alignment.pairs) - len(pairs),
         why_left_out=why_left_out,
         changed=changed,
+        notes=notes,
     )
 
 
@@ -607,11 +614,14 @@ def _head_value(value: str) -> str:
     return f'"{escaped}"'
 
 
-def _described(alignment: Alignment, first: Ontology, second: Ontology) -> str:
+def _described(
+    workspace: Workspace, alignment: Alignment, first: Ontology, second: Ontology
+) -> str:
     """Write the description of the mapping set: the two ontologies, the day, the id, the note."""
 
     def named(name: str, ontology: Ontology) -> str:
-        return f"{name} ({ontology.iri})" if ontology.iri else name
+        iri = workspace.iri_of(name, ontology)
+        return f"{name} ({iri})" if iri else name
 
     text = (
         f"{named(alignment.source, first)} and {named(alignment.target, second)}, kept on "
@@ -697,8 +707,12 @@ def _as_sssom(
     # optional in a table, so the files are not read once more for them:
     # an ontology's IRI seldom lies in a namespace (``http://cmt``, where
     # the things are ``http://cmt#Author``).
-    subject_source = prefixes.short(first.iri, look_in_the_files=False) if first.iri else None
-    object_source = prefixes.short(second.iri, look_in_the_files=False) if second.iri else None
+    # The address each ontology is named by, if it has one: what the
+    # manifest says, or what its file states (see ``Workspace.iri_of``).
+    first_iri = workspace.iri_of(alignment.source, first)
+    second_iri = workspace.iri_of(alignment.target, second)
+    subject_source = prefixes.short(first_iri, look_in_the_files=False) if first_iri else None
+    object_source = prefixes.short(second_iri, look_in_the_files=False) if second_iri else None
 
     # The head, in the specification's order. (The prefixes come first, but
     # which are in use is only known now that every short name is made.)
@@ -708,7 +722,9 @@ def _as_sssom(
         for prefix, namespace in prefixes.to_declare().items()
     ]
     head.append(f"mapping_set_id: {(about.base or PLACEHOLDER_BASE) + alignment.id}")
-    head.append(f"mapping_set_description: {_head_value(_described(alignment, first, second))}")
+    head.append(
+        f"mapping_set_description: {_head_value(_described(workspace, alignment, first, second))}"
+    )
     head.append(f"license: {_head_value(about.license)}")
     if "subject_type" in written_once:
         head.append(f"subject_type: {written_once['subject_type']}")
@@ -739,25 +755,73 @@ def _as_sssom(
 # ---------------------------------------------------------------------------
 
 
-def _as_oaei(alignment: Alignment, pairs: list[Pair], first: Ontology, second: Ontology) -> str:
-    """Write the pairs in the RDF Alignment format, as the OAEI's reference files are written.
+def _named_in_the_oaei_form(workspace: Workspace, name: str, ontology: Ontology) -> tuple[str, str]:
+    """Return the address that names an ontology in the OAEI's form, and a note on a way round.
 
-    The pairs stand in the order the alignment has them. No path of this
-    machine is written: an ontology is named by its IRI.
+    The form names each ontology by an address. The first of these that
+    there is:
+
+    1. the line ``iri`` of the ontology's table in the manifest;
+    2. what its file states: its owl:Ontology, or else its one SKOS concept
+       scheme;
+    3. the beginning that most of the addresses of its things share. Then
+       the note says so: nothing in the file names the ontology, and the
+       reader of the export should know where the address came from.
 
     Raises:
-        AlignmentError: if an ontology states no IRI of its own, which the
-            form needs.
+        AlignmentError: if none of the three gives an address: the
+            ontology states none, and has no thing to take one from.
     """
 
-    for name, ontology in ((alignment.source, first), (alignment.target, second)):
-        if not ontology.iri:
-            msg = (
-                f"'{name}' states no IRI of its own, and the OAEI's RDF Alignment format names "
-                "each ontology by its IRI. Give the ontology one (an owl:Ontology statement in "
-                "its file), or export as an SSSOM table (.sssom.tsv)"
-            )
-            raise AlignmentError(msg)
+    iri = workspace.iri_of(name, ontology)
+    if iri:
+        return iri, ""
+
+    namespace = _main_namespace(ontology)
+    if not namespace:
+        msg = (
+            f"'{name}' states no IRI of its own and has no class, property or individual to "
+            "take one from, and the OAEI's RDF Alignment format names each ontology by an "
+            f"address. Say it in the manifest, with the line 'iri' under [ontologies.{name}], "
+            "or export as an SSSOM table (.sssom.tsv)"
+        )
+        raise AlignmentError(msg)
+    note = (
+        f"'{name}' states no IRI of its own: in the file it is named by the beginning that "
+        f"most of the addresses of its things share, {namespace}. The line 'iri' under "
+        f"[ontologies.{name}] in the manifest names it otherwise"
+    )
+    # A way round: out of the ordinary, so it is in the less detailed log too.
+    log.debug(
+        "'%s' states no IRI of its own; named in the export by the beginning that most of "
+        "its things share, %s",
+        name,
+        namespace,
+    )
+    return namespace, note
+
+
+def _as_oaei(
+    workspace: Workspace,
+    alignment: Alignment,
+    pairs: list[Pair],
+    first: Ontology,
+    second: Ontology,
+) -> tuple[str, tuple[str, ...]]:
+    """Write the pairs in the RDF Alignment format, as the OAEI's reference files are written.
+
+    Returns the text of the file, and what was done in a way round, as
+    sentences. The pairs stand in the order the alignment has them. No path
+    of this machine is written: an ontology is named by an address (see
+    ``_named_in_the_oaei_form``).
+
+    Raises:
+        AlignmentError: if an ontology cannot be named by any address.
+    """
+
+    first_iri, first_note = _named_in_the_oaei_form(workspace, alignment.source, first)
+    second_iri, second_note = _named_in_the_oaei_form(workspace, alignment.target, second)
+    notes = tuple(note for note in (first_note, second_note) if note)
 
     lines = [
         '<?xml version="1.0" encoding="utf-8"?>',
@@ -771,11 +835,11 @@ def _as_oaei(alignment: Alignment, pairs: list[Pair], first: Ontology, second: O
         # "??": a thing may be matched to none or to one; nothing is promised.
         "  <type>??</type>",
     ]
-    for tag, ontology in (("onto1", first), ("onto2", second)):
+    for tag, iri in (("onto1", first_iri), ("onto2", second_iri)):
         lines += [
             f"  <{tag}>",
-            f"    <Ontology rdf:about={quoteattr(ontology.iri or '')}>",
-            f"      <location>{escape(ontology.iri or '')}</location>",
+            f"    <Ontology rdf:about={quoteattr(iri)}>",
+            f"      <location>{escape(iri)}</location>",
             "    </Ontology>",
             f"  </{tag}>",
         ]
@@ -792,4 +856,4 @@ def _as_oaei(alignment: Alignment, pairs: list[Pair], first: Ontology, second: O
             "  </map>",
         ]
     lines += ["</Alignment>", "</rdf:RDF>"]
-    return "\n".join(lines) + "\n"
+    return "\n".join(lines) + "\n", notes

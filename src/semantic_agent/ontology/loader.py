@@ -52,7 +52,7 @@ from time import monotonic
 from rdflib import OWL, RDF, RDFS, SKOS, Graph, Literal, URIRef
 from rdflib.term import Node
 
-from semantic_agent.debug import level_for
+from semantic_agent.debug import DETAIL, level_for
 from semantic_agent.ontology.expressions import list_members, read_expression
 from semantic_agent.ontology.graph import load_graph
 from semantic_agent.ontology.records import (
@@ -324,15 +324,41 @@ def _read_individuals(
     return individuals
 
 
+def _the_one_concept_scheme(graph: Graph) -> str | None:
+    """Return the IRI of the file's concept scheme, if it declares exactly one.
+
+    A file that declares several is several vocabularies in one: none of
+    their IRIs is the IRI of the whole, so None is returned.
+    """
+
+    schemes = {
+        str(node)
+        for node in graph.subjects(RDF.type, SKOS.ConceptScheme)
+        if isinstance(node, URIRef)
+    }
+    if len(schemes) != 1:
+        return None
+    (scheme,) = schemes
+    log.log(
+        DETAIL,
+        "no owl:Ontology with an IRI: the ontology is named by its concept scheme %s",
+        scheme,
+    )
+    return scheme
+
+
 def _read_header(graph: Graph) -> tuple[str | None, str | None, tuple[str, ...]]:
     """Return the ontology's own IRI, its version IRI and its imports.
 
-    An ontology file describes itself with a node of type owl:Ontology.
+    An ontology file describes itself with a node of type owl:Ontology. A
+    vocabulary written in SKOS describes itself with a concept scheme
+    instead: where a file names no ontology, the IRI of its one concept
+    scheme is its own IRI.
     """
 
     nodes = list(graph.subjects(RDF.type, OWL.Ontology))
     if not nodes:
-        return None, None, ()
+        return _the_one_concept_scheme(graph), None, ()
 
     # Normally there is exactly one such node. If a file has several, take the
     # same one every time: nodes with an IRI first, then in alphabetical order.
@@ -340,7 +366,8 @@ def _read_header(graph: Graph) -> tuple[str | None, str | None, tuple[str, ...]]
     node = nodes[0]
 
     # An ontology may have no IRI of its own; it can still have imports.
-    ontology_iri = str(node) if isinstance(node, URIRef) else None
+    # Then its concept scheme names it, if it has one.
+    ontology_iri = str(node) if isinstance(node, URIRef) else _the_one_concept_scheme(graph)
     version = graph.value(node, OWL.versionIRI)
     version_iri = str(version) if isinstance(version, URIRef) else None
     imports = tuple(sorted(_iris(graph, node, OWL.imports)))

@@ -760,7 +760,7 @@ def test_the_oaei_file_leaves_rejected_pairs_out(tmp_path: Path) -> None:
     assert len(root.findall(f"{ALIGN}Alignment/{ALIGN}map/{ALIGN}Cell")) == 2
 
 
-def test_an_ontology_without_an_iri_of_its_own_stops_an_export_in_the_oaei_form(
+def test_an_ontology_without_an_iri_of_its_own_is_named_by_what_its_things_share(
     tmp_path: Path,
 ) -> None:
     workspace = a_project(tmp_path, cmt=CMT_TTL.replace("<http://cmt> a owl:Ontology .", ""))
@@ -768,12 +768,84 @@ def test_an_ontology_without_an_iri_of_its_own_stops_an_export_in_the_oaei_form(
 
     code, output = export(workspace, alignment, "out.rdf")
 
-    assert code == 1
-    assert output.startswith("Error: 'cmt' states no IRI of its own, and the OAEI's RDF Alignment")
-    # An SSSOM table needs no such IRI: the ontology is named by its name.
+    # The form names each ontology by an address. The file states none, so
+    # the beginning that most of the addresses of its things share is
+    # taken, and the command says so.
+    assert code == 0
+    assert output == (
+        f"Exported {alignment.id}: 3 pairs to {tmp_path / 'out.rdf'}, as the OAEI's RDF "
+        "Alignment format\n"
+        "'cmt' states no IRI of its own: in the file it is named by the beginning that most "
+        "of the addresses of its things share, http://cmt#. The line 'iri' under "
+        "[ontologies.cmt] in the manifest names it otherwise\n"
+    )
+    root = ElementTree.parse(tmp_path / "out.rdf").getroot()
+    named = [
+        ontology.get(f"{RDF}about")
+        for ontology in root.findall(f"{ALIGN}Alignment/*/{ALIGN}Ontology")
+    ]
+    assert named == ["http://cmt#", "http://conference"]
+    # An SSSOM table needs no such address: the ontology is named by its name.
     assert export(workspace, alignment, "out.tsv")[0] == 0
     head, _rows = table_of(tmp_path / "out.tsv")
     assert [line for line in head if line.startswith("mapping_set_description: cmt and ")]
+
+
+def test_the_line_iri_of_the_manifest_names_an_ontology_before_anything_else(
+    tmp_path: Path,
+) -> None:
+    # The file states http://cmt; the manifest says otherwise.
+    a_project(tmp_path)
+    manifest = tmp_path / ".semantic-space" / "config.toml"
+    text = manifest.read_text(encoding="utf-8")
+    assert text.count('source = "cmt.ttl"\n') == 1
+    manifest.write_text(
+        text.replace(
+            'source = "cmt.ttl"\n', 'source = "cmt.ttl"\niri = "http://example.org/cmt/"\n'
+        ),
+        encoding="utf-8",
+    )
+    workspace = Workspace.load(tmp_path)
+    alignment = an_alignment(workspace)
+
+    code, output = export(workspace, alignment, "out.rdf")
+
+    assert code == 0
+    # No way round was taken, so nothing is said of one.
+    assert output.count("\n") == 1
+    root = ElementTree.parse(tmp_path / "out.rdf").getroot()
+    named = [
+        ontology.get(f"{RDF}about")
+        for ontology in root.findall(f"{ALIGN}Alignment/*/{ALIGN}Ontology")
+    ]
+    assert named == ["http://example.org/cmt/", "http://conference"]
+    # An SSSOM table describes the ontology by the same address.
+    assert export(workspace, alignment, "out.tsv")[0] == 0
+    head, _rows = table_of(tmp_path / "out.tsv")
+    assert [line for line in head if "cmt (http://example.org/cmt/) and " in line]
+
+
+def test_an_ontology_that_cannot_be_named_at_all_stops_an_export_in_the_oaei_form(
+    tmp_path: Path,
+) -> None:
+    # A pair needs a thing on each side, so an alignment cannot be made with
+    # an ontology that has none. One is made first, and the ontology is
+    # emptied afterwards.
+    workspace = a_project(tmp_path, manifest_end="")
+    alignment = an_alignment(workspace)
+    (tmp_path / "cmt.ttl").write_text(
+        "@prefix owl: <http://www.w3.org/2002/07/owl#> .\n", encoding="utf-8"
+    )
+
+    code, output = export(Workspace.load(tmp_path), alignment, "out.rdf")
+
+    assert code == 1
+    assert output == (
+        "Error: 'cmt' states no IRI of its own and has no class, property or individual to "
+        "take one from, and the OAEI's RDF Alignment format names each ontology by an "
+        "address. Say it in the manifest, with the line 'iri' under [ontologies.cmt], or "
+        "export as an SSSOM table (.sssom.tsv)\n"
+    )
 
 
 # ----- the file that is written -------------------------------------------------------
@@ -1055,3 +1127,19 @@ def test_the_debug_log_says_which_rule_refused_an_export(tmp_path: Path) -> None
     assert code == 1
     [refused] = lines_about(the_log_of(workspace), "not exported: ")
     assert "not exported: an SSSOM table must name the licence of your mappings" in refused
+
+
+def test_the_debug_log_says_when_an_ontology_is_named_in_a_way_round(tmp_path: Path) -> None:
+    workspace = a_project(
+        tmp_path, manifest_end="", cmt=CMT_TTL.replace("<http://cmt> a owl:Ontology .", "")
+    )
+    alignment = an_alignment(workspace)
+
+    run(workspace, "--debug", "alignment", "export", alignment.id, "--to", str(tmp_path / "a.rdf"))
+
+    # Out of the ordinary, so the less detailed log has it.
+    [named] = lines_about(the_log_of(workspace), "states no IRI of its own")
+    assert named.endswith(
+        "'cmt' states no IRI of its own; named in the export by the beginning that most of "
+        "its things share, http://cmt#"
+    )

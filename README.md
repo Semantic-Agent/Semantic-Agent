@@ -535,6 +535,25 @@ marked `Not`; the OAEI's form has no such mark. A file that exists is replaced o
 `--force`, and an export is never written over a file of an ontology. Neither the alignment
 nor an ontology is changed.
 
+**The address an ontology is named by.** The OAEI's form names each ontology by an address,
+and an SSSOM table gives it where there is one. The tool takes the first of these:
+
+1. the line `iri` of the ontology's table in the manifest, if you write one:
+
+   ```toml
+   [ontologies.periods]
+   source = "periods.ttl"
+   iri = "http://example.org/periods/"
+   ```
+
+2. what the file states: its `owl:Ontology`, or else its SKOS concept scheme, if it declares
+   exactly one. A thesaurus written in SKOS is named so without your doing anything;
+3. for the OAEI's form only, the beginning that most of the addresses of its things share.
+   The command then says so in a second line.
+
+So an export is not refused because a file does not name itself, and no ontology is changed
+to give it a name. `ontologies` and `inspect` show the address of 1 and 2.
+
 ```
 #curie_map:
 #  cmt: http://cmt#

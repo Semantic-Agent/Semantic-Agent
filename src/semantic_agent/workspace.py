@@ -84,6 +84,7 @@ Example manifest::
 """
 
 import logging
+import re
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -102,7 +103,7 @@ from semantic_agent.models_file import (
     save_with_settings,
     write_models_starter,
 )
-from semantic_agent.ontology import Snapshot, load_graph, load_snapshot
+from semantic_agent.ontology import Ontology, Snapshot, load_graph, load_snapshot
 from semantic_agent.ontology.formats import read_text_file
 from semantic_agent.settings import (
     BUILT_IN,
@@ -175,6 +176,8 @@ DEFAULT_MANIFEST = f"""\
 #
 # [ontologies.example]
 # source = "ontologies/example.ttl"
+# iri = "http://example.org/ontology"   # only if you want to name the ontology yourself:
+#                                       # without it, the address the file states is used
 
 # A SPARQL server that Semantic Agent starts, loads and stops itself.
 [endpoints.workspace]
@@ -227,11 +230,29 @@ class ManifestError(SemanticAgentError):
     """The manifest is missing, cannot be read, or contains a mistake."""
 
 
+def _an_address(value: str) -> str:
+    """Check that ``value`` is a full address, such as ``http://example.org/ontology``.
+
+    A full address begins with a scheme ("http:", "urn:") and has no space in it.
+    """
+
+    if not re.fullmatch(r"[A-Za-z][A-Za-z0-9+.-]*:\S+", value):
+        msg = f"write a full address, such as http://example.org/ontology; '{value}' is not one"
+        raise ValueError(msg)
+    return value
+
+
 class OntologyConfig(StrictModel):
     """One ``[ontologies.<name>]`` table: where the ontology file is."""
 
     # Path of the file. If it is relative, it is relative to the project folder.
     source: Path
+
+    # The address the ontology is named by, where you want to say it
+    # yourself: it then counts before anything the file says of itself (see
+    # ``Workspace.iri_of``). It names the ontology in what the tool shows
+    # and writes; the ontology's file is not changed.
+    iri: Annotated[str, AfterValidator(_an_address)] | None = None
 
 
 class ManagedEndpointConfig(StrictModel):
@@ -769,6 +790,24 @@ class Workspace:
         return load_graph(
             self.ontology_source(name), self.ontology_overlay(name), self.ontology_removed(name)
         )
+
+    def iri_of(self, name: str, ontology: Ontology) -> str | None:
+        """Return the address by which the ontology called ``name`` is named; None if it has none.
+
+        ``ontology`` are its records. The first of these that there is:
+
+        1. the line ``iri`` of its table in the manifest: the user's own word;
+        2. what its file states: its owl:Ontology, or else its one SKOS
+           concept scheme (see ``ontology/loader.py``).
+
+        An export in a form that must name each ontology has a third way
+        of its own (see ``alignments/export.py``).
+        """
+
+        stated_in_the_manifest = (
+            self.config.ontologies[name].iri if name in self.config.ontologies else None
+        )
+        return stated_in_the_manifest or ontology.iri
 
     def load_snapshot(self, name: str) -> Snapshot:
         """Read the ontology called ``name`` as it is now, as records and Python classes.

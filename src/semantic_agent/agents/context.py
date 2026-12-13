@@ -89,7 +89,14 @@ def briefing(workspace: Workspace) -> str:
     # 2. A short outline of each ontology.
     for name in sorted(workspace.config.ontologies):
         snapshot = workspace.load_snapshot(name)
-        parts.append(outline(snapshot.ontology, name, workspace.settings.agents.outline_classes))
+        parts.append(
+            outline(
+                snapshot.ontology,
+                name,
+                workspace.settings.agents.outline_classes,
+                iri=workspace.iri_of(name, snapshot.ontology),
+            )
+        )
     if not workspace.config.ontologies:
         parts.append("The workspace has no ontologies yet.")
 
@@ -117,15 +124,20 @@ def _notes_in(path: Path) -> str:
     return text
 
 
-def outline(ontology: Ontology, name: str, max_tree_lines: int = 150) -> str:
+def outline(
+    ontology: Ontology, name: str, max_tree_lines: int = 150, *, iri: str | None = None
+) -> str:
     """Describe an ontology: its size, its class hierarchy, and its properties in brief.
 
     ``max_tree_lines`` limits how much of the class hierarchy is shown (see
-    ``class_tree`` in ``ontology/tree.py``); 0 leaves it out.
+    ``class_tree`` in ``ontology/tree.py``); 0 leaves it out. ``iri`` is
+    the address the ontology is named by, where the project says it (see
+    ``Workspace.iri_of``); without it, the address its file states is shown.
     """
 
     lines = [
-        f"Ontology {name}  <{ontology.iri or 'no IRI'}>  fingerprint {ontology.content_hash[:8]}",
+        f"Ontology {name}  <{iri or ontology.iri or 'no IRI'}>  "
+        f"fingerprint {ontology.content_hash[:8]}",
         f"  {len(ontology.classes)} classes, {len(ontology.properties)} properties, "
         f"{len(ontology.individuals)} individuals",
     ]

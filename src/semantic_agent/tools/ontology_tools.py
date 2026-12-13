@@ -120,7 +120,8 @@ def list_ontologies(context: ToolContext, _arguments: ListOntologiesArguments) -
         ontology = context.workspace.load_snapshot(name).ontology
         lines.append(
             f"{name}: {len(ontology.classes)} classes, {len(ontology.properties)} properties, "
-            f"{len(ontology.individuals)} individuals  <{ontology.iri or 'no IRI'}>"
+            f"{len(ontology.individuals)} individuals  "
+            f"<{context.workspace.iri_of(name, ontology) or 'no IRI'}>"
         )
     if not lines:
         return "The workspace has no ontologies."
@@ -419,7 +420,7 @@ def inspect_ontology(context: ToolContext, arguments: InspectOntologyArguments) 
     lines = [
         f"{name}: {len(ontology.classes)} classes, {len(ontology.properties)} properties, "
         f"{len(ontology.individuals)} individuals",
-        f"Ontology IRI: {ontology.iri or '(none)'}",
+        f"Ontology IRI: {context.workspace.iri_of(arguments.ontology, ontology) or '(none)'}",
         f"Fingerprint: {snapshot.content_hash[:12]}",
     ]
     # The two files that hold accepted changes, if there are any. Their
