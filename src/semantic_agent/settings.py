@@ -391,6 +391,12 @@ class AgentsConfig(StrictModel):
     # one request to a model; an answer that is kept already does not count.
     max_judgments: int = Field(default=50, ge=1, le=100000)
 
+    # How many questions an agent may put to the judge in one run, with
+    # judge_pairs: a second opinion is for the few pairs it cannot decide.
+    # In a chat the number holds for one message of the user's. An answer
+    # that is kept already does not count.
+    max_questions: int = Field(default=20, ge=1, le=100000)
+
 
 # The model agents use when no file declares one: Claude, through Anthropic.
 # The name a decision is recorded under when the user has set none ([you]

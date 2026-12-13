@@ -56,7 +56,7 @@ from datetime import UTC, datetime
 from time import monotonic
 from typing import TYPE_CHECKING, Any
 
-from pydantic import BaseModel, ConfigDict, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from semantic_agent.agents.provider import ToolAnswer, ToolSpec
 from semantic_agent.debug import DETAIL
@@ -67,7 +67,7 @@ from semantic_agent.settings import describe_problems
 # Imports under TYPE_CHECKING are only used by the type checker (mypy), not
 # when the program runs.
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Sequence
     from pathlib import Path
 
     from semantic_agent.agents.provider import Provider, Reply
@@ -118,6 +118,20 @@ class Judgment(BaseModel):
     # kept and was not sent: the judge answers without it. Empty where a
     # person asked, or a run that asks about every thing.
     doubt: str = ""
+    # The things the question is about, by their IRIs, in the order they
+    # were shown: for "which of these is the same?", the thing and then its
+    # candidates. So a program can tell what an answer was about without
+    # reading the question. Empty in a judgment made before 13 December 2026.
+    about: list[str] = Field(default_factory=list)
+    # Who else asked the same question later and was given this answer from
+    # the store, for nothing: each named as ``asked_by`` is.
+    also_given_to: list[str] = Field(default_factory=list)
+
+    def was_given_to(self, asker: str) -> bool:
+        """Say whether ``asker`` got this answer: by asking first, or later from the store."""
+
+        return asker == self.asked_by or asker in self.also_given_to
+
     seconds: float  # how long the model took, all tries together
     tries: int  # 1, or more if an answer had to be sent back
     input_tokens: int = 0
@@ -207,6 +221,7 @@ def judge[T: BaseModel](
     effort: str | None,
     asked_by: str,
     doubt: str = "",
+    about: Sequence[str] = (),
     anew: bool = False,
     check: Callable[[T], str | None] | None = None,
 ) -> tuple[T, Judgment, bool]:
@@ -219,7 +234,8 @@ def judge[T: BaseModel](
     think; both go into the record and into the judgment's id. ``check``
     may refuse an answer of the right form for another reason: it returns
     None, or a sentence that is sent back to the model. ``doubt`` is what
-    kept the asker from deciding; it goes into the record and is not sent.
+    kept the asker from deciding, and ``about`` the IRIs of the things the
+    question is about; both go into the record and are not sent.
 
     The last of what is returned is True if the answer was kept already and
     nothing was sent.
@@ -238,6 +254,11 @@ def judge[T: BaseModel](
         if kept is not None:
             # Something looked up on the way: a detail.
             log.log(DETAIL, "judgment %s: the answer is kept already; nothing is sent", kept.id)
+            if not kept.was_given_to(asked_by):
+                # The record says who else was given the answer, so that a
+                # later run can be told what it rested on.
+                kept = kept.model_copy(update={"also_given_to": [*kept.also_given_to, asked_by]})
+                store.save(kept)
             return form.model_validate(kept.answer), kept, True
 
     started = monotonic()
@@ -282,6 +303,7 @@ def judge[T: BaseModel](
         asked_at=datetime.now(UTC),
         asked_by=asked_by,
         doubt=doubt,
+        about=list(about),
         seconds=round(monotonic() - started, 2),
         tries=attempt,
         input_tokens=input_tokens,

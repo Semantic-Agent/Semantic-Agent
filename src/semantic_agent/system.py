@@ -123,6 +123,7 @@ DEFAULT_SYSTEM_CONFIG = f"""\
 # auto_memory = false   # true: the assistant may ask by itself to verify a block
 # judge_model = "claude" # which model makes judgments; without it, the model of agents
 # max_judgments = 50    # how many new judgments one call of 'alignment judge' may make
+# max_questions = 20    # how many questions an agent may put to the judge in one run
 
 # What an alignment says about itself when it is written as an SSSOM table
 # ('semantic-agent alignment export ID --to FILE.sssom.tsv').

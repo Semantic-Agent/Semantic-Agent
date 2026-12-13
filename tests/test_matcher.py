@@ -3,20 +3,30 @@
 It reads the two ontologies, asks for candidates by words, judges the pairs
 itself, and keeps what it finds as one alignment. These tests go through
 what it is and what it is told, a run with a scripted model, and what the
-program checks before it accepts a result.
+program checks before it accepts a result. The last part is the second
+opinion: the matcher may ask a judge about a pair it cannot decide, a
+limited number of times, and the program says afterwards how much it did.
 """
 
+import hashlib
+import logging
 from pathlib import Path
 
 import pytest
 from typer.testing import CliRunner
 
+from semantic_agent import prompts
 from semantic_agent.agents import AGENTS, Limits, missing_tools, run_agent
+from semantic_agent.agents.catalog import tools_given_to
 from semantic_agent.agents.context import instructions_for
+from semantic_agent.agents.describe import outcome_as_lines
+from semantic_agent.agents.judge import ANSWER, JudgmentStore
 from semantic_agent.agents.provider import Reply
+from semantic_agent.agents.record import Run, run_as_text
 from semantic_agent.agents.scripted import ScriptedProvider, calls
-from semantic_agent.alignments import AlignmentStore, NewPair, keep_alignment
+from semantic_agent.alignments import AlignmentStore, NewPair, alignment_as_text, keep_alignment
 from semantic_agent.cli import app
+from semantic_agent.switches import switches_of
 from semantic_agent.tools import default_registry
 from semantic_agent.workspace import Workspace, write_manifest
 
@@ -92,13 +102,16 @@ def test_the_matcher_is_ready_and_every_tool_it_names_is_built() -> None:
 
     assert missing_tools(matcher, default_registry()) == []
     assert matcher.tools == (
-        # Looking, candidates, keeping, and a note.
+        # Looking, candidates, a second opinion, keeping, and a note.
         *("list_ontologies", "class_tree", "search_entities", "describe_entity"),
         *("get_block_about", "show_block", "query_memory"),
         "find_candidates",
+        "judge_pairs",
         *("save_alignment", "show_alignment"),
         "write_block",
     )
+    # It has no tool that judges every thing of an ontology for it.
+    assert "judge_candidates" not in matcher.tools
     # It does not match by the rule alone, and it decides nothing.
     assert "match_ontologies" not in matcher.tools
     assert not {"accept_proposal", "verify_block"} & set(matcher.tools)
@@ -241,3 +254,192 @@ def test_the_matcher_has_no_tool_that_matches_by_the_rule_alone(workspace: Works
     assert not run.steps[0].calls[0].ok
     assert "match_ontologies" in run.steps[0].calls[0].answer
     assert the_alignments(workspace) == []
+
+
+# ----- a second opinion ------------------------------------------------------------------
+
+# The eleven tools the matcher had when the first benchmark ran, on 13
+# December 2026, as a file of switches: everything built later is off.
+AS_THE_SNAPSHOT = (
+    'others = "off"\n\n[tools]\n'
+    + "".join(
+        f'{name} = "on"\n'
+        for name in (
+            *("list_ontologies", "class_tree", "search_entities", "describe_entity"),
+            *("get_block_about", "show_block", "query_memory", "find_candidates"),
+            *("save_alignment", "show_alignment", "write_block"),
+        )
+    )
+    + '\n[agents]\nmatcher = "on"\n'
+)
+
+# What the matcher asks about the pair that the words do not find.
+ASK = (
+    "judge_pairs",
+    {
+        "source": "cmt",
+        "target": "conference",
+        "questions": [
+            {
+                "entity": "Reviewer",
+                "candidates": ["Referee"],
+                "doubt": "No word in common, but the same superclass.",
+            }
+        ],
+    },
+)
+KEEP = ("save_alignment", {"source": "cmt", "target": "conference", "pairs": TWO_PAIRS})
+
+
+def the_judge_answers(monkeypatch: pytest.MonkeyPatch, *candidates: int) -> ScriptedProvider:
+    """Let the judge be a scripted model that answers with these candidates, 0 for none."""
+
+    judge = ScriptedProvider(
+        [
+            calls(
+                (
+                    ANSWER,
+                    {"candidate": number, "sure": True, "confidence": 0.9, "reason": "Read both."},
+                )
+            )
+            for number in candidates
+        ]
+    )
+    monkeypatch.setattr(
+        "semantic_agent.agents.providers.provider_for", lambda _config, *, report: judge
+    )
+    return judge
+
+
+def a_run_that_asks_and_keeps(workspace: Workspace) -> tuple[Run, ScriptedProvider]:
+    """Run the matcher: it asks about Reviewer and Referee, keeps two pairs, and finishes."""
+
+    def finish_with_the_real_id() -> Reply:
+        kept = the_alignments(workspace)[-1]
+        return calls((FINISH, {"summary": "Matched two classes.", "alignment": kept}))
+
+    model = ScriptedProvider([calls(ASK), calls(KEEP), finish_with_the_real_id])
+    return run_agent(AGENTS["matcher"], GOAL, model, default_registry(), workspace), model
+
+
+def test_what_the_matcher_is_told_is_the_text_of_the_snapshot() -> None:
+    # The second opinion is told in the description of its tool, and not
+    # here: with the tool off, a run is told what the benchmark's was.
+    text = (Path(prompts.__file__).parent / "matcher.md").read_bytes()
+
+    assert hashlib.sha256(text).hexdigest().startswith("13f45d5ada3e847b")
+    assert "judge_pairs" not in instructions_for("matcher")
+
+
+def test_with_the_switches_of_the_snapshot_the_matcher_is_as_the_benchmark_had_it(
+    workspace: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workspace.switches_file.write_text(AS_THE_SNAPSHOT, encoding="utf-8")
+    judge = the_judge_answers(monkeypatch, 1)
+
+    given = tools_given_to(AGENTS["matcher"], default_registry(), switches_of(workspace))
+    run, _model = a_run_that_asks_and_keeps(workspace)
+
+    # Eleven tools: the second opinion is not among them ...
+    assert len(given.all()) == 11
+    assert "judge_pairs" not in run.tools
+    # ... so the call is answered as a tool that does not exist, nothing
+    # is asked, and the program adds no line about it.
+    assert not run.steps[0].calls[0].ok
+    assert judge.sent == []
+    assert run.notes == []
+
+
+def test_the_matcher_asks_about_a_pair_and_the_pair_names_its_judgment(
+    workspace: Workspace, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG, logger="semantic_agent")
+    the_judge_answers(monkeypatch, 1)
+
+    run, model = a_run_that_asks_and_keeps(workspace)
+
+    (judgment,) = JudgmentStore(workspace.judgments_dir).all()
+    # The matcher is given the answer, and how many questions it has left.
+    assert model.sent[1].answers[0].text.splitlines() == [
+        "cmt -> conference: 1 question answered; 0 answers were kept already",
+        f'class Reviewer: = Referee  sure  "Read both."  ({judgment.id})',
+        "19 of 20 questions are left in this run.",
+    ]
+    assert judgment.asked_by == run.caller
+    assert judgment.about == [CMT + "Reviewer", CONFERENCE + "Referee"]
+    # It keeps its pairs itself, with the arguments it always had. The
+    # program writes into the pair which judgment it rests on.
+    (alignment,) = AlignmentStore(workspace.alignments_dir).all()
+    paper, reviewer = alignment.pairs
+    assert (paper.based_on, reviewer.based_on) == ("", judgment.id)
+    # The answer was advice: the pair is the agent's, with its confidence.
+    assert (reviewer.found_by, reviewer.confidence) == ("by an agent", 0.5)
+    # What the program counted is kept in the run's record, and shown
+    # after the result and when the run is read again.
+    line = (
+        "Second opinions: 1 of 20 questions asked; 2 pairs kept, 1 rest on a judgment, "
+        "0 of them against it."
+    )
+    assert run.notes == [line]
+    assert line in outcome_as_lines(run, "...")
+    assert line in run_as_text(run).splitlines()
+    # The debug log has the count of the run, and what was linked.
+    logged = [record.getMessage() for record in caplog.records]
+    assert f"run {run.id}: {line}" in logged
+    assert f"1 of the 2 pair(s) {run.caller} keeps rest on a judgment it was given" in logged
+
+
+def test_a_pair_kept_against_its_judgment_is_shown_so(
+    workspace: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The judge answers none; the matcher keeps the pair all the same.
+    the_judge_answers(monkeypatch, 0)
+
+    run, _model = a_run_that_asks_and_keeps(workspace)
+
+    (judgment,) = JudgmentStore(workspace.judgments_dir).all()
+    (alignment,) = AlignmentStore(workspace.alignments_dir).all()
+    assert run.outcome == "finished"
+    assert run.notes == [
+        "Second opinions: 1 of 20 questions asked; 2 pairs kept, 1 rest on a judgment, "
+        "1 of them against it."
+    ]
+    shown = alignment_as_text(workspace, alignment).splitlines()
+    assert shown[-1].endswith(f"by an agent  (against {judgment.id}, which said: none)")
+    assert "against" not in shown[-2]
+
+
+def test_an_answer_from_the_store_costs_no_question_and_is_counted_apart(
+    workspace: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    the_judge_answers(monkeypatch, 1)
+    first, _model = a_run_that_asks_and_keeps(workspace)
+    judge = the_judge_answers(monkeypatch)  # the second run must not reach it
+
+    second, model = a_run_that_asks_and_keeps(workspace)
+
+    (judgment,) = JudgmentStore(workspace.judgments_dir).all()
+    assert judge.sent == []
+    assert model.sent[1].answers[0].text.splitlines()[-1] == (
+        "20 of 20 questions are left in this run."
+    )
+    # The record says who else was given the answer ...
+    assert (judgment.asked_by, judgment.also_given_to) == (first.caller, [second.caller])
+    # ... so the second run's pair names it too.
+    assert AlignmentStore(workspace.alignments_dir).all()[-1].pairs[1].based_on == judgment.id
+    assert second.notes == [
+        "Second opinions: 0 of 20 questions asked, and 1 more answered from what was kept; "
+        "2 pairs kept, 1 rest on a judgment, 0 of them against it."
+    ]
+
+
+def test_a_run_that_keeps_nothing_still_says_what_it_asked(
+    workspace: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    the_judge_answers(monkeypatch, 0)
+    model = ScriptedProvider([calls(ASK), calls((GIVE_UP, {"reason": "No pair found."}))])
+
+    run = run_agent(AGENTS["matcher"], GOAL, model, default_registry(), workspace)
+
+    assert run.outcome == "gave up"
+    assert run.notes == ["Second opinions: 1 of 20 questions asked; no pair was kept."]

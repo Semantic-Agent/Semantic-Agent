@@ -595,6 +595,16 @@ uv run semantic-agent alignment show a-3f9a1c0b72 --full
   a help and not the answer: they find nothing where two ontologies use different words or
   different languages for the same thing.
 - For a large ontology it works a part at a time, with `source_root` and `target_root`.
+- For a pair it has read and cannot decide, it may ask for a second opinion (`judge_pairs`,
+  above). The answer is advice: the matcher decides, and keeps the pair itself. A run has 20
+  such questions unless you set `max_questions` under `[agents]`; each answer says how many are
+  left, and an answer that is kept already costs none.
+- A pair that rests on a second opinion names its judgment, and `alignment show` marks a pair
+  that was kept against it. After a run the program prints what it counted, such as `Second
+  opinions: 7 of 20 questions asked; 55 pairs kept, 5 rest on a judgment, 1 of them against
+  it.`
+- To run the matcher without the second opinion, switch `judge_pairs` off for the project or
+  in a profile (`semantic-agent switches`).
 - It keeps what it found as one alignment, each pair with a sentence of reason and marked as
   found by an agent. Every pair is proposed: the agent accepts nothing.
 - Its result names the alignment and says what it matched, what it left out and which parts

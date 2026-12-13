@@ -295,6 +295,8 @@ def outcome_as_lines(run: Run, to_read_it_again: str) -> list[str]:
             lines += [f"  - {item}" for item in value]
         else:
             lines.append(f"{key}: {value}")
+    # What the program counted about the run, after what the agent said.
+    lines += run.notes
 
     input_tokens, output_tokens, cached_tokens = run.tokens()
     lines.append("")

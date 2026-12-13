@@ -197,6 +197,7 @@ port = {DEFAULT_MANAGED_PORT}
 # auto_memory = false   # true: the assistant may ask by itself to verify a block
 # judge_model = "claude" # which model makes judgments; without it, the model of agents
 # max_judgments = 50    # how many new judgments one call of 'alignment judge' may make
+# max_questions = 20    # how many questions an agent may put to the judge in one run
 
 # A tool can be made stricter for this project, never looser. "ask": you
 # are asked in a chat before the assistant runs it. "never": the assistant
@@ -1108,6 +1109,7 @@ def _rows_about_agents(settings: Settings) -> list[Row]:
             settings.origins["agents.judge_model"],
         ),
         ("max_judgments", str(agents.max_judgments), settings.origins["agents.max_judgments"]),
+        ("max_questions", str(agents.max_questions), settings.origins["agents.max_questions"]),
     ]
 
 

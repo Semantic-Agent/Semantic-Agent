@@ -449,6 +449,8 @@ class ChatSession:
             # answers to its last tool calls. They go with the next message.
             self.owed.take_over(answers_owed(resume))
 
+        # When the message that is being answered arrived; None before the first.
+        self.message_arrived: datetime | None = None
         self.context = self._context_for_the_tools()
         # Without a model there is nobody to talk with yet: the conversation
         # starts when the person has chosen one (see ``_switch``).
@@ -535,6 +537,8 @@ class ChatSession:
             show=self._show_while_a_tool_works,
             # Only in a chat can the assistant ask to verify a block.
             auto_memory=self.auto_memory and self.mode == "manual",
+            # A limit for one message counts from when the message arrived.
+            since=self.message_arrived,
         )
 
     def _ask_the_user(self, question: Question) -> str:
@@ -737,6 +741,11 @@ class ChatSession:
                 # tools called next in this turn must see it as it is now.
                 self._read_the_project_again()
             self._show_call(call)
+
+        # A limit that holds for one message counts from now (see
+        # ``ToolContext.since``): the tools are told when it arrived.
+        self.message_arrived = datetime.now(UTC)
+        self.context = self._context_for_the_tools()
 
         working = self.io.working or nullcontext
         with working():

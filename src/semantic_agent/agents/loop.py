@@ -467,6 +467,9 @@ def run_agent(
         run.outcome = outcome  # type: ignore[assignment]  # one of the Outcome words
         run.problem = problem
         run.ended_at = datetime.now(UTC)
+        # What the program counts about the run, however it ended.
+        if agent.notes is not None:
+            run.notes = agent.notes(context, run)
         store.save(run)
         if problem:
             log.debug(

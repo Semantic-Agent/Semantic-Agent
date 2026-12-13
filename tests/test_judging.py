@@ -11,6 +11,7 @@ with each question, and cannot choose the model.
 A scripted model stands in for a real one.
 """
 
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -430,12 +431,12 @@ def test_the_tool_has_its_command_and_is_free_in_every_mode() -> None:
     assert "judge_candidates" in NOT_OFFERED
 
 
-def test_the_matcher_is_as_it_was_when_the_snapshot_was_taken() -> None:
-    # The two tools that ask a model do not touch the agent the first
-    # benchmark ran with: its tools are the eleven of 13 December 2026.
+def test_the_matcher_has_the_second_opinion_and_not_the_tool_that_judges_everything() -> None:
+    # The eleven tools of the first benchmark, and judge_pairs. With the
+    # switches of the snapshot it has the eleven again (test_matcher.py).
     assert "judge_candidates" not in AGENTS["matcher"].tools
-    assert "judge_pairs" not in AGENTS["matcher"].tools
-    assert len(AGENTS["matcher"].tools) == 11
+    assert "judge_pairs" in AGENTS["matcher"].tools
+    assert len(AGENTS["matcher"].tools) == 12
 
 
 def test_a_model_is_told_the_argument_that_raises_the_limit(
@@ -704,6 +705,8 @@ def test_an_agent_asks_about_a_list_of_pairs_and_says_its_doubt(
         "cmt -> conference: 2 questions answered; 0 answers were kept already",
         f'class Reviewer: = Referee  sure  "Both review papers."  ({first.id})',
         f'class Paper: none  sure  "An award is not a paper."  ({second.id})',
+        # An agent has an allowance; a person at the terminal has none.
+        "18 of 20 questions are left in this run.",
     ]
     # Each question is a request of its own. The doubt is kept with the
     # judgment, and is not sent: the second opinion is the judge's own.
@@ -870,3 +873,158 @@ def test_the_debug_log_says_who_asked_for_a_second_opinion_and_what_was_refused(
     assert "Both review papers." not in asked
     # A call that was refused is in the log with the rule that refused it.
     assert "could not: a question names 1 to 5 candidates" in refused
+
+
+# ----- the allowance of an agent ---------------------------------------------------------
+
+# Three questions, each with a doubt, as an agent asks them.
+ABOUT_REVIEWER: dict[str, object] = {
+    "entity": "Reviewer",
+    "candidates": ["Referee"],
+    "doubt": "No common word.",
+}
+ABOUT_PAPER: dict[str, object] = {
+    "entity": "Paper",
+    "candidates": ["Paper_award"],
+    "doubt": "The names overlap.",
+}
+ABOUT_AUTHOR: dict[str, object] = {
+    "entity": "Author",
+    "candidates": ["Regular_author"],
+    "doubt": "Regular?",
+}
+
+
+@pytest.fixture
+def two_questions(project: Path) -> Path:
+    """The project, with an allowance of two questions in its settings."""
+
+    write_manifest(project, MANIFEST + "\n[agents]\nmax_questions = 2\n")
+    return project
+
+
+def ask_in_a_run(
+    project: Path, *questions: dict[str, object], since: datetime | None = None
+) -> ToolResult:
+    """Call ``judge_pairs`` as the agent of one run does; with ``since``, as in a chat."""
+
+    context = ToolContext(
+        workspace=Workspace.load(project), caller="agent matcher, run r-0000000001", since=since
+    )
+    arguments = {"source": "cmt", "target": "conference", "questions": list(questions)}
+    return default_registry().run(context, "judge_pairs", arguments)
+
+
+def test_every_answer_says_how_many_questions_are_left_and_then_no_more_is_asked(
+    two_questions: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    model = the_model_is(monkeypatch, [THE_SAME, THE_SAME])
+
+    first = ask_in_a_run(two_questions, ABOUT_REVIEWER)
+    second = ask_in_a_run(two_questions, ABOUT_PAPER)
+    third = ask_in_a_run(two_questions, ABOUT_AUTHOR)
+
+    assert first.text.splitlines()[-1] == "1 of 2 questions are left in this run."
+    assert second.text.splitlines()[-1] == "0 of 2 questions are left in this run."
+    # The refusal names the rule, and says what to do instead.
+    assert not third.ok
+    assert third.text == (
+        "the 2 questions of this run are used up (max_questions in the settings). Decide by "
+        "yourself: keep the pair if you are sure; if not, leave it out and name it in your "
+        "summary"
+    )
+    assert len(model.sent) == 2
+    assert the_setting_is_listed(two_questions)
+
+
+def the_setting_is_listed(project: Path) -> bool:
+    """Say whether ``config`` lists the allowance with the value the project gave it."""
+
+    result = runner.invoke(app, ["config", "--project", str(project)])
+    return any(line.split()[:2] == ["max_questions", "2"] for line in result.output.splitlines())
+
+
+def test_a_call_that_asks_more_than_are_left_is_refused_whole(
+    two_questions: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    model = the_model_is(monkeypatch, [THE_SAME])
+    ask_in_a_run(two_questions, ABOUT_REVIEWER)
+
+    result = ask_in_a_run(two_questions, ABOUT_PAPER, ABOUT_AUTHOR)
+
+    assert not result.ok
+    assert result.text.startswith(
+        "only 1 of the 2 questions of this run are left (max_questions in the settings), and "
+        "this call asks 2 new ones. Ask only about what matters most"
+    )
+    # Nothing of the call was sent: the agent chooses which to ask.
+    assert len(model.sent) == 1
+
+
+def test_an_answer_that_is_kept_does_not_count(
+    two_questions: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    the_model_is(monkeypatch, [THE_SAME, THE_SAME])
+    ask_in_a_run(two_questions, ABOUT_REVIEWER, ABOUT_PAPER)
+
+    # Both are used up. The same two can still be asked again, for nothing ...
+    again = ask_in_a_run(two_questions, ABOUT_REVIEWER, ABOUT_PAPER)
+    # ... and a new one cannot.
+    new = ask_in_a_run(two_questions, ABOUT_REVIEWER, ABOUT_AUTHOR)
+
+    assert again.ok
+    assert again.text.splitlines()[-1] == "0 of 2 questions are left in this run."
+    assert not new.ok
+
+
+def test_in_a_chat_the_allowance_holds_for_one_message(
+    two_questions: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    the_model_is(monkeypatch, [THE_SAME, THE_SAME, THE_SAME])
+    one_message = datetime.now(UTC)
+    first = ask_in_a_run(two_questions, ABOUT_REVIEWER, ABOUT_PAPER, since=one_message)
+    refused = ask_in_a_run(two_questions, ABOUT_AUTHOR, since=one_message)
+
+    # The user's next message arrives: the count starts again.
+    the_next_message = datetime.now(UTC)
+    second = ask_in_a_run(two_questions, ABOUT_AUTHOR, since=the_next_message)
+
+    assert first.text.splitlines()[-1] == "0 of 2 questions are left for this message."
+    assert refused.text.startswith("the 2 questions of this message are used up")
+    assert second.text.splitlines()[-1] == "1 of 2 questions are left for this message."
+
+
+def test_a_chat_tells_its_tools_when_the_message_arrived(project: Path) -> None:
+    from semantic_agent.agents.chat import ChatIO, ChatSession
+    from semantic_agent.agents.scripted import says
+
+    chat = ChatSession(
+        Workspace.load(project),
+        AGENTS["assistant"],
+        default_registry(),
+        ChatIO(show=lambda _line: None, ask=lambda _question: ""),
+        person="ann",
+        make_provider=lambda _config: ScriptedProvider([says("Hello."), says("Yes.")]),
+    )
+    before = chat.context.since
+
+    chat.handle("Hello")
+    first = chat.context.since
+    chat.handle("Are you there?")
+
+    assert before is None
+    assert first is not None
+    assert chat.context.since is not None
+    assert chat.context.since > first
+
+
+def test_a_person_at_the_terminal_has_no_allowance(
+    two_questions: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    the_model_is(monkeypatch, [THE_SAME, THE_SAME, THE_SAME])
+
+    for thing, other in (("Reviewer", "Referee"), ("Paper", "Paper_award"), ("Author", "Person")):
+        code, lines = judge(two_questions, thing, "--with", other)
+
+        assert code == 0
+        assert "are left" not in lines[-1]

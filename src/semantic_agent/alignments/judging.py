@@ -15,6 +15,13 @@ kind of judgment (``_judge_one``):
   for an agent that has read both things and cannot decide, so the cards
   are full: the judge is shown more than the agent usually reads.
 
+**What an agent's pairs rest on.** A judgment records which things it was
+about and who was given its answer. So when an agent keeps a pair, the
+program can find the judgment the pair rests on (``judgment_for``) and say
+whether the pair is what the judgment said (``agrees``); the agent is not
+asked to name it. ``second_opinions_asked_by`` counts the questions an
+agent asked itself, for the allowance of a run.
+
 **The loop over the things is written here, in code.** Each thing is a
 request of its own with a small, fresh text. Whoever calls this, a person
 or an agent, gets back one line for each thing, and not the hundreds of
@@ -77,8 +84,9 @@ from semantic_agent.prompts import read_prompt
 # when the program runs.
 if TYPE_CHECKING:
     from collections.abc import Sequence
+    from datetime import datetime
 
-    from semantic_agent.agents.judge import JudgmentStore
+    from semantic_agent.agents.judge import Judgment, JudgmentStore
     from semantic_agent.agents.provider import Provider
     from semantic_agent.alignments.candidates import Candidates, Part
     from semantic_agent.ontology import Ontology
@@ -239,6 +247,7 @@ def _judge_one(
         effort=effort,
         asked_by=asked_by,
         doubt=doubt,
+        about=[thing, *candidates],
         anew=anew,
         check=one_that_was_shown,
     )
@@ -356,10 +365,40 @@ def judge_candidates(
     return judging
 
 
+def questions_of(things: Sequence[NamedThing], first: Ontology, second: Ontology) -> list[str]:
+    """Write the question of each thing a caller names: the thing and its candidates in full.
+
+    Whoever calls this has checked that every IRI is a class or property of
+    its ontology.
+    """
+
+    first_hierarchy = hierarchy_of(first)
+    second_hierarchy = hierarchy_of(second)
+    return [
+        question_about(
+            thing.iri, thing.candidates, first, second, first_hierarchy, second_hierarchy, "full"
+        )
+        for thing in things
+    ]
+
+
+def how_many_are_new(
+    questions: Sequence[str], provider: Provider, effort: str | None, store: JudgmentStore
+) -> int:
+    """Count the questions that no kept judgment answers: each would be a request to the model."""
+
+    instructions = read_prompt("judge-same")
+    form = WhichIsTheSame.model_json_schema()
+    ids = {
+        judgment_id(provider.model, effort or "", instructions, question, form)
+        for question in questions
+    }
+    return sum(1 for one in ids if store.find(one) is None)
+
+
 def judge_named(
     things: Sequence[NamedThing],
-    first: Ontology,
-    second: Ontology,
+    questions: Sequence[str],
     provider: Provider,
     *,
     store: JudgmentStore,
@@ -370,9 +409,8 @@ def judge_named(
 ) -> tuple[JudgedThing, ...]:
     """Ask a model about the things a caller names, each with the candidates the caller names.
 
-    One judgment is made for each thing, in the order given. The thing and
-    its candidates are shown as full cards. Whoever calls this has checked
-    that every IRI is a class or property of its ontology.
+    ``questions`` are those of ``questions_of`` for these things. One
+    judgment is made for each thing, in the order given.
 
     Raises:
         JudgmentError: if the model gives no answer of the right form.
@@ -380,14 +418,8 @@ def judge_named(
             before that is kept.
     """
 
-    first_hierarchy = hierarchy_of(first)
-    second_hierarchy = hierarchy_of(second)
-
     judged = []
-    for thing in things:
-        question = question_about(
-            thing.iri, thing.candidates, first, second, first_hierarchy, second_hierarchy, "full"
-        )
+    for thing, question in zip(things, questions, strict=True):
         judged.append(
             _judge_one(
                 question,
@@ -417,6 +449,61 @@ def judge_named(
         ", ".join(one.judgment for one in judged),
     )
     return tuple(judged)
+
+
+# ---------------------------------------------------------------------------
+# What an agent asked, and what its pairs rest on
+# ---------------------------------------------------------------------------
+
+
+def second_opinions_asked_by(
+    asker: str, store: JudgmentStore, since: datetime | None = None
+) -> list[Judgment]:
+    """Return the second opinions that ``asker`` asked for: each was a request to a model.
+
+    A second opinion is a judgment with a doubt: an agent gives one with
+    every question of ``judge_named``. An answer that the asker was given
+    from the store is not among them: it cost nothing. With ``since``, only
+    those asked from that moment on.
+    """
+
+    return [
+        one
+        for one in store.all()
+        if one.doubt and one.asked_by == asker and (since is None or one.asked_at >= since)
+    ]
+
+
+def judgment_for(source: str, target: str, judgments: Sequence[Judgment]) -> Judgment | None:
+    """Return the judgment a pair rests on: the latest about ``source`` that was shown ``target``.
+
+    ``judgments`` are those the maker of the pair was given, the oldest
+    first. None if none of them was about these two things.
+    """
+
+    found = None
+    for one in judgments:
+        if one.about and one.about[0] == source and target in one.about[1:]:
+            found = one
+    return found
+
+
+def what_it_chose(judgment: Judgment) -> tuple[str | None, str]:
+    """Return what a judgment answered: the candidate it chose, or None, and the relation.
+
+    The candidate is given by its IRI.
+    """
+
+    number = judgment.answer.get("candidate", 0)
+    if not 1 <= number < len(judgment.about):
+        return None, "same"
+    return judgment.about[number], judgment.answer.get("relation", "same")
+
+
+def agrees(judgment: Judgment, target: str, relation: str) -> bool:
+    """Say whether a pair with this target and relation is what the judgment answered."""
+
+    return what_it_chose(judgment) == (target, relation)
 
 
 # ---------------------------------------------------------------------------

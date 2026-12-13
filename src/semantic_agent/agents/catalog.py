@@ -67,6 +67,12 @@ class Agent:
     # hands in a result, so it cannot be given a goal with `agent run`.
     chat_only: bool = False
 
+    # What the program says about a run of this agent when it has ended, a
+    # line each: counted from the records, not written by the model. The
+    # lines are kept in the run's record and shown after its result. None
+    # for an agent about whose runs nothing is counted.
+    notes: Callable[[ToolContext, Run], list[str]] | None = None
+
 
 def missing_tools(agent: Agent, registry: ToolRegistry) -> list[str]:
     """Return the tools an agent names that are not built yet."""
@@ -247,11 +253,65 @@ def check_matching(context: ToolContext, run: Run, result: Result) -> str | None
     return None
 
 
+def second_opinions(context: ToolContext, run: Run) -> list[str]:
+    """Say how much a run leaned on the judge: its questions, and the pairs that rest on answers.
+
+    One line, such as::
+
+        Second opinions: 7 of 20 questions asked; 55 pairs kept, 5 rest on a judgment, 1 of
+        them against it.
+
+    A question that was answered from the store cost nothing and is counted
+    apart. No line for a run that did not have the tool ``judge_pairs``:
+    where the project's switches turn it off, a run is as it was before the
+    tool was built.
+    """
+
+    # Imported here, not at the top: these read this package in turn.
+    from semantic_agent.agents.judge import JudgmentStore
+    from semantic_agent.alignments.judging import agrees, second_opinions_asked_by
+
+    if "judge_pairs" not in run.tools:
+        return []
+
+    store = JudgmentStore(context.workspace.judgments_dir)
+    asked = len(second_opinions_asked_by(run.caller, store))
+    from_the_store = sum(1 for one in store.all() if run.caller in one.also_given_to)
+    allowance = context.workspace.settings.agents.max_questions
+    line = f"Second opinions: {asked} of {allowance} questions asked"
+    if from_the_store:
+        line += f", and {from_the_store} more answered from what was kept"
+
+    pairs = [
+        pair
+        for alignment in AlignmentStore(context.workspace.alignments_dir).all()
+        if alignment.created_by == run.caller
+        for pair in alignment.pairs
+    ]
+    if not pairs:
+        line += "; no pair was kept."
+    else:
+        resting = [(pair, store.find(pair.based_on)) for pair in pairs if pair.based_on]
+        on_a_judgment = [(pair, judgment) for pair, judgment in resting if judgment is not None]
+        against = sum(
+            1
+            for pair, judgment in on_a_judgment
+            if not agrees(judgment, pair.target, pair.relation)
+        )
+        kept = "1 pair kept" if len(pairs) == 1 else f"{len(pairs)} pairs kept"
+        line += f"; {kept}, {len(on_a_judgment)} rest on a judgment, {against} of them against it."
+
+    # The count of a run: at the less detailed level.
+    log.debug("run %s: %s", run.id, line)
+    return [line]
+
+
 # The matcher judges pairs itself: it reads the two ontologies, asks for
-# candidates by words, and keeps what it finds as one alignment. Two more
-# tools join this list when they are built for it: judge_pairs, a second
-# opinion on the pairs it cannot decide, and check_alignment, which looks
-# for pairs that contradict each other.
+# candidates by words, and keeps what it finds as one alignment. For the
+# pairs it cannot decide it may ask for a second opinion, judge_pairs, a
+# limited number of times; the answer is advice. One more tool joins this
+# list when it is built: check_alignment, which looks for pairs that
+# contradict each other.
 MATCHER = Agent(
     name="matcher",
     description="Matches two ontologies: finds the things that mean the same in both.",
@@ -266,6 +326,10 @@ MATCHER = Agent(
         "query_memory",
         # For a thing of the one, the things of the other that share words with it.
         "find_candidates",
+        # A second opinion on a pair it has read and cannot decide. It is
+        # the twelfth tool, added after the first benchmark: the profile of
+        # the snapshot of 13 December 2026 leaves it off.
+        "judge_pairs",
         # Keeping the pairs: each is proposed, and waits for a person's yes.
         "save_alignment",
         "show_alignment",
@@ -274,6 +338,7 @@ MATCHER = Agent(
     ),
     result=Matching,
     check=check_matching,
+    notes=second_opinions,
 )
 
 

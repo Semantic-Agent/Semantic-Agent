@@ -70,6 +70,7 @@ two: with ``--with`` it runs ``judge_pairs``, and without it ``judge_candidates`
 
 from __future__ import annotations
 
+import logging
 from dataclasses import replace
 from typing import TYPE_CHECKING, Literal
 
@@ -119,6 +120,9 @@ if TYPE_CHECKING:
     from semantic_agent.agents.provider import Provider
     from semantic_agent.alignments import Alignment, Part
     from semantic_agent.ontology import Ontology
+
+# What this file writes down in debug mode (see debug.py).
+log = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
 # find_candidates
@@ -638,22 +642,57 @@ def judge_pairs(context: ToolContext, arguments: JudgePairsArguments) -> str:
     model_name, effort, in_words, provider, store = _the_judge(
         context, arguments.model, arguments.effort
     )
+    questions = judging.questions_of(things, first, second)
+
+    # An agent has an allowance of questions: for a run, or in a chat for
+    # one message. Only a question that would be sent counts; an answer
+    # that is kept costs nothing. A person at the terminal has no allowance.
+    asker = _who_makes_it(context)
+    allowance = context.workspace.settings.agents.max_questions
+    in_a_chat = context.since is not None
+    left = None
+    if not context.read_by_a_person:
+        asked = len(judging.second_opinions_asked_by(asker, store, context.since))
+        left = max(allowance - asked, 0)
+        new = judging.how_many_are_new(questions, provider, effort, store)
+        if new > left:
+            of_what = "of this message" if in_a_chat else "of this run"
+            if left == 0:
+                msg = (
+                    f"the {allowance} questions {of_what} are used up (max_questions in the "
+                    "settings). Decide by yourself: keep the pair if you are sure; if not, "
+                    "leave it out and name it in your summary"
+                )
+            else:
+                msg = (
+                    f"only {left} of the {allowance} questions {of_what} are left "
+                    f"(max_questions in the settings), and this call asks {new} new ones. Ask "
+                    "only about what matters most, and decide the others by yourself: keep a "
+                    "pair if you are sure; if not, leave it out and name it in your summary"
+                )
+            raise ToolError(msg)
+
     # Say where the things and their labels are about to be sent, before
     # anything is sent.
-    questions = "1 question" if count == 1 else f"{count} questions"
-    context.show_line(f"Judging with model {in_words}: {questions}.")
+    context.show_line(
+        f"Judging with model {in_words}: {'1 question' if count == 1 else f'{count} questions'}."
+    )
     judged = judging.judge_named(
         things,
-        first,
-        second,
+        questions,
         provider,
         store=store,
         model=model_name,
         effort=effort,
-        asked_by=_who_makes_it(context),
+        asked_by=asker,
         anew=arguments.anew,
     )
-    return judging.answers_as_text(judged, first, second, arguments.source, arguments.target)
+    text = judging.answers_as_text(judged, first, second, arguments.source, arguments.target)
+    if left is not None:
+        left -= sum(1 for one in judged if not one.kept_already)
+        where = "for this message" if in_a_chat else "in this run"
+        text += f"\n{left} of {allowance} questions are left {where}."
+    return text
 
 
 def _a_class_or_property(context: ToolContext, ontology: Ontology, named: str, name: str) -> str:
@@ -738,6 +777,39 @@ def match_ontologies(context: ToolContext, arguments: MatchOntologiesArguments) 
             f"{of_the_second} with no rival: no alignment was kept."
         )
     return _what_was_kept(context, alignment, source_part, target_part)
+
+
+def _with_their_judgments(context: ToolContext, pairs: list[NewPair]) -> list[NewPair]:
+    """Return an agent's pairs, each naming the judgment it rests on, if it rests on one.
+
+    An agent is not asked which judgment a pair rests on: the program
+    knows. A judgment records what it was about and who was given its
+    answer, so the one for a pair is found among those this agent was given
+    (``judgment_for`` in ``alignments/judging.py``). The pair may say
+    something else than the judgment did: the answer was advice.
+    """
+
+    from semantic_agent.agents.judge import JudgmentStore
+    from semantic_agent.alignments.judging import judgment_for
+
+    store = JudgmentStore(context.workspace.judgments_dir)
+    given = [one for one in store.all() if one.about and one.was_given_to(context.caller)]
+    if not given:
+        return pairs
+
+    with_them = []
+    for pair in pairs:
+        judgment = judgment_for(pair.source, pair.target, given)
+        with_them.append(pair if judgment is None else replace(pair, based_on=judgment.id))
+    resting = sum(1 for pair in with_them if pair.based_on)
+    # Something is decided about what is kept: at the less detailed level.
+    log.debug(
+        "%d of the %d pair(s) %s keeps rest on a judgment it was given",
+        resting,
+        len(pairs),
+        context.caller,
+    )
+    return with_them
 
 
 def _who_makes_it(context: ToolContext) -> str:
@@ -860,6 +932,8 @@ def save_alignment(context: ToolContext, arguments: SaveAlignmentArguments) -> s
         )
         for pair in arguments.pairs
     ]
+    if not by_a_person:
+        pairs = _with_their_judgments(context, pairs)
     alignment = keep_alignment(
         workspace,
         arguments.source,
@@ -1119,7 +1193,8 @@ TOOLS = [
             "the hierarchy do not, or the other way round; or you cannot tell same from "
             "narrower or broader. Do not ask about a pair you are sure of, and do not ask "
             "about every pair: one call takes at most ten questions, each with one to five "
-            "candidates and with your doubt in one sentence. The answer is advice: you "
+            "candidates and with your doubt in one sentence, and a run has a limited number "
+            "of questions; each answer says how many are left. The answer is advice: you "
             "decide, and you keep the pair yourself, with save_alignment. If the answer is "
             "not sure either, leave the pair out and name it in your summary."
         ),

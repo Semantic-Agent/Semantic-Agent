@@ -143,6 +143,9 @@ class Run(BaseModel):
     outcome: Outcome = "running"
     result: dict[str, Any] | None = None  # what the agent handed in, if it finished
     problem: str = ""  # why it did not finish, if it did not
+    # What the program says about the run when it has ended, a line each:
+    # counted from the records, not written by the model (``Agent.notes``).
+    notes: list[str] = Field(default_factory=list)
 
     @property
     def caller(self) -> str:
@@ -324,6 +327,7 @@ def run_as_text(run: Run, *, full: bool = False) -> str:
         lines.append(f"  {run.problem}")
     if run.result is not None:
         lines.append(json.dumps(run.result, indent=2, ensure_ascii=False))
+    lines += run.notes
     return "\n".join(lines)
 
 

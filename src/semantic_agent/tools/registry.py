@@ -71,6 +71,7 @@ from semantic_agent.errors import SemanticAgentError
 # when the program runs.
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
+    from datetime import datetime
 
     from semantic_agent.tools.levels import Mode
     from semantic_agent.workspace import Workspace
@@ -181,6 +182,12 @@ class ToolContext:
     # chat one that writes to the chat. None: nobody is watching, and the
     # lines are dropped. (See ``show_line``.)
     show: Callable[[str], None] | None = None
+
+    # In a chat: when the user's message that is being answered arrived.
+    # A limit that holds "for one message" counts from then (the questions
+    # of judge_pairs). None in a run, where such a limit holds for the
+    # whole run.
+    since: datetime | None = None
 
     # Who reads what the tool gives: a person at the terminal (True), or a
     # language model (False). The registry sets it when it runs the tool

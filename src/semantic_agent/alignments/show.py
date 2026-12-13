@@ -26,7 +26,8 @@ from semantic_agent.ontology.names import name_in
 # Imports under TYPE_CHECKING are only used by the type checker (mypy), not
 # when the program runs.
 if TYPE_CHECKING:
-    from semantic_agent.alignments.model import Alignment
+    from semantic_agent.agents.judge import JudgmentStore
+    from semantic_agent.alignments.model import Alignment, Pair
     from semantic_agent.ontology import Ontology
     from semantic_agent.workspace import Workspace
 
@@ -68,6 +69,26 @@ def alignment_line(alignment: Alignment) -> str:
         f"{alignment.id}  {source} -> {target}  "
         f"{_pairs_in_words(alignment)}  {alignment.method}  {made}"
     )
+
+
+def _what_its_judgment_said(judgments: JudgmentStore, pair: Pair, second: Ontology | None) -> str:
+    """Return what the judgment a pair rests on answered, if the pair says something else.
+
+    An agent that asked for a second opinion decides by itself: its pair
+    may differ from the answer it was given. Then this is the answer, as
+    ``none`` or as a sign and a name; otherwise, and for a pair that rests
+    on no judgment, the empty text.
+    """
+
+    from semantic_agent.alignments.judging import agrees, what_it_chose
+
+    judgment = judgments.find(pair.based_on)
+    if judgment is None or agrees(judgment, pair.target, pair.relation):
+        return ""
+    partner, relation = what_it_chose(judgment)
+    if partner is None:
+        return "none"
+    return f"{SIGN_OF[relation]} {name_in(second, partner)}"
 
 
 def _as_it_is_now(workspace: Workspace, name: str) -> tuple[Ontology | None, str]:
@@ -149,6 +170,13 @@ def alignment_as_text(workspace: Workspace, alignment: Alignment, *, full: bool 
     source_width = max(len(name) for name in sources)
     target_width = max(len(name) for name in targets)
 
+    # The judgments that pairs rest on: to say where a pair differs from its own.
+    # (Imported here, not at the top: the agents read this package for the
+    # alignments they check.)
+    from semantic_agent.agents.judge import JudgmentStore
+
+    judgments = JudgmentStore(workspace.judgments_dir)
+
     for number, pair in enumerate(alignment.pairs, start=1):
         line = (
             f"  {number:>{number_width}}  {sources[number - 1]:<{source_width}} "
@@ -163,6 +191,11 @@ def alignment_as_text(workspace: Workspace, alignment: Alignment, *, full: bool 
             gone.append(f"{targets[number - 1]} is no longer in {alignment.target}")
         if gone:
             line += "  (" + "; ".join(gone) + ")"
+        # A pair that says something else than the judgment it rests on:
+        # the judgment was advice, and whoever kept the pair decided.
+        said = _what_its_judgment_said(judgments, pair, second)
+        if said:
+            line += f"  (against {pair.based_on}, which said: {said})"
         lines.append(line)
 
         if full:
