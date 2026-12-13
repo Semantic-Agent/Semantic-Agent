@@ -27,7 +27,7 @@ from typing import TYPE_CHECKING
 from semantic_agent.blocks import BlockStore
 from semantic_agent.errors import SemanticAgentError
 from semantic_agent.ontology.formats import read_text_file
-from semantic_agent.ontology.records import short_name
+from semantic_agent.ontology.names import name_in
 from semantic_agent.ontology.tree import class_tree, classes_standing_alone
 from semantic_agent.prompts import read_prompt
 from semantic_agent.proposals import ProposalStore
@@ -165,7 +165,9 @@ def outline(
     # Classes that stand alone: no parent and nothing below them. The tree
     # has no line for them, so the first few are named here. (The class_tree
     # tool lists them all.)
-    alone = [short_name(iri) for iri in classes_standing_alone(ontology)]
+    # (A thing is named by the last part of its IRI, and with its label
+    # beside it where that name is an id: see ``ontology/names.py``.)
+    alone = [name_in(ontology, iri) for iri in classes_standing_alone(ontology)]
     if alone:
         lines.append(
             "  classes with no parent and nothing below them: "
@@ -173,18 +175,18 @@ def outline(
             + _and_more(len(alone))
         )
 
-    # The properties that link classes, with where they lead from and to.
+    # The properties that link classes, each with its domain and its range.
     links = []
     for prop in ontology.properties.values():
         if prop.domains and prop.ranges:
-            domain = short_name(prop.domains[0])
-            range_ = short_name(prop.ranges[0])
-            links.append(f"{short_name(prop.iri)} ({domain} to {range_})")
+            domain = name_in(ontology, prop.domains[0])
+            range_ = name_in(ontology, prop.ranges[0])
+            links.append(f"{name_in(ontology, prop.iri)} (domain {domain}, range {range_})")
     if len(links) > _OUTLINE_ITEMS:
         # Too many to list; a list of the first few by name would mislead.
         lines.append(
             f"  {len(links)} properties link classes; describe_entity on a class lists "
-            "the ones that start or end there"
+            "the ones it is the domain or the range of"
         )
     elif links:
         lines.append("  properties: " + ", ".join(sorted(links)))

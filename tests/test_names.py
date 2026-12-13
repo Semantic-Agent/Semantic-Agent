@@ -11,6 +11,7 @@ from pathlib import Path
 
 from typer.testing import CliRunner
 
+from semantic_agent.agents.context import briefing
 from semantic_agent.cli import app
 from semantic_agent.ontology import Label
 from semantic_agent.ontology.names import name_in, name_with_label
@@ -144,6 +145,25 @@ def test_the_lists_of_a_card_name_things_with_their_labels(tmp_path: Path) -> No
     assert '  subclasses: _b2 "Bronze age", _c3 "Eisenzeit"' in run(
         project, "describe", "periods", "_a1"
     )
+
+
+def test_what_an_agent_is_told_of_a_thesaurus_can_be_read(tmp_path: Path) -> None:
+    # A concept that stands alone, and a property between two concepts.
+    with_more = PERIODS_TTL + (
+        ':_d4 a skos:Concept ; skos:prefLabel "Holozän"@de .\n'
+        ':_p1 a owl:ObjectProperty ; <http://www.w3.org/2000/01/rdf-schema#label> "follows"@en ;\n'
+        "    <http://www.w3.org/2000/01/rdf-schema#domain> :_b2 ;\n"
+        "    <http://www.w3.org/2000/01/rdf-schema#range> :_c3 .\n"
+    )
+    project = a_project(tmp_path)
+    (project / "periods.ttl").write_text(with_more, encoding="utf-8")
+
+    told = briefing(Workspace.load(project))
+
+    # The tree, the classes that stand alone and the properties all carry labels.
+    assert '      _b2 "Bronze age"' in told
+    assert '  classes with no parent and nothing below them: _d4 "Holozän"' in told
+    assert '  properties: _p1 "follows" (domain _b2 "Bronze age", range _c3 "Eisenzeit")' in told
 
 
 def test_the_candidates_of_a_thesaurus_can_be_read(tmp_path: Path) -> None:

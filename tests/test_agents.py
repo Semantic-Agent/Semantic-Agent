@@ -798,7 +798,7 @@ def test_the_briefing_outlines_each_ontology(workspace: Workspace) -> None:
     assert "Ontology library" in text
     assert "4 classes, 1 properties, 0 individuals" in text
     assert "    Book\n      Novel\n    Person\n      Author" in text
-    assert "properties: writes (Author to Book)" in text
+    assert "properties: writes (domain Author, range Book)" in text
     assert "Short-term memory: 0 blocks" in text
 
 
