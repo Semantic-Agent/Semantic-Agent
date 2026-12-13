@@ -465,6 +465,10 @@ data property hasName: 1.00 has_name (easy), 0.30 has_email
   same words as that partner. `Document` above is not easy: two classes carry its name.
 - With a thing after the two ontologies you get its candidates alone, one on a line, as
   `search` writes them.
+- A thing that both ontologies have, with the same address, is one thing and no pair: a
+  term of a vocabulary both use, such as `skos:Concept`, which a thesaurus declares in its
+  own file. It gets no candidates, its line says `the same thing in both ontologies`, the
+  first line counts it apart, and `alignment match` never keeps it.
 - Nothing is kept: the candidates are worked out anew each time.
 
 The second command matches the two ontologies by words alone and keeps the easy pairs, and

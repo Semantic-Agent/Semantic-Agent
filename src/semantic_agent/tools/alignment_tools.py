@@ -261,6 +261,11 @@ def find_candidates(context: ToolContext, arguments: FindCandidatesArguments) ->
     # One thing: its candidates, each on a line of its own, as a search
     # writes what it found.
     thing = candidates.of(asked)
+    if thing is not None and thing.in_both:
+        return (
+            f"'{arguments.entity}' is the same thing in both ontologies, with the same IRI: "
+            "it is no pair, and has no candidates."
+        )
     if thing is None or not thing.candidates:
         where = f"'{arguments.target}'"
         if target_part is not None:
@@ -674,7 +679,9 @@ TOOLS = [
             "another ontology of the project that could be the same: those that share "
             "words in a name or label, the best first, each with a score from 0 to 1 "
             "(1: the same words). A class gets classes, a property gets properties. "
-            "'easy' marks a pair with the same words and no rival on either side. With "
+            "'easy' marks a pair with the same words and no rival on either side. A "
+            "thing that both ontologies have, with the same IRI, is one thing and no "
+            "pair: it gets no candidates. With "
             "'entity' you get the candidates of that one thing, one per line; without "
             "it, a line of counts and then one line for each class and property. For a "
             "large ontology work on a part at a time: 'source_root' or 'source_block' "

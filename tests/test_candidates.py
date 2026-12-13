@@ -290,6 +290,81 @@ def test_candidates_need_two_ontologies_of_the_project(project: Path) -> None:
     assert "no ontology named 'edas'" in unknown[1]
 
 
+# ----- a thing that is in both ontologies ------------------------------------------------
+
+# Both files declare a class of a vocabulary they both use, with the same
+# IRI, as a thesaurus written in SKOS declares skos:Concept for itself. The
+# first also has a class of its own that is labelled with the same word.
+SHARED = "http://example.org/shared#Concept"
+WITH_A_SHARED_CLASS = "<http://example.org/shared#Concept> a owl:Class .\n"
+
+
+def a_project_with_a_shared_class(folder: Path) -> Path:
+    """Make a project of the two ontologies, each with the shared class, and return its folder."""
+
+    (folder / "cmt.ttl").write_text(
+        CMT_TTL + WITH_A_SHARED_CLASS + ':Idea a owl:Class ; rdfs:label "Concept"@en .\n',
+        encoding="utf-8",
+    )
+    (folder / "conference.ttl").write_text(CONFERENCE_TTL + WITH_A_SHARED_CLASS, encoding="utf-8")
+    write_manifest(
+        folder,
+        '[ontologies.cmt]\nsource = "cmt.ttl"\n\n'
+        '[ontologies.conference]\nsource = "conference.ttl"\n',
+    )
+    return folder
+
+
+def test_a_thing_that_is_in_both_ontologies_is_no_pair(tmp_path: Path) -> None:
+    project = a_project_with_a_shared_class(tmp_path)
+
+    lines = candidates(project).splitlines()
+
+    # It is counted apart, and has a line that says what it is.
+    assert lines[0] == (
+        "cmt -> conference: 15 classes and properties; 12 have candidates, 6 of them easy; "
+        "2 have none; 1 is in both ontologies"
+    )
+    assert "class Concept: the same thing in both ontologies" in lines
+    # Asked about alone, it says the same. (It is named by its IRI here:
+    # "Concept" is also the label of another class of the first ontology.)
+    assert candidates(project, SHARED) == (
+        f"'{SHARED}' is the same thing in both ontologies, with the same IRI: it is no "
+        "pair, and has no candidates.\n"
+    )
+
+
+def test_a_thing_that_is_in_both_can_still_be_the_partner_of_another(tmp_path: Path) -> None:
+    project = a_project_with_a_shared_class(tmp_path)
+
+    # Idea is labelled "Concept": the shared class is its candidate, and
+    # has no rival, since the shared class itself is no pair.
+    assert 'class Idea "Concept": 1.00 Concept (easy)' in candidates(project).splitlines()
+
+
+def test_matching_does_not_keep_a_thing_paired_with_itself(tmp_path: Path) -> None:
+    project = a_project_with_a_shared_class(tmp_path)
+
+    run(project, "alignment", "match", "cmt", "conference", "--method", "words")
+
+    (alignment,) = AlignmentStore(Workspace.load(project).alignments_dir).all()
+    pairs = [(pair.source, pair.target) for pair in alignment.pairs]
+    assert (SHARED, SHARED) not in pairs
+    assert (CMT + "Idea", SHARED) in pairs
+    assert len(pairs) == 6
+
+
+def test_the_debug_log_counts_the_things_that_are_in_both(tmp_path: Path) -> None:
+    project = a_project_with_a_shared_class(tmp_path)
+
+    log = log_of(project, "--debug-all", "alignment", "candidates", "cmt", "conference")
+
+    assert (
+        "candidates for 'cmt' in 'conference': 15 things, 12 with candidates, 6 easy, "
+        "1 in both ontologies ("
+    ) in log
+
+
 # ----- a part of an ontology -------------------------------------------------------------
 
 

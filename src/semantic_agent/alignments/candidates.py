@@ -26,6 +26,12 @@ words.
 Two things of the first ontology that both equal one thing of the second
 cannot both be the same as it, so neither pair is easy.
 
+**A thing that is in both ontologies is no pair.** Two ontologies can
+have a thing in common, with the same IRI: a term of a vocabulary both
+use, such as ``skos:Concept``, which each file declares for itself. It is
+one thing, not two things to align: it gets no candidates and is never
+kept as a pair. (It can still be a candidate of another thing.)
+
 **A part of an ontology.** Two large ontologies are matched a part at a
 time. A part is named in one of two ways, on either side:
 
@@ -170,6 +176,10 @@ class CandidatesOf:
     easy: str | None = None
     same_words: tuple[str, ...] = ()
 
+    # True if the second ontology has a thing with this very IRI: it is the
+    # same thing in both, so no candidates were looked for.
+    in_both: bool = False
+
 
 @dataclass(frozen=True)
 class Candidates:
@@ -206,6 +216,12 @@ class Candidates:
         """How many things have an easy partner."""
 
         return sum(1 for thing in self.things if thing.easy)
+
+    @property
+    def in_both(self) -> int:
+        """How many things are in both ontologies, with the same IRI."""
+
+        return sum(1 for thing in self.things if thing.in_both)
 
 
 def the_two_ontologies(workspace: Workspace, source: str, target: str) -> tuple[Ontology, Ontology]:
@@ -260,7 +276,14 @@ def candidates_between(
         every_thing = [(iri, sort) for iri, sort in every_thing if iri in source_part.things]
     looked_in = target_part.things if target_part is not None else None
     found_for: dict[str, list[Candidate]] = {}
+    in_both: set[str] = set()
     for iri, sort in every_thing:
+        # A thing the second ontology has too, with the same IRI, is one
+        # thing and no pair: no candidates are looked for.
+        if iri in second.classes or iri in second.properties:
+            in_both.add(iri)
+            found_for[iri] = []
+            continue
         found_for[iri] = _all_candidates_of(iri, sort, words_of_first, index_of_second, looked_in)
 
     # 2. Which pairs have equal names: the score is 1. For each thing of the
@@ -293,6 +316,7 @@ def candidates_between(
                 candidates=tuple(found_for[iri][:limit]),
                 easy=easy,
                 same_words=same_words,
+                in_both=iri in in_both,
             )
         )
     candidates = Candidates(
@@ -305,14 +329,16 @@ def candidates_between(
 
     # A step that only reads: a detail, unless it was slow.
     seconds = monotonic() - started
+    of_both = f", {candidates.in_both} in both ontologies" if candidates.in_both else ""
     log.log(
         level_for(seconds),
-        "candidates for %s in %s: %d things, %d with candidates, %d easy (%.2f s)",
+        "candidates for %s in %s: %d things, %d with candidates, %d easy%s (%.2f s)",
         _named(source, source_part, quoted=True),
         _named(target, target_part, quoted=True),
         len(candidates.things),
         candidates.with_candidates,
         candidates.easy,
+        of_both,
         seconds,
     )
     return candidates
@@ -383,7 +409,8 @@ def candidates_as_text(candidates: Candidates, first: Ontology, second: Ontology
 
     count = len(candidates.things)
     with_some = candidates.with_candidates
-    without = count - with_some
+    in_both = candidates.in_both
+    without = count - with_some - in_both
     # ("1 class or property; 1 has candidates", but "5 classes and properties; 4 have ...".)
     things = "1 class or property" if count == 1 else f"{count} classes and properties"
     lines = [
@@ -392,6 +419,9 @@ def candidates_as_text(candidates: Candidates, first: Ontology, second: Ontology
         f"{with_some} {_has(with_some)} candidates, {candidates.easy} of them easy; "
         f"{without} {_has(without)} none"
     ]
+    if in_both:
+        # A thing both ontologies have is counted apart: it is no pair.
+        lines[0] += f"; {in_both} {'is' if in_both == 1 else 'are'} in both ontologies"
     for thing in candidates.things:
         # A property is named with its kind, as everywhere: "object property".
         sort = thing.sort
@@ -411,6 +441,8 @@ def _has(count: int) -> str:
 def _candidates_in_a_line(thing: CandidatesOf, second: Ontology) -> str:
     """Write the candidates of one thing on one line: ``0.54 Participant, 0.41 Member``."""
 
+    if thing.in_both:
+        return "the same thing in both ontologies"
     if not thing.candidates:
         return "no candidate"
     written = []
