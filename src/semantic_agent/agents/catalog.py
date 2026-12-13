@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from semantic_agent.alignments import AlignmentError, AlignmentStore
 from semantic_agent.proposals import ProposalError, ProposalStore
 
 # Imports under TYPE_CHECKING are only used by the type checker (mypy), not
@@ -212,6 +213,72 @@ EDITOR = Agent(
 
 
 # ---------------------------------------------------------------------------
+# matcher: matches two ontologies, and keeps the pairs as an alignment
+# ---------------------------------------------------------------------------
+
+
+class Matching(Result):
+    summary: str = Field(
+        description=(
+            "What you matched, what you left out and why, and which parts you did not look at."
+        )
+    )
+    alignment: str = Field(description="The id of the alignment you kept, such as a-3f9a1c0b72.")
+
+
+def check_matching(context: ToolContext, run: Run, result: Result) -> str | None:
+    """The alignment named must exist and must have been kept in this run."""
+
+    if not isinstance(result, Matching):  # the loop only hands us this agent's own result
+        return "the result is not a matching"
+    if not result.summary.strip():
+        return "the summary is empty"
+
+    store = AlignmentStore(context.workspace.alignments_dir)
+    try:
+        alignment = store.get(result.alignment)
+    except AlignmentError:
+        return (
+            f"there is no alignment '{result.alignment}'; keep your pairs with save_alignment "
+            "and name the id it gives you, or call give_up"
+        )
+    if alignment.created_by != run.caller:
+        return f"alignment {alignment.id} was not made in this run"
+    return None
+
+
+# The matcher judges pairs itself: it reads the two ontologies, asks for
+# candidates by words, and keeps what it finds as one alignment. Two more
+# tools join this list when they are built: judge_pairs, which asks a model
+# about many things in code, and check_alignment, which looks for pairs
+# that contradict each other. They are for ontologies too large to be
+# judged pair by pair in one run.
+MATCHER = Agent(
+    name="matcher",
+    description="Matches two ontologies: finds the things that mean the same in both.",
+    tools=(
+        # Looking at the two ontologies.
+        "list_ontologies",
+        "class_tree",
+        "search_entities",
+        "describe_entity",
+        "get_block_about",
+        "show_block",
+        "query_memory",
+        # For a thing of the one, the things of the other that share words with it.
+        "find_candidates",
+        # Keeping the pairs: each is proposed, and waits for a person's yes.
+        "save_alignment",
+        "show_alignment",
+        # A note about what it learned, for whoever looks at these things later.
+        "write_block",
+    ),
+    result=Matching,
+    check=check_matching,
+)
+
+
+# ---------------------------------------------------------------------------
 # Agents whose tools are still to be built
 # ---------------------------------------------------------------------------
 
@@ -225,14 +292,6 @@ def _never(_context: ToolContext, _run: Run, _result: Result) -> str | None:
 
 
 _COMMON = ("list_ontologies", "search_entities", "describe_entity", "get_block_about")
-
-MATCHER = Agent(
-    name="matcher",
-    description="Matches two ontologies: finds the things that mean the same in both.",
-    tools=(*_COMMON, "find_candidates", "judge_pairs", "check_alignment", "save_alignment"),
-    result=NotBuilt,
-    check=_never,
-)
 
 PLACER = Agent(
     name="placer",

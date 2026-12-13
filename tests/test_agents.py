@@ -645,14 +645,16 @@ def test_agents_whose_tools_are_not_built_say_so() -> None:
 
     assert missing_tools(AGENTS["explorer"], registry) == []
     assert missing_tools(AGENTS["editor"], registry) == []
-    assert "judge_pairs" in missing_tools(AGENTS["matcher"], registry)
+    assert missing_tools(AGENTS["matcher"], registry) == []
+    assert "judge_subsumption" in missing_tools(AGENTS["placer"], registry)
     assert "query_source" in missing_tools(AGENTS["querent"], registry)
 
 
 def test_every_agent_has_instructions() -> None:
     for name in AGENTS:
         assert instructions_for(name)  # raises if prompts/<name>.md is missing
-    for name in ("explorer", "editor"):  # the agents that can run have full instructions
+    # The agents that can run have full instructions.
+    for name in ("explorer", "editor", "matcher"):
         assert len(instructions_for(name)) > 1500
 
 
@@ -669,6 +671,7 @@ def test_an_agent_is_only_told_about_tools_it_has() -> None:
         "assistant": instructions_for("assistant", ending="chat"),
         "explorer": instructions_for("explorer"),
         "editor": instructions_for("editor"),
+        "matcher": instructions_for("matcher"),
     }
 
     for name, instructions in told.items():
@@ -684,7 +687,7 @@ def test_an_agent_is_only_told_about_tools_it_has() -> None:
 
 def test_no_agent_is_told_to_begin_by_listing_the_ontologies() -> None:
     # The briefing names every ontology, so that step would be wasted.
-    for name in ("assistant", "explorer", "editor"):
+    for name in ("assistant", "explorer", "editor", "matcher"):
         assert "Start with list_ontologies" not in instructions_for(name)
 
 

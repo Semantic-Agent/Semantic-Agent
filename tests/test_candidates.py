@@ -710,7 +710,7 @@ def test_the_two_tools_have_their_commands_and_their_levels() -> None:
     # pairs that are all proposed, as save_alignment does.
     for tool in (find, match):
         assert [level_of(tool, mode) for mode in MODES] == ["free", "free", "free"]
-    # The assistant has both; the matcher has the first, and waits for two others.
+    # The assistant has both; the matcher has the first.
     assert {"find_candidates", "match_ontologies"} <= set(AGENTS["assistant"].tools)
     assert "find_candidates" in AGENTS["matcher"].tools
 

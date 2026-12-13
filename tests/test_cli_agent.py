@@ -64,14 +64,15 @@ def test_agent_list_says_which_agents_can_run() -> None:
     lines = result.output.splitlines()
     assert [line.split()[0] for line in lines] == list(AGENTS)
     assert "ready" in next(line for line in lines if line.startswith("explorer"))
-    assert "waits for" in next(line for line in lines if line.startswith("matcher"))
+    assert "ready" in next(line for line in lines if line.startswith("matcher"))
+    assert "waits for" in next(line for line in lines if line.startswith("placer"))
 
 
 def test_agent_show_prints_what_the_model_is_told(workspace: Workspace) -> None:
-    code, output = run(workspace, "agent", "show", "matcher", "--briefing")
+    code, output = run(workspace, "agent", "show", "placer", "--briefing")
 
     assert code == 0
-    assert "  judge_pairs  (not built yet)" in output
+    assert "  judge_subsumption  (not built yet)" in output
     assert "  finish  (hands in the result)" in output
     assert "Instructions:" in output
     assert "Briefing on the workspace" in output
@@ -239,7 +240,7 @@ def test_agent_run_uses_the_limits_given(
 
 
 def test_agent_run_refuses_what_cannot_run(workspace: Workspace) -> None:
-    code, output = run(workspace, "agent", "run", "matcher", "Match them.")
+    code, output = run(workspace, "agent", "run", "placer", "Place it.")
     assert code == 1
     assert "cannot run yet; it waits for these tools" in output
 
@@ -467,7 +468,7 @@ def test_what_cannot_be_run_is_refused_before_the_user_is_asked(workspace: Works
     assert refusal(agent="assistant") == (
         "'assistant' is the agent of a chat, which you are; name a specialist, see list_agents"
     )
-    assert "cannot run yet; it waits for these tools" in refusal(agent="matcher")
+    assert "cannot run yet; it waits for these tools" in refusal(agent="placer")
     assert refusal(agent="poet").startswith("there is no agent called 'poet'")
     assert "no model named 'local'" in refusal(agent="explorer", model="local")
     assert user.asked == []

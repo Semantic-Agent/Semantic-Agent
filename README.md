@@ -518,6 +518,35 @@ An alignment that `alignment match` makes for a part records the part: `alignmen
 marks it with `(a part)`, `alignment show` has a line such as `of cmt only: Person and its
 descendants`, and an exported SSSOM table says so in its description.
 
+### Matching with an agent
+
+The two commands above find pairs by a rule. The `matcher` is an agent: a language model that
+reads the two ontologies and judges the pairs itself, with the tools as its help.
+
+```bash
+uv run semantic-agent agent run matcher "Match cmt with conference." --max-steps 80 --max-seconds 1800
+uv run semantic-agent alignment list
+uv run semantic-agent alignment show a-3f9a1c0b72 --full
+```
+
+- It looks at both hierarchies, asks for candidates (`find_candidates`), and reads the things
+  it compares (`describe_entity` in a line or a paragraph). It is told that the candidates are
+  a help and not the answer: they find nothing where two ontologies use different words or
+  different languages for the same thing.
+- For a large ontology it works a part at a time, with `source_root` and `target_root`.
+- It keeps what it found as one alignment, each pair with a sentence of reason and marked as
+  found by an agent. Every pair is proposed: the agent accepts nothing.
+- Its result names the alignment and says what it matched, what it left out and which parts
+  it did not look at. The program accepts the result only if that alignment was kept in the
+  run.
+- A run has limits, 24 steps and 600 seconds unless you say otherwise. Matching needs more:
+  give `--max-steps` and `--max-seconds`, or set them under `[agents]` in the manifest. A run
+  that reaches a limit before it has kept its alignment loses its pairs; `run show` still has
+  every step.
+
+It does not have `match_ontologies`: the pairs with equal names are marked `easy` in the
+candidates it reads, and it keeps one alignment of its own.
+
 ### Writing an alignment as a file for others
 
 An alignment can be written in the two forms that other people and programs read. The
@@ -1073,8 +1102,9 @@ uv run semantic-agent agent list
 uv run semantic-agent agent show explorer --briefing
 ```
 
-`agent list` shows the agents and whether they can run yet; `explorer` (answers questions) and
-`editor` (turns a requested change into proposals) can, the others wait for their tools.
+`agent list` shows the agents and whether they can run yet; `explorer` (answers questions),
+`editor` (turns a requested change into proposals) and `matcher` (matches two ontologies) can,
+the others wait for their tools.
 `agent show` prints exactly what a model is told: the tools, the shape of the result, the
 instructions (Markdown files in `src/semantic_agent/prompts/`), and with `--briefing` the
 outline of the project that goes in front of the goal. Write an `AGENTS.md` in the project folder
@@ -1105,6 +1135,7 @@ uv run semantic-agent run show r-3f9a1c0b72
 ```bash
 uv run semantic-agent agent run explorer "Which pizzas have a spicy topping?"
 uv run semantic-agent agent run editor "Margherita should use parmesan, not mozzarella."
+uv run semantic-agent agent run matcher "Match cmt with conference." --max-steps 80 --max-seconds 1800
 ```
 
 `agent run` first says which model and which service the project's data will be sent to,

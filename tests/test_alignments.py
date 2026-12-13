@@ -606,13 +606,14 @@ def test_keeping_an_alignment_proposes_and_the_other_two_only_look() -> None:
     ]
 
 
-def test_the_assistant_has_the_three_and_the_matcher_waits_for_two_tools() -> None:
+def test_the_assistant_has_the_three_and_the_matcher_keeps_its_pairs_with_one() -> None:
     registry = default_registry()
 
     assert {"save_alignment", "list_alignments", "show_alignment"} <= set(AGENTS["assistant"].tools)
-    # `save_alignment` was the first of the matcher's four tools to be
-    # built, `find_candidates` the second.
-    assert missing_tools(AGENTS["matcher"], registry) == ["judge_pairs", "check_alignment"]
+    # The matcher keeps what it finds with `save_alignment`, and every
+    # tool it names is built (see test_matcher.py).
+    assert "save_alignment" in AGENTS["matcher"].tools
+    assert missing_tools(AGENTS["matcher"], registry) == []
 
 
 def test_a_chat_program_is_offered_the_three(project: Workspace) -> None:
