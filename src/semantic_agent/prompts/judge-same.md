@@ -9,5 +9,7 @@ which candidate, if any, means the same as the thing, and answer with the tool `
   is a kind of the candidate, answer narrower. If the candidate is a kind of the thing, answer
   broader.
 - If no candidate fits, answer 0, for none. That is a common and correct answer.
-- Say that you are sure only if what you were shown settles it.
+- Say that you are sure if the labels and the place in the hierarchy agree and nothing you
+  were shown speaks against it. A definition that is missing is not by itself a reason to be
+  unsure.
 - Give one sentence of reason.

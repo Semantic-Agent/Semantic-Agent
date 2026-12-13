@@ -17,7 +17,10 @@ cards the model was shown.
   program checks that the number names a candidate that was shown, so a
   thing that does not exist cannot be answered;
 * ``relation``: same, narrower or broader;
-* ``sure``: whether what was shown settles it;
+* ``sure``: whether the model is sure. The text of the judgment says when:
+  the labels and the place in the hierarchy agree, and nothing shown
+  speaks against it. A missing definition alone is no reason to be unsure,
+  since a thesaurus often has none;
 * ``confidence``: the model's own number from 0 to 1. It is kept, and not
   used: numbers from two models are not on one scale;
 * ``reason``: one sentence.
@@ -95,7 +98,9 @@ class WhichIsTheSame(BaseModel):
             "out when candidate is 0."
         ),
     )
-    sure: bool = Field(description="True only if what you were shown settles it.")
+    # When to say so is a rule of the judgment's text (prompts/judge-same.md):
+    # it is said in one place, so that the two cannot come to differ.
+    sure: bool = Field(description="Whether you are sure, by the rule you were given.")
     confidence: float = Field(
         ge=0, le=1, description="Your own number for this answer, from 0 to 1."
     )

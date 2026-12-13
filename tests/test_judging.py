@@ -169,6 +169,9 @@ def test_the_model_is_shown_the_thing_and_its_candidates_as_cards(
     # The instructions are the fixed text of a judgment ...
     assert model.instructions == read_prompt("judge-same")
     assert "Judge by meaning" in model.instructions
+    # When to say "sure": a vocabulary without definitions must not make
+    # every answer unsure.
+    assert "A definition that is missing is not by itself a reason to be" in model.instructions
     # ... and the question is the thing and its candidates, each as a card
     # in a paragraph, numbered.
     assert model.sent[0].text == (
