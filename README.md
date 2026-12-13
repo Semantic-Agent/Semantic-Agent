@@ -223,6 +223,23 @@ class E22_Human-Made_Object  <http://www.cidoc-crm.org/cidoc-crm/E22_Human-Made_
 The one label is the English one if there is one, and of several English ones the first by
 the alphabet. Below a `full` description stand the blocks that were written about the thing.
 
+**Names that are ids.** A thesaurus often names its concepts by ids, such as `_8bca4bf1` or
+`7219`. A list of such names cannot be read, so the label stands beside a name wherever the
+two share no word:
+
+```
+_a1 "Chronologie"
+  _b2 "Bronze age"
+  _c3 "Eisenzeit"
+```
+
+```
+class _b2 "Bronze age": subclass of _a1 "Chronologie"
+```
+
+This holds in `tree` and in the lists of `describe` and `inspect`. A name that shares a word
+with its label, such as `E22_Human-Made_Object` or `Margherita`, stands alone as before.
+
 Show the JSON Schema of the Python class that is generated for one ontology class:
 
 ```bash

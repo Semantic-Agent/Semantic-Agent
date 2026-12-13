@@ -14,8 +14,9 @@ from typer.testing import CliRunner
 
 from semantic_agent.cli import app
 from semantic_agent.ontology import Label, Ontology
-from semantic_agent.ontology.card import Size, beginning_of, card_of, one_label
+from semantic_agent.ontology.card import Size, beginning_of, card_of
 from semantic_agent.ontology.hierarchy import hierarchy_of
+from semantic_agent.ontology.names import one_label
 from semantic_agent.tools import ToolContext, default_registry
 from semantic_agent.workspace import Workspace, write_manifest
 
@@ -126,8 +127,11 @@ def test_a_class_in_a_line(tmp_path: Path) -> None:
     ontology = the_ontology(tmp_path)
 
     # The sort, the name, one label, and what it is directly a subclass of.
+    # (VegetarianDish has a French label only, which shares no word with
+    # its name: the label stands beside the name. See test_names.py.)
     assert card_of(ontology, NS + "Margherita", "line") == (
-        'class Margherita "Margherita pizza": subclass of NamedPizza, VegetarianDish'
+        'class Margherita "Margherita pizza": '
+        'subclass of NamedPizza, VegetarianDish "Plat végétarien"'
     )
     # A label that says the same as the name is left out.
     assert card_of(ontology, NS + "Pizza", "line") == "class Pizza: subclass of Food"
@@ -147,7 +151,7 @@ def test_a_class_in_a_paragraph(tmp_path: Path) -> None:
     assert card_of(ontology, NS + "Margherita", "paragraph").splitlines() == [
         f"class Margherita  <{NS}Margherita>",
         "  label: Margherita pizza",
-        "  subclass of: NamedPizza, VegetarianDish",
+        '  subclass of: NamedPizza, VegetarianDish "Plat végétarien"',
         "  indirect superclasses: Food, Pizza",
         "  definition: A pizza with tomato and mozzarella.",
         # The other subclasses of NamedPizza and of VegetarianDish: four,
@@ -383,7 +387,7 @@ def test_a_paragraph_has_no_line_for_what_there_is_none_of(tmp_path: Path) -> No
     # Pizza has one sibling, and nothing above its direct superclass.
     lines = card_of(ontology, NS + "Pizza", "paragraph").splitlines()
 
-    assert lines[4:] == ["  siblings: VegetarianDish"]
+    assert lines[4:] == ['  siblings: VegetarianDish "Plat végétarien"']
     assert not [line for line in lines if line.startswith("  indirect superclasses:")]
 
 

@@ -37,6 +37,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from semantic_agent.ontology.hierarchy import hierarchy_of
+from semantic_agent.ontology.names import name_in
 from semantic_agent.ontology.records import short_name
 
 # Imports under TYPE_CHECKING are only used by the type checker (mypy), not
@@ -104,7 +105,7 @@ def class_tree(
         roots.sort(key=short_name)
 
     # Write the whole tree first, to learn how large and how deep it is.
-    whole = _Writer(children_of)
+    whole = _Writer(children_of, ontology)
     whole.write(roots, level_limit=None)
     if whole_hierarchy:
         # Count every class of the hierarchy, also one that no root leads to
@@ -124,7 +125,7 @@ def class_tree(
     for levels in range(1, whole.deepest + 1):
         if max_levels is not None and levels > max_levels:
             break
-        attempt = _Writer(children_of)
+        attempt = _Writer(children_of, ontology)
         attempt.write(roots, level_limit=levels)
         if len(attempt.lines) > max_lines:
             break
@@ -132,7 +133,7 @@ def class_tree(
 
     if best is None:
         # Even the first level alone is too long: show as much of it as fits.
-        first = _Writer(children_of)
+        first = _Writer(children_of, ontology)
         first.write(roots, level_limit=1)
         left_out = len(first.lines) - max_lines
         lines = [*first.lines[:max_lines], f"... and {left_out} more at this level"]
@@ -176,8 +177,9 @@ def count_below(iri: str, children_of: dict[str, list[str]]) -> int:
 class _Writer:
     """Writes a tree, line by line, and keeps count of what it wrote."""
 
-    def __init__(self, children_of: dict[str, list[str]]) -> None:
+    def __init__(self, children_of: dict[str, list[str]], ontology: Ontology) -> None:
         self.children_of = children_of
+        self.ontology = ontology  # to name a class by: see names.py
         self.lines: list[str] = []
         self.named: set[str] = set()  # every class that got a line
         self.written_out: set[str] = set()  # classes whose children were written
@@ -193,7 +195,8 @@ class _Writer:
         """Write one class and, if there is room, what is below it."""
 
         indent = "  " * (level - 1)
-        name = short_name(iri)
+        # Its name, and its label beside it where the name is an id.
+        name = name_in(self.ontology, iri)
         children = self.children_of.get(iri, [])
         self.named.add(iri)
         self.deepest = max(self.deepest, level)

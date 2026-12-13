@@ -49,10 +49,10 @@ from semantic_agent.ontology import (
     PropertyRecord,
     export_ontology,
 )
-from semantic_agent.ontology.card import Size, card_of, names_of, texts_of
+from semantic_agent.ontology.card import Size, card_of, texts_of
 from semantic_agent.ontology.formats import rdflib_format_of
-from semantic_agent.ontology.index import score_as_text, word_index_of, words_of
-from semantic_agent.ontology.records import short_name
+from semantic_agent.ontology.index import found_as_a_line, word_index_of, words_of
+from semantic_agent.ontology.names import name_in, names_in
 from semantic_agent.ontology.tree import class_tree, classes_standing_alone
 from semantic_agent.state import add_ontology, name_to_add_as, shown_path
 from semantic_agent.tools.registry import (
@@ -174,12 +174,7 @@ def search_entities(context: ToolContext, arguments: SearchEntitiesArguments) ->
 
         # The score, the sort of thing, its name and IRI, and its labels
         # where they say more than the name.
-        name = short_name(one.iri)
-        line = f"{score_as_text(one.score)}  {one.sort}  {name}  <{one.iri}>"
-        labels = sorted({label.text for label in record.labels} - {name})
-        if labels:
-            line += "  labels: " + ", ".join(labels)
-        lines.append(line)
+        lines.append(found_as_a_line(one, record.labels))
 
     if len(found) > arguments.limit:
         # How to see the rest: an option for a person, an argument for a model.
@@ -325,14 +320,14 @@ def class_tree_tool(context: ToolContext, arguments: ClassTreeArguments) -> str:
                 for_a_person=f"'semantic-agent search {arguments.ontology} WORDS'",
                 for_a_model="search_entities",
             )
-            parts.append(_classes_alone_line(alone, arguments.limit, finds_them))
+            parts.append(_classes_alone_line(ontology, alone, arguments.limit, finds_them))
 
     if not parts:
         return f"The classes of '{arguments.ontology}' have no parents: there is no hierarchy."
     return "\n\n".join(parts)
 
 
-def _classes_alone_line(alone: list[str], limit: int, finds_them: str) -> str:
+def _classes_alone_line(ontology: Ontology, alone: list[str], limit: int, finds_them: str) -> str:
     """Name the classes that stand alone in one line, at most ``limit`` of them.
 
     ``finds_them`` is what finds the classes the line does not name: the
@@ -341,7 +336,7 @@ def _classes_alone_line(alone: list[str], limit: int, finds_them: str) -> str:
     Example: "Classes with no parent and nothing below them (3): Apple, Bread, Cheese".
     """
 
-    names = [short_name(iri) for iri in alone[:limit]]
+    names = [name_in(ontology, iri) for iri in alone[:limit]]
     line = f"Classes with no parent and nothing below them ({len(alone)}): " + ", ".join(names)
     if len(alone) > limit:
         line += f", and {len(alone) - limit} more; {finds_them} finds any of them"
@@ -446,12 +441,12 @@ def inspect_ontology(context: ToolContext, arguments: InspectOntologyArguments) 
         flag = "  [deprecated]" if record.deprecated else ""
         lines.append(f"  {record.label()}  <{record.iri}>{flag}")
         # Two lines with one title: the named classes, then the formulas.
-        _add_detail(lines, "subclass of", names_of(record.parents))
+        _add_detail(lines, "subclass of", names_in(ontology, record.parents))
         _add_detail(lines, "subclass of", texts_of(record.superclass_expressions))
         _add_detail(lines, "equivalent to", texts_of(record.equivalent_to))
-        _add_detail(lines, "disjoint with", names_of(record.disjoint_with))
+        _add_detail(lines, "disjoint with", names_in(ontology, record.disjoint_with))
         for key in record.keys:
-            _add_detail(lines, "key", names_of(key))
+            _add_detail(lines, "key", names_in(ontology, key))
 
     # Each property: its name, its kind and characteristics, then the details.
     lines.append("Properties:")
@@ -459,20 +454,24 @@ def inspect_ontology(context: ToolContext, arguments: InspectOntologyArguments) 
         words = ", ".join([prop.kind, *prop.characteristics])
         flag = "  [deprecated]" if prop.deprecated else ""
         lines.append(f"  {prop.label()} ({words})  <{prop.iri}>{flag}")
-        _add_detail(lines, "subproperty of", names_of(prop.parents))
-        _add_detail(lines, "domain", names_of(prop.domains) + texts_of(prop.domain_expressions))
-        _add_detail(lines, "range", names_of(prop.ranges) + texts_of(prop.range_expressions))
-        _add_detail(lines, "inverse of", names_of(prop.inverse_of))
-        _add_detail(lines, "equivalent to", names_of(prop.equivalent_to))
-        _add_detail(lines, "disjoint with", names_of(prop.disjoint_with))
+        _add_detail(lines, "subproperty of", names_in(ontology, prop.parents))
+        _add_detail(
+            lines, "domain", names_in(ontology, prop.domains) + texts_of(prop.domain_expressions)
+        )
+        _add_detail(
+            lines, "range", names_in(ontology, prop.ranges) + texts_of(prop.range_expressions)
+        )
+        _add_detail(lines, "inverse of", names_in(ontology, prop.inverse_of))
+        _add_detail(lines, "equivalent to", names_in(ontology, prop.equivalent_to))
+        _add_detail(lines, "disjoint with", names_in(ontology, prop.disjoint_with))
         for chain in prop.chains:
             # "o" is the usual sign for "followed by" in a property chain.
-            _add_detail(lines, "chain", [" o ".join(names_of(chain))])
+            _add_detail(lines, "chain", [" o ".join(names_in(ontology, chain))])
 
     lines.append("Individuals:")
     for individual in ontology.individuals.values():
         lines.append(f"  {individual.label()}  <{individual.iri}>")
-        _add_detail(lines, "types", names_of(individual.types))
+        _add_detail(lines, "types", names_in(ontology, individual.types))
 
     return "\n".join(lines)
 

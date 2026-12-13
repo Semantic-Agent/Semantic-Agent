@@ -15,6 +15,10 @@ A judgment shows a model the cards of the things it is asked about, and
 ``describe`` shows a person the same cards: what a model saw can always be
 looked at.
 
+**A thing in a list is named by the last part of its IRI,** and with its
+label beside it where that name is an id: ``_8bca4bf1 "Bronze age"`` (see
+``names.py``).
+
 **The words are those of ontology engineering,** as the Manchester syntax
 of OWL names them, in small letters: ``subclass of``, ``subproperty of``,
 ``domain``, ``range``, ``inverse of``, ``equivalent to``, ``disjoint with``,
@@ -28,9 +32,10 @@ Which class is a subclass of which is asked of ``hierarchy.py``, as ``tree``
 asks it: what the file states, and a class defined as "B and something
 more" is a subclass of B.
 
-**Which label a line and a paragraph show:** one. The English one if there
-is one; of several English ones, the first by the alphabet. Else one that
-names no language; else the first the records hold.
+**Which label a line and a paragraph show:** one (``one_label`` in
+``names.py``). The English one if there is one; of several English ones,
+the first by the alphabet. Else one that names no language; else the first
+the records hold.
 
 **The definition in a paragraph** is its beginning: at most 200
 characters, cut at the end of a word, its line breaks taken out, and a
@@ -47,6 +52,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Literal, get_args
 
 from semantic_agent.ontology.hierarchy import hierarchy_of
+from semantic_agent.ontology.names import name_in, names_in, one_label
 from semantic_agent.ontology.records import short_name
 
 # Imports under TYPE_CHECKING are only used by the type checker (mypy), not
@@ -93,25 +99,25 @@ def card_of(ontology: Ontology, iri: str, size: Size, hierarchy: Hierarchy | Non
         if hierarchy is None:
             hierarchy = hierarchy_of(ontology)
         if size == "line":
-            return _class_in_a_line(record, hierarchy)
+            return _class_in_a_line(record, ontology, hierarchy)
         if size == "paragraph":
-            return _class_in_a_paragraph(record, hierarchy)
+            return _class_in_a_paragraph(record, ontology, hierarchy)
         return _class_in_full(record, ontology, hierarchy)
 
     if iri in ontology.properties:
         prop = ontology.properties[iri]
         if size == "line":
-            return _property_in_a_line(prop)
+            return _property_in_a_line(prop, ontology)
         if size == "paragraph":
-            return _property_in_a_paragraph(prop)
-        return _property_in_full(prop)
+            return _property_in_a_paragraph(prop, ontology)
+        return _property_in_full(prop, ontology)
 
     individual = ontology.individuals[iri]
     if size == "line":
-        return _individual_in_a_line(individual)
+        return _individual_in_a_line(individual, ontology)
     if size == "paragraph":
-        return _individual_in_a_paragraph(individual)
-    return _individual_in_full(individual)
+        return _individual_in_a_paragraph(individual, ontology)
+    return _individual_in_full(individual, ontology)
 
 
 # ---------------------------------------------------------------------------
@@ -119,17 +125,17 @@ def card_of(ontology: Ontology, iri: str, size: Size, hierarchy: Hierarchy | Non
 # ---------------------------------------------------------------------------
 
 
-def _class_in_a_line(record: ClassRecord, hierarchy: Hierarchy) -> str:
+def _class_in_a_line(record: ClassRecord, ontology: Ontology, hierarchy: Hierarchy) -> str:
     """One line: ``class Margherita "Margherita pizza": subclass of NamedPizza``."""
 
     line = _name_and_label("class", record.iri, record.labels, deprecated=record.deprecated)
-    superclasses = names_of(hierarchy.parents_of(record.iri))
+    superclasses = names_in(ontology, hierarchy.parents_of(record.iri))
     if superclasses:
         line += ": subclass of " + ", ".join(superclasses)
     return line
 
 
-def _class_in_a_paragraph(record: ClassRecord, hierarchy: Hierarchy) -> str:
+def _class_in_a_paragraph(record: ClassRecord, ontology: Ontology, hierarchy: Hierarchy) -> str:
     """A few lines: the label, where the class stands, what it is, what stands beside it."""
 
     lines = [f"class {short_name(record.iri)}  <{record.iri}>"]
@@ -140,9 +146,13 @@ def _class_in_a_paragraph(record: ClassRecord, hierarchy: Hierarchy) -> str:
     # The direct superclasses, named ones first and then the formulas; and
     # the nearest of the classes above them.
     direct = hierarchy.parents_of(record.iri)
-    _add_line(lines, "subclass of", names_of(direct) + texts_of(record.superclass_expressions))
+    _add_line(
+        lines, "subclass of", names_in(ontology, direct) + texts_of(record.superclass_expressions)
+    )
     above = [iri for iri in hierarchy.ancestors_of(record.iri) if iri not in direct]
-    _add_some(lines, "indirect superclasses", names_of(above), INDIRECT_SUPERCLASSES_NAMED)
+    _add_some(
+        lines, "indirect superclasses", names_in(ontology, above), INDIRECT_SUPERCLASSES_NAMED
+    )
 
     _add_the_beginning_of_the_definition(lines, record.definition)
     _add_line(lines, "equivalent to", texts_of(record.equivalent_to))
@@ -152,7 +162,7 @@ def _class_in_a_paragraph(record: ClassRecord, hierarchy: Hierarchy) -> str:
         child for parent in direct for child in hierarchy.children_of(parent) if child != record.iri
     }
     in_order = sorted(siblings, key=short_name)
-    _add_some(lines, "siblings", names_of(in_order), SIBLINGS_NAMED)
+    _add_some(lines, "siblings", names_in(ontology, in_order), SIBLINGS_NAMED)
     return "\n".join(lines)
 
 
@@ -174,17 +184,19 @@ def _class_in_full(record: ClassRecord, ontology: Ontology, hierarchy: Hierarchy
     ancestors = hierarchy.ancestors_of(record.iri)
     subclasses = hierarchy.children_of(record.iri)
     descendants = len(hierarchy.descendants_of(record.iri))
-    _add_line(lines, "subclass of", names_of(direct) + texts_of(record.superclass_expressions))
+    _add_line(
+        lines, "subclass of", names_in(ontology, direct) + texts_of(record.superclass_expressions)
+    )
     if len(ancestors) > len(direct):
-        _add_line(lines, "ancestors", names_of(ancestors))
-    _add_line(lines, "subclasses", names_of(subclasses))
+        _add_line(lines, "ancestors", names_in(ontology, ancestors))
+    _add_line(lines, "subclasses", names_in(ontology, subclasses))
     if descendants > len(subclasses):
         lines.append(f"  descendants: {descendants} classes")
 
     _add_line(lines, "equivalent to", texts_of(record.equivalent_to))
-    _add_line(lines, "disjoint with", names_of(record.disjoint_with))
+    _add_line(lines, "disjoint with", names_in(ontology, record.disjoint_with))
     for key in record.keys:
-        _add_line(lines, "key", names_of(key))
+        _add_line(lines, "key", names_in(ontology, key))
 
     # The properties that have this class as their domain, each with its
     # range, and the ones that have it as their range, each with its
@@ -195,11 +207,11 @@ def _class_in_full(record: ClassRecord, ontology: Ontology, hierarchy: Hierarchy
     as_range = []
     for prop in ontology.properties.values():
         if record.iri in prop.domains:
-            its_range = ", ".join(names_of(prop.ranges))
-            as_domain.append(_with_the_other_side(prop.iri, "range", its_range))
+            its_range = ", ".join(names_in(ontology, prop.ranges))
+            as_domain.append(_with_the_other_side(ontology, prop.iri, "range", its_range))
         if record.iri in prop.ranges:
-            its_domain = ", ".join(names_of(prop.domains))
-            as_range.append(_with_the_other_side(prop.iri, "domain", its_domain))
+            its_domain = ", ".join(names_in(ontology, prop.domains))
+            as_range.append(_with_the_other_side(ontology, prop.iri, "domain", its_domain))
     _add_line(lines, "domain of", sorted(as_domain))
     _add_line(lines, "range of", sorted(as_range))
     if direct and (as_domain or as_range):
@@ -212,7 +224,7 @@ def _class_in_full(record: ClassRecord, ontology: Ontology, hierarchy: Hierarchy
 # ---------------------------------------------------------------------------
 
 
-def _property_in_a_line(record: PropertyRecord) -> str:
+def _property_in_a_line(record: PropertyRecord, ontology: Ontology) -> str:
     """One line: ``object property writes: subproperty of creates; domain Author; range Book``."""
 
     sort = f"{record.kind} property"
@@ -221,11 +233,11 @@ def _property_in_a_line(record: PropertyRecord) -> str:
     # Only what the ontology states: a part that it does not state is left out.
     parts = []
     if record.parents:
-        parts.append("subproperty of " + ", ".join(names_of(record.parents)))
-    domain = names_of(record.domains) + texts_of(record.domain_expressions)
+        parts.append("subproperty of " + ", ".join(names_in(ontology, record.parents)))
+    domain = names_in(ontology, record.domains) + texts_of(record.domain_expressions)
     if domain:
         parts.append("domain " + ", ".join(domain))
-    range_ = names_of(record.ranges) + texts_of(record.range_expressions)
+    range_ = names_in(ontology, record.ranges) + texts_of(record.range_expressions)
     if range_:
         parts.append("range " + ", ".join(range_))
     if parts:
@@ -233,7 +245,7 @@ def _property_in_a_line(record: PropertyRecord) -> str:
     return line
 
 
-def _property_in_a_paragraph(record: PropertyRecord) -> str:
+def _property_in_a_paragraph(record: PropertyRecord, ontology: Ontology) -> str:
     """A few lines: the label, the beginning of the definition, and what the property links."""
 
     lines = [f"{record.kind} property {short_name(record.iri)}  <{record.iri}>"]
@@ -241,14 +253,18 @@ def _property_in_a_paragraph(record: PropertyRecord) -> str:
         lines.append("  deprecated")
     _add_the_label(lines, record.labels)
     _add_the_beginning_of_the_definition(lines, record.definition)
-    _add_line(lines, "subproperty of", names_of(record.parents))
-    _add_line(lines, "domain", names_of(record.domains) + texts_of(record.domain_expressions))
-    _add_line(lines, "range", names_of(record.ranges) + texts_of(record.range_expressions))
-    _add_line(lines, "inverse of", names_of(record.inverse_of))
+    _add_line(lines, "subproperty of", names_in(ontology, record.parents))
+    _add_line(
+        lines, "domain", names_in(ontology, record.domains) + texts_of(record.domain_expressions)
+    )
+    _add_line(
+        lines, "range", names_in(ontology, record.ranges) + texts_of(record.range_expressions)
+    )
+    _add_line(lines, "inverse of", names_in(ontology, record.inverse_of))
     return "\n".join(lines)
 
 
-def _property_in_full(record: PropertyRecord) -> str:
+def _property_in_full(record: PropertyRecord, ontology: Ontology) -> str:
     """Everything the records hold about a property, one fact per line."""
 
     lines = [f"{record.kind} property {short_name(record.iri)}  <{record.iri}>"]
@@ -256,15 +272,19 @@ def _property_in_full(record: PropertyRecord) -> str:
         lines.append("  deprecated")
     _add_the_labels_and_the_definition(lines, record)
     _add_line(lines, "characteristics", list(record.characteristics))
-    _add_line(lines, "subproperty of", names_of(record.parents))
-    _add_line(lines, "domain", names_of(record.domains) + texts_of(record.domain_expressions))
-    _add_line(lines, "range", names_of(record.ranges) + texts_of(record.range_expressions))
-    _add_line(lines, "inverse of", names_of(record.inverse_of))
-    _add_line(lines, "equivalent to", names_of(record.equivalent_to))
-    _add_line(lines, "disjoint with", names_of(record.disjoint_with))
+    _add_line(lines, "subproperty of", names_in(ontology, record.parents))
+    _add_line(
+        lines, "domain", names_in(ontology, record.domains) + texts_of(record.domain_expressions)
+    )
+    _add_line(
+        lines, "range", names_in(ontology, record.ranges) + texts_of(record.range_expressions)
+    )
+    _add_line(lines, "inverse of", names_in(ontology, record.inverse_of))
+    _add_line(lines, "equivalent to", names_in(ontology, record.equivalent_to))
+    _add_line(lines, "disjoint with", names_in(ontology, record.disjoint_with))
     for chain in record.chains:
         # "o" is the usual sign for "followed by" in a property chain.
-        _add_line(lines, "chain", [" o ".join(names_of(chain))])
+        _add_line(lines, "chain", [" o ".join(names_in(ontology, chain))])
     return "\n".join(lines)
 
 
@@ -273,60 +293,36 @@ def _property_in_full(record: PropertyRecord) -> str:
 # ---------------------------------------------------------------------------
 
 
-def _individual_in_a_line(record: IndividualRecord) -> str:
+def _individual_in_a_line(record: IndividualRecord, ontology: Ontology) -> str:
     """One line: ``individual anna "Anna": type Author``."""
 
     line = _name_and_label("individual", record.iri, record.labels)
     if record.types:
-        line += ": type " + ", ".join(names_of(record.types))
+        line += ": type " + ", ".join(names_in(ontology, record.types))
     return line
 
 
-def _individual_in_a_paragraph(record: IndividualRecord) -> str:
+def _individual_in_a_paragraph(record: IndividualRecord, ontology: Ontology) -> str:
     """A few lines: the label, and the classes the individual belongs to."""
 
     lines = [f"individual {short_name(record.iri)}  <{record.iri}>"]
     _add_the_label(lines, record.labels)
-    _add_line(lines, "types", names_of(record.types))
+    _add_line(lines, "types", names_in(ontology, record.types))
     return "\n".join(lines)
 
 
-def _individual_in_full(record: IndividualRecord) -> str:
+def _individual_in_full(record: IndividualRecord, ontology: Ontology) -> str:
     """Everything the records hold about an individual, one fact per line."""
 
     lines = [f"individual {short_name(record.iri)}  <{record.iri}>"]
     _add_line(lines, "labels", _labels_as_written(record.labels))
-    _add_line(lines, "types", names_of(record.types))
+    _add_line(lines, "types", names_in(ontology, record.types))
     return "\n".join(lines)
 
 
 # ---------------------------------------------------------------------------
 # The parts of a card
 # ---------------------------------------------------------------------------
-
-
-def one_label(labels: Sequence[Label]) -> str | None:
-    """Choose the one label that a line and a paragraph show, or None if there is none.
-
-    The English one if there is one, and of several English ones the first
-    by the alphabet; else one that names no language, chosen the same way;
-    else the first the records hold. A label marked ``en-GB`` or ``en-US``
-    is an English one.
-    """
-
-    english = [
-        label.text
-        for label in labels
-        if label.language.lower() == "en" or label.language.lower().startswith("en-")
-    ]
-    if english:
-        return min(english)
-    in_no_language = [label.text for label in labels if not label.language]
-    if in_no_language:
-        return min(in_no_language)
-    if labels:
-        return labels[0].text
-    return None
 
 
 def beginning_of(definition: str) -> str:
@@ -351,22 +347,16 @@ def beginning_of(definition: str) -> str:
     return cut.rstrip() + " ..."
 
 
-def names_of(iris: Sequence[str]) -> list[str]:
-    """Shorten each IRI to its last part, e.g. ".../people#Person" to "Person"."""
-
-    return [short_name(iri) for iri in iris]
-
-
 def texts_of(expressions: Sequence[Expression]) -> list[str]:
     """Turn each formula into readable text, e.g. "reviews some Paper"."""
 
     return [expression.text() for expression in expressions]
 
 
-def _with_the_other_side(property_iri: str, term: str, classes: str) -> str:
+def _with_the_other_side(ontology: Ontology, property_iri: str, term: str, classes: str) -> str:
     """Name a property with its other side: ``writes (range Book)``; ``writes`` if it has none."""
 
-    name = short_name(property_iri)
+    name = name_in(ontology, property_iri)
     if classes:
         return f"{name} ({term} {classes})"
     return name

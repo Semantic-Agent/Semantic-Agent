@@ -81,11 +81,12 @@ from semantic_agent.ontology.records import short_name
 # Imports under TYPE_CHECKING are only used by the type checker (mypy), not
 # when the program runs.
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Mapping, Sequence
 
     from semantic_agent.ontology.records import (
         ClassRecord,
         IndividualRecord,
+        Label,
         Ontology,
         PropertyRecord,
     )
@@ -189,9 +190,17 @@ class WordIndex:
     # For every word: the IRIs of the things that have it in a name or a label.
     holders: Mapping[str, tuple[str, ...]]
 
+    # For every word: the names and labels that have it, each with the IRI
+    # of its thing. A search scores these texts and no others: a text that
+    # shares no word with what is typed scores 0 anyway.
+    texts_with: Mapping[str, tuple[tuple[str, frozenset[str]], ...]]
+
     # Every word, in order of the alphabet. The words that begin with some
     # letters stand together in it, which is how a beginning is looked up.
     words: tuple[str, ...]
+
+    # What each word weighs, worked out once: log(1 + N / n).
+    weights: Mapping[str, float]
 
     def weight_of(self, word: str) -> float:
         """Return how much ``word`` weighs: the rarer in this ontology, the more.
@@ -199,8 +208,10 @@ class WordIndex:
         A word the ontology does not hold weighs as a word found once.
         """
 
-        held_by = max(len(self.holders.get(word, ())), 1)
-        return math.log(1 + len(self.things) / held_by)
+        weight = self.weights.get(word)
+        if weight is None:
+            return _weight(len(self.things), 1)
+        return weight
 
     def words_beginning_with(self, beginning: str) -> list[str]:
         """Return the words of the index that begin with ``beginning``, itself left out."""
@@ -245,13 +256,16 @@ class WordIndex:
                 beginnings.add(beginning)
 
         # What the two share: the whole words in full, and half of every
-        # word that was only begun.
-        shared = sum(self.weight_of(word) for word in sorted(whole_words))
-        shared += sum(self.weight_of(word) / 2 for word in begun)
+        # word that was only begun. (`math.fsum` adds exactly, whatever the
+        # order of the numbers, so the same words always give the same sum.)
+        shared = math.fsum(
+            [*[self.weight_of(word) for word in whole_words]]
+            + [self.weight_of(word) / 2 for word in begun]
+        )
 
         # All words of the two together. A typed beginning and its word
         # count as one word, the text's: the beginning is left out.
-        together = sum(self.weight_of(word) for word in sorted((typed - beginnings) | text))
+        together = math.fsum(self.weight_of(word) for word in (typed - beginnings) | text)
 
         if together <= 0:
             return 0.0
@@ -265,25 +279,51 @@ class WordIndex:
         order of their names.
         """
 
-        typed = frozenset(words_of(text))
+        return self.search_words(frozenset(words_of(text)))
 
-        # Which things can have a score above 0: those that hold a typed
-        # word, or a word that begins with one.
-        candidates: set[str] = set()
-        for word in typed:
-            for held in (word, *self.words_beginning_with(word)):
-                candidates.update(self.holders.get(held, ()))
+    def search_words(self, typed: frozenset[str]) -> list[Found]:
+        """Do what ``search`` does, for words that are taken apart already.
 
-        found = []
-        for iri in candidates:
-            thing = self.things[iri]
-            best = max(self.score(typed, words) for words in thing.texts)
-            found.append(Found(score=best, iri=iri, sort=thing.sort))
+        This is how the things of one ontology are looked for in another:
+        the words of a name or label of the first are the "typed" words.
+        """
+
+        found = [
+            Found(score=score, iri=iri, sort=self.things[iri].sort)
+            for iri, score in self.best_scores(typed).items()
+        ]
 
         # The highest score first; then by name, small and capital letters
         # alike; then by IRI, so that the order is always the same.
         found.sort(key=lambda one: (-one.score, short_name(one.iri).lower(), one.iri))
         return found
+
+    def best_scores(self, typed: frozenset[str]) -> dict[str, float]:
+        """Return, for every thing that shares a word with ``typed``, the score of its best text.
+
+        A thing is in the answer if one of its texts has a typed word, or a
+        word that begins with one. In no particular order.
+        """
+
+        # Which texts can have a score above 0: those that hold a typed
+        # word, or a word that begins with one. Each is scored once.
+        texts: set[tuple[str, frozenset[str]]] = set()
+        for word in typed:
+            for held in (word, *self.words_beginning_with(word)):
+                texts.update(self.texts_with.get(held, ()))
+
+        best: dict[str, float] = {}
+        for iri, words in texts:
+            score = self.score(typed, words)
+            if score > best.get(iri, 0.0):
+                best[iri] = score
+        return best
+
+
+def _weight(things: int, held_by: int) -> float:
+    """Return what a word weighs that ``held_by`` of the ``things`` of an ontology have."""
+
+    return math.log(1 + things / held_by)
 
 
 def word_index_of(ontology: Ontology, name: str) -> WordIndex:
@@ -296,6 +336,7 @@ def word_index_of(ontology: Ontology, name: str) -> WordIndex:
     started = monotonic()
     things: dict[str, Indexed] = {}
     holders: dict[str, list[str]] = {}
+    texts_with: dict[str, list[tuple[str, frozenset[str]]]] = {}
 
     every_record: list[tuple[str, ClassRecord | PropertyRecord | IndividualRecord]] = [
         *[("class", record) for record in ontology.classes.values()],
@@ -320,11 +361,17 @@ def word_index_of(ontology: Ontology, name: str) -> WordIndex:
             its_words.update(words)
         for word in sorted(its_words):
             holders.setdefault(word, []).append(record.iri)
+        # And each text under each of its words.
+        for words in texts:
+            for word in words:
+                texts_with.setdefault(word, []).append((record.iri, words))
 
     index = WordIndex(
         things=things,
         holders={word: tuple(iris) for word, iris in holders.items()},
+        texts_with={word: tuple(found) for word, found in texts_with.items()},
         words=tuple(sorted(holders)),
+        weights={word: _weight(len(things), len(iris)) for word, iris in holders.items()},
     )
 
     # A step that only reads: a detail, unless it was slow.
@@ -341,8 +388,24 @@ def word_index_of(ontology: Ontology, name: str) -> WordIndex:
 
 
 # ---------------------------------------------------------------------------
-# 3. Writing a score
+# 3. Writing a score, and a thing that was found
 # ---------------------------------------------------------------------------
+
+
+def found_as_a_line(found: Found, labels: Sequence[Label]) -> str:
+    """Write one thing that was found as a line, with its score in front.
+
+    ``0.83  class  E22_Human-Made_Object  <IRI>  labels: ...``: the score,
+    the sort of thing, its name and IRI, and its labels where they say more
+    than the name. ``labels`` are the labels the records hold for the thing.
+    """
+
+    name = short_name(found.iri)
+    line = f"{score_as_text(found.score)}  {found.sort}  {name}  <{found.iri}>"
+    others = sorted({label.text for label in labels} - {name})
+    if others:
+        line += "  labels: " + ", ".join(others)
+    return line
 
 
 def score_as_text(score: float) -> str:
