@@ -1,13 +1,26 @@
-"""Tools about alignments: keep one, list them, show one, write one as a file.
+"""Tools about alignments: find candidates, match, keep, list, show, write as a file.
 
 An alignment is a record of pairs between two ontologies of the project
-(see the ``alignments/`` folder). Four tools:
+(see the ``alignments/`` folder). Six tools:
 
+* ``find_candidates``   for the things of one ontology, the things of another
+                        that share words with them (``alignments/candidates.py``)
+* ``match_ontologies``  match two ontologies and keep what is found as an
+                        alignment; by words alone so far, with no model
 * ``save_alignment``    keep pairs between two ontologies as an alignment
 * ``list_alignments``   the alignments of the project, one line each
 * ``show_alignment``    one alignment with its pairs
 * ``export_alignment``  write one as a file for others: an SSSOM table, or
                         the OAEI's RDF Alignment format
+
+``find_candidates`` only reads, and keeps nothing. ``match_ontologies``
+makes what ``save_alignment`` makes: an alignment whose pairs are all
+"proposed". So its effect is "propose" too.
+
+Both work on two whole ontologies, or on a part of either: a class with
+all its descendants (``source_root``, ``target_root``), or the things a
+block is about (``source_block``, ``target_block``). That is how two large
+ontologies are matched a part at a time.
 
 ``save_alignment`` makes something that waits for a person's yes, as a
 proposal does: every pair it keeps is "proposed", and nothing in either
@@ -25,9 +38,9 @@ does. So for a model it is run only after the user's yes in a chat, and not
 at all where nobody can be asked. It has no argument for the licence that
 an SSSOM table must name: that is the user's to set, in the settings.
 
-The terminal commands ``semantic-agent alignment save``, ``alignment list``,
-``alignment show`` and ``alignment export`` run these tools and print what
-they give.
+The terminal commands ``semantic-agent alignment candidates``, ``alignment
+match``, ``alignment save``, ``alignment list``, ``alignment show`` and
+``alignment export`` run these tools and print what they give.
 """
 
 from __future__ import annotations
@@ -39,11 +52,18 @@ from pydantic import Field
 from semantic_agent.alignments import (
     BY_AN_AGENT,
     BY_HAND,
+    USUAL_LIMIT,
     AlignmentStore,
     NewPair,
     alignment_as_text,
     alignment_line,
+    candidates_as_text,
+    candidates_between,
     keep_alignment,
+    match_by_words,
+    part_below,
+    part_of_a_block,
+    the_two_ontologies,
 )
 from semantic_agent.alignments.export import (
     FORM_IN_WORDS,
@@ -51,6 +71,8 @@ from semantic_agent.alignments.export import (
     prepare_export,
     write_export,
 )
+from semantic_agent.blocks import BlockStore
+from semantic_agent.ontology.index import Found, found_as_a_line
 from semantic_agent.tools.ontology_tools import find_one_thing, refuse_a_file_of_an_ontology
 from semantic_agent.tools.registry import (
     Arguments,
@@ -66,7 +88,300 @@ from semantic_agent.tools.registry import (
 if TYPE_CHECKING:
     from pathlib import Path
 
+    from semantic_agent.alignments import Alignment, Part
     from semantic_agent.ontology import Ontology
+
+# ---------------------------------------------------------------------------
+# find_candidates
+# ---------------------------------------------------------------------------
+
+
+class PartArguments(Arguments):
+    """The four arguments that name a part of the first ontology and a part of the second."""
+
+    source_root: str | None = Field(
+        default=None,
+        description=(
+            "A class of the first ontology. Only that class and its descendants are "
+            "worked on, with the properties that have one of them as domain or range."
+        ),
+    )
+    source_block: str | None = Field(
+        default=None,
+        description=(
+            "The id of a block of the first ontology, such as b-0d0162bffa. Only the "
+            "classes and properties the block is about are worked on."
+        ),
+    )
+    target_root: str | None = Field(
+        default=None,
+        description=(
+            "A class of the second ontology. Partners are looked for only among that "
+            "class, its descendants and their properties."
+        ),
+    )
+    target_block: str | None = Field(
+        default=None,
+        description=(
+            "The id of a block of the second ontology. Partners are looked for only among "
+            "the classes and properties the block is about."
+        ),
+    )
+
+
+def _the_part(
+    context: ToolContext,
+    ontology: Ontology,
+    name: str,
+    root: str | None,
+    block: str | None,
+    which: str,
+) -> Part | None:
+    """Return the part of an ontology that a root or a block names; None for the whole.
+
+    ``name`` is what the project calls the ontology, and ``which`` says
+    which of the two it is, for the messages: "first" or "second".
+
+    Raises:
+        ToolError: if both a root and a block are given; if the root is no
+            class of the ontology; if there is no such block, it is a block
+            of another ontology, or it names no class or property.
+    """
+
+    if root is None and block is None:
+        return None
+    if root is not None and block is not None:
+        msg = f"name a part of the {which} ontology by a root or by a block, not by both"
+        raise ToolError(msg)
+
+    if root is not None:
+        iri = find_one_thing(context, ontology, root, name)
+        if iri not in ontology.classes:
+            msg = (
+                f"'{root}' is not a class of '{name}'; a root is a class, and the part is "
+                "that class and its descendants"
+            )
+            raise ToolError(msg)
+        return part_below(ontology, iri)
+
+    assert block is not None  # (said for the type checker: one of the two is given)
+    # A block may be named with its version, "b-0d0162bffa@6c3e9f12": what a
+    # block is about is the same for all its versions.
+    block_id = block.partition("@")[0]
+    found = BlockStore(context.workspace.blocks_dir).find(block_id)
+    if found is None:
+        advice = context.words(
+            for_a_person="; see them with 'semantic-agent block list'",
+            for_a_model=". Use list_blocks to see them",
+        )
+        msg = f"there is no block '{block}'" + advice
+        raise ToolError(msg)
+    if found.ontology != name:
+        msg = f"block {found.id} is a block of '{found.ontology}', not of '{name}'"
+        raise ToolError(msg)
+    part = part_of_a_block(ontology, found.id, found.about)
+    if not part.things:
+        msg = f"block {found.id} is about no class and no property of '{name}'"
+        raise ToolError(msg)
+    return part
+
+
+class FindCandidatesArguments(PartArguments):
+    source: str = Field(description="The name of the first ontology.")
+    target: str = Field(description="The name of the second ontology, in which to look.")
+    entity: str | None = Field(
+        default=None,
+        description=(
+            "One class or property of the first ontology: its IRI, the last part of its "
+            "IRI, or a label. Without it: every class and property of the first ontology, "
+            "or of the part of it that is named."
+        ),
+    )
+    limit: int = Field(
+        default=USUAL_LIMIT, ge=1, le=50, description="At most this many candidates for a thing."
+    )
+
+
+def find_candidates(context: ToolContext, arguments: FindCandidatesArguments) -> str:
+    """Find, for the things of one ontology, the things of another that share words with them.
+
+    Raises:
+        ManifestError: if the project has no ontology of one of the names.
+        AlignmentError: if the two names are the same.
+        ToolError: if ``entity`` is no thing of the first ontology, names
+            several, or is an individual; or if a part is not named well
+            (see ``_the_part``).
+    """
+
+    first, second = the_two_ontologies(context.workspace, arguments.source, arguments.target)
+    source_part = _the_part(
+        context,
+        first,
+        arguments.source,
+        arguments.source_root,
+        arguments.source_block,
+        "first",
+    )
+    target_part = _the_part(
+        context,
+        second,
+        arguments.target,
+        arguments.target_root,
+        arguments.target_block,
+        "second",
+    )
+
+    # Which thing is asked about, if one is. It is found before the work
+    # is done, so that a wrong name costs nothing.
+    asked = None
+    if arguments.entity is not None:
+        if source_part is not None:
+            msg = "name one thing, or a part of the first ontology, not both"
+            raise ToolError(msg)
+        asked = find_one_thing(context, first, arguments.entity, arguments.source)
+        if asked in first.individuals:
+            msg = (
+                f"'{arguments.entity}' is an individual; candidates are found for classes "
+                "and properties"
+            )
+            raise ToolError(msg)
+
+    candidates = candidates_between(
+        first,
+        second,
+        arguments.source,
+        arguments.target,
+        arguments.limit,
+        source_part=source_part,
+        target_part=target_part,
+    )
+    if asked is None:
+        return candidates_as_text(candidates, first, second)
+
+    # One thing: its candidates, each on a line of its own, as a search
+    # writes what it found.
+    thing = candidates.of(asked)
+    if thing is None or not thing.candidates:
+        where = f"'{arguments.target}'"
+        if target_part is not None:
+            where += f" ({target_part.in_words})"
+        return f"'{arguments.entity}' has no candidate in {where}."
+    lines = []
+    for candidate in thing.candidates:
+        if candidate.iri in second.classes:
+            labels = second.classes[candidate.iri].labels
+        else:
+            labels = second.properties[candidate.iri].labels
+        found = Found(score=candidate.score, iri=candidate.iri, sort=thing.sort)
+        line = found_as_a_line(found, labels)
+        if candidate.iri == thing.easy:
+            line += "  (easy)"
+        lines.append(line)
+    return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------
+# match_ontologies
+# ---------------------------------------------------------------------------
+
+
+class MatchOntologiesArguments(PartArguments):
+    source: str = Field(description="The name of the first ontology.")
+    target: str = Field(description="The name of the second ontology.")
+    method: Literal["words"] = Field(
+        description=(
+            'How to match. "words": by words alone, with no model: a pair is kept '
+            "where a class or property of the first ontology has the same words in a "
+            "name or label as one of the second, and neither has a rival."
+        )
+    )
+
+
+def match_ontologies(context: ToolContext, arguments: MatchOntologiesArguments) -> str:
+    """Match two ontologies, keep the pairs as an alignment, and say what was kept.
+
+    Raises:
+        ManifestError: if the project has no ontology of one of the names.
+        AlignmentError: if the two names are the same.
+        ToolError: if a part is not named well (see ``_the_part``).
+    """
+
+    first, second = the_two_ontologies(context.workspace, arguments.source, arguments.target)
+    source_part = _the_part(
+        context,
+        first,
+        arguments.source,
+        arguments.source_root,
+        arguments.source_block,
+        "first",
+    )
+    target_part = _the_part(
+        context,
+        second,
+        arguments.target,
+        arguments.target_root,
+        arguments.target_block,
+        "second",
+    )
+
+    alignment = match_by_words(
+        context.workspace,
+        arguments.source,
+        arguments.target,
+        created_by=_who_makes_it(context),
+        source_part=source_part,
+        target_part=target_part,
+    )
+    if alignment is None:
+        # Name the parts that were looked at, if any were.
+        of_the_first = f"'{arguments.source}'"
+        if source_part is not None:
+            of_the_first += f" ({source_part.in_words})"
+        of_the_second = f"'{arguments.target}'"
+        if target_part is not None:
+            of_the_second += f" ({target_part.in_words})"
+        return (
+            f"No class or property of {of_the_first} has the same words as one of "
+            f"{of_the_second} with no rival: no alignment was kept."
+        )
+    return _what_was_kept(context, alignment, source_part, target_part)
+
+
+def _who_makes_it(context: ToolContext) -> str:
+    """Say under whose name an alignment is made: the person at the terminal, or the caller."""
+
+    if context.read_by_a_person:
+        return context.person or "User"
+    return context.caller
+
+
+def _what_was_kept(
+    context: ToolContext,
+    alignment: Alignment,
+    source_part: Part | None = None,
+    target_part: Part | None = None,
+) -> str:
+    """Say which alignment was kept, how many pairs it has, and how to see it.
+
+    ``source_part`` and ``target_part`` are the parts it was made for, if
+    it was made for parts: they are named after their ontologies.
+    """
+
+    count = len(alignment.pairs)
+    pairs_kept = "1 pair, proposed" if count == 1 else f"{count} pairs, each proposed"
+    look = context.words(
+        for_a_person=f"See it with 'semantic-agent alignment show {alignment.id}'",
+        for_a_model=f"See it with show_alignment and the id {alignment.id}",
+    )
+    # An alignment that was made for a part of an ontology names the part.
+    source = alignment.source
+    if source_part is not None:
+        source += f" ({source_part.in_words})"
+    target = alignment.target
+    if target_part is not None:
+        target += f" ({target_part.in_words})"
+    return f"Kept alignment {alignment.id}: {source} -> {target}, {pairs_kept}. {look}"
+
 
 # ---------------------------------------------------------------------------
 # save_alignment
@@ -158,20 +473,10 @@ def save_alignment(context: ToolContext, arguments: SaveAlignmentArguments) -> s
         arguments.target,
         pairs,
         method=found_by,
-        created_by=(context.person or "User") if by_a_person else context.caller,
+        created_by=_who_makes_it(context),
         note=arguments.note,
     )
-
-    count = len(alignment.pairs)
-    pairs_kept = "1 pair, proposed" if count == 1 else f"{count} pairs, each proposed"
-    look = context.words(
-        for_a_person=f"See it with 'semantic-agent alignment show {alignment.id}'",
-        for_a_model=f"See it with show_alignment and the id {alignment.id}",
-    )
-    return (
-        f"Kept alignment {alignment.id}: {alignment.source} -> {alignment.target}, "
-        f"{pairs_kept}. {look}"
-    )
+    return _what_was_kept(context, alignment)
 
 
 # ---------------------------------------------------------------------------
@@ -359,6 +664,46 @@ def _what_to_export(
 # ---------------------------------------------------------------------------
 
 TOOLS = [
+    Tool(
+        name="find_candidates",
+        group="alignments",
+        effect="read",
+        command="alignment candidates",
+        description=(
+            "Find, for the classes and properties of one ontology, the things of "
+            "another ontology of the project that could be the same: those that share "
+            "words in a name or label, the best first, each with a score from 0 to 1 "
+            "(1: the same words). A class gets classes, a property gets properties. "
+            "'easy' marks a pair with the same words and no rival on either side. With "
+            "'entity' you get the candidates of that one thing, one per line; without "
+            "it, a line of counts and then one line for each class and property. For a "
+            "large ontology work on a part at a time: 'source_root' or 'source_block' "
+            "names the part of the first ontology to ask about, 'target_root' or "
+            "'target_block' the part of the second to look in. Nothing is kept."
+        ),
+        parameters=FindCandidatesArguments,
+        handler=find_candidates,
+    ),
+    Tool(
+        name="match_ontologies",
+        group="alignments",
+        # It makes an alignment whose pairs are all "proposed", as
+        # save_alignment does: nothing in either ontology changes.
+        effect="propose",
+        command="alignment match",
+        description=(
+            "Match two ontologies of the project and keep the pairs that are found as "
+            "an alignment. Every pair is kept as proposed, for the user to accept or "
+            "reject; nothing in either ontology changes. With the method 'words' no "
+            "model is asked: only the easy pairs are kept, those with the same words "
+            "and no rival. With 'source_root' or 'source_block', and 'target_root' or "
+            "'target_block', only a part of each ontology is matched, and the alignment "
+            "says so. You are told the id of the alignment, or that no pair was found "
+            "and nothing was kept."
+        ),
+        parameters=MatchOntologiesArguments,
+        handler=match_ontologies,
+    ),
     Tool(
         name="save_alignment",
         group="alignments",

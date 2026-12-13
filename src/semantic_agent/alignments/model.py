@@ -50,13 +50,21 @@ SIGN_OF: dict[str, str] = {"same": "=", "narrower": "<", "broader": ">"}
 # How a pair was found. More are added with the steps that find pairs.
 BY_HAND = "by hand"  # a person wrote the pair
 BY_AN_AGENT = "by an agent"  # an agent stated the pair itself, with no judgment kept
+# The two have the same words in a name or label, and neither has a rival
+# (see candidates.py). No model was asked.
+BY_EQUAL_NAMES = "by equal names"
+
+# How an alignment was made, where that is not one of the ways above: by
+# matching the two ontologies by words alone.
+BY_WORDS = "by words"
 
 # The confidence the program gives a pair, by how it was found. A pair that
-# a person wrote is that person's own statement. What an agent states by
-# itself, with nothing kept that it rests on, stands half-way: the levels
-# for pairs found by names and by judgments are set with the steps that
-# find such pairs.
-_CONFIDENCE = {BY_HAND: 1.0, BY_AN_AGENT: 0.5}
+# a person wrote is that person's own statement. Equal names with no rival
+# are nearly as good, and not quite: two things can share a name and mean
+# something else. What an agent states by itself, with nothing kept that it
+# rests on, stands half-way. The levels for pairs found by judgments are set
+# with the step that finds such pairs.
+_CONFIDENCE = {BY_HAND: 1.0, BY_EQUAL_NAMES: 0.9, BY_AN_AGENT: 0.5}
 
 
 def confidence_of(found_by: str) -> float:
@@ -112,7 +120,33 @@ class Alignment(BaseModel):
     created_at: datetime
     note: str = ""
 
+    # The part of each ontology the alignment was made for, if it was made
+    # for a part only: the IRI of the class the part hangs from (the part
+    # is that class and its descendants), or the id of the block that
+    # names its things. All four are empty for two whole ontologies.
+    source_root: str = ""
+    source_block: str = ""
+    target_root: str = ""
+    target_block: str = ""
+
     pairs: tuple[Pair, ...] = ()
+
+    def part_of(self, side: Literal["source", "target"]) -> str:
+        """Say which part of an ontology the alignment is for; "" for the whole.
+
+        Example: ``Person and its descendants``, or ``block b-0d0162bffa``.
+        """
+
+        root = self.source_root if side == "source" else self.target_root
+        block = self.source_block if side == "source" else self.target_block
+        if root:
+            # (Written out here and not with `short_name`: this file knows
+            # nothing of ontologies.)
+            last_part = root.replace("#", "/").rstrip("/").split("/")[-1]
+            return f"{last_part or root} and its descendants"
+        if block:
+            return f"block {block}"
+        return ""
 
 
 def alignment_id(alignment_without_id: Alignment) -> str:

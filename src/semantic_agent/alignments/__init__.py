@@ -25,10 +25,23 @@ Other parts of the program import from here, for example::
     print(alignment.id, len(alignment.pairs))
 """
 
+from semantic_agent.alignments.candidates import (
+    USUAL_LIMIT,
+    Candidates,
+    Part,
+    candidates_as_text,
+    candidates_between,
+    match_by_words,
+    part_below,
+    part_of_a_block,
+    the_two_ontologies,
+)
 from semantic_agent.alignments.make import NewPair, keep_alignment, pair_in_short, sort_of
 from semantic_agent.alignments.model import (
     BY_AN_AGENT,
+    BY_EQUAL_NAMES,
     BY_HAND,
+    BY_WORDS,
     SIGN_OF,
     Alignment,
     AlignmentError,
@@ -42,18 +55,29 @@ from semantic_agent.alignments.store import AlignmentStore
 # The names other parts of the program are meant to import from this package.
 __all__ = [
     "BY_AN_AGENT",
+    "BY_EQUAL_NAMES",
     "BY_HAND",
+    "BY_WORDS",
     "SIGN_OF",
+    "USUAL_LIMIT",
     "Alignment",
     "AlignmentError",
     "AlignmentStore",
+    "Candidates",
     "NewPair",
     "Pair",
+    "Part",
     "Relation",
     "alignment_as_text",
     "alignment_line",
+    "candidates_as_text",
+    "candidates_between",
     "confidence_of",
     "keep_alignment",
+    "match_by_words",
     "pair_in_short",
+    "part_below",
+    "part_of_a_block",
     "sort_of",
+    "the_two_ontologies",
 ]

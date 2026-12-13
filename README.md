@@ -235,10 +235,12 @@ _a1 "Chronologie"
 
 ```
 class _b2 "Bronze age": subclass of _a1 "Chronologie"
+class _b2 "Bronze age": 1.00 7002 "Bronze age" (easy), 0.56 7003 "Late Bronze age"
 ```
 
-This holds in `tree` and in the lists of `describe` and `inspect`. A name that shares a word
-with its label, such as `E22_Human-Made_Object` or `Margherita`, stands alone as before.
+This holds in every list: `tree`, the lists of `describe` and `inspect`, the candidates of
+matching, and the pairs of `alignment show`. A name that shares a word with its label, such
+as `E22_Human-Made_Object` or `Margherita`, stands alone as before.
 
 Show the JSON Schema of the Python class that is generated for one ontology class:
 
@@ -433,6 +435,84 @@ is no longer there. `--full` adds each pair's two IRIs, its reason and what it r
 An assistant has the same three as tools: `save_alignment`, `list_alignments` and
 `show_alignment`. A pair it keeps is marked as found by an agent, and waits for you like
 any other.
+
+### Finding pairs by words
+
+Two commands find pairs for you, with no model. The first shows, for each class and property
+of one ontology, the things of the other that share words with it:
+
+```bash
+uv run semantic-agent alignment candidates cmt conference
+uv run semantic-agent alignment candidates cmt conference ConferenceMember
+uv run semantic-agent alignment candidates cmt conference --limit 3
+```
+
+```
+cmt -> conference: 13 classes and properties; 11 have candidates, 5 of them easy; 2 have none
+class Author: 1.00 Author (easy), 0.50 Regular_author
+class ConferenceMember: 0.43 Conference, 0.39 Committee_member, 0.28 Conference_participant
+class Document: 1.00 Contribution, 1.00 Written_document
+class Bid: no candidate
+data property hasName: 1.00 has_name (easy), 0.30 has_email
+```
+
+- A class gets classes as candidates, and a property gets properties, of any kind.
+  Individuals get none.
+- The number in front of a candidate is the score of `search`: `1.00` means the same words.
+  A thing gets its five best candidates, whatever their score; `--limit` changes the five.
+- A pair is **easy** when the two have the same words and neither has a rival: no other
+  candidate of the thing has the same words, and no other thing of the first ontology has the
+  same words as that partner. `Document` above is not easy: two classes carry its name.
+- With a thing after the two ontologies you get its candidates alone, one on a line, as
+  `search` writes them.
+- Nothing is kept: the candidates are worked out anew each time.
+
+The second command matches the two ontologies by words alone and keeps the easy pairs, and
+nothing else, as an alignment:
+
+```bash
+uv run semantic-agent alignment match cmt conference --method words
+```
+
+```
+Kept alignment a-df59bcc047: cmt -> conference, 5 pairs, each proposed. See it with 'semantic-agent alignment show a-df59bcc047'
+```
+
+Each of its pairs says the same, was found `by equal names`, and has the confidence 0.90; an
+SSSOM table gives `semapv:LexicalMatching` as its justification. `--method words` is the one
+way there is so far, and `--by NAME` says under whose name the alignment is made. In a chat
+both commands are typed after `/`, as every command is: `/alignment match cmt conference
+--method words`. An assistant has them as the tools `find_candidates` and `match_ontologies`.
+
+**A part of an ontology.** Two large ontologies are matched a part at a time. Both commands
+take a part of the first ontology and a part of the second, each named in one of two ways:
+
+```bash
+uv run semantic-agent alignment candidates cmt conference --source-root Person
+uv run semantic-agent alignment candidates cmt conference --source-root Person --target-root Person
+uv run semantic-agent alignment candidates cmt conference --source-block b-8c8c3f041f
+uv run semantic-agent alignment match cmt conference --method words \
+    --source-root Document --target-root Written_document
+```
+
+| Option | The part is |
+|---|---|
+| `--source-root CLASS`, `--target-root CLASS` | that class and its descendants, with the properties that have one of them as domain or range |
+| `--source-block ID`, `--target-block ID` | the classes and properties the block is about (see "Blocks": `block get`, `block combine`) |
+| neither | the whole ontology, which is right for a small one |
+
+The things of the part of the first ontology are looked for in the part of the second, and
+rivals are counted within the parts: two classes of one name in two branches are rivals in
+the whole, and not when you look in one branch. The first line says which parts the counts
+are for:
+
+```
+cmt (Person and its descendants) -> conference: 5 classes and properties; 4 have candidates, 2 of them easy; 1 has none
+```
+
+An alignment that `alignment match` makes for a part records the part: `alignment list`
+marks it with `(a part)`, `alignment show` has a line such as `of cmt only: Person and its
+descendants`, and an exported SSSOM table says so in its description.
 
 ### Writing an alignment as a file for others
 

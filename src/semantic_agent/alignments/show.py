@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING
 from semantic_agent.alignments.make import sort_of
 from semantic_agent.alignments.model import SIGN_OF
 from semantic_agent.errors import SemanticAgentError
-from semantic_agent.ontology.records import short_name
+from semantic_agent.ontology.names import name_in
 
 # Imports under TYPE_CHECKING are only used by the type checker (mypy), not
 # when the program runs.
@@ -60,8 +60,12 @@ def alignment_line(alignment: Alignment) -> str:
     """
 
     made = alignment.created_at.strftime("%Y-%m-%d")
+    # An alignment that was made for a part of an ontology says so here;
+    # which part, `alignment show` says.
+    source = alignment.source + (" (a part)" if alignment.part_of("source") else "")
+    target = alignment.target + (" (a part)" if alignment.part_of("target") else "")
     return (
-        f"{alignment.id}  {alignment.source} -> {alignment.target}  "
+        f"{alignment.id}  {source} -> {target}  "
         f"{_pairs_in_words(alignment)}  {alignment.method}  {made}"
     )
 
@@ -107,12 +111,24 @@ def alignment_as_text(workspace: Workspace, alignment: Alignment, *, full: bool 
         f"{alignment.source_fingerprint[:_SHOWN_OF_A_FINGERPRINT]}; {alignment.target} at "
         f"{alignment.target_fingerprint[:_SHOWN_OF_A_FINGERPRINT]}",
     ]
+    # Which part of each ontology it was made for, if not for the whole.
+    # The two ontologies as they are now: to name things by, and to say
+    # what has changed since.
+    first, first_now = _as_it_is_now(workspace, alignment.source)
+    second, second_now = _as_it_is_now(workspace, alignment.target)
+
+    for name, ontology, root, part in (
+        (alignment.source, first, alignment.source_root, alignment.part_of("source")),
+        (alignment.target, second, alignment.target_root, alignment.part_of("target")),
+    ):
+        if root:
+            # The root by its name, with its label where the name is an id.
+            lines.append(f"  of {name} only: {name_in(ontology, root)} and its descendants")
+        elif part:
+            lines.append(f"  of {name} only: {part}")
     if alignment.note:
         lines.append(f"  note: {alignment.note}")
 
-    # The two ontologies as they are now, to say what has changed since.
-    first, first_now = _as_it_is_now(workspace, alignment.source)
-    second, second_now = _as_it_is_now(workspace, alignment.target)
     for name, ontology, now, then in (
         (alignment.source, first, first_now, alignment.source_fingerprint),
         (alignment.target, second, second_now, alignment.target_fingerprint),
@@ -125,8 +141,10 @@ def alignment_as_text(workspace: Workspace, alignment: Alignment, *, full: bool 
 
     # The columns are as wide as their longest entry, so that the signs and
     # the numbers stand below each other.
-    sources = [short_name(pair.source) for pair in alignment.pairs]
-    targets = [short_name(pair.target) for pair in alignment.pairs]
+    # (A thing is named by the last part of its IRI, and with its label
+    # beside it where that name is an id: see ``ontology/names.py``.)
+    sources = [name_in(first, pair.source) for pair in alignment.pairs]
+    targets = [name_in(second, pair.target) for pair in alignment.pairs]
     number_width = len(str(len(alignment.pairs)))
     source_width = max(len(name) for name in sources)
     target_width = max(len(name) for name in targets)

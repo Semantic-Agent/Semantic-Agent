@@ -94,11 +94,17 @@ def keep_alignment(
     method: str,
     created_by: str,
     note: str = "",
+    source_root: str = "",
+    source_block: str = "",
+    target_root: str = "",
+    target_block: str = "",
 ) -> Alignment:
     """Check the pairs between two ontologies of the project, and keep them as an alignment.
 
     ``source`` and ``target`` are the names of the two ontologies. Every
-    pair is kept as "proposed": a person decides on each later.
+    pair is kept as "proposed": a person decides on each later. The roots
+    and blocks say which part of each ontology the pairs were looked for
+    in, if not in the whole (see ``candidates.py``); they are recorded.
 
     Raises:
         ManifestError: if the project has no ontology of one of the names.
@@ -172,6 +178,10 @@ def keep_alignment(
         created_by=created_by,
         created_at=datetime.now(UTC),
         note=note,
+        source_root=source_root,
+        source_block=source_block,
+        target_root=target_root,
+        target_block=target_block,
         pairs=tuple(kept),
     )
     # `model_copy(update=...)` makes a copy with one field replaced.

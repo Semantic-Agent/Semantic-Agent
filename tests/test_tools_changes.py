@@ -587,6 +587,10 @@ def arguments_for_every_tool(
         },
         "list_alignments": {},
         "show_alignment": {"alignment": "a-0000000000"},
+        # The two that find pairs need a second ontology too: with one
+        # they only say so. With two they are run in test_candidates.py.
+        "find_candidates": {"source": "library", "target": "library"},
+        "match_ontologies": {"source": "library", "target": "library", "method": "words"},
         # Never run here, for want of a yes, and there is no alignment to
         # write: no file is written. With one, it is run in
         # test_alignment_export.py.
@@ -648,7 +652,7 @@ def test_no_tool_decides_without_the_users_yes(
 
     for tool in registry.all():
         result = registry.run(context, tool.name, arguments[tool.name])
-        # The tool did its real work. Six tools have nothing to work on
+        # The tool did its real work. Eight tools have nothing to work on
         # here: the three that need an endpoint, because the project declares
         # none, the one that counts the tokens of the chat it is called in,
         nothing_to_look_at = tool.name in {
@@ -656,9 +660,11 @@ def test_no_tool_decides_without_the_users_yes(
             "sync_memory",
             "endpoint_status",
             "show_cost",
-            # ... and the two that need a second ontology, or an alignment.
+            # ... and the four that need a second ontology, or an alignment.
             "save_alignment",
             "show_alignment",
+            "find_candidates",
+            "match_ontologies",
         }
         if tool.name in TOOLS_THAT_DECIDE | TOOLS_THAT_REACH_OUTSIDE:
             # A tool that decides, or reaches outside, was not run: the

@@ -77,10 +77,17 @@ from typing import TYPE_CHECKING, Literal
 from xml.sax.saxutils import escape, quoteattr
 
 from semantic_agent import __version__
-from semantic_agent.alignments.model import BY_AN_AGENT, BY_HAND, SIGN_OF, AlignmentError
+from semantic_agent.alignments.model import (
+    BY_AN_AGENT,
+    BY_EQUAL_NAMES,
+    BY_HAND,
+    SIGN_OF,
+    AlignmentError,
+)
 from semantic_agent.alignments.store import AlignmentStore
 from semantic_agent.debug import DETAIL
 from semantic_agent.ontology.formats import write_safely
+from semantic_agent.ontology.names import name_in
 from semantic_agent.ontology.records import best_label
 
 # Imports under TYPE_CHECKING are only used by the type checker (mypy), not
@@ -137,6 +144,7 @@ _PREDICATE = {
 _JUSTIFICATION = {
     BY_HAND: "semapv:ManualMappingCuration",
     BY_AN_AGENT: "semapv:AgentBasedMatching",
+    BY_EQUAL_NAMES: "semapv:LexicalMatching",
 }
 # For a way of finding pairs that this file does not know yet.
 _JUSTIFICATION_NOT_KNOWN = "semapv:UnspecifiedMatching"
@@ -609,6 +617,15 @@ def _described(alignment: Alignment, first: Ontology, second: Ontology) -> str:
         f"{named(alignment.source, first)} and {named(alignment.target, second)}, kept on "
         f"{alignment.created_at.date().isoformat()} as alignment {alignment.id}"
     )
+    # An alignment of a part says so: it is not one of the two whole ontologies.
+    for name, ontology, root, part in (
+        (alignment.source, first, alignment.source_root, alignment.part_of("source")),
+        (alignment.target, second, alignment.target_root, alignment.part_of("target")),
+    ):
+        if root:
+            text += f"; of {name} only {name_in(ontology, root)} and its descendants"
+        elif part:
+            text += f"; of {name} only {part}"
     if alignment.note:
         text += f". Note: {alignment.note}"
     return text

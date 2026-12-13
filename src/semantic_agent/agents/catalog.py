@@ -337,6 +337,11 @@ ASSISTANT = Agent(
         "save_alignment",
         "list_alignments",
         "show_alignment",
+        # Finding pairs: the candidates of a thing in another ontology, by
+        # words; and matching two ontologies, which keeps an alignment of
+        # proposed pairs as save_alignment does.
+        "find_candidates",
+        "match_ontologies",
         # Writing an alignment as a file for others: a file is written where
         # the call says, so it is asked for, as the export of an ontology is.
         "export_alignment",

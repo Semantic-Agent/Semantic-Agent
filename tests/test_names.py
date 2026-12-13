@@ -3,8 +3,8 @@
 A thing is named by the last part of its IRI. A thesaurus often names its
 concepts by ids, and a list of ids says nothing. So the label stands beside
 the name where the two share no word: ``_8bca4bf1 "Bronze age"``. These
-tests go through the rule, and through the lists that follow it: the tree
-and the card.
+tests go through the rule, and through the lists that follow it: the tree,
+the card, the candidates of matching and the pairs of an alignment.
 """
 
 from pathlib import Path
@@ -144,3 +144,28 @@ def test_the_lists_of_a_card_name_things_with_their_labels(tmp_path: Path) -> No
     assert '  subclasses: _b2 "Bronze age", _c3 "Eisenzeit"' in run(
         project, "describe", "periods", "_a1"
     )
+
+
+def test_the_candidates_of_a_thesaurus_can_be_read(tmp_path: Path) -> None:
+    project = a_project(tmp_path)
+
+    listing = run(project, "alignment", "candidates", "periods", "ages").splitlines()
+
+    assert 'class _b2 "Bronze age": 1.00 7002 "Bronze age" (easy), 0.56 7003 "Late Bronze age"' in (
+        listing
+    )
+    # German against English: the words find nothing.
+    assert 'class _c3 "Eisenzeit": no candidate' in listing
+    # A part is named by its root, with its label.
+    in_a_part = run(project, "alignment", "candidates", "periods", "ages", "--source-root", "_a1")
+    assert in_a_part.startswith('periods (_a1 "Chronologie" and its descendants) -> ages: ')
+
+
+def test_the_pairs_of_an_alignment_can_be_read(tmp_path: Path) -> None:
+    project = a_project(tmp_path)
+    kept = run(project, "alignment", "match", "periods", "ages", "--method", "words")
+    alignment_id = kept.split()[2].rstrip(":")
+
+    shown = run(project, "alignment", "show", alignment_id)
+
+    assert '  1  _b2 "Bronze age" = 7002 "Bronze age"  0.90  proposed  by equal names' in shown

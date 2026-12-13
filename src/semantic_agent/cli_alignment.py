@@ -3,6 +3,8 @@
 An alignment is a record of pairs between two ontologies of a project (see
 the ``alignments/`` folder)::
 
+    semantic-agent alignment candidates A B [THING]     what in B shares words with A
+    semantic-agent alignment match A B --method words   match by words, keep the pairs
     semantic-agent alignment save A B PAIR...   keep pairs as an alignment
     semantic-agent alignment list               the alignments of the project
     semantic-agent alignment show ID            one alignment with its pairs
@@ -40,6 +42,7 @@ from typing import Annotated
 import typer
 from pydantic import ValidationError
 
+from semantic_agent.alignments import USUAL_LIMIT
 from semantic_agent.cli_common import (
     ByName,
     ProjectDir,
@@ -53,11 +56,52 @@ from semantic_agent.settings import AlignmentsConfig, describe_problems
 
 # The group of sub-commands. `cli.py` attaches it to the main application.
 alignment_app = typer.Typer(
-    help="Keep, list and show alignments: pairs between two ontologies.",
+    help="Find candidates, match, keep, list, show and export alignments: pairs between "
+    "two ontologies.",
     no_args_is_help=True,
 )
 
 AlignmentId = Annotated[str, typer.Argument(help="The id of an alignment, such as a-3f9a1c0b72.")]
+
+# The four options that name a part of an ontology, on `alignment candidates`
+# and `alignment match`. Each is handed to the tool under the same word.
+SourceRoot = Annotated[
+    str | None,
+    typer.Option(
+        "--source-root",
+        metavar="CLASS",
+        help="Only this class of the first ontology and its descendants, with their properties.",
+    ),
+]
+SourceBlock = Annotated[
+    str | None,
+    typer.Option(
+        "--source-block",
+        metavar="ID",
+        help="Only the classes and properties that this block of the first ontology is about.",
+    ),
+]
+TargetRoot = Annotated[
+    str | None,
+    typer.Option(
+        "--target-root",
+        metavar="CLASS",
+        help="Look only among this class of the second ontology and its descendants, "
+        "with their properties.",
+    ),
+]
+TargetBlock = Annotated[
+    str | None,
+    typer.Option(
+        "--target-block",
+        metavar="ID",
+        help="Look only among the classes and properties that this block of the second "
+        "ontology is about.",
+    ),
+]
+
+# The ways `alignment match` can match. More come with the steps that build them.
+_METHODS = ("words",)
 
 # The words that may follow a pair, and the relation each stands for.
 _RELATION_WORDS = ("narrower", "broader")
@@ -88,6 +132,114 @@ def _pair_from_words(written: str) -> dict[str, str]:
     if not equals or not source or not target:
         fail(f"'{written}' is not a pair; {how_to_write_it}")
     return {"source": source, "target": target, "relation": relation}
+
+
+@alignment_app.command("candidates")
+def alignment_candidates(
+    source: Annotated[str, typer.Argument(help="The name of the first ontology.")],
+    target: Annotated[
+        str, typer.Argument(help="The name of the second ontology, in which to look.")
+    ],
+    thing: Annotated[
+        str | None,
+        typer.Argument(
+            metavar="[THING]",
+            help="One class or property of the first ontology: its IRI, short name or label. "
+            "Without it: every class and property.",
+        ),
+    ] = None,
+    limit: Annotated[
+        int, typer.Option("--limit", help="At most this many candidates for a thing.")
+    ] = USUAL_LIMIT,
+    source_root: SourceRoot = None,
+    source_block: SourceBlock = None,
+    target_root: TargetRoot = None,
+    target_block: TargetBlock = None,
+    workspace: ProjectDir = None,
+) -> None:
+    """Find the things of the second ontology that share words with those of the first.
+
+    A class gets classes as candidates, a property gets properties. Each
+    candidate has a score from 0 to 1 in front: 1 means the same words.
+    "easy" marks a pair with the same words and no rival on either side.
+    Nothing is kept.
+
+    For two large ontologies, work on a part at a time: --source-root or
+    --source-block names the part of the first ontology to ask about, and
+    --target-root or --target-block the part of the second to look in.
+    """
+
+    # (The tool would refuse it too, in words about its argument; here it
+    # is said in the words of the command.)
+    if not 1 <= limit <= 50:
+        fail("--limit must be between 1 and 50")
+
+    ws = load_workspace(workspace)
+
+    # The work is the tool's (see tools/alignment_tools.py).
+    run_tool(
+        ws,
+        "find_candidates",
+        source=source,
+        target=target,
+        entity=thing,
+        limit=limit,
+        source_root=source_root,
+        source_block=source_block,
+        target_root=target_root,
+        target_block=target_block,
+    )
+
+
+@alignment_app.command("match")
+def alignment_match(
+    source: Annotated[str, typer.Argument(help="The name of the first ontology.")],
+    target: Annotated[str, typer.Argument(help="The name of the second ontology.")],
+    method: Annotated[
+        str | None,
+        typer.Option(
+            "--method",
+            metavar="METHOD",
+            help="How to match. words: by words alone, with no model; a pair is kept "
+            "where the two have the same words and neither has a rival.",
+        ),
+    ] = None,
+    source_root: SourceRoot = None,
+    source_block: SourceBlock = None,
+    target_root: TargetRoot = None,
+    target_block: TargetBlock = None,
+    by: ByName = None,
+    workspace: ProjectDir = None,
+) -> None:
+    """Match two ontologies, and keep the pairs that are found as an alignment.
+
+    Every pair is kept as proposed, and nothing in either ontology changes.
+    With --source-root or --source-block, and --target-root or
+    --target-block, only a part of each ontology is matched; the alignment
+    says which.
+    """
+
+    if method is None:
+        fail("say how to match: --method words (the one way there is so far)")
+    if method not in _METHODS:
+        fail("--method must be words")
+
+    ws = load_workspace(workspace)
+
+    # The work is the tool's (see tools/alignment_tools.py). The alignment
+    # is made under the name of whoever typed the command.
+    run_tool_as(
+        person_name(ws, by),
+        ws,
+        "match_ontologies",
+        source=source,
+        target=target,
+        method=method,
+        source_root=source_root,
+        source_block=source_block,
+        target_root=target_root,
+        target_block=target_block,
+    )
 
 
 @alignment_app.command("save")

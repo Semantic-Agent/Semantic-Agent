@@ -431,9 +431,11 @@ def test_an_alignment_is_shown_with_its_pairs_in_columns(project: Workspace) -> 
         f"  made by hand by ann, {made}\n"
         f"  cmt at fingerprint {cmt}; conference at {conference}\n"
         "\n"
-        "  1  Author   = Author        1.00  proposed  by hand\n"
-        "  2  Paper    < Contribution  1.00  proposed  by hand\n"
-        "  3  Document > Paper         1.00  proposed  by hand"
+        # (The second ontology labels its Author "Writer": a name and a
+        # label that share no word, so the label stands beside the name.)
+        '  1  Author   = Author "Writer"  1.00  proposed  by hand\n'
+        "  2  Paper    < Contribution     1.00  proposed  by hand\n"
+        "  3  Document > Paper            1.00  proposed  by hand"
     )
     assert alignment_as_text(project, alignment) == shown.text
 
@@ -448,7 +450,7 @@ def test_shown_in_full_a_pair_has_its_iris_its_reason_and_the_models_number(
     shown = as_a_model(project, "show_alignment", alignment=alignment.id, full=True)
 
     assert shown.text.endswith(
-        "  1  Author = Author  0.50  proposed  by an agent\n"
+        '  1  Author = Author "Writer"  0.50  proposed  by an agent\n'
         "     source: http://example.org/cmt#Author\n"
         "     target: http://example.org/conference#Author\n"
         "     reason: Same name.\n"
@@ -481,8 +483,10 @@ def test_an_ontology_that_has_changed_since_is_said_and_a_thing_that_is_gone_is_
 
     assert "\n  cmt has changed since this alignment was made\n" in shown
     assert "conference has changed" not in shown
-    assert "  1  Author = Author  1.00  proposed  by hand  (Author is no longer in cmt)" in shown
-    assert shown.endswith("  2  Paper  = Paper   1.00  proposed  by hand")
+    assert (
+        '  1  Author = Author "Writer"  1.00  proposed  by hand  (Author is no longer in cmt)'
+    ) in shown
+    assert shown.endswith("  2  Paper  = Paper            1.00  proposed  by hand")
     # The alignment itself is as it was.
     assert the_alignments(project) == [alignment]
 
@@ -584,6 +588,10 @@ def test_keeping_an_alignment_proposes_and_the_other_two_only_look() -> None:
     # A fourth tool of the group writes an alignment as a file: it reaches
     # outside the project, and has tests of its own (test_alignment_export.py).
     assert by_name.pop("export_alignment").effect == "outside"
+    # Two more find pairs: candidates by words, and matching. They have
+    # tests of their own (test_candidates.py).
+    assert by_name.pop("find_candidates").effect == "read"
+    assert by_name.pop("match_ontologies").effect == "propose"
 
     assert sorted(by_name) == ["list_alignments", "save_alignment", "show_alignment"]
     assert by_name["save_alignment"].effect == "propose"
@@ -598,16 +606,13 @@ def test_keeping_an_alignment_proposes_and_the_other_two_only_look() -> None:
     ]
 
 
-def test_the_assistant_has_the_three_and_the_matcher_waits_for_one_tool_less() -> None:
+def test_the_assistant_has_the_three_and_the_matcher_waits_for_two_tools() -> None:
     registry = default_registry()
 
     assert {"save_alignment", "list_alignments", "show_alignment"} <= set(AGENTS["assistant"].tools)
-    # `save_alignment` was the first of the matcher's four tools to be built.
-    assert missing_tools(AGENTS["matcher"], registry) == [
-        "find_candidates",
-        "judge_pairs",
-        "check_alignment",
-    ]
+    # `save_alignment` was the first of the matcher's four tools to be
+    # built, `find_candidates` the second.
+    assert missing_tools(AGENTS["matcher"], registry) == ["judge_pairs", "check_alignment"]
 
 
 def test_a_chat_program_is_offered_the_three(project: Workspace) -> None:
