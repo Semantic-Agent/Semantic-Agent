@@ -126,8 +126,9 @@ def test_how_many_commands_are_in_each_place_today() -> None:
     # "switches" came the same day, a person's alone; then "alignment export",
     # with its tool. "models" and "models init" came on 11 December 2026,
     # without a tool. "alignment candidates" and "alignment match" came on
-    # 12 December 2026, each with its tool.)
-    assert len(commands_of_the_program()) == 57
-    assert len(of_a_tool) == 44
+    # 12 December 2026, each with its tool, and "alignment judge" on 13
+    # December, with its.)
+    assert len(commands_of_the_program()) == 58
+    assert len(of_a_tool) == 45
     assert len(COMMANDS_WITHOUT_A_TOOL) == 13
-    assert len(of_a_tool) + len(COMMANDS_WITHOUT_A_TOOL) == 57
+    assert len(of_a_tool) + len(COMMANDS_WITHOUT_A_TOOL) == 58

@@ -1,10 +1,12 @@
-"""Tools about alignments: find candidates, match, keep, list, show, write as a file.
+"""Tools about alignments: find candidates, judge them, match, keep, list, show, write as a file.
 
 An alignment is a record of pairs between two ontologies of the project
-(see the ``alignments/`` folder). Six tools:
+(see the ``alignments/`` folder). Seven tools:
 
 * ``find_candidates``   for the things of one ontology, the things of another
                         that share words with them (``alignments/candidates.py``)
+* ``judge_pairs``       ask a model, thing by thing, which candidate means the
+                        same (``alignments/judging.py``)
 * ``match_ontologies``  match two ontologies and keep what is found as an
                         alignment; by words alone so far, with no model
 * ``save_alignment``    keep pairs between two ontologies as an alignment
@@ -17,7 +19,15 @@ An alignment is a record of pairs between two ontologies of the project
 makes what ``save_alignment`` makes: an alignment whose pairs are all
 "proposed". So its effect is "propose" too.
 
-Both work on two whole ontologies, or on a part of either: a class with
+``judge_pairs`` asks a model, which costs money or the user's plan. It is
+free all the same, in every mode: a specialist's run has nobody to ask, and
+whoever started the run said yes to its cost. What guards the cost is a
+limit: one call makes at most so many new judgments. It keeps the answers
+(``agents/judge.py``) and no alignment, so its effect is "write": working
+material. Another chat program is not offered it (``mcp_server.py``): it
+would spend the user's money while a program that is not theirs drives.
+
+All three work on two whole ontologies, or on a part of either: a class with
 all its descendants (``source_root``, ``target_root``), or the things a
 block is about (``source_block``, ``target_block``). That is how two large
 ontologies are matched a part at a time.
@@ -39,12 +49,13 @@ at all where nobody can be asked. It has no argument for the licence that
 an SSSOM table must name: that is the user's to set, in the settings.
 
 The terminal commands ``semantic-agent alignment candidates``, ``alignment
-match``, ``alignment save``, ``alignment list``, ``alignment show`` and
+judge``, ``alignment match``, ``alignment save``, ``alignment list``, ``alignment show`` and
 ``alignment export`` run these tools and print what they give.
 """
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import TYPE_CHECKING, Literal
 
 from pydantic import Field
@@ -283,6 +294,160 @@ def find_candidates(context: ToolContext, arguments: FindCandidatesArguments) ->
             line += "  (easy)"
         lines.append(line)
     return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------
+# judge_pairs
+# ---------------------------------------------------------------------------
+
+
+class JudgePairsArguments(PartArguments):
+    source: str = Field(description="The name of the first ontology.")
+    target: str = Field(description="The name of the second ontology.")
+    entity: str | None = Field(
+        default=None,
+        description=(
+            "One class or property of the first ontology: its IRI, the last part of its "
+            "IRI, or a label. Without it: every class and property of the first ontology, "
+            "or of the part of it that is named."
+        ),
+    )
+    limit: int = Field(
+        default=USUAL_LIMIT,
+        ge=1,
+        le=50,
+        description="At most this many candidates are shown to the model for a thing.",
+    )
+    model: str | None = Field(
+        default=None,
+        description=(
+            "The name of one of the project's models, to make the judgments. Leave out "
+            "for the model the settings name for judgments."
+        ),
+    )
+    effort: str | None = Field(
+        default=None,
+        description=(
+            "How hard that model thinks: one of the levels it takes, such as low, medium "
+            "or high. Leave out for the level of the model's table."
+        ),
+    )
+    max_judgments: int | None = Field(
+        default=None,
+        ge=1,
+        description=(
+            "At most this many new judgments in this call. Leave out for the limit of "
+            "the settings. An answer that is kept already does not count."
+        ),
+    )
+    anew: bool = Field(
+        default=False,
+        description="True: ask the model again, also where an answer is kept already.",
+    )
+
+
+def judge_pairs(context: ToolContext, arguments: JudgePairsArguments) -> str:
+    """Ask a model, thing by thing, which candidate means the same, and give its answers.
+
+    Raises:
+        ManifestError: if the project has no ontology or no model of a name
+            that is given.
+        AlignmentError: if the two ontologies are the same one.
+        AgentError: if the model does not take the effort that is asked for.
+        ToolError: if ``entity`` or a part is not named well.
+        JudgmentError: if the model gives no answer of the right form.
+        ProviderError: if the model cannot be reached.
+    """
+
+    from semantic_agent.agents.describe import model_in_words, model_to_run
+    from semantic_agent.agents.judge import JudgmentStore
+    from semantic_agent.agents.providers import provider_for
+    from semantic_agent.alignments.judging import judge_candidates, judging_as_text
+
+    workspace = context.workspace
+    first, second = the_two_ontologies(workspace, arguments.source, arguments.target)
+    source_part = _the_part(
+        context,
+        first,
+        arguments.source,
+        arguments.source_root,
+        arguments.source_block,
+        "first",
+    )
+    target_part = _the_part(
+        context,
+        second,
+        arguments.target,
+        arguments.target_root,
+        arguments.target_block,
+        "second",
+    )
+    asked = None
+    if arguments.entity is not None:
+        if source_part is not None:
+            msg = "name one thing, or a part of the first ontology, not both"
+            raise ToolError(msg)
+        asked = find_one_thing(context, first, arguments.entity, arguments.source)
+        if asked in first.individuals:
+            msg = (
+                f"'{arguments.entity}' is an individual; candidates are judged for classes "
+                "and properties"
+            )
+            raise ToolError(msg)
+
+    # Which model judges: the one named for this call; else the one the
+    # settings name for judgments; else the model of agents. And how hard
+    # it thinks. All of it is found before anything is sent.
+    settings = workspace.settings.agents
+    model_name, config = model_to_run(
+        workspace,
+        arguments.model or settings.judge_model,
+        arguments.effort,
+        word=context.words(for_a_person="--effort", for_a_model="effort"),
+    )
+    max_new = arguments.max_judgments or settings.max_judgments
+
+    candidates = candidates_between(
+        first,
+        second,
+        arguments.source,
+        arguments.target,
+        arguments.limit,
+        source_part=source_part,
+        target_part=target_part,
+    )
+    if asked is not None:
+        # One thing: the others are left out of what is judged.
+        only = candidates.of(asked)
+        candidates = replace(candidates, things=(only,) if only is not None else ())
+
+    # Say where the things and their labels are about to be sent, before
+    # anything is sent.
+    context.show_line(
+        f"Judging with model {model_in_words(model_name, config, arguments.effort)}: "
+        f"at most {max_new} new judgments."
+    )
+    judging = judge_candidates(
+        candidates,
+        first,
+        second,
+        provider_for(config, report=context.show_line),
+        store=JudgmentStore(workspace.judgments_dir),
+        model=model_name,
+        effort=config.effort,
+        asked_by=_who_makes_it(context),
+        max_new=max_new,
+        anew=arguments.anew,
+    )
+    to_go_on = context.words(
+        for_a_person=(
+            "Run it again to go on: what is judged is kept. --max-judgments raises the limit"
+        ),
+        for_a_model=(
+            "Call it again to go on: what is judged is kept. max_judgments raises the limit"
+        ),
+    )
+    return judging_as_text(judging, first, second, to_go_on=to_go_on)
 
 
 # ---------------------------------------------------------------------------
@@ -690,6 +855,30 @@ TOOLS = [
         ),
         parameters=FindCandidatesArguments,
         handler=find_candidates,
+    ),
+    Tool(
+        name="judge_pairs",
+        group="alignments",
+        # It keeps the answers it gets, as working material, and no
+        # alignment: nothing waits for a yes, and nothing leaves the
+        # project but what is sent to the model.
+        effect="write",
+        command="alignment judge",
+        description=(
+            "Ask a model, thing by thing, which candidate from the second ontology "
+            "means the same as a class or property of the first. The candidates are "
+            "those find_candidates gives. You get one line for each thing: the "
+            "candidate chosen with = (same), < (narrower) or > (broader), or none; "
+            "whether the model is sure; its reason; and the id of the judgment. A "
+            "thing with no candidate is not asked about. The answers are kept, so "
+            "asking again costs nothing; no alignment is kept: do that with "
+            "save_alignment. Each judgment is a request to a model, so one call makes "
+            "at most max_judgments new ones and says how many things it did not reach. "
+            "For a large ontology name a part: source_root or source_block, and "
+            "target_root or target_block."
+        ),
+        parameters=JudgePairsArguments,
+        handler=judge_pairs,
     ),
     Tool(
         name="match_ontologies",

@@ -518,6 +518,48 @@ An alignment that `alignment match` makes for a part records the part: `alignmen
 marks it with `(a part)`, `alignment show` has a line such as `of cmt only: Person and its
 descendants`, and an exported SSSOM table says so in its description.
 
+### Asking a model about the candidates
+
+`alignment judge` asks a language model, thing by thing, which candidate means the same. For
+each class and property of the first ontology that has candidates, the model is shown the
+thing and its candidates, each in a paragraph, and answers which one is the same, or none.
+
+```bash
+uv run semantic-agent alignment judge cmt conference
+uv run semantic-agent alignment judge cmt conference Author
+uv run semantic-agent alignment judge cmt conference --source-root Person --max-judgments 20
+uv run semantic-agent alignment judge cmt conference --model small --effort low
+```
+
+```
+Judging with model 'claude' (claude-opus-5-5, at Anthropic): at most 50 new judgments.
+cmt -> conference: 3 things judged, 3 with a partner, 0 with none; 1 had no candidate; 0 answers were kept already
+class Author: = Regular_author  sure  "Both write papers."  (j-3f9a1c0b72)
+class Paper: = Paper  sure  "The same name and the same place."  (j-81c2a0d4e6)
+class Person: = Person  sure  "The top class of people in both."  (j-0b7d5a11c3)
+```
+
+- A line has the candidate chosen with `=` (same), `<` (narrower) or `>` (broader), or
+  `none`; whether the model is sure; its one sentence of reason; and the id of the judgment.
+- **It sends the names, labels and definitions of those things to the model's service**, and
+  says which model before anything is sent.
+- **Every answer is kept**, as a record in `.semantic-space/judgments/`: the exact text that
+  was asked, the model and its effort, the answer, the tokens. Asked again with the same model,
+  effort and text, the kept answer is given and nothing is sent. `--anew` asks again.
+- **One call makes at most 50 new judgments**, and says how many things it did not reach; a
+  second call goes on from there. `--max-judgments N` changes the number for a call, and
+  `max_judgments` under `[agents]` in the settings changes the usual one.
+- **Which model judges:** the one named with `--model`; else the line `judge_model` under
+  `[agents]`, for instance a cheaper model; else the model of agents. `--effort` says how hard
+  it thinks for this call.
+- A thing with no candidate is not asked about, and no alignment is kept: keep the pairs you
+  want with `alignment save`.
+- It takes a part of either ontology, as `alignment candidates` does.
+
+An assistant has it as the tool `judge_pairs`. It is free in every mode, since a run that
+nobody watches has nobody to ask, and the limit on new judgments is what guards the cost.
+Another chat program that uses the tools through MCP is not offered it.
+
 ### Matching with an agent
 
 The two commands above find pairs by a rule. The `matcher` is an agent: a language model that

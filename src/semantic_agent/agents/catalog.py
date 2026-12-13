@@ -401,6 +401,9 @@ ASSISTANT = Agent(
         # proposed pairs as save_alignment does.
         "find_candidates",
         "match_ontologies",
+        # Asking a model about the candidates, thing by thing: the answers
+        # are kept, and no alignment is.
+        "judge_pairs",
         # Writing an alignment as a file for others: a file is written where
         # the call says, so it is asked for, as the export of an ontology is.
         "export_alignment",

@@ -4,6 +4,7 @@ An alignment is a record of pairs between two ontologies of a project (see
 the ``alignments/`` folder)::
 
     semantic-agent alignment candidates A B [THING]     what in B shares words with A
+    semantic-agent alignment judge A B [THING]          ask a model which candidate is the same
     semantic-agent alignment match A B --method words   match by words, keep the pairs
     semantic-agent alignment save A B PAIR...   keep pairs as an alignment
     semantic-agent alignment list               the alignments of the project
@@ -188,6 +189,98 @@ def alignment_candidates(
         source_block=source_block,
         target_root=target_root,
         target_block=target_block,
+    )
+
+
+@alignment_app.command("judge")
+def alignment_judge(
+    source: Annotated[str, typer.Argument(help="The name of the first ontology.")],
+    target: Annotated[str, typer.Argument(help="The name of the second ontology.")],
+    thing: Annotated[
+        str | None,
+        typer.Argument(
+            metavar="[THING]",
+            help="One class or property of the first ontology: its IRI, short name or label. "
+            "Without it: every class and property.",
+        ),
+    ] = None,
+    limit: Annotated[
+        int,
+        typer.Option("--limit", help="At most this many candidates are shown for a thing."),
+    ] = USUAL_LIMIT,
+    source_root: SourceRoot = None,
+    source_block: SourceBlock = None,
+    target_root: TargetRoot = None,
+    target_block: TargetBlock = None,
+    model: Annotated[
+        str | None,
+        typer.Option(
+            "--model",
+            help="One of the declared models, by name, to make the judgments. Without it: "
+            "the line judge_model under [agents] in the settings, or else the model of agents.",
+        ),
+    ] = None,
+    effort: Annotated[
+        str | None,
+        typer.Option(
+            "--effort",
+            metavar="LEVEL",
+            help="How hard that model thinks: one of the levels it takes, such as low, "
+            "medium or high. Without it: the level of the model's table.",
+        ),
+    ] = None,
+    max_judgments: Annotated[
+        int | None,
+        typer.Option(
+            "--max-judgments",
+            min=1,
+            help="At most this many new judgments in this call. Without it: the line "
+            "max_judgments under [agents] in the settings, 50 unless you set it.",
+        ),
+    ] = None,
+    anew: Annotated[
+        bool,
+        typer.Option("--anew", help="Ask the model again, also where an answer is kept already."),
+    ] = False,
+    workspace: ProjectDir = None,
+) -> None:
+    """Ask a model, thing by thing, which candidate of the second ontology means the same.
+
+    For each class and property of the first ontology that has candidates
+    (see 'alignment candidates'), the model is shown the thing and its
+    candidates and answers which one is the same, or none. One line is
+    printed for each thing: the candidate with = (same), < (narrower) or >
+    (broader), whether the model is sure, and its reason.
+
+    This sends the names, labels and definitions of those things to the
+    model's service. The answers are kept, so a second call sends nothing
+    for what is judged already. No alignment is kept: do that with
+    'alignment save'.
+    """
+
+    # (The tool would refuse it too, in words about its argument; here it
+    # is said in the words of the command.)
+    if not 1 <= limit <= 50:
+        fail("--limit must be between 1 and 50")
+
+    ws = load_workspace(workspace)
+
+    # The work is the tool's (see tools/alignment_tools.py).
+    run_tool(
+        ws,
+        "judge_pairs",
+        source=source,
+        target=target,
+        entity=thing,
+        limit=limit,
+        source_root=source_root,
+        source_block=source_block,
+        target_root=target_root,
+        target_block=target_block,
+        model=model,
+        effort=effort,
+        max_judgments=max_judgments,
+        anew=anew,
     )
 
 

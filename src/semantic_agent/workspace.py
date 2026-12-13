@@ -195,6 +195,8 @@ port = {DEFAULT_MANAGED_PORT}
 # max_seconds = 600
 # outline_classes = 150 # how much of each class hierarchy agents are shown up front
 # auto_memory = false   # true: the assistant may ask by itself to verify a block
+# judge_model = "claude" # which model makes judgments; without it, the model of agents
+# max_judgments = 50    # how many new judgments one call of 'alignment judge' may make
 
 # A tool can be made stricter for this project, never looser. "ask": you
 # are asked in a chat before the assistant runs it. "never": the assistant
@@ -503,6 +505,16 @@ class Workspace:
         """
 
         return self.space / "alignments"
+
+    @property
+    def judgments_dir(self) -> Path:
+        """Folder in which judgments are kept (see ``agents/judge.py``).
+
+        A judgment is an answer a model gave to one question. It cost
+        something to ask, so its record is permanent, like blocks.
+        """
+
+        return self.space / "judgments"
 
     @property
     def runs_dir(self) -> Path:
@@ -1089,6 +1101,13 @@ def _rows_about_agents(settings: Settings) -> list[Row]:
             "true" if agents.auto_memory else "false",
             settings.origins["agents.auto_memory"],
         ),
+        # Which model makes judgments, and how many one call may make.
+        (
+            "judge_model",
+            agents.judge_model or "not set (the model of agents is used)",
+            settings.origins["agents.judge_model"],
+        ),
+        ("max_judgments", str(agents.max_judgments), settings.origins["agents.max_judgments"]),
     ]
 
 

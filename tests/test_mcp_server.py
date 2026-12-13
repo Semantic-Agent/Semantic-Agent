@@ -66,8 +66,9 @@ def test_every_tool_of_the_registry_is_offered_but_the_one_about_our_own_chat(
 
     # `show_cost` counts the tokens of the chat it is called in. A chat
     # program keeps its own conversation and its own count, so it is not
-    # offered that tool.
-    assert sorted(NOT_OFFERED) == ["show_cost"]
+    # offered that tool. `judge_pairs` asks one of the user's models, which
+    # costs their money: a program that is not theirs does not start that.
+    assert sorted(NOT_OFFERED) == ["judge_pairs", "show_cost"]
     # The four tools that decide are not offered either, nor the seven
     # that reach outside the project (a server started or stopped, an
     # ontology or an alignment written as a file, a file read from

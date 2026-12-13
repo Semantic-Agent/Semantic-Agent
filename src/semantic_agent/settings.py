@@ -382,6 +382,15 @@ class AgentsConfig(StrictModel):
     # asked, and nothing is verified without their yes.
     auto_memory: bool = False
 
+    # The model that makes judgments (see agents/judge.py): the name of one
+    # of the [models] tables, for instance a cheaper one. Leave out for the
+    # model agents use.
+    judge_model: Name | None = None
+
+    # How many new judgments one call of judge_pairs may make. A judgment is
+    # one request to a model; an answer that is kept already does not count.
+    max_judgments: int = Field(default=50, ge=1, le=100000)
+
 
 # The model agents use when no file declares one: Claude, through Anthropic.
 # The name a decision is recorded under when the user has set none ([you]

@@ -1,0 +1,325 @@
+"""A judgment: one question to a model, one checked answer, kept.
+
+Matching two ontologies needs hundreds of small decisions: "which of these
+five is the same as this one?". Asked inside one long conversation they are
+slow, costly and fragile: the conversation fills with descriptions the
+model no longer needs, and one confused step spoils the rest. So each
+decision is a request of its own, with a small, fresh text: a judgment.
+
+Three parts:
+
+1. ``judge`` asks one question and returns one answer of a given form.
+2. ``Judgment`` is the record of it: the text asked, the model, the answer.
+3. ``JudgmentStore`` keeps the records, in the project::
+
+       judgments/
+           j-3f9a1c0b72.json      one judgment
+
+**How the model is asked for an answer of a fixed form.** It is given one
+tool, ``answer``, whose arguments are the form of the answer, and must call
+it. That is what every kind of model the program can reach already does
+(``provider.py``), so a judgment needs no code of its own in any of them.
+The call is checked by the program: its form, and whatever else the caller
+wants checked (that a number names a candidate that was shown, say). An
+answer that fails is sent back with what is wrong, at most twice.
+
+**An answer is kept, and given again.** A judgment's id is a fingerprint of
+the model, its effort, the instructions, the question and the form of the
+answer. Asked again with all of these the same, the kept answer is
+returned and nothing is sent: a second run of the same matching costs
+nothing. ``anew`` asks again all the same, and the new answer takes the
+place of the kept one.
+
+A judgment has no conversation and no tools but ``answer``: its
+instructions are fixed, and its question holds everything the model needs.
+
+Example::
+
+    class Which(BaseModel):
+        candidate: int
+        reason: str
+
+    store = JudgmentStore(workspace.judgments_dir)
+    answer, judgment, kept_already = judge(
+        provider, instructions, question, Which,
+        store=store, model="claude", effort="medium", asked_by="command line",
+    )
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import re
+from datetime import UTC, datetime
+from time import monotonic
+from typing import TYPE_CHECKING, Any
+
+from pydantic import BaseModel, ConfigDict, ValidationError
+
+from semantic_agent.agents.provider import ToolAnswer, ToolSpec
+from semantic_agent.debug import DETAIL
+from semantic_agent.errors import SemanticAgentError
+from semantic_agent.ontology.formats import read_text_file, write_safely
+from semantic_agent.settings import describe_problems
+
+# Imports under TYPE_CHECKING are only used by the type checker (mypy), not
+# when the program runs.
+if TYPE_CHECKING:
+    from collections.abc import Callable
+    from pathlib import Path
+
+    from semantic_agent.agents.provider import Provider, Reply
+
+# What this file writes down in debug mode (see debug.py).
+log = logging.getLogger(__name__)
+
+# The one tool a model has in a judgment.
+ANSWER = "answer"
+
+# How often the model is asked in one judgment: once, and twice more if its
+# answer does not have the right form.
+TRIES = 3
+
+# The form of a judgment's id: "j-" and ten characters of a fingerprint.
+# An id becomes a file name, so the store looks up nothing of another form.
+_JUDGMENT_ID = re.compile(r"j-[0-9a-f]{10}")
+
+
+class JudgmentError(SemanticAgentError):
+    """A judgment could not be made, or a kept one cannot be read."""
+
+
+class Judgment(BaseModel):
+    """One judgment as it is kept: what was asked, of which model, and what it answered."""
+
+    # Read-only, and an unknown field in a stored file is an error.
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    id: str  # e.g. "j-3f9a1c0b72"; see ``judgment_id``
+
+    # Which model answered: its name in the settings, what its service
+    # calls it, and how hard it was told to think ("" if nothing was said).
+    model: str
+    model_id: str
+    effort: str = ""
+
+    # Exactly what was sent: the fixed instructions, and the question.
+    instructions: str
+    question: str
+
+    # The answer, as the model gave it and the program checked it.
+    answer: dict[str, Any]
+
+    asked_at: datetime
+    asked_by: str  # a person at the command line, or an agent and its run
+    seconds: float  # how long the model took, all tries together
+    tries: int  # 1, or more if an answer had to be sent back
+    input_tokens: int = 0
+    output_tokens: int = 0
+
+
+def judgment_id(
+    model_id: str, effort: str, instructions: str, question: str, form: dict[str, Any]
+) -> str:
+    """Work out the id of a judgment from everything its answer depends on.
+
+    The same model, effort, instructions, question and form of answer give
+    the same id; a change to any of them gives another.
+    """
+
+    # (`sort_keys=True` writes the form the same way every time.)
+    together = json.dumps(
+        [model_id, effort, instructions, question, form], sort_keys=True, ensure_ascii=False
+    )
+    return "j-" + hashlib.sha256(together.encode("utf-8")).hexdigest()[:10]
+
+
+class JudgmentStore:
+    """Reads and writes the judgment files in one folder."""
+
+    def __init__(self, folder: Path) -> None:
+        self.folder = folder
+
+    def path_of(self, judgment: str) -> Path:
+        """Return the file a judgment is, or would be, stored in."""
+
+        return self.folder / f"{judgment}.json"
+
+    def find(self, judgment: str) -> Judgment | None:
+        """Return the judgment with this id, or None if none is kept.
+
+        Raises:
+            JudgmentError: if the file is there and cannot be read as a judgment.
+        """
+
+        if not _JUDGMENT_ID.fullmatch(judgment):
+            return None
+        path = self.path_of(judgment)
+        if not path.is_file():
+            return None
+        try:
+            # (A file that cannot be read is said as a JudgmentError by the reader.)
+            return Judgment.model_validate_json(read_text_file(path, JudgmentError))
+        except ValidationError as error:
+            msg = f"{path} is not a judgment as this version writes them:\n"
+            raise JudgmentError(msg + describe_problems(error)) from error
+
+    def save(self, judgment: Judgment) -> None:
+        """Write a judgment to its file; one that is there is replaced.
+
+        Raises:
+            JudgmentError: if the file cannot be written.
+        """
+
+        try:
+            # parents=True also creates missing parent folders;
+            # exist_ok=True means "no error if the folder is already there".
+            self.folder.mkdir(parents=True, exist_ok=True)
+            text = judgment.model_dump_json(indent=2) + "\n"
+            write_safely(self.path_of(judgment.id), text.encode("utf-8"))
+        except OSError as error:
+            msg = f"cannot keep the judgment {judgment.id}: {error}"
+            raise JudgmentError(msg) from error
+
+    def all(self) -> list[Judgment]:
+        """Return every judgment that is kept, the oldest first."""
+
+        if not self.folder.is_dir():
+            return []
+        found = [self.find(path.stem) for path in sorted(self.folder.glob("j-*.json"))]
+        return sorted((one for one in found if one is not None), key=lambda one: one.asked_at)
+
+
+def judge[T: BaseModel](
+    provider: Provider,
+    instructions: str,
+    question: str,
+    form: type[T],
+    *,
+    store: JudgmentStore,
+    model: str,
+    effort: str | None,
+    asked_by: str,
+    anew: bool = False,
+    check: Callable[[T], str | None] | None = None,
+) -> tuple[T, Judgment, bool]:
+    """Ask a model one question, and return its answer, the record, and whether it was kept.
+
+    ``form`` is the form of the answer, a pydantic model; the ``[T: BaseModel]``
+    after the function's name says that the answer returned is of that very
+    model. ``model`` is the
+    model's name in the settings and ``effort`` how hard it is told to
+    think; both go into the record and into the judgment's id. ``check``
+    may refuse an answer of the right form for another reason: it returns
+    None, or a sentence that is sent back to the model.
+
+    The last of what is returned is True if the answer was kept already and
+    nothing was sent.
+
+    Raises:
+        JudgmentError: if the model did not give an answer of the right
+            form in three tries, refused, or broke off.
+        ProviderError: if the model cannot be reached.
+    """
+
+    schema = form.model_json_schema()
+    judgment = judgment_id(provider.model, effort or "", instructions, question, schema)
+
+    if not anew:
+        kept = store.find(judgment)
+        if kept is not None:
+            # Something looked up on the way: a detail.
+            log.log(DETAIL, "judgment %s: the answer is kept already; nothing is sent", kept.id)
+            return form.model_validate(kept.answer), kept, True
+
+    started = monotonic()
+    tool = ToolSpec(
+        name=ANSWER,
+        description="Hand in your answer. Call it once, on its own.",
+        schema=schema,
+    )
+    conversation = provider.start(instructions, [tool])
+    reply = conversation.send(question)
+    input_tokens = reply.usage.input_tokens
+    output_tokens = reply.usage.output_tokens
+
+    answer: T | None = None
+    attempt = 0
+    for attempt in range(1, TRIES + 1):
+        answer, problem = _read(reply, form, check)
+        if answer is not None:
+            break
+        if attempt == TRIES:
+            msg = f"the model gave no answer of the right form in {TRIES} tries: {problem}"
+            log.debug("judgment %s was not made: %s", judgment, msg)
+            raise JudgmentError(msg)
+        # Out of the ordinary, so it is in the less detailed log too. (What
+        # is wrong is said; what the model wrote is not.)
+        log.debug("judgment %s: the answer was sent back (try %d): %s", judgment, attempt, problem)
+        # Every call the model made must be answered before it can go on.
+        back = [ToolAnswer(call_id=call.id, ok=False, text=problem) for call in reply.calls]
+        reply = conversation.send("" if back else problem, back)
+        input_tokens += reply.usage.input_tokens
+        output_tokens += reply.usage.output_tokens
+
+    assert answer is not None  # (said for the type checker: the loop ends with one, or raises)
+    record = Judgment(
+        id=judgment,
+        model=model,
+        model_id=provider.model,
+        effort=effort or "",
+        instructions=instructions,
+        question=question,
+        answer=answer.model_dump(),
+        asked_at=datetime.now(UTC),
+        asked_by=asked_by,
+        seconds=round(monotonic() - started, 2),
+        tries=attempt,
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+    )
+    store.save(record)
+    # A request to a model, and a record written: at the less detailed level.
+    log.debug(
+        "judgment %s: asked the model '%s' (%d tokens in, %d out, %.2f s, %d try(s)); kept",
+        record.id,
+        model,
+        input_tokens,
+        output_tokens,
+        record.seconds,
+        attempt,
+    )
+    return answer, record, False
+
+
+def _read[T: BaseModel](
+    reply: Reply, form: type[T], check: Callable[[T], str | None] | None
+) -> tuple[T | None, str]:
+    """Read a model's reply as an answer; return it, or None and what is wrong with it."""
+
+    if reply.stop == "refused":
+        msg = "the model declined to answer"
+        raise JudgmentError(msg)
+    if reply.stop in ("cut_off", "too_long"):
+        msg = "the model's reply broke off before it had answered"
+        raise JudgmentError(msg)
+
+    if len(reply.calls) != 1 or reply.calls[0].name != ANSWER:
+        return None, f"Answer with one call of the tool `{ANSWER}`, and nothing else."
+
+    try:
+        # pydantic checks the arguments against the form of the answer.
+        answer = form.model_validate(reply.calls[0].arguments)
+    except ValidationError as error:
+        problems = "; ".join(
+            f"{'.'.join(str(part) for part in problem['loc']) or 'answer'}: {problem['msg']}"
+            for problem in error.errors()
+        )
+        return None, f"Your answer does not have the right form ({problems}). Call `{ANSWER}`."
+
+    problem = check(answer) if check is not None else None
+    if problem is not None:
+        return None, f"Your answer was not accepted: {problem} Call `{ANSWER}`."
+    return answer, ""

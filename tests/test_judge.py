@@ -1,0 +1,219 @@
+"""Tests for a judgment: one question to a model, one checked answer, kept (``agents/judge.py``).
+
+The model is given one tool, ``answer``, and must call it. The program
+checks the call, sends a wrong one back, and keeps a right one as a record.
+Asked again in the same way, the kept answer is given and nothing is sent.
+A scripted model stands in for a real one.
+"""
+
+from pathlib import Path
+
+import pytest
+from pydantic import BaseModel, Field
+
+from semantic_agent.agents.judge import (
+    ANSWER,
+    Judgment,
+    JudgmentError,
+    JudgmentStore,
+    judge,
+    judgment_id,
+)
+from semantic_agent.agents.provider import Reply
+from semantic_agent.agents.scripted import ScriptedProvider, calls, says
+
+INSTRUCTIONS = "You compare two things."
+QUESTION = "Is a Reviewer a Referee?"
+
+
+class YesOrNo(BaseModel):
+    """The form of the answer in these tests."""
+
+    same: bool = Field(description="True if the two mean the same.")
+    reason: str = Field(description="One sentence that says why.")
+
+
+YES = (ANSWER, {"same": True, "reason": "Both review papers."})
+NO = (ANSWER, {"same": False, "reason": "A referee judges a match."})
+
+
+def ask(
+    model: ScriptedProvider, folder: Path, *, question: str = QUESTION, **more: object
+) -> tuple[YesOrNo, Judgment, bool]:
+    """Ask the scripted model the question of these tests, as the model 'claude' at medium."""
+
+    return judge(
+        model,
+        INSTRUCTIONS,
+        question,
+        YesOrNo,
+        store=JudgmentStore(folder),
+        model="claude",
+        effort=more.pop("effort", "medium"),  # type: ignore[arg-type]
+        asked_by="ann",
+        **more,  # type: ignore[arg-type]
+    )
+
+
+# ----- asking ----------------------------------------------------------------------------
+
+
+def test_a_judgment_asks_once_and_gives_a_checked_answer(tmp_path: Path) -> None:
+    model = ScriptedProvider([calls(YES)])
+
+    answer, judgment, kept_already = ask(model, tmp_path)
+
+    assert answer == YesOrNo(same=True, reason="Both review papers.")
+    assert not kept_already
+    # The model was given the instructions, the question, and one tool:
+    # `answer`, whose arguments are the form of the answer.
+    assert model.instructions == INSTRUCTIONS
+    assert [sent.text for sent in model.sent] == [QUESTION]
+    (tool,) = model.tools
+    assert tool.name == "answer"
+    assert tool.schema == YesOrNo.model_json_schema()
+    assert judgment.tries == 1
+
+
+def test_a_judgment_is_kept_as_a_record(tmp_path: Path) -> None:
+    model = ScriptedProvider([calls(YES)])
+
+    _answer, judgment, _kept = ask(model, tmp_path)
+
+    # One file, named by the judgment's id.
+    assert [path.name for path in tmp_path.iterdir()] == [f"{judgment.id}.json"]
+    assert JudgmentStore(tmp_path).all() == [judgment]
+    # It says exactly what was asked, of which model, and what it answered.
+    assert (judgment.model, judgment.model_id, judgment.effort) == ("claude", "scripted", "medium")
+    assert (judgment.instructions, judgment.question) == (INSTRUCTIONS, QUESTION)
+    assert judgment.answer == {"same": True, "reason": "Both review papers."}
+    assert judgment.asked_by == "ann"
+    assert judgment.id == judgment_id(
+        "scripted", "medium", INSTRUCTIONS, QUESTION, YesOrNo.model_json_schema()
+    )
+
+
+# ----- an answer that is kept ------------------------------------------------------------
+
+
+def test_asked_again_the_kept_answer_is_given_and_nothing_is_sent(tmp_path: Path) -> None:
+    first = ScriptedProvider([calls(YES)])
+    ask(first, tmp_path)
+    # A model with no reply left: any request to it would fail.
+    second = ScriptedProvider([])
+
+    answer, judgment, kept_already = ask(second, tmp_path)
+
+    assert kept_already
+    assert answer == YesOrNo(same=True, reason="Both review papers.")
+    assert second.sent == []
+    assert JudgmentStore(tmp_path).all() == [judgment]
+
+
+def test_anew_asks_again_and_the_new_answer_takes_the_place_of_the_old(tmp_path: Path) -> None:
+    ask(ScriptedProvider([calls(YES)]), tmp_path)
+    model = ScriptedProvider([calls(NO)])
+
+    answer, judgment, kept_already = ask(model, tmp_path, anew=True)
+
+    assert not kept_already
+    assert answer.same is False
+    assert len(model.sent) == 1
+    # Still one record: it has the same id, since the same thing was asked.
+    assert JudgmentStore(tmp_path).all() == [judgment]
+
+
+def test_another_model_effort_or_question_is_another_judgment(tmp_path: Path) -> None:
+    _answer, first, _kept = ask(ScriptedProvider([calls(YES)]), tmp_path)
+
+    another_model = ScriptedProvider([calls(NO)], model="another")
+    _answer, by_another_model, kept = ask(another_model, tmp_path)
+    assert not kept
+    _answer, at_another_effort, kept = ask(ScriptedProvider([calls(NO)]), tmp_path, effort="high")
+    assert not kept
+    _answer, about_another, kept = ask(
+        ScriptedProvider([calls(NO)]), tmp_path, question="Is a Paper a Poster?"
+    )
+    assert not kept
+
+    ids = {first.id, by_another_model.id, at_another_effort.id, about_another.id}
+    assert len(ids) == 4
+    assert len(JudgmentStore(tmp_path).all()) == 4
+
+
+# ----- an answer that is not right -------------------------------------------------------
+
+
+def test_an_answer_of_the_wrong_form_is_sent_back(tmp_path: Path) -> None:
+    model = ScriptedProvider([calls((ANSWER, {"same": "perhaps"})), calls(YES)])
+
+    answer, judgment, _kept = ask(model, tmp_path)
+
+    assert answer.same is True
+    assert judgment.tries == 2
+    # The model was told what was wrong, as the answer to its call.
+    (back,) = model.sent[1].answers
+    assert not back.ok
+    assert back.text.startswith("Your answer does not have the right form (")
+    assert "reason: Field required" in back.text
+
+
+def test_words_in_place_of_the_tool_are_sent_back(tmp_path: Path) -> None:
+    model = ScriptedProvider([says("I think they are the same."), calls(YES)])
+
+    _answer, judgment, _kept = ask(model, tmp_path)
+
+    assert judgment.tries == 2
+    assert model.sent[1].text == "Answer with one call of the tool `answer`, and nothing else."
+
+
+def test_the_caller_may_refuse_an_answer_of_the_right_form(tmp_path: Path) -> None:
+    model = ScriptedProvider([calls(NO), calls(YES)])
+
+    def only_yes(answer: YesOrNo) -> str | None:
+        return None if answer.same else "It must be yes."
+
+    answer, judgment, _kept = ask(model, tmp_path, check=only_yes)
+
+    assert answer.same is True
+    assert judgment.tries == 2
+    assert model.sent[1].answers[0].text == (
+        "Your answer was not accepted: It must be yes. Call `answer`."
+    )
+
+
+def test_after_three_wrong_answers_the_judgment_is_not_made(tmp_path: Path) -> None:
+    wrong = calls((ANSWER, {"same": "perhaps"}))
+    model = ScriptedProvider([wrong, wrong, wrong])
+
+    with pytest.raises(JudgmentError, match="no answer of the right form in 3 tries"):
+        ask(model, tmp_path)
+
+    # Nothing is kept of it.
+    assert JudgmentStore(tmp_path).all() == []
+
+
+def test_a_model_that_declines_makes_no_judgment(tmp_path: Path) -> None:
+    declined = Reply(text="", calls=(), stop="refused", model="scripted")
+
+    with pytest.raises(JudgmentError, match="the model declined to answer"):
+        ask(ScriptedProvider([declined]), tmp_path)
+
+
+# ----- the store -------------------------------------------------------------------------
+
+
+def test_a_file_that_is_no_judgment_is_said(tmp_path: Path) -> None:
+    (tmp_path / "j-0123456789.json").write_text('{"id": "j-0123456789"}', encoding="utf-8")
+
+    with pytest.raises(JudgmentError, match="is not a judgment as this version writes them"):
+        JudgmentStore(tmp_path).find("j-0123456789")
+
+
+def test_only_an_id_of_the_right_form_is_looked_up(tmp_path: Path) -> None:
+    store = JudgmentStore(tmp_path)
+
+    # Not an id: no file is touched, and nothing is found.
+    assert store.find("../secrets") is None
+    assert store.find("j-xyz") is None
+    assert store.all() == []
