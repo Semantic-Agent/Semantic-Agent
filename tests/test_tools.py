@@ -21,7 +21,7 @@ from semantic_agent.tools import (
     ToolResult,
     default_registry,
 )
-from semantic_agent.tools.registry import MOST_CHARACTERS
+from semantic_agent.tools.registry import MOST_CHARACTERS, for_a_person_only
 from semantic_agent.workspace import Workspace, write_manifest
 
 NS = "http://example.org/lib#"  # every name in the test ontology starts with this
@@ -345,6 +345,55 @@ def test_a_tool_describes_its_arguments_as_json_schema() -> None:
     assert schema["properties"]["name"]["description"] == "Who to greet."
     assert schema["properties"]["times"]["default"] == 1
     assert schema["additionalProperties"] is False
+
+
+class ShoutArguments(Arguments):
+    name: str = Field(description="Who to greet.")
+    # How loud is for the person to say, not for a model.
+    loud: bool = for_a_person_only(default=False, description="True: in capitals.")
+
+
+def shout(_context: ToolContext, arguments: ShoutArguments) -> str:
+    text = f"Hello {arguments.name}."
+    return text.upper() if arguments.loud else text
+
+
+SHOUT = Tool(
+    name="shout",
+    group="examples",
+    effect="read",
+    description="Say hello, loudly if a person wants it so.",
+    parameters=ShoutArguments,
+    handler=shout,
+)
+
+
+def test_an_argument_for_a_person_only_is_not_shown_to_a_model() -> None:
+    assert SHOUT.only_for_a_person() == ("loud",)
+    # What a model is given names one argument ...
+    assert list(SHOUT.schema()["properties"]) == ["name"]
+    # ... and what a person is shown names both.
+    assert list(SHOUT.schema(for_a_person=True)["properties"]) == ["name", "loud"]
+    # A tool without such an argument is shown whole.
+    assert list(GREET.schema()["properties"]) == ["name", "times"]
+
+
+def test_a_model_that_sends_an_argument_for_a_person_only_is_refused(
+    context: ToolContext,
+) -> None:
+    registry = ToolRegistry([SHOUT])
+
+    for_a_model = registry.run(context, "shout", {"name": "Ann", "loud": True})
+    without_it = registry.run(context, "shout", {"name": "Ann"})
+    for_a_person = registry.run_for_a_person(context, "shout", {"name": "Ann", "loud": True})
+
+    assert not for_a_model.ok
+    # The refusal names the rule.
+    assert for_a_model.text == (
+        "'loud' of 'shout' is an argument for a person only: a model does not set it. Leave it out."
+    )
+    assert without_it.text == "Hello Ann."
+    assert for_a_person.text == "HELLO ANN."
 
 
 def test_every_real_tool_is_ready_to_show_to_a_model() -> None:

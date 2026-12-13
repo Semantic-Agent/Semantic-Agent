@@ -192,7 +192,7 @@ def tool_show(name: ToolName, workspace: ProjectDir = None) -> None:
     typer.echo(tool.description)
     typer.echo("")
     typer.echo("Arguments:")
-    typer.echo(json.dumps(tool.schema(), indent=2, ensure_ascii=False))
+    typer.echo(json.dumps(tool.schema(for_a_person=True), indent=2, ensure_ascii=False))
 
 
 # For an argument that does not take text: what it takes, in words, and an
@@ -280,9 +280,10 @@ def _arguments_from_words(tool: Tool, words: list[str]) -> dict[str, Any]:
     the command with an error that says what the tool takes.
     """
 
-    # What the tool takes, as a model is told it: for each argument its name
-    # and the kind of value. `required` lists the ones that must be given.
-    schema = tool.schema()
+    # What the tool takes, as a model is told it, and the arguments that only
+    # a person sets: for each argument its name and the kind of value.
+    # `required` lists the ones that must be given.
+    schema = tool.schema(for_a_person=True)
     described: dict[str, dict[str, Any]] = schema.get("properties", {})
     takes = ", ".join(described)
 

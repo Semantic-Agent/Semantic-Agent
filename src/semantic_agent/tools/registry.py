@@ -34,6 +34,12 @@ reader: advice after an error names a command to a person and a tool to a
 model. An error raised deeper in the program, which knows nothing of the
 reader, carries its message twice (``for_a_model`` in ``errors.py``).
 
+An argument can be **for a person only** (``for_a_person_only``): which
+model answers a question and how hard it thinks, say, where that costs the
+user's money. A model is never shown such an argument, and is refused if
+it sends one all the same. The person's terminal command sets it like any
+other, so the command and the tool stay one piece of code.
+
 This file defines the pieces:
 
 * ``Tool``          one tool
@@ -56,7 +62,7 @@ from pathlib import Path
 from time import monotonic
 from typing import TYPE_CHECKING, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from semantic_agent.debug import DETAIL, in_one_line, traceback_of
 from semantic_agent.errors import SemanticAgentError
@@ -115,6 +121,25 @@ class Arguments(BaseModel):
     """
 
     model_config = ConfigDict(extra="forbid")
+
+
+# The word under which an argument's schema says that only a person sets it.
+FOR_A_PERSON_ONLY = "for_a_person_only"
+
+
+def for_a_person_only(**about: Any) -> Any:
+    """Declare an argument of a tool that only a person may set.
+
+    It is written where ``Field`` would be, with the same words::
+
+        model: str | None = for_a_person_only(default=None, description="...")
+
+    A model is not shown the argument (``Tool.schema``) and is refused if it
+    sends it (``ToolRegistry``). The argument must have a default: a model
+    calls the tool without it.
+    """
+
+    return Field(json_schema_extra={FOR_A_PERSON_ONLY: True}, **about)
 
 
 # `frozen=True` makes the object read-only after it is created.
@@ -271,14 +296,31 @@ class Tool:
     # half a file is of no use.
     whole: bool = False
 
-    def schema(self) -> dict[str, Any]:
+    def schema(self, *, for_a_person: bool = False) -> dict[str, Any]:
         """Return the JSON Schema of the arguments.
 
         This is what a language model is given so that it knows which
-        arguments the tool takes.
+        arguments the tool takes. The arguments that only a person sets
+        are left out of it; with ``for_a_person`` they are in it.
         """
 
-        return self.parameters.model_json_schema()
+        schema = self.parameters.model_json_schema()
+        if not for_a_person and "properties" in schema:
+            hidden = self.only_for_a_person()
+            schema["properties"] = {
+                name: about for name, about in schema["properties"].items() if name not in hidden
+            }
+        return schema
+
+    def only_for_a_person(self) -> tuple[str, ...]:
+        """Return the names of the arguments that only a person may set; often none."""
+
+        names = []
+        for name, field in self.parameters.model_fields.items():
+            extra = field.json_schema_extra
+            if isinstance(extra, dict) and extra.get(FOR_A_PERSON_ONLY):
+                names.append(name)
+        return tuple(names)
 
 
 @dataclass(frozen=True)
@@ -416,6 +458,20 @@ class ToolRegistry:
             refusal = _refusal_in_the_mode(tool, context)
             if refusal is not None:
                 return ToolResult(ok=False, text=refusal)
+
+        # An argument that only a person sets is not a model's to send (see
+        # ``for_a_person_only``). The refusal names the rule; it is written
+        # into the debug log with every call that could not be carried out.
+        if not context.read_by_a_person:
+            for held_back in tool.only_for_a_person():
+                if held_back in arguments:
+                    return ToolResult(
+                        ok=False,
+                        text=(
+                            f"'{held_back}' of '{name}' is an argument for a person only: "
+                            "a model does not set it. Leave it out."
+                        ),
+                    )
 
         # Check the arguments against the tool's pydantic model. `strict=True`
         # means that a value must have the type the schema names. Without it
