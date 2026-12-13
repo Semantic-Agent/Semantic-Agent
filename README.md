@@ -556,9 +556,28 @@ class Person: = Person  sure  "The top class of people in both."  (j-0b7d5a11c3)
   want with `alignment save`.
 - It takes a part of either ontology, as `alignment candidates` does.
 
-An assistant has it as the tool `judge_pairs`. It is free in every mode, since a run that
-nobody watches has nobody to ask, and the limit on new judgments is what guards the cost.
+An assistant has it as the tool `judge_candidates`. It is free in every mode, since a run
+that nobody watches has nobody to ask, and the limit on new judgments is what guards the cost.
 Another chat program that uses the tools through MCP is not offered it.
+
+To ask about one pair that you name yourself, give the thing and `--with`:
+
+```bash
+semantic-agent alignment judge cmt conference Author --with Regular_author
+semantic-agent alignment judge cmt conference Author --with Regular_author --with Contribution_writer
+```
+
+- `--with` once asks whether the two mean the same; up to five times asks which of them it is.
+- The model is shown the thing and each candidate in full: every label, the whole definition
+  and the place in the hierarchy.
+- `--model`, `--effort` and `--anew` hold as above. `--limit`, `--max-judgments` and the
+  options that name a part do not: the candidates are those you name.
+
+An assistant has this as the tool `judge_pairs`: a second opinion on pairs it cannot decide by
+itself. It asks at most ten questions in a call, and gives its doubt in a sentence with each.
+The answer is advice: the assistant decides, and keeps its pairs itself. Which model judges and
+how hard it thinks are yours to say, in the settings or with the options of the command; the
+assistant cannot choose them.
 
 ### Matching with an agent
 

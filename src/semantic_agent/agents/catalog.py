@@ -249,10 +249,9 @@ def check_matching(context: ToolContext, run: Run, result: Result) -> str | None
 
 # The matcher judges pairs itself: it reads the two ontologies, asks for
 # candidates by words, and keeps what it finds as one alignment. Two more
-# tools join this list when they are built: judge_pairs, which asks a model
-# about many things in code, and check_alignment, which looks for pairs
-# that contradict each other. They are for ontologies too large to be
-# judged pair by pair in one run.
+# tools join this list when they are built for it: judge_pairs, a second
+# opinion on the pairs it cannot decide, and check_alignment, which looks
+# for pairs that contradict each other.
 MATCHER = Agent(
     name="matcher",
     description="Matches two ontologies: finds the things that mean the same in both.",
@@ -401,8 +400,10 @@ ASSISTANT = Agent(
         # proposed pairs as save_alignment does.
         "find_candidates",
         "match_ontologies",
-        # Asking a model about the candidates, thing by thing: the answers
-        # are kept, and no alignment is.
+        # Asking a model about the candidates, thing by thing, and a second
+        # opinion on the pairs that are named: the answers are kept, and no
+        # alignment is.
+        "judge_candidates",
         "judge_pairs",
         # Writing an alignment as a file for others: a file is written where
         # the call says, so it is asked for, as the export of an ontology is.

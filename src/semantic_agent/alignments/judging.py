@@ -1,10 +1,19 @@
 """Judging candidates: a model is asked, thing by thing, which candidate means the same.
 
-This is the second step of matching (the first is ``candidates.py``). For
-each class and property that has candidates, one judgment is made
-(``agents/judge.py``): the model is shown the thing and its candidates,
-each as an entity card in a paragraph, and answers which candidate, if any,
-means the same.
+One judgment (``agents/judge.py``) is about one thing of the first
+ontology and a few candidates of the second: the model is shown the thing
+and the candidates, each as an entity card, and answers which candidate,
+if any, means the same. There are two ways to ask, and both make the same
+kind of judgment (``_judge_one``):
+
+* ``judge_candidates``: every thing against the candidates that the word
+  index finds for it. This is the second step of matching (the first is
+  ``candidates.py``). The cards are paragraphs.
+* ``judge_named``: a second opinion on the things a caller names, each
+  with the candidates the caller names. One candidate makes it a pair: "is
+  this the same as that?"; several make it a choice among rivals. It is
+  for an agent that has read both things and cannot decide, so the cards
+  are full: the judge is shown more than the agent usually reads.
 
 **The loop over the things is written here, in code.** Each thing is a
 request of its own with a small, fresh text. Whoever calls this, a person
@@ -67,10 +76,13 @@ from semantic_agent.prompts import read_prompt
 # Imports under TYPE_CHECKING are only used by the type checker (mypy), not
 # when the program runs.
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from semantic_agent.agents.judge import JudgmentStore
     from semantic_agent.agents.provider import Provider
-    from semantic_agent.alignments.candidates import Candidates, CandidatesOf, Part
+    from semantic_agent.alignments.candidates import Candidates, Part
     from semantic_agent.ontology import Ontology
+    from semantic_agent.ontology.card import Size
     from semantic_agent.ontology.hierarchy import Hierarchy
 
 # What this file writes down in debug mode (see debug.py).
@@ -155,24 +167,92 @@ class Judging:
         return sum(1 for thing in self.judged if thing.kept_already)
 
 
+@dataclass(frozen=True)
+class NamedThing:
+    """One thing a caller asks a second opinion about, with the candidates the caller names."""
+
+    iri: str  # the thing, of the first ontology
+    sort: str  # "class" or "property"
+    candidates: tuple[str, ...]  # the IRIs of things of the second ontology; at least one
+    doubt: str  # what keeps the caller from deciding, in a sentence; "" from a person
+
+
 def question_about(
-    thing: CandidatesOf,
+    thing: str,
+    candidates: Sequence[str],
     first: Ontology,
     second: Ontology,
     first_hierarchy: Hierarchy,
     second_hierarchy: Hierarchy,
+    size: Size = "paragraph",
 ) -> str:
     """Write the question of one judgment: the thing, then its candidates, each as a card.
 
-    The same thing with the same candidates always gives the same text, so
-    that an answer which is kept is found again.
+    ``thing`` and ``candidates`` are IRIs, of the first ontology and of the
+    second. The same thing with the same candidates in the same size always
+    gives the same text, so that an answer which is kept is found again.
     """
 
-    lines = ["THE THING", card_of(first, thing.iri, "paragraph", first_hierarchy), "", "CANDIDATES"]
-    for number, candidate in enumerate(thing.candidates, start=1):
-        card = card_of(second, candidate.iri, "paragraph", second_hierarchy)
+    lines = ["THE THING", card_of(first, thing, size, first_hierarchy), "", "CANDIDATES"]
+    for number, candidate in enumerate(candidates, start=1):
+        card = card_of(second, candidate, size, second_hierarchy)
         lines.append(f"{number}. {card}")
     return "\n".join(lines)
+
+
+def _judge_one(
+    question: str,
+    thing: str,
+    sort: str,
+    candidates: Sequence[str],
+    provider: Provider,
+    *,
+    store: JudgmentStore,
+    model: str,
+    effort: str | None,
+    asked_by: str,
+    doubt: str = "",
+    anew: bool = False,
+) -> JudgedThing:
+    """Make one judgment about a thing and its candidates, and return what the model answered.
+
+    ``question`` is the text of ``question_about`` for this thing and
+    these candidates.
+    """
+
+    shown = len(candidates)
+
+    def one_that_was_shown(answer: WhichIsTheSame) -> str | None:
+        """Refuse a number that names no candidate of this question."""
+
+        if answer.candidate > shown:
+            return f"There are {shown} candidates; {answer.candidate} is none of them."
+        return None
+
+    answer, record, kept_already = judge(
+        provider,
+        read_prompt("judge-same"),
+        question,
+        WhichIsTheSame,
+        store=store,
+        model=model,
+        effort=effort,
+        asked_by=asked_by,
+        doubt=doubt,
+        anew=anew,
+        check=one_that_was_shown,
+    )
+    return JudgedThing(
+        iri=thing,
+        sort=sort,
+        partner=candidates[answer.candidate - 1] if answer.candidate else None,
+        relation=answer.relation,
+        sure=answer.sure,
+        confidence=answer.confidence,
+        reason=answer.reason,
+        judgment=record.id,
+        kept_already=kept_already,
+    )
 
 
 def judge_candidates(
@@ -216,7 +296,10 @@ def judge_candidates(
             no_candidate += 1
             continue
 
-        question = question_about(thing, first, second, first_hierarchy, second_hierarchy)
+        shown = [candidate.iri for candidate in thing.candidates]
+        question = question_about(
+            thing.iri, shown, first, second, first_hierarchy, second_hierarchy
+        )
         # Would this judgment be a new one? Then it counts towards the limit.
         its_id = judgment_id(provider.model, effort or "", instructions, question, form)
         is_new = anew or store.find(its_id) is None
@@ -224,43 +307,21 @@ def judge_candidates(
             not_reached += 1
             continue
 
-        shown = len(thing.candidates)
-
-        def one_that_was_shown(answer: WhichIsTheSame, shown: int = shown) -> str | None:
-            """Refuse a number that names no candidate of this question."""
-
-            if answer.candidate > shown:
-                return f"There are {shown} candidates; {answer.candidate} is none of them."
-            return None
-
-        answer, record, kept_already = judge(
-            provider,
-            instructions,
+        one = _judge_one(
             question,
-            WhichIsTheSame,
+            thing.iri,
+            thing.sort,
+            shown,
+            provider,
             store=store,
             model=model,
             effort=effort,
             asked_by=asked_by,
             anew=anew,
-            check=one_that_was_shown,
         )
-        if not kept_already:
+        if not one.kept_already:
             made += 1
-        partner = thing.candidates[answer.candidate - 1].iri if answer.candidate else None
-        judged.append(
-            JudgedThing(
-                iri=thing.iri,
-                sort=thing.sort,
-                partner=partner,
-                relation=answer.relation,
-                sure=answer.sure,
-                confidence=answer.confidence,
-                reason=answer.reason,
-                judgment=record.id,
-                kept_already=kept_already,
-            )
-        )
+        judged.append(one)
 
     judging = Judging(
         source=candidates.source,
@@ -293,6 +354,69 @@ def judge_candidates(
             max_new,
         )
     return judging
+
+
+def judge_named(
+    things: Sequence[NamedThing],
+    first: Ontology,
+    second: Ontology,
+    provider: Provider,
+    *,
+    store: JudgmentStore,
+    model: str,
+    effort: str | None,
+    asked_by: str,
+    anew: bool = False,
+) -> tuple[JudgedThing, ...]:
+    """Ask a model about the things a caller names, each with the candidates the caller names.
+
+    One judgment is made for each thing, in the order given. The thing and
+    its candidates are shown as full cards. Whoever calls this has checked
+    that every IRI is a class or property of its ontology.
+
+    Raises:
+        JudgmentError: if the model gives no answer of the right form.
+        ProviderError: if the model cannot be reached. What was judged
+            before that is kept.
+    """
+
+    first_hierarchy = hierarchy_of(first)
+    second_hierarchy = hierarchy_of(second)
+
+    judged = []
+    for thing in things:
+        question = question_about(
+            thing.iri, thing.candidates, first, second, first_hierarchy, second_hierarchy, "full"
+        )
+        judged.append(
+            _judge_one(
+                question,
+                thing.iri,
+                thing.sort,
+                thing.candidates,
+                provider,
+                store=store,
+                model=model,
+                effort=effort,
+                asked_by=asked_by,
+                doubt=thing.doubt,
+                anew=anew,
+            )
+        )
+
+    # Requests were made and records written: at the less detailed level.
+    # (The ids are written, and not what was asked or answered.)
+    log.debug(
+        "a second opinion for %s, with the model '%s': %d question(s), %d new judgment(s), "
+        "%d kept already (%s)",
+        asked_by,
+        model,
+        len(judged),
+        sum(1 for one in judged if not one.kept_already),
+        sum(1 for one in judged if one.kept_already),
+        ", ".join(one.judgment for one in judged),
+    )
+    return tuple(judged)
 
 
 # ---------------------------------------------------------------------------
@@ -329,20 +453,7 @@ def judging_as_text(judging: Judging, first: Ontology, second: Ontology, *, to_g
         head += f"; {judging.in_both} {'is' if judging.in_both == 1 else 'are'} in both ontologies"
     lines = [head]
 
-    for thing in judging.judged:
-        # A property is named with its kind, as everywhere: "object property".
-        sort = thing.sort
-        if sort == "property":
-            sort = f"{first.properties[thing.iri].kind} property"
-        if thing.partner is None:
-            chosen = "none"
-        else:
-            chosen = f"{SIGN_OF[thing.relation]} {name_in(second, thing.partner)}"
-        sure = "sure" if thing.sure else "not sure"
-        lines.append(
-            f"{sort} {name_in(first, thing.iri)}: {chosen}  {sure}  "
-            f'"{thing.reason}"  ({thing.judgment})'
-        )
+    lines.extend(_line_of(thing, first, second) for thing in judging.judged)
 
     if judging.not_reached:
         left = "1 thing was" if judging.not_reached == 1 else f"{judging.not_reached} things were"
@@ -351,6 +462,44 @@ def judging_as_text(judging: Judging, first: Ontology, second: Ontology, *, to_g
             f"reached. {to_go_on}"
         )
     return "\n".join(lines)
+
+
+def answers_as_text(
+    judged: Sequence[JudgedThing], first: Ontology, second: Ontology, source: str, target: str
+) -> str:
+    """Write the answers of ``judge_named``: a line of counts, then one line for each thing.
+
+    Example::
+
+        cmt -> conference: 2 questions answered; 1 answer was kept already
+        class Reviewer: = Referee  sure  "Both review papers."  (j-3f9a1c0b72)
+        class Paper: none  not sure  "An award is not a paper."  (j-81c2a0d4e6)
+    """
+
+    count = len(judged)
+    questions = "1 question answered" if count == 1 else f"{count} questions answered"
+    kept = sum(1 for thing in judged if thing.kept_already)
+    lines = [f"{source} -> {target}: {questions}; {_answers_kept(kept)} kept already"]
+    lines.extend(_line_of(thing, first, second) for thing in judged)
+    return "\n".join(lines)
+
+
+def _line_of(thing: JudgedThing, first: Ontology, second: Ontology) -> str:
+    """Write what the model answered about one thing, on one line."""
+
+    # A property is named with its kind, as everywhere: "object property".
+    sort = thing.sort
+    if sort == "property":
+        sort = f"{first.properties[thing.iri].kind} property"
+    if thing.partner is None:
+        chosen = "none"
+    else:
+        chosen = f"{SIGN_OF[thing.relation]} {name_in(second, thing.partner)}"
+    sure = "sure" if thing.sure else "not sure"
+    return (
+        f"{sort} {name_in(first, thing.iri)}: {chosen}  {sure}  "
+        f'"{thing.reason}"  ({thing.judgment})'
+    )
 
 
 def _answers_kept(count: int) -> str:

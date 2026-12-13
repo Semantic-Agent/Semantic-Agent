@@ -114,6 +114,10 @@ class Judgment(BaseModel):
 
     asked_at: datetime
     asked_by: str  # a person at the command line, or an agent and its run
+    # What kept an agent from deciding by itself, in its own sentence. It is
+    # kept and was not sent: the judge answers without it. Empty where a
+    # person asked, or a run that asks about every thing.
+    doubt: str = ""
     seconds: float  # how long the model took, all tries together
     tries: int  # 1, or more if an answer had to be sent back
     input_tokens: int = 0
@@ -202,6 +206,7 @@ def judge[T: BaseModel](
     model: str,
     effort: str | None,
     asked_by: str,
+    doubt: str = "",
     anew: bool = False,
     check: Callable[[T], str | None] | None = None,
 ) -> tuple[T, Judgment, bool]:
@@ -213,7 +218,8 @@ def judge[T: BaseModel](
     model's name in the settings and ``effort`` how hard it is told to
     think; both go into the record and into the judgment's id. ``check``
     may refuse an answer of the right form for another reason: it returns
-    None, or a sentence that is sent back to the model.
+    None, or a sentence that is sent back to the model. ``doubt`` is what
+    kept the asker from deciding; it goes into the record and is not sent.
 
     The last of what is returned is True if the answer was kept already and
     nothing was sent.
@@ -275,6 +281,7 @@ def judge[T: BaseModel](
         answer=answer.model_dump(),
         asked_at=datetime.now(UTC),
         asked_by=asked_by,
+        doubt=doubt,
         seconds=round(monotonic() - started, 2),
         tries=attempt,
         input_tokens=input_tokens,

@@ -5,6 +5,7 @@ the ``alignments/`` folder)::
 
     semantic-agent alignment candidates A B [THING]     what in B shares words with A
     semantic-agent alignment judge A B [THING]          ask a model which candidate is the same
+    semantic-agent alignment judge A B THING --with OTHER   ask it about one pair you name
     semantic-agent alignment match A B --method words   match by words, keep the pairs
     semantic-agent alignment save A B PAIR...   keep pairs as an alignment
     semantic-agent alignment list               the alignments of the project
@@ -204,10 +205,24 @@ def alignment_judge(
             "Without it: every class and property.",
         ),
     ] = None,
+    with_: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--with",
+            metavar="OTHER",
+            help="A class or property of the second ontology, to judge THING against: its "
+            "IRI, short name or label. Once for a pair; up to five times to ask which of "
+            "them it is. Without it: the candidates that share words with THING.",
+        ),
+    ] = None,
     limit: Annotated[
-        int,
-        typer.Option("--limit", help="At most this many candidates are shown for a thing."),
-    ] = USUAL_LIMIT,
+        int | None,
+        typer.Option(
+            "--limit",
+            help=f"At most this many candidates are shown for a thing; {USUAL_LIMIT} "
+            "unless you say otherwise.",
+        ),
+    ] = None,
     source_root: SourceRoot = None,
     source_block: SourceBlock = None,
     target_root: TargetRoot = None,
@@ -256,19 +271,55 @@ def alignment_judge(
     model's service. The answers are kept, so a second call sends nothing
     for what is judged already. No alignment is kept: do that with
     'alignment save'.
+
+    With --with you name the candidates yourself, and the model is shown
+    THING and each of them in full: 'alignment judge A B THING --with OTHER'
+    asks about one pair.
     """
 
+    ws = load_workspace(workspace)
+
+    if with_:
+        # A pair, or rivals, that the person names: the tool judge_pairs.
+        if thing is None:
+            fail("--with needs the thing to judge: alignment judge A B THING --with OTHER")
+        # The options below choose among the candidates that share words;
+        # here the candidates are named, so they would do nothing.
+        of_the_other_form = {
+            "--limit": limit,
+            "--source-root": source_root,
+            "--source-block": source_block,
+            "--target-root": target_root,
+            "--target-block": target_block,
+            "--max-judgments": max_judgments,
+        }
+        for option, value in of_the_other_form.items():
+            if value is not None:
+                fail(f"{option} cannot be used with --with: the candidates are those you name")
+        run_tool(
+            ws,
+            "judge_pairs",
+            source=source,
+            target=target,
+            questions=[{"entity": thing, "candidates": with_}],
+            model=model,
+            effort=effort,
+            anew=anew,
+        )
+        return
+
+    # Every thing, or one, against the candidates that share words with it:
+    # the tool judge_candidates.
+    if limit is None:
+        limit = USUAL_LIMIT
     # (The tool would refuse it too, in words about its argument; here it
     # is said in the words of the command.)
     if not 1 <= limit <= 50:
         fail("--limit must be between 1 and 50")
 
-    ws = load_workspace(workspace)
-
-    # The work is the tool's (see tools/alignment_tools.py).
     run_tool(
         ws,
-        "judge_pairs",
+        "judge_candidates",
         source=source,
         target=target,
         entity=thing,

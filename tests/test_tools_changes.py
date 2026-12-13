@@ -591,9 +591,14 @@ def arguments_for_every_tool(
         # they only say so. With two they are run in test_candidates.py.
         "find_candidates": {"source": "library", "target": "library"},
         "match_ontologies": {"source": "library", "target": "library", "method": "words"},
-        # The same for the one that asks a model about candidates: with one
-        # ontology it says so before any model is reached (test_judging.py).
-        "judge_pairs": {"source": "library", "target": "library"},
+        # The same for the two that ask a model: with one ontology they say
+        # so before any model is reached (test_judging.py).
+        "judge_candidates": {"source": "library", "target": "library"},
+        "judge_pairs": {
+            "source": "library",
+            "target": "library",
+            "questions": [{"entity": "Book", "candidates": ["Book"], "doubt": "None."}],
+        },
         # Never run here, for want of a yes, and there is no alignment to
         # write: no file is written. With one, it is run in
         # test_alignment_export.py.
@@ -663,11 +668,12 @@ def test_no_tool_decides_without_the_users_yes(
             "sync_memory",
             "endpoint_status",
             "show_cost",
-            # ... and the five that need a second ontology, or an alignment.
+            # ... and the six that need a second ontology, or an alignment.
             "save_alignment",
             "show_alignment",
             "find_candidates",
             "match_ontologies",
+            "judge_candidates",
             "judge_pairs",
         }
         if tool.name in TOOLS_THAT_DECIDE | TOOLS_THAT_REACH_OUTSIDE:

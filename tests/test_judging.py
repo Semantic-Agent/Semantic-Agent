@@ -1,8 +1,14 @@
-"""Tests for judging candidates: ``alignment judge`` and the tool ``judge_pairs``.
+"""Tests for judging: ``alignment judge``, and the tools ``judge_candidates`` and ``judge_pairs``.
 
 For each class and property that has candidates, a model is asked which
-candidate means the same. The answers come back as lines and are kept as
-judgments; no alignment is kept. A scripted model stands in for a real one.
+candidate means the same (``judge_candidates``). The answers come back as
+lines and are kept as judgments; no alignment is kept.
+
+With ``--with`` the candidates are named by whoever asks (``judge_pairs``):
+a second opinion on a pair, or on a few rivals. An agent gives its doubt
+with each question, and cannot choose the model.
+
+A scripted model stands in for a real one.
 """
 
 from pathlib import Path
@@ -17,7 +23,7 @@ from semantic_agent.alignments import AlignmentStore
 from semantic_agent.cli import app
 from semantic_agent.mcp_server import NOT_OFFERED
 from semantic_agent.prompts import read_prompt
-from semantic_agent.tools import ToolContext, default_registry
+from semantic_agent.tools import ToolContext, ToolResult, default_registry
 from semantic_agent.tools.levels import MODES, level_of
 from semantic_agent.workspace import Workspace, write_manifest
 
@@ -104,7 +110,7 @@ def project(tmp_path: Path) -> Path:
 
 
 def the_model_is(monkeypatch: pytest.MonkeyPatch, replies: list[object]) -> ScriptedProvider:
-    """Let ``judge_pairs`` reach a scripted model in place of a real one, and return it.
+    """Let the two tools reach a scripted model in place of a real one, and return it.
 
     The settings the model was asked for with are kept on it, as ``made_with``.
     """
@@ -412,7 +418,7 @@ def test_the_settings_can_name_another_model_for_judgments(
 
 
 def test_the_tool_has_its_command_and_is_free_in_every_mode() -> None:
-    tool = default_registry().find("judge_pairs")
+    tool = default_registry().find("judge_candidates")
 
     assert tool is not None
     assert (tool.group, tool.effect, tool.command) == ("alignments", "write", "alignment judge")
@@ -420,13 +426,14 @@ def test_the_tool_has_its_command_and_is_free_in_every_mode() -> None:
     # what guards the cost.
     assert [level_of(tool, mode) for mode in MODES] == ["free", "free", "free"]
     # The assistant has it. Another chat program is not offered it.
-    assert "judge_pairs" in AGENTS["assistant"].tools
-    assert "judge_pairs" in NOT_OFFERED
+    assert "judge_candidates" in AGENTS["assistant"].tools
+    assert "judge_candidates" in NOT_OFFERED
 
 
 def test_the_matcher_is_as_it_was_when_the_snapshot_was_taken() -> None:
-    # Step 3 adds a tool, and does not touch the agent the first benchmark
-    # ran with: its tools are the eleven of 13 December 2026.
+    # The two tools that ask a model do not touch the agent the first
+    # benchmark ran with: its tools are the eleven of 13 December 2026.
+    assert "judge_candidates" not in AGENTS["matcher"].tools
     assert "judge_pairs" not in AGENTS["matcher"].tools
     assert len(AGENTS["matcher"].tools) == 11
 
@@ -438,7 +445,7 @@ def test_a_model_is_told_the_argument_that_raises_the_limit(
     context = ToolContext(workspace=Workspace.load(project), caller="assistant")
 
     result = default_registry().run(
-        context, "judge_pairs", {"source": "cmt", "target": "conference", "max_judgments": 1}
+        context, "judge_candidates", {"source": "cmt", "target": "conference", "max_judgments": 1}
     )
 
     assert result.ok
@@ -530,3 +537,336 @@ def test_a_kept_answer_is_a_detail_of_the_log(
     line = f"judgment {author}: the answer is kept already; nothing is sent"
     assert line in detailed
     assert line not in less_detailed
+
+
+# ----- a second opinion: the pairs a caller names ----------------------------------------
+
+# What the model answers about one pair.
+THE_SAME = answer(1, "Both review papers.")
+
+
+def test_a_pair_that_is_named_is_judged(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Reviewer and Referee share no word: the word index would never show
+    # the one as a candidate of the other.
+    the_model_is(monkeypatch, [THE_SAME])
+
+    code, lines = judge(project, "Reviewer", "--with", "Referee")
+
+    (judgment,) = the_judgments(project)
+    assert code == 0
+    assert lines == [
+        FIRST_LINE + "1 question.",
+        "cmt -> conference: 1 question answered; 0 answers were kept already",
+        f'class Reviewer: = Referee  sure  "Both review papers."  ({judgment})',
+    ]
+    # No alignment is kept: the answer is advice.
+    assert AlignmentStore(Workspace.load(project).alignments_dir).all() == []
+
+
+def test_the_model_is_shown_both_things_in_full(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    model = the_model_is(monkeypatch, [THE_SAME])
+
+    judge(project, "Reviewer", "--with", "Referee")
+
+    # The same instructions as for the candidates by words ...
+    assert model.instructions == read_prompt("judge-same")
+    # ... and the two things as full cards, which say more than a paragraph.
+    assert model.sent[0].text == (
+        "THE THING\n"
+        f"class Reviewer  <{CMT}Reviewer>\n"
+        "  subclass of: Person\n"
+        "\n"
+        "CANDIDATES\n"
+        f"1. class Referee  <{CONFERENCE}Referee>\n"
+        "  subclass of: Person"
+    )
+
+
+def test_a_pair_can_be_answered_with_none(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    the_model_is(monkeypatch, [answer(0, "An award is not a paper.", sure=False)])
+
+    _code, lines = judge(project, "Paper", "--with", "Paper_award")
+
+    assert lines[-1].startswith('class Paper: none  not sure  "An award is not a paper."')
+
+
+def test_several_candidates_ask_which_of_them_it_is(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    model = the_model_is(monkeypatch, [answer(2, "A referee reviews.", relation="narrower")])
+
+    _code, lines = judge(project, "Reviewer", "--with", "Person", "--with", "Referee")
+
+    # The candidates are shown in the order they were named.
+    assert f"1. class Person  <{CONFERENCE}Person>" in model.sent[0].text
+    assert f"2. class Referee  <{CONFERENCE}Referee>" in model.sent[0].text
+    assert lines[-1].startswith('class Reviewer: < Referee  sure  "A referee reviews."')
+
+
+def test_a_pair_that_is_judged_is_not_sent_again_unless_asked_anew(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    the_model_is(monkeypatch, [THE_SAME])
+    judge(project, "Reviewer", "--with", "Referee")
+
+    again = the_model_is(monkeypatch, [])
+    _code, lines = judge(project, "Reviewer", "--with", "Referee")
+    anew = the_model_is(monkeypatch, [answer(0, "On second thoughts, no.")])
+    _code, lines_anew = judge(project, "Reviewer", "--with", "Referee", "--anew")
+
+    assert again.sent == []
+    assert lines[1] == "cmt -> conference: 1 question answered; 1 answer was kept already"
+    assert len(anew.sent) == 1
+    assert lines_anew[-1].startswith('class Reviewer: none  sure  "On second thoughts, no."')
+
+
+def test_the_model_and_the_effort_of_a_pair_are_the_persons_to_name(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    model = the_model_is(monkeypatch, [THE_SAME])
+
+    code, lines = judge(project, "Reviewer", "--with", "Referee", "--effort", "low")
+
+    assert code == 0
+    assert lines[0] == (
+        "Judging with model 'claude' (claude-opus-5-5, at Anthropic), effort low: 1 question."
+    )
+    assert model.made_with[0].effort == "low"  # type: ignore[attr-defined]
+
+
+@pytest.mark.parametrize(
+    ("words", "refusal"),
+    [
+        (
+            ["--with", "Referee"],
+            "--with needs the thing to judge: alignment judge A B THING --with OTHER",
+        ),
+        (
+            ["Reviewer", "--with", "Referee", "--limit", "3"],
+            "--limit cannot be used with --with: the candidates are those you name",
+        ),
+        (
+            ["Reviewer", "--with", "Referee", "--target-root", "Person"],
+            "--target-root cannot be used with --with: the candidates are those you name",
+        ),
+        (
+            ["Reviewer", *(["--with", "Referee"] * 6)],
+            "a question names 1 to 5 candidates, and the one about 'Reviewer' names 6",
+        ),
+        (["Reviewer", "--with", "Chair"], "'Chair'"),
+    ],
+    ids=["no thing", "--limit", "a part", "six candidates", "an unknown candidate"],
+)
+def test_a_pair_that_is_not_named_well_is_refused_before_anything_is_sent(
+    project: Path, monkeypatch: pytest.MonkeyPatch, words: list[str], refusal: str
+) -> None:
+    model = the_model_is(monkeypatch, [])
+
+    code, lines = judge(project, *words)
+
+    assert code == 1
+    assert refusal in " ".join(lines)
+    assert model.sent == []
+
+
+def a_question(entity: str, *candidates: str, doubt: str = "") -> dict[str, object]:
+    """One question, as the tool ``judge_pairs`` takes it."""
+
+    return {"entity": entity, "candidates": list(candidates), "doubt": doubt}
+
+
+def ask_as_the_assistant(
+    project: Path, *questions: dict[str, object], **more: object
+) -> ToolResult:
+    """Call ``judge_pairs`` as a model does, about cmt and conference."""
+
+    context = ToolContext(workspace=Workspace.load(project), caller="assistant")
+    arguments = {"source": "cmt", "target": "conference", "questions": list(questions), **more}
+    return default_registry().run(context, "judge_pairs", arguments)
+
+
+def test_an_agent_asks_about_a_list_of_pairs_and_says_its_doubt(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    model = the_model_is(monkeypatch, [THE_SAME, answer(0, "An award is not a paper.")])
+
+    result = ask_as_the_assistant(
+        project,
+        a_question("Reviewer", "Referee", doubt="No word in common, the same superclass."),
+        a_question("Paper", "Paper_award", doubt="The names overlap."),
+    )
+
+    assert result.ok
+    first, second = JudgmentStore(Workspace.load(project).judgments_dir).all()
+    assert result.text.splitlines() == [
+        "cmt -> conference: 2 questions answered; 0 answers were kept already",
+        f'class Reviewer: = Referee  sure  "Both review papers."  ({first.id})',
+        f'class Paper: none  sure  "An award is not a paper."  ({second.id})',
+    ]
+    # Each question is a request of its own. The doubt is kept with the
+    # judgment, and is not sent: the second opinion is the judge's own.
+    assert len(model.sent) == 2
+    assert first.doubt == "No word in common, the same superclass."
+    assert first.asked_by == "assistant"
+    assert "No word in common" not in model.sent[0].text
+
+
+def test_an_agent_that_gives_no_doubt_is_not_answered(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    model = the_model_is(monkeypatch, [])
+
+    result = ask_as_the_assistant(project, a_question("Reviewer", "Referee"))
+
+    assert not result.ok
+    assert result.text == (
+        "the question about 'Reviewer' has no doubt: say in one sentence what you read about "
+        "these things and what keeps you from deciding. If nothing does, decide by yourself"
+    )
+    assert model.sent == []
+
+
+def test_an_agent_asks_at_most_ten_questions_in_a_call(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    model = the_model_is(monkeypatch, [])
+    eleven = [a_question("Reviewer", "Referee", doubt="Not sure.")] * 11
+
+    result = ask_as_the_assistant(project, *eleven)
+
+    assert not result.ok
+    assert result.text.startswith("one call asks 1 to 10 questions, and this one has 11")
+    assert model.sent == []
+
+
+def test_an_agent_cannot_choose_the_model_the_effort_or_to_ask_anew(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    model = the_model_is(monkeypatch, [])
+    tool = default_registry().find("judge_pairs")
+    assert tool is not None
+
+    # A model is shown three arguments ...
+    assert list(tool.schema()["properties"]) == ["source", "target", "questions"]
+    # ... and a person six: the other three are the options of the command.
+    assert tool.only_for_a_person() == ("model", "effort", "anew")
+    # A model that sends one all the same is refused, and nothing is sent.
+    for name, value in (("model", "claude"), ("effort", "max"), ("anew", True)):
+        result = ask_as_the_assistant(
+            project, a_question("Reviewer", "Referee", doubt="Not sure."), **{name: value}
+        )
+        assert not result.ok
+        assert f"'{name}' of 'judge_pairs' is an argument for a person only" in result.text
+    assert model.sent == []
+
+
+def test_the_tool_for_pairs_has_its_command_and_its_place() -> None:
+    tool = default_registry().find("judge_pairs")
+
+    assert tool is not None
+    # One command stands for the two tools; the option tells them apart.
+    assert (tool.group, tool.effect, tool.command) == (
+        "alignments",
+        "write",
+        "alignment judge --with",
+    )
+    assert [level_of(tool, mode) for mode in MODES] == ["free", "free", "free"]
+    # The assistant has it. Another chat program is not offered it.
+    assert "judge_pairs" in AGENTS["assistant"].tools
+    assert "judge_pairs" in NOT_OFFERED
+
+
+# Two ontologies with what cannot be a pair: a class that both have, a
+# property, and an individual.
+SHARED = "<http://example.org/shared#Document>"
+ONE_TTL = (
+    HEAD + f"@prefix : <http://example.org/one#> .\n\n{SHARED} a owl:Class .\n:Text a owl:Class .\n"
+)
+OTHER_TTL = (
+    HEAD
+    + f"@prefix : <http://example.org/other#> .\n\n{SHARED} a owl:Class .\n"
+    + ":writes a owl:ObjectProperty .\n:ann a owl:NamedIndividual .\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("entity", "candidate", "refusal"),
+    [
+        ("Document", "Document", "is the same thing in both ontologies, with the same IRI"),
+        ("Text", "writes", "'Text' is a class and 'writes' is a property"),
+        ("Text", "ann", "'ann' is an individual of 'other'; classes and properties are judged"),
+    ],
+    ids=["a thing in both", "a class and a property", "an individual"],
+)
+def test_what_cannot_be_a_pair_is_not_judged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, entity: str, candidate: str, refusal: str
+) -> None:
+    (tmp_path / "one.ttl").write_text(ONE_TTL, encoding="utf-8")
+    (tmp_path / "other.ttl").write_text(OTHER_TTL, encoding="utf-8")
+    write_manifest(
+        tmp_path,
+        '[ontologies.one]\nsource = "one.ttl"\n\n[ontologies.other]\nsource = "other.ttl"\n',
+    )
+    model = the_model_is(monkeypatch, [])
+    context = ToolContext(workspace=Workspace.load(tmp_path), caller="assistant")
+
+    result = default_registry().run(
+        context,
+        "judge_pairs",
+        {
+            "source": "one",
+            "target": "other",
+            "questions": [a_question(entity, candidate, doubt="Not sure.")],
+        },
+    )
+
+    assert not result.ok
+    assert refusal in result.text
+    assert model.sent == []
+
+
+def test_a_pair_can_be_judged_after_a_slash_in_a_chat(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from semantic_agent.agents.chat import ChatIO, ChatSession
+    from semantic_agent.cli_chat import run_command_in_chat
+
+    the_model_is(monkeypatch, [THE_SAME])
+    shown: list[str] = []
+    chat = ChatSession(
+        Workspace.load(project),
+        AGENTS["assistant"],
+        default_registry(),
+        ChatIO(show=shown.append, ask=lambda _question: ""),
+        person="ann",
+        make_provider=lambda _config: ScriptedProvider([]),
+        run_command=run_command_in_chat,  # as the terminal's chat has it
+    )
+
+    chat.handle("/alignment judge cmt conference Reviewer --with Referee")
+
+    assert 'class Reviewer: = Referee  sure  "Both review papers."' in "\n".join(shown)
+
+
+def test_the_debug_log_says_who_asked_for_a_second_opinion_and_what_was_refused(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    the_model_is(monkeypatch, [THE_SAME])
+    asked = log_of(project, "--debug", "Reviewer", "--with", "Referee")
+    (judgment,) = the_judgments(project)
+    the_model_is(monkeypatch, [])
+    refused = log_of(project, "--debug", "Reviewer", *(["--with", "Referee"] * 6))
+
+    # One line for the call: who asked, which model, how many questions,
+    # and the ids of the judgments. Not what was asked or answered.
+    lines = [line for line in asked.splitlines() if "a second opinion" in line]
+    assert len(lines) == 1
+    assert lines[0].endswith(
+        "a second opinion for User, with the model 'claude': 1 question(s), "
+        f"1 new judgment(s), 0 kept already ({judgment})"
+    )
+    assert "Both review papers." not in asked
+    # A call that was refused is in the log with the rule that refused it.
+    assert "could not: a question names 1 to 5 candidates" in refused

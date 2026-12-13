@@ -387,7 +387,7 @@ class AgentsConfig(StrictModel):
     # model agents use.
     judge_model: Name | None = None
 
-    # How many new judgments one call of judge_pairs may make. A judgment is
+    # How many new judgments one call of judge_candidates may make. A judgment is
     # one request to a model; an answer that is kept already does not count.
     max_judgments: int = Field(default=50, ge=1, le=100000)
 
