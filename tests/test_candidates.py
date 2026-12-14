@@ -686,9 +686,9 @@ def test_matching_wants_to_be_told_how(project: Path) -> None:
 
     assert without == (
         1,
-        "Error: say how to match: --method words (the one way there is so far)\n",
+        "Error: say how to match: --method words, or --method judgments\n",
     )
-    assert not_a_way == (1, "Error: --method must be words\n")
+    assert not_a_way == (1, "Error: --method must be words or judgments\n")
     # Nothing was kept either time.
     assert AlignmentStore(Workspace.load(project).alignments_dir).all() == []
 

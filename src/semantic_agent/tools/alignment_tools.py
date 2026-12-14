@@ -11,7 +11,8 @@ An alignment is a record of pairs between two ontologies of the project
 * ``judge_pairs``       a second opinion: ask a model about the pairs the
                         caller names, and only those
 * ``match_ontologies``  match two ontologies and keep what is found as an
-                        alignment; by words alone so far, with no model
+                        alignment: by words alone, with no model, or by
+                        asking a model about the candidates of every thing
 * ``save_alignment``    keep pairs between two ontologies as an alignment
 * ``list_alignments``   the alignments of the project, one line each
 * ``show_alignment``    one alignment with its pairs
@@ -31,6 +32,11 @@ ten questions. They keep the answers (``agents/judge.py``) and no
 alignment, so their effect is "write": working material. Another chat
 program is offered neither (``mcp_server.py``): it would spend the user's
 money while a program that is not theirs drives.
+
+``match_ontologies`` with the method "judgments" asks a model too, in the
+same way and with the same limit as ``judge_candidates``, whose work it
+does first; then it keeps the pairs. It is free as well. Through MCP that
+method is refused, while the method "words" is offered: it asks no model.
 
 The two are for different callers. ``judge_candidates`` goes through
 everything, and is for a person, or for the assistant at a person's word.
@@ -100,6 +106,7 @@ from semantic_agent.alignments.export import (
 )
 from semantic_agent.blocks import BlockStore
 from semantic_agent.ontology.index import Found, found_as_a_line
+from semantic_agent.ontology.names import name_in
 from semantic_agent.tools.ontology_tools import find_one_thing, refuse_a_file_of_an_ontology
 from semantic_agent.tools.registry import (
     Arguments,
@@ -720,12 +727,53 @@ def _a_class_or_property(context: ToolContext, ontology: Ontology, named: str, n
 class MatchOntologiesArguments(PartArguments):
     source: str = Field(description="The name of the first ontology.")
     target: str = Field(description="The name of the second ontology.")
-    method: Literal["words"] = Field(
+    method: Literal["words", "judgments"] = Field(
         description=(
             'How to match. "words": by words alone, with no model: a pair is kept '
             "where a class or property of the first ontology has the same words in a "
-            "name or label as one of the second, and neither has a rival."
+            'name or label as one of the second, and neither has a rival. "judgments": '
+            "a model is asked, thing by thing, which of the candidates that share words "
+            "with it means the same, and the pairs it chooses are kept, one partner each."
         )
+    )
+    # The five below are for the method "judgments" only: they are those of
+    # judge_candidates, whose work that method does first.
+    limit: int | None = Field(
+        default=None,
+        ge=1,
+        le=50,
+        description=(
+            'With "judgments": at most this many candidates are shown to the model for '
+            f"a thing. Leave out for {USUAL_LIMIT}."
+        ),
+    )
+    model: str | None = Field(
+        default=None,
+        description=(
+            'With "judgments": the name of one of the project\'s models, to make the '
+            "judgments. Leave out for the model the settings name for judgments."
+        ),
+    )
+    effort: str | None = Field(
+        default=None,
+        description=(
+            'With "judgments": how hard that model thinks, one of the levels it takes. '
+            "Leave out for the level of the model's table."
+        ),
+    )
+    max_judgments: int | None = Field(
+        default=None,
+        ge=1,
+        description=(
+            'With "judgments": at most this many new judgments in this call. Leave out '
+            "for the limit of the settings. An answer that is kept already does not count."
+        ),
+    )
+    anew: bool = Field(
+        default=False,
+        description=(
+            'With "judgments": true to ask the model again, also where an answer is kept already.'
+        ),
     )
 
 
@@ -733,10 +781,44 @@ def match_ontologies(context: ToolContext, arguments: MatchOntologiesArguments) 
     """Match two ontologies, keep the pairs as an alignment, and say what was kept.
 
     Raises:
-        ManifestError: if the project has no ontology of one of the names.
+        ManifestError: if the project has no ontology or no model of a name
+            that is given.
         AlignmentError: if the two names are the same.
-        ToolError: if a part is not named well (see ``_the_part``).
+        AgentError: if the model does not take the effort that is asked for.
+        ToolError: if a part is not named well (see ``_the_part``); if an
+            argument of the method "judgments" is given with the method
+            "words"; or if that method is asked for through MCP.
+        JudgmentError: if the model gives no answer of the right form.
+        ProviderError: if the model cannot be reached.
     """
+
+    if arguments.method == "words":
+        # What only the other method takes would do nothing here. It is
+        # said, so that nobody thinks a model was asked.
+        only_with_judgments = {
+            "limit": arguments.limit,
+            "model": arguments.model,
+            "effort": arguments.effort,
+            "max_judgments": arguments.max_judgments,
+            "anew": arguments.anew or None,
+        }
+        for name, value in only_with_judgments.items():
+            if value is not None:
+                named = context.words(
+                    for_a_person="--" + name.replace("_", "-"), for_a_model=f"'{name}'"
+                )
+                msg = (
+                    f'{named} is for the method "judgments" only; the method "words" asks no model'
+                )
+                raise ToolError(msg)
+    elif context.through_mcp:
+        msg = (
+            'matching with the method "judgments" asks one of the user\'s models, which '
+            "costs their money or their plan: it is not run for another program. The "
+            "user can run it: semantic-agent alignment match "
+            f"{arguments.source} {arguments.target} --method judgments"
+        )
+        raise ToolError(msg)
 
     first, second = the_two_ontologies(context.workspace, arguments.source, arguments.target)
     source_part = _the_part(
@@ -755,6 +837,9 @@ def match_ontologies(context: ToolContext, arguments: MatchOntologiesArguments) 
         arguments.target_block,
         "second",
     )
+
+    if arguments.method == "judgments":
+        return _match_by_judgments(context, arguments, first, second, source_part, target_part)
 
     alignment = match_by_words(
         context.workspace,
@@ -777,6 +862,118 @@ def match_ontologies(context: ToolContext, arguments: MatchOntologiesArguments) 
             f"{of_the_second} with no rival: no alignment was kept."
         )
     return _what_was_kept(context, alignment, source_part, target_part)
+
+
+def _match_by_judgments(
+    context: ToolContext,
+    arguments: MatchOntologiesArguments,
+    first: Ontology,
+    second: Ontology,
+    source_part: Part | None,
+    target_part: Part | None,
+) -> str:
+    """Do the fixed run: candidates by words, a judgment for each thing, then an alignment.
+
+    The three steps are done in this order, whatever the model answers. A
+    call that reaches the limit on new judgments keeps its judgments and
+    no alignment: an alignment of this method is always a whole one. The
+    next call goes on where this one stopped, and keeps the alignment when
+    every thing is judged.
+    """
+
+    from semantic_agent.alignments import judging
+
+    # Which model judges is found before anything is sent.
+    model_name, effort, in_words, provider, store = _the_judge(
+        context, arguments.model, arguments.effort
+    )
+    max_new = arguments.max_judgments or context.workspace.settings.agents.max_judgments
+
+    # 1. The candidates by words.
+    candidates = candidates_between(
+        first,
+        second,
+        arguments.source,
+        arguments.target,
+        arguments.limit or USUAL_LIMIT,
+        source_part=source_part,
+        target_part=target_part,
+    )
+
+    # 2. A judgment for each thing that has candidates. (Say where the
+    # things and their labels are about to be sent, before anything is sent.)
+    context.show_line(f"Judging with model {in_words}: at most {max_new} new judgments.")
+    judged = judging.judge_candidates(
+        candidates,
+        first,
+        second,
+        provider,
+        store=store,
+        model=model_name,
+        effort=effort,
+        asked_by=_who_makes_it(context),
+        max_new=max_new,
+        anew=arguments.anew,
+    )
+
+    source = arguments.source + (f" ({source_part.in_words})" if source_part else "")
+    target = arguments.target + (f" ({target_part.in_words})" if target_part else "")
+    count = len(judged.judged)
+    things = "1 thing judged" if count == 1 else f"{count} things judged"
+    answers = "1 answer was" if judged.kept_already == 1 else f"{judged.kept_already} answers were"
+    head = f"{source} -> {target}: {things}, {answers} kept already"
+
+    if judged.not_reached:
+        # Something is held back, and the rule that holds it is named.
+        log.debug(
+            "no alignment was kept: %d thing(s) are not judged yet, since the limit of %d "
+            "new judgments in one call was reached",
+            judged.not_reached,
+            max_new,
+        )
+        left = "1 is left" if judged.not_reached == 1 else f"{judged.not_reached} are left"
+        # Asked anew, the same things would be asked again at every call,
+        # and the rest never reached.
+        if arguments.anew:
+            again = context.words(
+                for_a_person="Run it again without --anew",
+                for_a_model="Call it again with anew left out",
+            )
+        else:
+            again = context.words(for_a_person="Run it again", for_a_model="Call it again")
+        return (
+            f"{head}; {left}: the limit of {max_new} new judgments in one call was "
+            f"reached.\nNo alignment is kept yet. {again} to go on: what is judged is kept."
+        )
+
+    # 3. The pairs the model chose, one partner each, as an alignment.
+    matched = judging.match_by_judgments(
+        context.workspace, candidates, judged, created_by=_who_makes_it(context)
+    )
+    pairs = len(matched.alignment.pairs) if matched.alignment is not None else 0
+    with_none = sum(1 for thing in judged.judged if thing.partner is None)
+    in_pairs = "1 pair" if pairs == 1 else f"{pairs} pairs"
+    lines = [
+        f"{head}; {in_pairs}, {matched.not_sure} of them not sure; "
+        f"{matched.narrower_or_broader} chosen as narrower or broader and not kept; "
+        f"{with_none} with none; {len(matched.lost)} lost their partner to a stronger pair; "
+        f"{judged.no_candidate} had no candidate"
+    ]
+    if judged.in_both:
+        are = "is" if judged.in_both == 1 else "are"
+        lines[0] += f"; {judged.in_both} {are} in both ontologies"
+    # Each thing whose partner went to another is named: a person or an
+    # agent may want to look at it.
+    for thing, partner, winner in matched.lost:
+        lines.append(
+            f"  {name_in(first, thing)} chose {name_in(second, partner)}, which "
+            f"{name_in(first, winner)} keeps"
+        )
+    if matched.alignment is None:
+        lines.append("The model chose no candidate as the same: no alignment was kept.")
+    else:
+        lines.append(_what_was_kept(context, matched.alignment, source_part, target_part))
+    return "\n".join(lines)
 
 
 def _with_their_judgments(context: ToolContext, pairs: list[NewPair]) -> list[NewPair]:
@@ -1213,10 +1410,15 @@ TOOLS = [
             "an alignment. Every pair is kept as proposed, for the user to accept or "
             "reject; nothing in either ontology changes. With the method 'words' no "
             "model is asked: only the easy pairs are kept, those with the same words "
-            "and no rival. With 'source_root' or 'source_block', and 'target_root' or "
-            "'target_block', only a part of each ontology is matched, and the alignment "
-            "says so. You are told the id of the alignment, or that no pair was found "
-            "and nothing was kept."
+            "and no rival. With the method 'judgments' a model is asked about every "
+            "thing that has candidates by words, and the pairs it chooses as the same "
+            "are kept, one partner each; each judgment is a request to a model, so one "
+            "call makes at most max_judgments new ones, and keeps the alignment only "
+            "when every thing is judged: call it again to go on. It finds no partner "
+            "that shares no word with the thing. With 'source_root' or 'source_block', "
+            "and 'target_root' or 'target_block', only a part of each ontology is "
+            "matched, and the alignment says so. You are told the id of the alignment, "
+            "or that no pair was found and nothing was kept."
         ),
         parameters=MatchOntologiesArguments,
         handler=match_ontologies,

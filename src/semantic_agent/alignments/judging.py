@@ -15,6 +15,15 @@ kind of judgment (``_judge_one``):
   for an agent that has read both things and cannot decide, so the cards
   are full: the judge is shown more than the agent usually reads.
 
+**From judgments to an alignment.** ``match_by_judgments`` is the last
+step of the fixed run (``alignment match A B --method judgments``): the
+candidates by words, a judgment for every thing that has candidates, and
+then this. It keeps a pair where the model chose a candidate as the same;
+gives each thing of the second ontology to one thing of the first only,
+the one whose pair is the stronger; and keeps the pairs as an alignment.
+The order of these steps is written in code: no model decides what is
+done next.
+
 **What an agent's pairs rest on.** A judgment records which things it was
 about and who was given its answer. So when an agent keeps a pair, the
 program can find the judgment the pair rests on (``judgment_for``) and say
@@ -74,7 +83,15 @@ from typing import TYPE_CHECKING, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from semantic_agent.agents.judge import judge, judgment_id
-from semantic_agent.alignments.model import SIGN_OF
+from semantic_agent.alignments.make import NewPair, keep_alignment
+from semantic_agent.alignments.model import (
+    BY_A_JUDGMENT,
+    BY_A_JUDGMENT_AND_EQUAL_NAMES,
+    BY_A_JUDGMENT_NOT_SURE,
+    BY_JUDGMENTS,
+    SIGN_OF,
+    confidence_of,
+)
 from semantic_agent.ontology.card import card_of
 from semantic_agent.ontology.hierarchy import hierarchy_of
 from semantic_agent.ontology.names import name_in
@@ -89,9 +106,11 @@ if TYPE_CHECKING:
     from semantic_agent.agents.judge import Judgment, JudgmentStore
     from semantic_agent.agents.provider import Provider
     from semantic_agent.alignments.candidates import Candidates, Part
+    from semantic_agent.alignments.model import Alignment
     from semantic_agent.ontology import Ontology
     from semantic_agent.ontology.card import Size
     from semantic_agent.ontology.hierarchy import Hierarchy
+    from semantic_agent.workspace import Workspace
 
 # What this file writes down in debug mode (see debug.py).
 log = logging.getLogger(__name__)
@@ -449,6 +468,133 @@ def judge_named(
         ", ".join(one.judgment for one in judged),
     )
     return tuple(judged)
+
+
+# ---------------------------------------------------------------------------
+# From judgments to an alignment: the last step of the fixed run
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Matched:
+    """What matching by judgments came to: the alignment, and what was left out of it."""
+
+    # The alignment that was kept; None if the model chose no candidate as
+    # the same for any thing, so that there was no pair to keep.
+    alignment: Alignment | None
+
+    not_sure: int  # pairs that were kept though the model was not sure
+    # Things for which the model chose a candidate as narrower or broader:
+    # counted, and not kept as pairs. The judgments hold them.
+    narrower_or_broader: int
+    # Things that chose a candidate another thing has a stronger pair with:
+    # each as the thing, the candidate, and the thing that kept it.
+    lost: tuple[tuple[str, str, str], ...]
+
+
+def match_by_judgments(
+    workspace: Workspace, candidates: Candidates, judging: Judging, *, created_by: str
+) -> Matched:
+    """Keep as an alignment the pairs that a model chose, one partner each.
+
+    ``judging`` is what the model answered about ``candidates``, with
+    every thing judged (nothing left by the limit).
+
+    * A pair is kept where the model chose a candidate as the same. A
+      candidate chosen as narrower or broader is counted and not kept.
+    * How the pair was found says what speaks for it, and that sets its
+      confidence (``confidence_of``): the model is sure and the pair is
+      also an easy one by words; the model is sure; the model is not sure.
+    * Where two things chose the same candidate, the stronger pair keeps
+      it: the higher confidence, and of two with the same confidence the
+      one whose candidate has the higher score by words.
+
+    Raises:
+        AlignmentError: if a pair is not good. Then nothing is kept.
+    """
+
+    # (a pair to keep, how strong it is) for each thing with a partner
+    chosen: list[tuple[NewPair, tuple[float, float]]] = []
+    not_same = 0
+    for thing in judging.judged:
+        if thing.partner is None:
+            continue
+        if thing.relation != "same":
+            not_same += 1
+            continue
+        its_candidates = candidates.of(thing.iri)
+        assert its_candidates is not None  # (it was judged, so it has candidates)
+        if not thing.sure:
+            found_by = BY_A_JUDGMENT_NOT_SURE
+        elif its_candidates.easy == thing.partner:
+            found_by = BY_A_JUDGMENT_AND_EQUAL_NAMES
+        else:
+            found_by = BY_A_JUDGMENT
+        score = next(one.score for one in its_candidates.candidates if one.iri == thing.partner)
+        pair = NewPair(
+            source=thing.iri,
+            target=thing.partner,
+            relation="same",
+            found_by=found_by,
+            based_on=thing.judgment,
+            reason=thing.reason,
+            model_confidence=thing.confidence,
+        )
+        chosen.append((pair, (confidence_of(found_by), score)))
+
+    # One partner each: of the pairs with the same target, the strongest stays.
+    strongest: dict[str, tuple[NewPair, tuple[float, float]]] = {}
+    for pair, strength in chosen:
+        held = strongest.get(pair.target)
+        if held is None or strength > held[1]:
+            strongest[pair.target] = (pair, strength)
+    pairs = [pair for pair, _strength in chosen if strongest[pair.target][0] is pair]
+    lost = tuple(
+        (pair.source, pair.target, strongest[pair.target][0].source)
+        for pair, _strength in chosen
+        if strongest[pair.target][0] is not pair
+    )
+
+    alignment = None
+    if pairs:
+        source_part, target_part = candidates.source_part, candidates.target_part
+        alignment = keep_alignment(
+            workspace,
+            candidates.source,
+            candidates.target,
+            pairs,
+            method=BY_JUDGMENTS,
+            created_by=created_by,
+            source_root=source_part.root if source_part else "",
+            source_block=source_part.block if source_part else "",
+            target_root=target_part.root if target_part else "",
+            target_block=target_part.block if target_part else "",
+        )
+
+    matched = Matched(
+        alignment=alignment,
+        not_sure=sum(1 for pair in pairs if pair.found_by == BY_A_JUDGMENT_NOT_SURE),
+        narrower_or_broader=not_same,
+        lost=lost,
+    )
+    # An alignment was kept, or it was decided that there is none to keep:
+    # at the less detailed level.
+    by_way = {
+        way: sum(1 for pair in pairs if pair.found_by == way)
+        for way in (BY_A_JUDGMENT_AND_EQUAL_NAMES, BY_A_JUDGMENT, BY_A_JUDGMENT_NOT_SURE)
+    }
+    log.debug(
+        "matched '%s' with '%s' by judgments: %d pair(s) (%s); %d chosen as narrower or "
+        "broader and not kept; %d lost their partner to a stronger pair; %s",
+        candidates.source,
+        candidates.target,
+        len(pairs),
+        ", ".join(f"{count} {way}" for way, count in by_way.items()),
+        not_same,
+        len(lost),
+        f"kept as {alignment.id}" if alignment is not None else "nothing was kept",
+    )
+    return matched
 
 
 # ---------------------------------------------------------------------------

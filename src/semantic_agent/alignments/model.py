@@ -53,18 +53,36 @@ BY_AN_AGENT = "by an agent"  # an agent stated the pair itself, with no judgment
 # The two have the same words in a name or label, and neither has a rival
 # (see candidates.py). No model was asked.
 BY_EQUAL_NAMES = "by equal names"
+# A model was asked which candidate means the same (judging.py), and chose
+# this one. Three ways, by what speaks for the pair: the model is sure and
+# the two also have equal names with no rival; the model is sure; the model
+# chose it and is not sure.
+BY_A_JUDGMENT_AND_EQUAL_NAMES = "by a judgment and equal names"
+BY_A_JUDGMENT = "by a judgment"
+BY_A_JUDGMENT_NOT_SURE = "by a judgment, not sure"
 
 # How an alignment was made, where that is not one of the ways above: by
-# matching the two ontologies by words alone.
+# matching the two ontologies by words alone, or by asking a model about
+# the candidates of every thing.
 BY_WORDS = "by words"
+BY_JUDGMENTS = "by judgments"
 
 # The confidence the program gives a pair, by how it was found. A pair that
 # a person wrote is that person's own statement. Equal names with no rival
 # are nearly as good, and not quite: two things can share a name and mean
 # something else. What an agent states by itself, with nothing kept that it
-# rests on, stands half-way. The levels for pairs found by judgments are set
-# with the step that finds such pairs.
-_CONFIDENCE = {BY_HAND: 1.0, BY_EQUAL_NAMES: 0.9, BY_AN_AGENT: 0.5}
+# rests on, stands half-way. A judgment that is sure counts for more than
+# that, and for most where the names agree too; one that is not sure for a
+# little more than an agent's word, since the judgment is kept and can be
+# read. The numbers are a judgement, and nothing measures them yet.
+_CONFIDENCE = {
+    BY_HAND: 1.0,
+    BY_A_JUDGMENT_AND_EQUAL_NAMES: 0.95,
+    BY_EQUAL_NAMES: 0.9,
+    BY_A_JUDGMENT: 0.8,
+    BY_A_JUDGMENT_NOT_SURE: 0.6,
+    BY_AN_AGENT: 0.5,
+}
 
 
 def confidence_of(found_by: str) -> float:

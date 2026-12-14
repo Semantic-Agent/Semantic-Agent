@@ -7,6 +7,7 @@ the ``alignments/`` folder)::
     semantic-agent alignment judge A B [THING]          ask a model which candidate is the same
     semantic-agent alignment judge A B THING --with OTHER   ask it about one pair you name
     semantic-agent alignment match A B --method words   match by words, keep the pairs
+    semantic-agent alignment match A B --method judgments   ask a model, keep the pairs it chooses
     semantic-agent alignment save A B PAIR...   keep pairs as an alignment
     semantic-agent alignment list               the alignments of the project
     semantic-agent alignment show ID            one alignment with its pairs
@@ -102,8 +103,8 @@ TargetBlock = Annotated[
     ),
 ]
 
-# The ways `alignment match` can match. More come with the steps that build them.
-_METHODS = ("words",)
+# The ways `alignment match` can match.
+_METHODS = ("words", "judgments")
 
 # The words that may follow a pair, and the relation each stands for.
 _RELATION_WORDS = ("narrower", "broader")
@@ -345,13 +346,59 @@ def alignment_match(
             "--method",
             metavar="METHOD",
             help="How to match. words: by words alone, with no model; a pair is kept "
-            "where the two have the same words and neither has a rival.",
+            "where the two have the same words and neither has a rival. judgments: a "
+            "model is asked, thing by thing, which of the candidates that share words "
+            "with it means the same, and the pairs it chooses are kept.",
         ),
     ] = None,
     source_root: SourceRoot = None,
     source_block: SourceBlock = None,
     target_root: TargetRoot = None,
     target_block: TargetBlock = None,
+    limit: Annotated[
+        int | None,
+        typer.Option(
+            "--limit",
+            help="With --method judgments: at most this many candidates are shown for a "
+            f"thing; {USUAL_LIMIT} unless you say otherwise.",
+        ),
+    ] = None,
+    model: Annotated[
+        str | None,
+        typer.Option(
+            "--model",
+            help="With --method judgments: one of the declared models, by name, to make "
+            "the judgments. Without it: the line judge_model under [agents] in the "
+            "settings, or else the model of agents.",
+        ),
+    ] = None,
+    effort: Annotated[
+        str | None,
+        typer.Option(
+            "--effort",
+            metavar="LEVEL",
+            help="With --method judgments: how hard that model thinks, one of the levels "
+            "it takes. Without it: the level of the model's table.",
+        ),
+    ] = None,
+    max_judgments: Annotated[
+        int | None,
+        typer.Option(
+            "--max-judgments",
+            min=1,
+            help="With --method judgments: at most this many new judgments in this call. "
+            "Without it: the line max_judgments under [agents] in the settings, 50 "
+            "unless you set it.",
+        ),
+    ] = None,
+    anew: Annotated[
+        bool,
+        typer.Option(
+            "--anew",
+            help="With --method judgments: ask the model again, also where an answer is "
+            "kept already.",
+        ),
+    ] = False,
     by: ByName = None,
     workspace: ProjectDir = None,
 ) -> None:
@@ -361,12 +408,22 @@ def alignment_match(
     With --source-root or --source-block, and --target-root or
     --target-block, only a part of each ontology is matched; the alignment
     says which.
+
+    --method judgments sends the names, labels and definitions of the things
+    that have candidates to the model's service, one request for each thing.
+    The answers are kept. A call that reaches the limit on new judgments
+    keeps no alignment yet: run it again, and it goes on where it stopped.
+    It finds no partner that shares no word with the thing.
     """
 
     if method is None:
-        fail("say how to match: --method words (the one way there is so far)")
+        fail("say how to match: --method words, or --method judgments")
     if method not in _METHODS:
-        fail("--method must be words")
+        fail("--method must be words or judgments")
+    # (The tool would refuse it too, in words about its argument; here it
+    # is said in the words of the command.)
+    if limit is not None and not 1 <= limit <= 50:
+        fail("--limit must be between 1 and 50")
 
     ws = load_workspace(workspace)
 
@@ -383,6 +440,11 @@ def alignment_match(
         source_block=source_block,
         target_root=target_root,
         target_block=target_block,
+        limit=limit,
+        model=model,
+        effort=effort,
+        max_judgments=max_judgments,
+        anew=anew,
     )
 
 

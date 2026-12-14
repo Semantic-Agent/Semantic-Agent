@@ -78,6 +78,9 @@ from xml.sax.saxutils import escape, quoteattr
 
 from semantic_agent import __version__
 from semantic_agent.alignments.model import (
+    BY_A_JUDGMENT,
+    BY_A_JUDGMENT_AND_EQUAL_NAMES,
+    BY_A_JUDGMENT_NOT_SURE,
     BY_AN_AGENT,
     BY_EQUAL_NAMES,
     BY_HAND,
@@ -145,6 +148,10 @@ _JUSTIFICATION = {
     BY_HAND: "semapv:ManualMappingCuration",
     BY_AN_AGENT: "semapv:AgentBasedMatching",
     BY_EQUAL_NAMES: "semapv:LexicalMatching",
+    # A language model was asked about the pair, and its judgment is kept.
+    BY_A_JUDGMENT_AND_EQUAL_NAMES: "semapv:LLMBasedMatching",
+    BY_A_JUDGMENT: "semapv:LLMBasedMatching",
+    BY_A_JUDGMENT_NOT_SURE: "semapv:LLMBasedMatching",
 }
 # For a way of finding pairs that this file does not know yet.
 _JUSTIFICATION_NOT_KNOWN = "semapv:UnspecifiedMatching"

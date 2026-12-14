@@ -183,6 +183,11 @@ class ToolContext:
     # lines are dropped. (See ``show_line``.)
     show: Callable[[str], None] | None = None
 
+    # True where another program drives: a chat program that uses the tools
+    # through MCP. A tool does not spend the user's money for it (asking a
+    # model of theirs), and says so.
+    through_mcp: bool = False
+
     # In a chat: when the user's message that is being answered arrived.
     # A limit that holds "for one message" counts from then (the questions
     # of judge_pairs). None in a run, where such a limit holds for the

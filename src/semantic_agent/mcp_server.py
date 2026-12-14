@@ -106,7 +106,9 @@ def build_server(workspace: Workspace, registry: ToolRegistry | None = None) -> 
             log.debug(
                 "not offered through MCP: %s (switched off in %s)", ", ".join(held_back), file.path
             )
-    context = ToolContext(workspace=workspace, caller=CALLER, mode="-p", treated_like_p=True)
+    context = ToolContext(
+        workspace=workspace, caller=CALLER, mode="-p", treated_like_p=True, through_mcp=True
+    )
 
     # A chat program may ask for several tools at the same moment. Two tools
     # writing the same record file at once could spoil it, so they take

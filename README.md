@@ -483,8 +483,9 @@ Kept alignment a-df59bcc047: cmt -> conference, 5 pairs, each proposed. See it w
 ```
 
 Each of its pairs says the same, was found `by equal names`, and has the confidence 0.90; an
-SSSOM table gives `semapv:LexicalMatching` as its justification. `--method words` is the one
-way there is so far, and `--by NAME` says under whose name the alignment is made. In a chat
+SSSOM table gives `semapv:LexicalMatching` as its justification. The other way,
+`--method judgments`, asks a model and is described further down. `--by NAME` says under whose
+name the alignment is made. In a chat
 both commands are typed after `/`, as every command is: `/alignment match cmt conference
 --method words`. An assistant has them as the tools `find_candidates` and `match_ontologies`.
 
@@ -578,6 +579,40 @@ itself. It asks at most ten questions in a call, and gives its doubt in a senten
 The answer is advice: the assistant decides, and keeps its pairs itself. Which model judges and
 how hard it thinks are yours to say, in the settings or with the options of the command; the
 assistant cannot choose them.
+
+### Matching with a model, in one command
+
+`alignment match A B --method judgments` does in one command what the two before it do one
+by one, and keeps the result: the candidates by words, a judgment by a model for every thing
+that has candidates, and an alignment of the pairs the model chose. The order of the steps is
+set; no model decides what is done next.
+
+```bash
+uv run semantic-agent alignment match cmt conference --method judgments
+uv run semantic-agent alignment match cmt conference --method judgments --source-root Person
+uv run semantic-agent alignment match cmt conference --method judgments --source-block b-0d0162bffa
+uv run semantic-agent alignment match cmt conference --method judgments --model small --max-judgments 20
+```
+
+- **Which pairs are kept:** those where the model chose a candidate as the same. A candidate
+  it chose as narrower or broader is counted, and is not a pair yet. Where the model answers
+  none, nothing is kept, also for two things with equal names.
+- **How sure a pair is:** 0.95 where the model is sure and the two also have equal names with
+  no rival; 0.80 where it is sure; 0.60 where it chose the candidate and is not sure. Each pair
+  names the judgment it rests on (`alignment show ID --full`).
+- **One partner each:** where two things choose the same candidate, the stronger pair keeps
+  it, and the other thing is named in what is printed.
+- **The limit:** a run makes at most 50 new judgments (`--max-judgments`, or `max_judgments`
+  under `[agents]`). A run that reaches it keeps its judgments and no alignment: run it
+  again, and it goes on where it stopped. The alignment is kept when every thing is judged.
+- **A part:** it takes a branch or a block of either ontology, as `alignment candidates`
+  does, and the alignment says which.
+- `--model`, `--effort`, `--limit` and `--anew` are those of `alignment judge`.
+
+It finds no partner that shares no word with the thing: where two ontologies use different
+words or different languages, the `matcher` below finds more. An assistant has it as the tool
+`match_ontologies` with the method `judgments`; another chat program that uses the tools
+through MCP is refused that method, and can still match by words.
 
 ### Matching with an agent
 
