@@ -58,11 +58,11 @@ CALLER = "a chat program, through MCP"
 # program owns its conversation and keeps its own count: here the tool
 # could only answer that it was not called in a chat.
 #
-# `judge_candidates` and `judge_pairs` ask one of the user's models, which
+# `judge_candidates`, `judge_pairs` and `judge_subsumption` ask one of the user's models, which
 # costs their money or their plan. Inside the tool that is started by the
 # user, or by a run they said yes to. Here a program that is not theirs
 # would start it.
-NOT_OFFERED = frozenset({"show_cost", "judge_candidates", "judge_pairs"})
+NOT_OFFERED = frozenset({"show_cost", "judge_candidates", "judge_pairs", "judge_subsumption"})
 
 
 def build_server(workspace: Workspace, registry: ToolRegistry | None = None) -> Server[Any]:

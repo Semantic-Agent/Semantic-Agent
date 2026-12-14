@@ -599,6 +599,12 @@ def arguments_for_every_tool(
             "target": "library",
             "questions": [{"entity": "Book", "candidates": ["Book"], "doubt": "None."}],
         },
+        # What one class is to another: this pair is stated in the ontology,
+        # so no model is reached (test_subsumption.py asks one).
+        "judge_subsumption": {
+            "ontology": "library",
+            "pairs": [{"entity": "Author", "other": "Person"}],
+        },
         # Never run here, for want of a yes, and there is no alignment to
         # write: no file is written. With one, it is run in
         # test_alignment_export.py.

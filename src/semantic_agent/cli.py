@@ -20,6 +20,8 @@ Commands defined here::
     semantic-agent search NAME WORD...   find things by words in their names and labels
     semantic-agent describe NAME THING   say what an ontology holds about one thing
     semantic-agent tree NAME             draw the class hierarchy
+    semantic-agent subsumption NAME X Y  say what one class is to another: subclass,
+                                         superclass, equivalent, or neither
     semantic-agent schema NAME CLASS     show the JSON Schema generated for one class
     semantic-agent export NAME --to FILE write an ontology and its accepted changes as one file
     semantic-agent endpoint up [NAME]    start endpoints and load the ontologies
@@ -69,7 +71,9 @@ from semantic_agent.cli_common import (
     ProjectDir,
     fail,
     load_workspace,
+    person_name,
     run_tool,
+    run_tool_as,
 )
 from semantic_agent.cli_config import config
 from semantic_agent.cli_login import chatgpt_app
@@ -567,6 +571,68 @@ def search(
     # The work is the tool's (see tools/ontology_tools.py), which takes the
     # words as one text.
     run_tool(ws, "search_entities", ontology=name, text=" ".join(words), limit=limit)
+
+
+@app.command()
+def subsumption(
+    name: Annotated[str, typer.Argument(help="Name of an ontology declared in the manifest.")],
+    first: Annotated[
+        str,
+        typer.Argument(metavar="X", help="A class: its IRI, short name or label."),
+    ],
+    second: Annotated[
+        str,
+        typer.Argument(metavar="Y", help="Another class of the same ontology."),
+    ],
+    model: Annotated[
+        str | None,
+        typer.Option(
+            "--model",
+            help="One of the declared models, by name, or NAME:MODEL-ID, to make the "
+            "judgment. Without it: the line judge_model under [agents] in the settings, "
+            "or else the model of agents.",
+        ),
+    ] = None,
+    effort: Annotated[
+        str | None,
+        typer.Option(
+            "--effort",
+            metavar="LEVEL",
+            help="How hard that model thinks: one of the levels it takes, such as low, "
+            "medium or high. Without it: the line judge_effort under [agents], or else "
+            "the level of the model's table.",
+        ),
+    ] = None,
+    anew: Annotated[
+        bool,
+        typer.Option("--anew", help="Ask the model again, also where an answer is kept already."),
+    ] = False,
+    workspace: ProjectDir = None,
+) -> None:
+    """Say what the class X is to the class Y: subclass, superclass, equivalent, or neither.
+
+    What the ontology states is answered from it, also through classes in
+    between and for classes it declares disjoint. Anything else is put to
+    a model, which is shown both classes in full: that sends their names,
+    labels and definitions to the model's service. The answer is kept, so
+    a second call sends nothing. Nothing is proposed and nothing is changed.
+    """
+
+    ws = load_workspace(workspace)
+
+    # The work is the tool's (see tools/subsumption_tools.py), which takes
+    # a list of pairs: the command gives it one. A judgment says who asked
+    # for it: the person named in the settings.
+    run_tool_as(
+        person_name(ws, None),
+        ws,
+        "judge_subsumption",
+        ontology=name,
+        pairs=[{"entity": first, "other": second}],
+        model=model,
+        effort=effort,
+        anew=anew,
+    )
 
 
 @app.command()

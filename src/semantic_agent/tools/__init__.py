@@ -10,6 +10,7 @@ The files in this folder:
 * ``registry.py``        Tool, ToolContext, ToolResult, ToolRegistry
 * ``levels.py``          whether an assistant may call a tool by itself, in each mode
 * ``ontology_tools.py``  look at an ontology: list, search, describe, schema, inspect
+* ``subsumption_tools.py``  what one class is to another: by statement, or by a model's judgment
 * ``block_tools.py``     take and read blocks, the recorded pieces of an ontology
 * ``proposal_tools.py``  propose changes: add, remove, replace; read proposals
 * ``memory_tools.py``    read long-term memory, the endpoint
@@ -44,6 +45,7 @@ from semantic_agent.tools import (
     project_tools,
     proposal_tools,
     run_tools,
+    subsumption_tools,
 )
 from semantic_agent.tools.registry import (
     Arguments,
@@ -63,6 +65,7 @@ def default_registry() -> ToolRegistry:
     return ToolRegistry(
         [
             *ontology_tools.TOOLS,
+            *subsumption_tools.TOOLS,
             *block_tools.TOOLS,
             *proposal_tools.TOOLS,
             *alignment_tools.TOOLS,

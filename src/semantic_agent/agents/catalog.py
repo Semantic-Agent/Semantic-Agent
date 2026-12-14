@@ -542,6 +542,9 @@ ASSISTANT = Agent(
         # alignment is.
         "judge_candidates",
         "judge_pairs",
+        # What one class of an ontology is to another: subclass, superclass,
+        # equivalent or neither, by statement or by a model's judgment.
+        "judge_subsumption",
         # Writing an alignment as a file for others: a file is written where
         # the call says, so it is asked for, as the export of an ontology is.
         "export_alignment",

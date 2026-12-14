@@ -395,6 +395,39 @@ be written, the others are put back and the proposal is still open. Proposals ar
 
 A running endpoint keeps the old statements until you run `endpoint up` again.
 
+## Subsumption: what one class is to another
+
+`subsumption` says what one class of an ontology is to another: subclass of it, superclass of
+it, equivalent to it, or neither.
+
+```bash
+uv run semantic-agent subsumption people Author Person
+uv run semantic-agent subsumption people Co_author Author
+uv run semantic-agent subsumption people Co_author Author --model claude:claude-haiku-5-5 --effort high
+```
+
+```
+class Author: subclass of Person  stated in the ontology
+class Co_author: subclass of Author  sure  "A co-author is an author of a paper."  (j-3f9a1c0b72)
+```
+
+- **What the ontology states is answered from it,** with no model: a subclass statement, also
+  through classes in between; two classes it declares equivalent; and two it declares
+  disjoint, themselves or through their superclasses, which are neither.
+- **Anything else is put to a model.** It is shown both classes in full and answers with one
+  of the four, whether it is sure, and one sentence of reason. That sends the names, labels
+  and definitions of the two classes to the model's service.
+- **The answer is kept,** as every judgment is: asked again, nothing is sent. `--anew` asks
+  again.
+- **Which model, and how hard it thinks:** `--model` and `--effort`; else `judge_model` and
+  `judge_effort` under `[agents]`; else the model of agents and its own level.
+- **Nothing is proposed and nothing is changed.** To add a statement, propose it (`propose
+  add`).
+
+An assistant has it as the tool `judge_subsumption`, for up to ten pairs in a call. It is free
+in every mode. The assistant cannot choose the model or the effort, and another chat program
+that uses the tools through MCP is not offered it.
+
 ## Alignments
 
 An alignment is a record of pairs between two ontologies of a project: which thing of the

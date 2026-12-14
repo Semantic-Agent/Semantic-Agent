@@ -72,7 +72,8 @@ def test_agent_show_prints_what_the_model_is_told(workspace: Workspace) -> None:
     code, output = run(workspace, "agent", "show", "placer", "--briefing")
 
     assert code == 0
-    assert "  judge_subsumption  (not built yet)" in output
+    assert "  candidate_parents  (not built yet)" in output
+    assert "  judge_subsumption  (not built yet)" not in output
     assert "  finish  (hands in the result)" in output
     assert "Instructions:" in output
     assert "Briefing on the workspace" in output
