@@ -396,6 +396,25 @@ def test_a_model_that_sends_an_argument_for_a_person_only_is_refused(
     assert for_a_person.text == "HELLO ANN."
 
 
+def test_an_argument_for_a_person_only_must_have_a_default() -> None:
+    # A model is not shown it and cannot give it, so the tool must run without it.
+    class MustSayHowLoud(Arguments):
+        name: str = Field(description="Who to greet.")
+        loud: bool = for_a_person_only(description="True: in capitals.")
+
+    cannot_be_called = Tool(
+        name="shout",
+        group="examples",
+        effect="read",
+        description="Say hello, loudly or not, as a person says.",
+        parameters=MustSayHowLoud,
+        handler=shout,
+    )
+
+    with pytest.raises(ValueError, match="'loud' of 'shout' is for a person only and has no"):
+        ToolRegistry([cannot_be_called])
+
+
 def test_every_real_tool_is_ready_to_show_to_a_model() -> None:
     tools = default_registry().all()
 

@@ -312,8 +312,6 @@ def judge_candidates(
             before that is kept, and a second call goes on from there.
     """
 
-    instructions = read_prompt("judge-same")
-    form = WhichIsTheSame.model_json_schema()
     # The hierarchies are made once: every card asks them.
     first_hierarchy = hierarchy_of(first)
     second_hierarchy = hierarchy_of(second)
@@ -333,8 +331,7 @@ def judge_candidates(
             thing.iri, shown, first, second, first_hierarchy, second_hierarchy
         )
         # Would this judgment be a new one? Then it counts towards the limit.
-        its_id = judgment_id(provider.model, effort or "", instructions, question, form)
-        is_new = anew or store.find(its_id) is None
+        is_new = anew or store.find(_id_of(question, provider, effort)) is None
         if is_new and made >= max_new:
             not_reached += 1
             continue
@@ -410,13 +407,28 @@ def how_many_are_new(
 ) -> int:
     """Count the questions that no kept judgment answers: each would be a request to the model."""
 
-    instructions = read_prompt("judge-same")
-    form = WhichIsTheSame.model_json_schema()
-    ids = {
-        judgment_id(provider.model, effort or "", instructions, question, form)
-        for question in questions
-    }
+    # (A question that is asked twice in one call is one judgment: a set
+    # holds each id once.)
+    ids = {_id_of(question, provider, effort) for question in questions}
     return sum(1 for one in ids if store.find(one) is None)
+
+
+def _id_of(question: str, provider: Provider, effort: str | None) -> str:
+    """Return the id the judgment of this question has, whether it is kept yet or not.
+
+    It is the id ``judge`` gives the judgment it makes from the same
+    question, with the instructions and the form of an answer that every
+    judgment of this file has (``_judge_one``). So it says, before
+    anything is sent, whether an answer is kept already.
+    """
+
+    return judgment_id(
+        provider.model,
+        effort or "",
+        read_prompt("judge-same"),
+        question,
+        WhichIsTheSame.model_json_schema(),
+    )
 
 
 def judge_named(
@@ -483,8 +495,9 @@ def judge_named(
 class Matched:
     """What matching by judgments came to: the alignment, and what was left out of it."""
 
-    # The alignment that was kept; None if the model chose no candidate as
-    # the same for any thing, so that there was no pair to keep.
+    # The alignment that was kept; None if there was no pair to keep: the
+    # model chose no candidate for any thing, or none as the same where
+    # only "same" pairs were asked for.
     alignment: Alignment | None
 
     not_sure: int  # pairs that were kept though the model was not sure
@@ -649,18 +662,44 @@ def second_opinions_asked_by(
     ]
 
 
-def judgment_for(source: str, target: str, judgments: Sequence[Judgment]) -> Judgment | None:
-    """Return the judgment a pair rests on: the latest about ``source`` that was shown ``target``.
+def judgment_for(
+    source: str, target: str, relation: str, judgments: Sequence[Judgment]
+) -> Judgment | None:
+    """Return the judgment a pair rests on, among those its maker was given.
 
-    ``judgments`` are those the maker of the pair was given, the oldest
-    first. None if none of them was about these two things.
+    Only a judgment of the kind "which of these is the same?" counts, that
+    was about ``source`` and was shown ``target`` as a candidate. If
+    several are, the one that answered what the pair says is taken; if
+    none did, the latest. ``judgments`` are the oldest first. None if none
+    of them was about these two things.
+
+    (A project also keeps judgments of other kinds, such as "what is this
+    class to that one?" within one ontology. They answer another question
+    and say nothing about a pair between two ontologies.)
     """
 
-    found = None
-    for one in judgments:
-        if one.about and one.about[0] == source and target in one.about[1:]:
-            found = one
-    return found
+    about_the_two = [
+        one
+        for one in judgments
+        if _asks_which_is_the_same(one) and one.about[0] == source and target in one.about[1:]
+    ]
+    if not about_the_two:
+        return None
+    for one in reversed(about_the_two):
+        if agrees(one, target, relation):
+            return one
+    return about_the_two[-1]
+
+
+def _asks_which_is_the_same(judgment: Judgment) -> bool:
+    """Say whether a judgment is of the kind "which of these is the same?", with its things.
+
+    Such a judgment answers with the number of a candidate. One that was
+    kept before 13 December 2026 does not record its things, and cannot be
+    held against a pair.
+    """
+
+    return bool(judgment.about) and "candidate" in judgment.answer
 
 
 def what_it_chose(judgment: Judgment) -> tuple[str | None, str]:
@@ -676,8 +715,17 @@ def what_it_chose(judgment: Judgment) -> tuple[str | None, str]:
 
 
 def agrees(judgment: Judgment, target: str, relation: str) -> bool:
-    """Say whether a pair with this target and relation is what the judgment answered."""
+    """Say whether a pair with this target and relation is what the judgment answered.
 
+    A judgment that cannot be held against a pair is taken to agree, so
+    that no pair is marked as kept against its judgment on no evidence:
+    one that does not record which things it was about (it was kept before
+    13 December 2026, when that was first written down), and one of
+    another kind than "which of these is the same?".
+    """
+
+    if not _asks_which_is_the_same(judgment):
+        return True
     return what_it_chose(judgment) == (target, relation)
 
 

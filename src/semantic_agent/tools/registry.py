@@ -136,8 +136,9 @@ def for_a_person_only(**about: Any) -> Any:
         model: str | None = for_a_person_only(default=None, description="...")
 
     A model is not shown the argument (``Tool.schema``) and is refused if it
-    sends it (``ToolRegistry``). The argument must have a default: a model
-    calls the tool without it.
+    sends it (``ToolRegistry``). The argument must have a default, since a
+    model calls the tool without it: a registry does not take a tool that
+    has one without (``ToolRegistry.add``).
     """
 
     return Field(json_schema_extra={FOR_A_PERSON_ONLY: True}, **about)
@@ -362,13 +363,23 @@ class ToolRegistry:
         """Add a tool.
 
         Raises:
-            ValueError: if a tool of that name is already there. That is a
-                mistake in the program, not something a user can cause.
+            ValueError: if a tool of that name is already there, or if an
+                argument that only a person sets has no default. Both are
+                mistakes in the program, not something a user can cause.
         """
 
         if tool.name in self._tools:
             msg = f"there are two tools called '{tool.name}'"
             raise ValueError(msg)
+        # A model is not shown an argument for a person only, so it cannot
+        # give one: the tool must be able to run without it.
+        for name in tool.only_for_a_person():
+            if tool.parameters.model_fields[name].is_required():
+                msg = (
+                    f"the argument '{name}' of '{tool.name}' is for a person only and has no "
+                    "default: a model could not call the tool"
+                )
+                raise ValueError(msg)
         self._tools[tool.name] = tool
 
     def find(self, name: str) -> Tool | None:

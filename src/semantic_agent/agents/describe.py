@@ -168,15 +168,18 @@ def agent_must_be_on(agent: Agent, switches: Switches) -> None:
 def model_to_run(
     workspace: Workspace, model: str | None, effort: str | None, *, word: str
 ) -> tuple[str, ModelConfig]:
-    """Return the model a run of an agent uses: its name, and what it is, as it is used.
+    """Return the model a piece of work uses: its name, and what it is, as it is used.
 
-    ``model`` is the name of one of the project's models, or None for the
-    one the settings name for agents. ``effort`` is how hard the model is
-    to think in this run, or None for the level of its own table. ``word``
-    is how the caller names the effort in a message: ``--effort`` for a
-    command, ``effort`` for a tool.
+    ``model`` names one of the project's models, as ``NAME`` or as
+    ``NAME:MODEL-ID`` (see ``Workspace.model``), or is None for the one the
+    settings name for agents. ``effort`` is how hard the model is to think
+    this time, or None for the level of its own table. ``word`` is how the
+    caller names the effort in a message: ``--effort`` for a command,
+    ``effort`` for a tool, or the line of the settings it came from.
 
-    The same for the command ``agent run`` and for the tool ``run_agent``.
+    The same for a run of an agent (``agent run``, ``run_agent``), for a
+    chat started with an effort, and for a judgment (``the_judge`` in
+    ``tools/alignment_tools.py``).
 
     Raises:
         ManifestError: if the project has no model of that name, or has
@@ -201,7 +204,7 @@ def model_to_run(
         raise AgentError(msg)
 
     log.debug(
-        "the model '%s' runs with effort %s for this run, in place of %s",
+        "the model '%s' is used with effort %s this time, in place of %s",
         name,
         effort,
         config.effort or "its own default",

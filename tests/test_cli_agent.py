@@ -709,7 +709,7 @@ def test_the_debug_log_says_which_effort_a_run_was_given(
     )
     log = logs[-1].read_text(encoding="utf-8")
     # A step that decides something: it is in the less detailed log.
-    assert "the model 'claude' runs with effort high for this run, in place of medium" in log
+    assert "the model 'claude' is used with effort high this time, in place of medium" in log
 
 
 def test_in_a_chat_the_command_takes_the_model_and_the_effort_too(

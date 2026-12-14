@@ -611,6 +611,9 @@ uv run semantic-agent alignment match cmt conference --method judgments --model 
 - **The limit:** a run makes at most 50 new judgments (`--max-judgments`, or `max_judgments`
   under `[agents]`). A run that reaches it keeps its judgments and no alignment: run it
   again, and it goes on where it stopped. The alignment is kept when every thing is judged.
+- **Asked anew:** `--anew` asks about every thing again in the one run. If more things have
+  candidates than the limit allows, it is refused before anything is sent, and says which
+  limit would do: a run that stopped half-way would mix new answers with old ones.
 - **A part:** it takes a branch or a block of either ontology, as `alignment candidates`
   does, and the alignment says which.
 - `--model`, `--effort`, `--limit` and `--anew` are those of `alignment judge`.

@@ -47,10 +47,12 @@ hard it thinks and whether a kept answer is asked again are a person's to
 say there (``for_a_person_only`` in ``registry.py``): for an agent the
 settings decide.
 
-The first three work on two whole ontologies, or on a part of either: a class with
-all its descendants (``source_root``, ``target_root``), or the things a
-block is about (``source_block``, ``target_block``). That is how two large
-ontologies are matched a part at a time.
+``find_candidates``, ``judge_candidates`` and ``match_ontologies`` work on
+two whole ontologies, or on a part of either: a class with all its
+descendants (``source_root``, ``target_root``), or the things a block is
+about (``source_block``, ``target_block``). That is how two large
+ontologies are matched a part at a time. ``judge_pairs`` takes no part:
+its caller names the things.
 
 ``save_alignment`` makes something that waits for a person's yes, as a
 proposal does: every pair it keeps is "proposed", and nothing in either
@@ -77,7 +79,7 @@ two: with ``--with`` it runs ``judge_pairs``, and without it ``judge_candidates`
 from __future__ import annotations
 
 import logging
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Literal
 
 from pydantic import Field
@@ -105,6 +107,7 @@ from semantic_agent.alignments.export import (
     write_export,
 )
 from semantic_agent.blocks import BlockStore
+from semantic_agent.debug import DETAIL
 from semantic_agent.ontology.index import Found, found_as_a_line
 from semantic_agent.ontology.names import name_in
 from semantic_agent.tools.ontology_tools import find_one_thing, refuse_a_file_of_an_ontology
@@ -121,11 +124,13 @@ from semantic_agent.tools.registry import (
 # Imports under TYPE_CHECKING are only used by the type checker (mypy), not
 # when the program runs.
 if TYPE_CHECKING:
+    from collections.abc import Sequence
     from pathlib import Path
 
     from semantic_agent.agents.judge import JudgmentStore
     from semantic_agent.agents.provider import Provider
-    from semantic_agent.alignments import Alignment, Part
+    from semantic_agent.alignments import Alignment, Candidates, Part
+    from semantic_agent.alignments.judging import Judging, Matched, NamedThing
     from semantic_agent.ontology import Ontology
 
 # What this file writes down in debug mode (see debug.py).
@@ -226,6 +231,31 @@ def _the_part(
     return part
 
 
+def _the_two_parts(
+    context: ToolContext,
+    first: Ontology,
+    second: Ontology,
+    source: str,
+    target: str,
+    named: PartArguments,
+) -> tuple[Part | None, Part | None]:
+    """Return the part of the first ontology and of the second that a call names.
+
+    ``source`` and ``target`` are what the project calls the two
+    ontologies, and ``named`` the four arguments that name a part. None
+    for an ontology that is taken whole.
+
+    Raises:
+        ToolError: if a part is not named well (see ``_the_part``).
+    """
+
+    source_part = _the_part(context, first, source, named.source_root, named.source_block, "first")
+    target_part = _the_part(
+        context, second, target, named.target_root, named.target_block, "second"
+    )
+    return source_part, target_part
+
+
 class FindCandidatesArguments(PartArguments):
     source: str = Field(description="The name of the first ontology.")
     target: str = Field(description="The name of the second ontology, in which to look.")
@@ -254,21 +284,8 @@ def find_candidates(context: ToolContext, arguments: FindCandidatesArguments) ->
     """
 
     first, second = the_two_ontologies(context.workspace, arguments.source, arguments.target)
-    source_part = _the_part(
-        context,
-        first,
-        arguments.source,
-        arguments.source_root,
-        arguments.source_block,
-        "first",
-    )
-    target_part = _the_part(
-        context,
-        second,
-        arguments.target,
-        arguments.target_root,
-        arguments.target_block,
-        "second",
+    source_part, target_part = _the_two_parts(
+        context, first, second, arguments.source, arguments.target, arguments
     )
 
     # Which thing is asked about, if one is. It is found before the work
@@ -359,7 +376,8 @@ class JudgeCandidatesArguments(PartArguments):
         default=None,
         description=(
             "How hard that model thinks: one of the levels it takes, such as low, medium "
-            "or high. Leave out for the level of the model's table."
+            "or high. Leave out for the level the settings name for judgments, or else "
+            "that of the model's table."
         ),
     )
     max_judgments: int | None = Field(
@@ -393,21 +411,8 @@ def judge_candidates(context: ToolContext, arguments: JudgeCandidatesArguments) 
 
     workspace = context.workspace
     first, second = the_two_ontologies(workspace, arguments.source, arguments.target)
-    source_part = _the_part(
-        context,
-        first,
-        arguments.source,
-        arguments.source_root,
-        arguments.source_block,
-        "first",
-    )
-    target_part = _the_part(
-        context,
-        second,
-        arguments.target,
-        arguments.target_root,
-        arguments.target_block,
-        "second",
+    source_part, target_part = _the_two_parts(
+        context, first, second, arguments.source, arguments.target, arguments
     )
     asked = None
     if arguments.entity is not None:
@@ -423,9 +428,7 @@ def judge_candidates(context: ToolContext, arguments: JudgeCandidatesArguments) 
             raise ToolError(msg)
 
     # Which model judges is found before anything is sent.
-    model_name, effort, in_words, provider, store = _the_judge(
-        context, arguments.model, arguments.effort
-    )
+    judge = the_judge(context, arguments.model, arguments.effort)
     max_new = arguments.max_judgments or workspace.settings.agents.max_judgments
 
     candidates = candidates_between(
@@ -441,19 +444,21 @@ def judge_candidates(context: ToolContext, arguments: JudgeCandidatesArguments) 
         # One thing: the others are left out of what is judged.
         only = candidates.of(asked)
         candidates = replace(candidates, things=(only,) if only is not None else ())
+    if arguments.anew:
+        _refuse_anew_beyond_the_limit(context, candidates, max_new)
 
     # Say where the things and their labels are about to be sent, before
     # anything is sent.
-    context.show_line(f"Judging with model {in_words}: at most {max_new} new judgments.")
+    context.show_line(f"Judging with model {judge.in_words}: at most {max_new} new judgments.")
     judged = judging.judge_candidates(
         candidates,
         first,
         second,
-        provider,
-        store=store,
-        model=model_name,
-        effort=effort,
-        asked_by=_who_makes_it(context),
+        judge.provider,
+        store=judge.store,
+        model=judge.name,
+        effort=judge.effort,
+        asked_by=who_makes_it(context),
         max_new=max_new,
         anew=arguments.anew,
     )
@@ -468,9 +473,47 @@ def judge_candidates(context: ToolContext, arguments: JudgeCandidatesArguments) 
     return judging.judging_as_text(judged, first, second, to_go_on=to_go_on)
 
 
-def _the_judge(
-    context: ToolContext, model: str | None, effort: str | None
-) -> tuple[str, str | None, str, Provider, JudgmentStore]:
+def _refuse_anew_beyond_the_limit(context: ToolContext, candidates: Candidates, limit: int) -> None:
+    """Refuse to ask anew about more things than one call may judge.
+
+    Asked anew, every thing is asked again, whatever is kept. A call that
+    stopped at the limit could not be gone on with: the next call, asked
+    anew too, would ask the same first things again, and without "anew" it
+    would mix new answers with old ones. So everything has to fit into the
+    one call, and what does not is refused before anything is sent.
+
+    Raises:
+        ToolError: if more things have candidates than ``limit``.
+    """
+
+    to_judge = sum(1 for thing in candidates.things if thing.candidates and not thing.in_both)
+    if to_judge <= limit:
+        return
+    raise_it = context.words(
+        for_a_person=f"raise the limit with --max-judgments {to_judge}",
+        for_a_model=f"set max_judgments to {to_judge}",
+    )
+    msg = (
+        f"asked anew, every thing is asked again in one call: {to_judge} things have "
+        f"candidates, and one call makes at most {limit} new judgments. Name a part of the "
+        f"ontology, or {raise_it}"
+    )
+    raise ToolError(msg)
+
+
+# `frozen=True` makes the object read-only after it is created.
+@dataclass(frozen=True)
+class Judge:
+    """The model that makes the judgments of one call, and what a judgment needs of it."""
+
+    name: str  # the model's name in the settings, such as "claude"
+    effort: str | None  # how hard it thinks; None: the model's own default
+    in_words: str  # for the line that says where things are sent, before anything is
+    provider: Provider  # the way to reach it
+    store: JudgmentStore  # where its answers are kept
+
+
+def the_judge(context: ToolContext, model: str | None, effort: str | None) -> Judge:
     """Find the model that makes judgments, and what a judgment needs of it.
 
     Which model: the one named for this call; else the one the settings name
@@ -479,16 +522,15 @@ def _the_judge(
     settings name for judgments (``judge_effort``); else the level of the
     model's own table.
 
-    Returns the model's name, the effort it runs with, the model in words
-    for the line that says where things are sent, the provider, and the
-    store of judgments.
+    The tools of other files that ask for a judgment use it too
+    (``subsumption_tools.py``), so that one rule says which model judges.
 
     Raises:
         ManifestError: if the project has no model of that name.
         AgentError: if the model does not take the effort that is asked for.
     """
 
-    from semantic_agent.agents.describe import model_in_words, model_to_run
+    from semantic_agent.agents.describe import AgentError, model_in_words, model_to_run
     from semantic_agent.agents.judge import JudgmentStore
     from semantic_agent.agents.providers import provider_for
 
@@ -497,16 +539,42 @@ def _the_judge(
     # A level that the model does not take is refused in the words of
     # whoever named it: the option or argument of this call, or the settings.
     word = context.words(for_a_person="--effort", for_a_model="effort")
-    if effort is None and settings.judge_effort is not None:
+    from_the_settings = effort is None and settings.judge_effort is not None
+    if from_the_settings:
         effort = settings.judge_effort
         word = "judge_effort in the settings"
-    name, config = model_to_run(workspace, model or settings.judge_model, effort, word=word)
-    return (
-        name,
-        config.effort,
-        model_in_words(name, config, effort),
-        provider_for(config, report=context.show_line),
-        JudgmentStore(workspace.judgments_dir),
+    try:
+        name, config = model_to_run(workspace, model or settings.judge_model, effort, word=word)
+    except AgentError as error:
+        if not from_the_settings:
+            raise
+        # The level is the user's, in a settings file. The message says how
+        # to put it right; a model that reads it cannot, and is told so.
+        msg = (
+            f"{error}. Take the line judge_effort out of [agents], set it to a level that "
+            "model takes, or name another model with judge_model"
+        )
+        raise ToolError(
+            msg,
+            for_a_model=(
+                "the settings name an effort for judgments that the judging model does not "
+                "take; only the user can put that right. Go on without asking for a judgment"
+            ),
+        ) from error
+    # Which model judges, and where its effort comes from: a detail.
+    if from_the_settings:
+        whose_effort = "the effort of judge_effort in the settings"
+    elif effort is not None:
+        whose_effort = "the effort named for this call"
+    else:
+        whose_effort = "its own effort"
+    log.log(DETAIL, "judgments are made by the model '%s', with %s", name, whose_effort)
+    return Judge(
+        name=name,
+        effort=config.effort,
+        in_words=model_in_words(name, config, effort),
+        provider=provider_for(config, report=context.show_line),
+        store=JudgmentStore(workspace.judgments_dir),
     )
 
 
@@ -567,7 +635,8 @@ class JudgePairsArguments(Arguments):
         default=None,
         description=(
             "How hard that model thinks: one of the levels it takes, such as low, medium "
-            "or high. Leave out for the level of the model's table."
+            "or high. Leave out for the level the settings name for judgments, or else "
+            "that of the model's table."
         ),
     )
     anew: bool = for_a_person_only(
@@ -596,6 +665,57 @@ def judge_pairs(context: ToolContext, arguments: JudgePairsArguments) -> str:
     from semantic_agent.alignments import judging
 
     first, second = the_two_ontologies(context.workspace, arguments.source, arguments.target)
+
+    # 1. What is asked about: every name is looked up before anything is sent.
+    things = _the_things_asked_about(context, arguments, first, second)
+    judge = the_judge(context, arguments.model, arguments.effort)
+    questions = judging.questions_of(things, first, second)
+
+    # 2. An agent's allowance, for its run or, in a chat, for one message.
+    asker = who_makes_it(context)
+    left = None
+    if _has_an_allowance(context):
+        left = _questions_left(context, judge, questions, asker)
+
+    # 3. The judgments. (Say where the things and their labels are about to
+    # be sent, before anything is sent.)
+    count = len(questions)
+    context.show_line(
+        f"Judging with model {judge.in_words}: "
+        f"{'1 question' if count == 1 else f'{count} questions'}."
+    )
+    judged = judging.judge_named(
+        things,
+        questions,
+        judge.provider,
+        store=judge.store,
+        model=judge.name,
+        effort=judge.effort,
+        asked_by=asker,
+        anew=arguments.anew,
+    )
+    text = judging.answers_as_text(judged, first, second, arguments.source, arguments.target)
+    if left is not None:
+        left -= sum(1 for one in judged if not one.kept_already)
+        allowance = context.workspace.settings.agents.max_questions
+        where = "for this message" if context.since is not None else "in this run"
+        text += f"\n{left} of {allowance} questions are left {where}."
+    return text
+
+
+def _the_things_asked_about(
+    context: ToolContext, arguments: JudgePairsArguments, first: Ontology, second: Ontology
+) -> list[NamedThing]:
+    """Return the questions of a call of ``judge_pairs``, each name looked up and checked.
+
+    Raises:
+        ToolError: if there are too many questions or candidates; an agent
+            gives no doubt; a thing is not named well, or is an
+            individual; a thing is asked about itself; or a class is held
+            against a property.
+    """
+
+    from semantic_agent.alignments.judging import NamedThing
 
     count = len(arguments.questions)
     if not 1 <= count <= MOST_QUESTIONS:
@@ -648,64 +768,72 @@ def judge_pairs(context: ToolContext, arguments: JudgePairsArguments) -> str:
             # A candidate that is named twice is shown once.
             if candidate not in candidates:
                 candidates.append(candidate)
-        things.append(
-            judging.NamedThing(iri=thing, sort=sort, candidates=tuple(candidates), doubt=doubt)
-        )
+        things.append(NamedThing(iri=thing, sort=sort, candidates=tuple(candidates), doubt=doubt))
+    return things
 
-    model_name, effort, in_words, provider, store = _the_judge(
-        context, arguments.model, arguments.effort
-    )
-    questions = judging.questions_of(things, first, second)
 
-    # An agent has an allowance of questions: for a run, or in a chat for
-    # one message. Only a question that would be sent counts; an answer
-    # that is kept costs nothing. A person at the terminal has no allowance.
-    asker = _who_makes_it(context)
+def _has_an_allowance(context: ToolContext) -> bool:
+    """Say whether whoever calls ``judge_pairs`` has an allowance of questions.
+
+    An agent has one, in its run or its chat. A person has none: at the
+    terminal with the command, and also when they try the tool by hand
+    with 'tool run', which gives the tool what a model would and is no run.
+    """
+
+    # Imported here, not at the top: the agents read this package in turn.
+    from semantic_agent.agents.record import run_id_of
+
+    return not context.read_by_a_person and run_id_of(context.caller) is not None
+
+
+def _questions_left(
+    context: ToolContext, judge: Judge, questions: Sequence[str], asker: str
+) -> int:
+    """Return how many questions an agent has left, before those of this call are asked.
+
+    An agent has an allowance of questions (``max_questions`` in the
+    settings): for a run, or in a chat for one message of the user's. Only
+    a question that would be sent counts against it: an answer that is
+    kept costs nothing.
+
+    Raises:
+        ToolError: if this call asks more new questions than are left. The
+            call is refused whole, so that the agent chooses which to ask.
+    """
+
+    from semantic_agent.alignments import judging
+
     allowance = context.workspace.settings.agents.max_questions
-    in_a_chat = context.since is not None
-    left = None
-    if not context.read_by_a_person:
-        asked = len(judging.second_opinions_asked_by(asker, store, context.since))
-        left = max(allowance - asked, 0)
-        new = judging.how_many_are_new(questions, provider, effort, store)
-        if new > left:
-            of_what = "of this message" if in_a_chat else "of this run"
-            if left == 0:
-                msg = (
-                    f"the {allowance} questions {of_what} are used up (max_questions in the "
-                    "settings). Decide by yourself: keep the pair if you are sure; if not, "
-                    "leave it out and name it in your summary"
-                )
-            else:
-                msg = (
-                    f"only {left} of the {allowance} questions {of_what} are left "
-                    f"(max_questions in the settings), and this call asks {new} new ones. Ask "
-                    "only about what matters most, and decide the others by yourself: keep a "
-                    "pair if you are sure; if not, leave it out and name it in your summary"
-                )
-            raise ToolError(msg)
+    asked = len(judging.second_opinions_asked_by(asker, judge.store, context.since))
+    left = max(allowance - asked, 0)
+    new = judging.how_many_are_new(questions, judge.provider, judge.effort, judge.store)
+    if new <= left:
+        # Something looked up on the way: a detail.
+        log.log(
+            DETAIL,
+            "%s has %d of %d questions left, and asks %d new one(s)",
+            asker,
+            left,
+            allowance,
+            new,
+        )
+        return left
 
-    # Say where the things and their labels are about to be sent, before
-    # anything is sent.
-    context.show_line(
-        f"Judging with model {in_words}: {'1 question' if count == 1 else f'{count} questions'}."
-    )
-    judged = judging.judge_named(
-        things,
-        questions,
-        provider,
-        store=store,
-        model=model_name,
-        effort=effort,
-        asked_by=asker,
-        anew=arguments.anew,
-    )
-    text = judging.answers_as_text(judged, first, second, arguments.source, arguments.target)
-    if left is not None:
-        left -= sum(1 for one in judged if not one.kept_already)
-        where = "for this message" if in_a_chat else "in this run"
-        text += f"\n{left} of {allowance} questions are left {where}."
-    return text
+    of_what = "of this message" if context.since is not None else "of this run"
+    if left == 0:
+        msg = (
+            f"the {allowance} questions {of_what} are used up (max_questions in the "
+            "settings). Decide by yourself: keep the pair if you are sure; if not, "
+            "leave it out and name it in your summary"
+        )
+    else:
+        msg = (
+            f"only {left} of the {allowance} questions {of_what} are left "
+            f"(max_questions in the settings), and this call asks {new} new ones. Ask "
+            "only about what matters most, and decide the others by yourself: keep a "
+            "pair if you are sure; if not, leave it out and name it in your summary"
+        )
+    raise ToolError(msg)
 
 
 def _a_class_or_property(context: ToolContext, ontology: Ontology, named: str, name: str) -> str:
@@ -743,7 +871,8 @@ class MatchOntologiesArguments(PartArguments):
         )
     )
     # The five below are for the method "judgments" only: they are those of
-    # judge_candidates, whose work that method does first.
+    # judge_candidates, whose work that method does first. With the method
+    # "words" they are refused, so that nobody thinks a model was asked.
     limit: int | None = Field(
         default=None,
         ge=1,
@@ -764,7 +893,8 @@ class MatchOntologiesArguments(PartArguments):
         default=None,
         description=(
             'With "judgments": how hard that model thinks, one of the levels it takes. '
-            "Leave out for the level of the model's table."
+            "Leave out for the level the settings name for judgments, or else that of the "
+            "model's table."
         ),
     )
     max_judgments: int | None = Field(
@@ -781,12 +911,15 @@ class MatchOntologiesArguments(PartArguments):
             'With "judgments": true to ask the model again, also where an answer is kept already.'
         ),
     )
+    # This one is taken with both methods. By words every pair means the
+    # same already, so there it changes nothing, and says nothing false.
     same_only: bool = Field(
         default=False,
         description=(
-            'With "judgments": true to keep only the pairs that mean the same. Left out: '
-            "a candidate the model chose as narrower or broader is kept as such a pair too. "
-            "Set it when only equivalences are wanted."
+            "True to keep only the pairs that mean the same. Left out: with "
+            '"judgments", a candidate the model chose as narrower or broader is kept as '
+            'such a pair too. Set it when only equivalences are wanted. With "words" '
+            "every pair means the same already."
         ),
     )
 
@@ -809,15 +942,16 @@ def match_ontologies(context: ToolContext, arguments: MatchOntologiesArguments) 
     if arguments.method == "words":
         # What only the other method takes would do nothing here. It is
         # said, so that nobody thinks a model was asked.
+        # (Each with whether it was given: "anew" is given when it is true.)
         only_with_judgments = {
-            "limit": arguments.limit,
-            "model": arguments.model,
-            "effort": arguments.effort,
-            "max_judgments": arguments.max_judgments,
-            "anew": arguments.anew or None,
+            "limit": arguments.limit is not None,
+            "model": arguments.model is not None,
+            "effort": arguments.effort is not None,
+            "max_judgments": arguments.max_judgments is not None,
+            "anew": arguments.anew,
         }
-        for name, value in only_with_judgments.items():
-            if value is not None:
+        for name, given in only_with_judgments.items():
+            if given:
                 named = context.words(
                     for_a_person="--" + name.replace("_", "-"), for_a_model=f"'{name}'"
                 )
@@ -835,21 +969,8 @@ def match_ontologies(context: ToolContext, arguments: MatchOntologiesArguments) 
         raise ToolError(msg)
 
     first, second = the_two_ontologies(context.workspace, arguments.source, arguments.target)
-    source_part = _the_part(
-        context,
-        first,
-        arguments.source,
-        arguments.source_root,
-        arguments.source_block,
-        "first",
-    )
-    target_part = _the_part(
-        context,
-        second,
-        arguments.target,
-        arguments.target_root,
-        arguments.target_block,
-        "second",
+    source_part, target_part = _the_two_parts(
+        context, first, second, arguments.source, arguments.target, arguments
     )
 
     if arguments.method == "judgments":
@@ -859,7 +980,7 @@ def match_ontologies(context: ToolContext, arguments: MatchOntologiesArguments) 
         context.workspace,
         arguments.source,
         arguments.target,
-        created_by=_who_makes_it(context),
+        created_by=who_makes_it(context),
         source_part=source_part,
         target_part=target_part,
     )
@@ -898,9 +1019,7 @@ def _match_by_judgments(
     from semantic_agent.alignments import judging
 
     # Which model judges is found before anything is sent.
-    model_name, effort, in_words, provider, store = _the_judge(
-        context, arguments.model, arguments.effort
-    )
+    judge = the_judge(context, arguments.model, arguments.effort)
     max_new = arguments.max_judgments or context.workspace.settings.agents.max_judgments
 
     # 1. The candidates by words.
@@ -914,18 +1033,21 @@ def _match_by_judgments(
         target_part=target_part,
     )
 
+    if arguments.anew:
+        _refuse_anew_beyond_the_limit(context, candidates, max_new)
+
     # 2. A judgment for each thing that has candidates. (Say where the
     # things and their labels are about to be sent, before anything is sent.)
-    context.show_line(f"Judging with model {in_words}: at most {max_new} new judgments.")
+    context.show_line(f"Judging with model {judge.in_words}: at most {max_new} new judgments.")
     judged = judging.judge_candidates(
         candidates,
         first,
         second,
-        provider,
-        store=store,
-        model=model_name,
-        effort=effort,
-        asked_by=_who_makes_it(context),
+        judge.provider,
+        store=judge.store,
+        model=judge.name,
+        effort=judge.effort,
+        asked_by=who_makes_it(context),
         max_new=max_new,
         anew=arguments.anew,
     )
@@ -946,15 +1068,8 @@ def _match_by_judgments(
             max_new,
         )
         left = "1 is left" if judged.not_reached == 1 else f"{judged.not_reached} are left"
-        # Asked anew, the same things would be asked again at every call,
-        # and the rest never reached.
-        if arguments.anew:
-            again = context.words(
-                for_a_person="Run it again without --anew",
-                for_a_model="Call it again with anew left out",
-            )
-        else:
-            again = context.words(for_a_person="Run it again", for_a_model="Call it again")
+        # (Asked anew, a call never stops here: see _refuse_anew_beyond_the_limit.)
+        again = context.words(for_a_person="Run it again", for_a_model="Call it again")
         return (
             f"{head}; {left}: the limit of {max_new} new judgments in one call was "
             f"reached.\nNo alignment is kept yet. {again} to go on: what is judged is kept."
@@ -965,29 +1080,55 @@ def _match_by_judgments(
         context.workspace,
         candidates,
         judged,
-        created_by=_who_makes_it(context),
+        created_by=who_makes_it(context),
         same_only=arguments.same_only,
     )
+    lines = _the_run_in_words(context, head, judged, matched, first, second, arguments.same_only)
+    if matched.alignment is not None:
+        lines.append(_what_was_kept(context, matched.alignment, source_part, target_part))
+    return "\n".join(lines)
+
+
+def _the_run_in_words(
+    context: ToolContext,
+    head: str,
+    judged: Judging,
+    matched: Matched,
+    first: Ontology,
+    second: Ontology,
+    same_only: bool,
+) -> list[str]:
+    """Write what a finished fixed run came to: a line of counts, and what was left out.
+
+    ``head`` is the beginning of the first line, which names the two
+    ontologies and how many things were judged. The lines say how many
+    pairs of each relation were kept, which things lost their partner to a
+    stronger pair, and, where no pair was kept at all, that there is no
+    alignment.
+    """
+
     kept = matched.alignment.pairs if matched.alignment is not None else ()
     with_none = sum(1 for thing in judged.judged if thing.partner is None)
     in_pairs = "1 pair" if len(kept) == 1 else f"{len(kept)} pairs"
     # How many pairs of each relation, as "40 same, 3 narrower, 1 broader".
-    of_each = ", ".join(
-        f"{sum(1 for pair in kept if pair.relation == relation)} {relation}"
-        for relation in ("same", "narrower", "broader")
-    )
-    lines = [
-        f"{head}; {in_pairs} ({of_each}), {matched.not_sure} of them not sure; "
+    counts = []
+    for relation in ("same", "narrower", "broader"):
+        count = sum(1 for pair in kept if pair.relation == relation)
+        counts.append(f"{count} {relation}")
+    first_line = (
+        f"{head}; {in_pairs} ({', '.join(counts)}), {matched.not_sure} of them not sure; "
         f"{with_none} with none; {len(matched.lost)} lost their partner to a stronger pair; "
         f"{judged.no_candidate} had no candidate"
-    ]
-    if arguments.same_only:
+    )
+    if same_only:
         # What the option left out is said, so that it is not taken for "none".
         option = context.words(for_a_person="--same-only", for_a_model="same_only")
-        lines[0] += f"; {matched.left_out} chosen as narrower or broader and left out ({option})"
+        first_line += f"; {matched.left_out} chosen as narrower or broader and left out ({option})"
     if judged.in_both:
         are = "is" if judged.in_both == 1 else "are"
-        lines[0] += f"; {judged.in_both} {are} in both ontologies"
+        first_line += f"; {judged.in_both} {are} in both ontologies"
+
+    lines = [first_line]
     # Each thing whose partner went to another is named: a person or an
     # agent may want to look at it.
     for thing, partner, winner in matched.lost:
@@ -996,48 +1137,17 @@ def _match_by_judgments(
             f"{name_in(first, winner)} keeps"
         )
     if matched.alignment is None:
-        nothing = "as the same" if arguments.same_only else "at all"
+        nothing = "as the same" if same_only else "at all"
         lines.append(f"The model chose no candidate {nothing}: no alignment was kept.")
-    else:
-        lines.append(_what_was_kept(context, matched.alignment, source_part, target_part))
-    return "\n".join(lines)
+    return lines
 
 
-def _with_their_judgments(context: ToolContext, pairs: list[NewPair]) -> list[NewPair]:
-    """Return an agent's pairs, each naming the judgment it rests on, if it rests on one.
+def who_makes_it(context: ToolContext) -> str:
+    """Say under whose name a record is made: the person at the terminal, or the caller.
 
-    An agent is not asked which judgment a pair rests on: the program
-    knows. A judgment records what it was about and who was given its
-    answer, so the one for a pair is found among those this agent was given
-    (``judgment_for`` in ``alignments/judging.py``). The pair may say
-    something else than the judgment did: the answer was advice.
+    An alignment and a judgment both say who made or asked for them.
+    (``subsumption_tools.py`` uses it too.)
     """
-
-    from semantic_agent.agents.judge import JudgmentStore
-    from semantic_agent.alignments.judging import judgment_for
-
-    store = JudgmentStore(context.workspace.judgments_dir)
-    given = [one for one in store.all() if one.about and one.was_given_to(context.caller)]
-    if not given:
-        return pairs
-
-    with_them = []
-    for pair in pairs:
-        judgment = judgment_for(pair.source, pair.target, given)
-        with_them.append(pair if judgment is None else replace(pair, based_on=judgment.id))
-    resting = sum(1 for pair in with_them if pair.based_on)
-    # Something is decided about what is kept: at the less detailed level.
-    log.debug(
-        "%d of the %d pair(s) %s keeps rest on a judgment it was given",
-        resting,
-        len(pairs),
-        context.caller,
-    )
-    return with_them
-
-
-def _who_makes_it(context: ToolContext) -> str:
-    """Say under whose name an alignment is made: the person at the terminal, or the caller."""
 
     if context.read_by_a_person:
         return context.person or "User"
@@ -1164,10 +1274,55 @@ def save_alignment(context: ToolContext, arguments: SaveAlignmentArguments) -> s
         arguments.target,
         pairs,
         method=found_by,
-        created_by=_who_makes_it(context),
+        created_by=who_makes_it(context),
         note=arguments.note,
     )
     return _what_was_kept(context, alignment)
+
+
+def _with_their_judgments(context: ToolContext, pairs: list[NewPair]) -> list[NewPair]:
+    """Return an agent's pairs, each naming the judgment it rests on, if it rests on one.
+
+    An agent is not asked which judgment a pair rests on: the program
+    knows. A judgment records what it was about and who was given its
+    answer, so the one for a pair is found among those this agent was given
+    (``judgment_for`` in ``alignments/judging.py``). The pair may say
+    something else than the judgment did: the answer was advice.
+
+    Keeping the pairs matters more than naming their judgments. If the
+    judgments cannot be read (one file of the project is spoiled, say), the
+    pairs are returned as they are, and the debug log says why.
+    """
+
+    from semantic_agent.agents.judge import JudgmentError, JudgmentStore
+    from semantic_agent.alignments.judging import judgment_for
+
+    try:
+        every_judgment = JudgmentStore(context.workspace.judgments_dir).all()
+    except JudgmentError as error:
+        # Out of the ordinary: the pairs are kept without what they rest on.
+        log.debug("the pairs of %s do not name their judgments: %s", context.caller, error)
+        return pairs
+    given = [one for one in every_judgment if one.about and one.was_given_to(context.caller)]
+    if not given:
+        return pairs
+
+    with_them = []
+    for pair in pairs:
+        judgment = judgment_for(pair.source, pair.target, pair.relation, given)
+        if judgment is None:
+            with_them.append(pair)
+        else:
+            with_them.append(replace(pair, based_on=judgment.id))
+    resting = sum(1 for pair in with_them if pair.based_on)
+    # Something is decided about what is kept: at the less detailed level.
+    log.debug(
+        "%d of the %d pair(s) %s keeps rest on a judgment it was given",
+        resting,
+        len(pairs),
+        context.caller,
+    )
+    return with_them
 
 
 # ---------------------------------------------------------------------------
@@ -1425,8 +1580,9 @@ TOOLS = [
             "the hierarchy do not, or the other way round; or you cannot tell same from "
             "narrower or broader. Do not ask about a pair you are sure of, and do not ask "
             "about every pair: one call takes at most ten questions, each with one to five "
-            "candidates and with your doubt in one sentence, and a run has a limited number "
-            "of questions; each answer says how many are left. The answer is advice: you "
+            "candidates and with your doubt in one sentence, and the number of questions "
+            "is limited, for a run or in a chat for one message of the user's; each answer "
+            "says how many are left. The answer is advice: you "
             "decide, and you keep the pair yourself, with save_alignment. If the answer is "
             "not sure either, leave the pair out and name it in your summary."
         ),

@@ -511,3 +511,57 @@ def test_the_sentence_about_the_switches_names_where_they_come_from(
     assert switches_in_words(matcher, registry, switches_of(named_in_the_manifest)) == (
         "profile 'all' (named by the project's manifest); all 12 tools of the matcher are on."
     )
+
+
+# ----- what a run's notes count, and what they must not cost -----------------------------
+
+
+def test_a_record_that_cannot_be_read_does_not_cost_a_run_its_own_record(
+    workspace: Workspace, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG, logger="semantic_agent")
+    the_judge_answers(monkeypatch, 1)
+    # A judgment file that some other program spoiled. The run never asks about it.
+    workspace.judgments_dir.mkdir(parents=True, exist_ok=True)
+    (workspace.judgments_dir / "j-00000000ff.json").write_text("{ not a judgment", encoding="utf-8")
+
+    def finish_with_the_real_id() -> Reply:
+        return calls((FINISH, {"summary": "Matched.", "alignment": the_alignments(workspace)[-1]}))
+
+    model = ScriptedProvider([calls(KEEP), finish_with_the_real_id])
+    run = run_agent(AGENTS["matcher"], GOAL, model, default_registry(), workspace)
+
+    # The pairs are kept all the same, without what they rest on ...
+    (alignment,) = AlignmentStore(workspace.alignments_dir).all()
+    assert len(alignment.pairs) == 2
+    assert {pair.based_on for pair in alignment.pairs} == {""}
+    # ... and the run finished and is saved so. It has no notes.
+    assert run.outcome == "finished"
+    assert RunStore(workspace.runs_dir).get(run.id).outcome == "finished"
+    assert run.notes == []
+    # The debug log says why, for both.
+    logged = [record.getMessage() for record in caplog.records]
+    assert any(line.startswith(f"the pairs of {run.caller} do not name their") for line in logged)
+    assert any(
+        line.startswith(f"run {run.id} has no notes: they could not be counted") for line in logged
+    )
+
+
+def test_the_note_counts_the_alignment_the_run_handed_in(
+    workspace: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    the_judge_answers(monkeypatch)
+    one_pair = ("save_alignment", {"source": "cmt", "target": "conference", "pairs": TWO_PAIRS[:1]})
+
+    def finish_with_the_second() -> Reply:
+        return calls((FINISH, {"summary": "Matched.", "alignment": the_alignments(workspace)[-1]}))
+
+    # A first try with one pair, then the corrected alignment with two.
+    model = ScriptedProvider([calls(one_pair), calls(KEEP), finish_with_the_second])
+    run = run_agent(AGENTS["matcher"], GOAL, model, default_registry(), workspace)
+
+    assert len(the_alignments(workspace)) == 2
+    assert run.notes == [
+        "Second opinions: 0 of 20 questions asked; 2 pairs kept, 0 rest on a judgment, "
+        "0 of them against it."
+    ]

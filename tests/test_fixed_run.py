@@ -393,17 +393,38 @@ def test_a_run_that_reaches_the_limit_keeps_no_alignment_and_a_second_goes_on(
     assert len(the_alignments(project)) == 1
 
 
-def test_asked_anew_a_run_at_the_limit_says_to_go_on_without_it(
+def test_asked_anew_every_thing_must_fit_into_the_one_call(
     project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    the_model_is(monkeypatch, FOUR_ANSWERS[:2])
+    # Asked anew, a run that stopped at the limit could not be gone on with:
+    # asked anew again it would ask the same first things, and without it
+    # new answers would be mixed with old ones. So it is refused at once.
+    model = the_model_is(monkeypatch, [])
 
-    _code, lines = match(project, "--max-judgments", "2", "--anew")
+    code, lines = match(project, "--max-judgments", "2", "--anew")
 
-    # Asked anew again, the same two would be asked at every call.
-    assert lines[-1] == (
-        "No alignment is kept yet. Run it again without --anew to go on: what is judged is kept."
-    )
+    assert code == 1
+    assert lines == [
+        "Error: asked anew, every thing is asked again in one call: 4 things have "
+        "candidates, and one call makes at most 2 new judgments. Name a part of the "
+        "ontology, or raise the limit with --max-judgments 4"
+    ]
+    assert model.sent == []
+    assert the_alignments(project) == []
+
+
+def test_asked_anew_within_the_limit_every_thing_is_asked_again(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    the_model_is(monkeypatch, FOUR_ANSWERS)
+    match(project)
+
+    again = the_model_is(monkeypatch, FOUR_ANSWERS)
+    code, lines = match(project, "--anew")
+
+    assert code == 0
+    assert len(again.sent) == 4
+    assert "4 things judged, 0 answers were kept already" in lines[1]
 
 
 # ----- a part, the model, the method "words" ---------------------------------------------
@@ -476,6 +497,29 @@ def test_what_is_for_judgments_only_is_refused_with_the_method_words(
     # Nothing was asked, and nothing was kept.
     assert model.sent == []
     assert the_alignments(project) == []
+
+
+def test_same_only_is_taken_with_the_method_words_too(project: Path) -> None:
+    # By words every pair means the same already: the option changes
+    # nothing there, and is not refused as the options of a judgment are.
+    result = runner.invoke(
+        app,
+        [
+            "alignment",
+            "match",
+            "cmt",
+            "conference",
+            "--method",
+            "words",
+            "--same-only",
+            "--project",
+            str(project),
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    (alignment,) = the_alignments(project)
+    assert {pair.relation for pair in alignment.pairs} == {"same"}
 
 
 # ----- the tool --------------------------------------------------------------------------
@@ -574,6 +618,50 @@ def test_the_alignment_is_shown_with_what_each_pair_rests_on(
     assert "  2  Person = Person          0.95  proposed  by a judgment and equal names" in shown
     assert f"     rests on: {alignment.pairs[0].based_on}" in shown
     assert "     the model's own number: 0.90" in shown
+
+
+def test_a_judgment_kept_before_it_recorded_its_things_is_not_held_against_a_pair(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A judgment kept before 13 December 2026 does not say which things it
+    # was about. A pair that rests on one cannot be compared with it, and
+    # must not be shown as kept against it.
+    the_model_is(monkeypatch, FOUR_ANSWERS)
+    match(project)
+    store = JudgmentStore(Workspace.load(project).judgments_dir)
+    for judgment in store.all():
+        store.save(judgment.model_copy(update={"about": []}))
+
+    # A second run takes the kept answers, as they are now.
+    again = the_model_is(monkeypatch, [])
+    match(project)
+    alignment = the_alignments(project)[-1]
+    shown = runner.invoke(
+        app, ["alignment", "show", alignment.id, "--project", str(project)]
+    ).output
+
+    assert again.sent == []
+    assert len(alignment.pairs) == 2
+    assert "against" not in shown
+
+
+def test_a_judgment_asked_anew_since_is_not_held_against_an_older_alignment(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    the_model_is(monkeypatch, FOUR_ANSWERS)
+    match(project)
+    (older,) = the_alignments(project)
+
+    # Asked anew, the model now says that Author has no partner. The new
+    # answer is kept under the id the older alignment's pair names.
+    the_model_is(monkeypatch, [answer(0, "No."), *FOUR_ANSWERS[1:]])
+    match(project, "--anew")
+    shown = runner.invoke(app, ["alignment", "show", older.id, "--project", str(project)]).output
+
+    # The older pair rested on the answer of its day, which is gone: nothing
+    # is said against it.
+    assert "Author = Regular_author" in shown
+    assert "against" not in shown
 
 
 def test_in_an_sssom_table_a_judged_pair_is_matched_by_a_language_model(

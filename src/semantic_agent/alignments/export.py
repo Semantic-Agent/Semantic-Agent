@@ -18,7 +18,9 @@ table, ``.rdf`` or ``.xml`` for the OAEI's.
 confidence: that is what the OAEI scores, and what a table for others
 should show. ``accepted_only`` writes the accepted pairs alone.
 ``with_rejected`` keeps the rejected ones in an SSSOM table, marked ``Not``;
-the OAEI's form has no such mark, so there it is refused.
+the OAEI's form has no such mark, so there it is refused. ``same_only``
+leaves the pairs that are narrower or broader out, for a file that is to
+hold equivalences alone.
 
 **The SSSOM table** is written in the form the specification calls
 canonical, so that two exports of one alignment are the same file:
@@ -214,7 +216,9 @@ class Export:
     text: str  # the whole file
     written: int  # how many pairs the file holds
     left_out: int  # how many pairs of the alignment it does not hold
-    why_left_out: str  # "rejected", or "not accepted"
+    # Why, in words: "rejected", "not accepted", "narrower or broader", or
+    # two of them with their counts, "1 rejected, 2 narrower or broader".
+    why_left_out: str
     # The ontologies that are not as they were when the alignment was made.
     changed: tuple[str, ...]
     # What was done in a way round, each as one sentence: an ontology that

@@ -18,9 +18,10 @@ import pytest
 from typer.testing import CliRunner
 
 from semantic_agent.agents import AGENTS
-from semantic_agent.agents.judge import ANSWER, JudgmentStore
+from semantic_agent.agents.judge import ANSWER, Judgment, JudgmentStore
 from semantic_agent.agents.scripted import ScriptedProvider, calls
 from semantic_agent.alignments import AlignmentStore
+from semantic_agent.alignments.judging import agrees, judgment_for, what_it_chose
 from semantic_agent.cli import app
 from semantic_agent.mcp_server import NOT_OFFERED
 from semantic_agent.prompts import read_prompt
@@ -98,6 +99,10 @@ THREE_ANSWERS = [
 ]
 
 FIRST_LINE = "Judging with model 'claude' (claude-opus-5-5, at Anthropic): "
+
+# How the program names the assistant of a chat to its tools. A tool that has
+# an allowance for a run or a chat finds the run in this name.
+THE_ASSISTANT = "agent assistant, run r-00000000a1"
 
 
 @pytest.fixture
@@ -681,9 +686,9 @@ def a_question(entity: str, *candidates: str, doubt: str = "") -> dict[str, obje
 def ask_as_the_assistant(
     project: Path, *questions: dict[str, object], **more: object
 ) -> ToolResult:
-    """Call ``judge_pairs`` as a model does, about cmt and conference."""
+    """Call ``judge_pairs`` as the assistant does in a chat, about cmt and conference."""
 
-    context = ToolContext(workspace=Workspace.load(project), caller="assistant")
+    context = ToolContext(workspace=Workspace.load(project), caller=THE_ASSISTANT)
     arguments = {"source": "cmt", "target": "conference", "questions": list(questions), **more}
     return default_registry().run(context, "judge_pairs", arguments)
 
@@ -712,7 +717,7 @@ def test_an_agent_asks_about_a_list_of_pairs_and_says_its_doubt(
     # judgment, and is not sent: the second opinion is the judge's own.
     assert len(model.sent) == 2
     assert first.doubt == "No word in common, the same superclass."
-    assert first.asked_by == "assistant"
+    assert first.asked_by == THE_ASSISTANT
     assert "No word in common" not in model.sent[0].text
 
 
@@ -1094,6 +1099,171 @@ def test_a_level_of_the_settings_that_the_model_does_not_take_is_refused_by_its_
     code, lines = judge(project, "Reviewer", "--with", "Referee")
 
     assert code == 1
+    # The refusal names the setting, and says how to put it right.
     assert lines[-1].startswith("Error: judge_effort in the settings is one of: ")
-    assert lines[-1].endswith("; 'minimal' is not a level of 'claude'")
+    assert lines[-1].endswith(
+        "; 'minimal' is not a level of 'claude'. Take the line judge_effort out of [agents], "
+        "set it to a level that model takes, or name another model with judge_model"
+    )
     assert model.sent == []
+
+
+# ----- asked anew, and trying the tool by hand -------------------------------------------
+
+
+def test_judging_anew_must_fit_into_the_one_call(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Three things have candidates. Asked anew with a limit of two, a second
+    # call would ask the same two again and never reach the third.
+    model = the_model_is(monkeypatch, [])
+
+    code, lines = judge(project, "--anew", "--max-judgments", "2")
+
+    assert code == 1
+    assert lines == [
+        "Error: asked anew, every thing is asked again in one call: 3 things have "
+        "candidates, and one call makes at most 2 new judgments. Name a part of the "
+        "ontology, or raise the limit with --max-judgments 3"
+    ]
+    assert model.sent == []
+
+
+def test_a_person_who_tries_the_tool_by_hand_has_no_allowance(
+    two_questions: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 'tool run' gives the tool what a model would give it, but it is no
+    # run and no chat: there is nothing an allowance could belong to.
+    the_model_is(monkeypatch, [THE_SAME, THE_SAME, THE_SAME])
+    by_hand = ToolContext(workspace=Workspace.load(two_questions))  # caller: "command line"
+
+    answers = [
+        default_registry().run(
+            by_hand,
+            "judge_pairs",
+            {"source": "cmt", "target": "conference", "questions": [question]},
+        )
+        for question in (ABOUT_REVIEWER, ABOUT_PAPER, ABOUT_AUTHOR)
+    ]
+
+    # Three questions, where a run of this project has two.
+    assert all(answer.ok for answer in answers)
+    assert not any("are left" in answer.text for answer in answers)
+
+
+def test_tool_run_and_tool_show_say_what_only_a_person_sets_and_with_which_command(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    model = the_model_is(monkeypatch, [])
+    how = (
+        "You set them with the options of 'semantic-agent alignment judge --with'; 'tool run' "
+        "gives judge_pairs what a model would give it, and does not take them."
+    )
+
+    shown = runner.invoke(app, ["tool", "show", "judge_pairs", "--project", str(project)])
+    as_a_word = runner.invoke(
+        app, ["tool", "run", "judge_pairs", "source=cmt", "anew=true", "--project", str(project)]
+    )
+    as_json = runner.invoke(
+        app,
+        [
+            "tool",
+            "run",
+            "judge_pairs",
+            "--args",
+            '{"source": "cmt", "model": "claude"}',
+            "--project",
+            str(project),
+        ],
+    )
+
+    # 'tool show' lists the arguments a model is given, and names the others apart.
+    assert f"For a person only: model, effort, anew. A model is not shown them. {how}" in (
+        shown.output
+    )
+    assert '"anew"' not in shown.output
+    # 'tool run' does not take them, and says in a person's words what does.
+    assert (as_a_word.exit_code, as_json.exit_code) == (1, 1)
+    assert as_a_word.output == f"Error: 'anew' is for a person only. {how}\n"
+    assert as_json.output == f"Error: 'model' is for a person only. {how}\n"
+    assert model.sent == []
+
+
+def test_an_agent_is_told_that_only_the_user_can_put_the_judges_effort_right(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_manifest(project, MANIFEST + '\n[agents]\njudge_effort = "minimal"\n')
+    model = the_model_is(monkeypatch, [])
+
+    result = ask_as_the_assistant(project, ABOUT_REVIEWER)
+
+    # A model cannot change the settings: it is told so, and what to do.
+    assert not result.ok
+    assert result.text == (
+        "the settings name an effort for judgments that the judging model does not take; "
+        "only the user can put that right. Go on without asking for a judgment"
+    )
+    assert model.sent == []
+
+
+# ----- which judgment a pair rests on ----------------------------------------------------
+
+
+def a_judgment(
+    about: list[str], answer: dict[str, object], *, minute: int = 0, number: int = 1
+) -> Judgment:
+    """A kept judgment about these things, with this answer, asked at this minute."""
+
+    return Judgment(
+        id=f"j-{number:010d}",
+        model="claude",
+        model_id="claude-opus-5-5",
+        instructions="...",
+        question="...",
+        answer=answer,
+        asked_at=datetime(2026, 12, 14, 9, minute, tzinfo=UTC),
+        asked_by="ann",
+        about=about,
+        seconds=1.0,
+        tries=1,
+    )
+
+
+A, X, Y = "urn:one#A", "urn:two#X", "urn:two#Y"
+
+
+def test_what_a_judgment_chose_is_read_from_its_things_and_its_answer() -> None:
+    chose_the_second = a_judgment([A, X, Y], {"candidate": 2, "relation": "narrower"})
+    chose_none = a_judgment([A, X, Y], {"candidate": 0})
+
+    assert what_it_chose(chose_the_second) == (Y, "narrower")
+    assert what_it_chose(chose_none) == (None, "same")
+    # A pair agrees with its judgment if it has that partner and that relation.
+    assert agrees(chose_the_second, Y, "narrower")
+    assert not agrees(chose_the_second, Y, "same")
+    assert not agrees(chose_the_second, X, "narrower")
+    assert not agrees(chose_none, X, "same")
+
+
+def test_of_several_judgments_a_pair_rests_on_the_one_that_says_what_it_says() -> None:
+    # The same thing was asked about twice: among two rivals the judge chose
+    # X; asked about Y alone, it said that Y is the same.
+    among_rivals = a_judgment([A, X, Y], {"candidate": 1, "relation": "same"}, minute=1, number=1)
+    about_y = a_judgment([A, Y], {"candidate": 1, "relation": "same"}, minute=0, number=2)
+    given = [about_y, among_rivals]  # the oldest first
+
+    # A pair A = Y rests on the judgment that said so, though it is the older ...
+    assert judgment_for(A, Y, "same", given) == about_y
+    # ... a pair that no judgment agrees with rests on the latest about the two ...
+    assert judgment_for(A, Y, "broader", given) == among_rivals
+    # ... and a pair with a thing that was never shown rests on none.
+    assert judgment_for(A, "urn:two#Z", "same", given) is None
+
+
+def test_a_judgment_of_another_kind_says_nothing_about_a_pair() -> None:
+    # "What is this class to that one?" is another question: its answer has
+    # no candidate, and it is neither linked to a pair nor held against one.
+    of_another_kind = a_judgment([A, X], {"relation": "subclass", "sure": True})
+
+    assert judgment_for(A, X, "same", [of_another_kind]) is None
+    assert agrees(of_another_kind, X, "same")

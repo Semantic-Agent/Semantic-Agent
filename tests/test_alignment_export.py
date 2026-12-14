@@ -473,6 +473,20 @@ def test_same_only_says_apart_what_was_rejected_and_what_was_not_the_same(tmp_pa
     assert output.endswith("; 3 left out (1 rejected, 2 narrower or broader)\n")
 
 
+def test_same_only_goes_together_with_accepted_only(tmp_path: Path) -> None:
+    workspace = a_project(tmp_path)
+    # The same, narrower, broader: the first two are accepted.
+    alignment = decided(workspace, an_alignment(workspace), "accepted", "accepted", "proposed")
+
+    code, output = export(workspace, alignment, "out.tsv", "--accepted-only", "--same-only")
+
+    # Of the two accepted pairs, the one that means the same is written.
+    assert code == 0
+    assert output.endswith("; 2 left out (1 not accepted, 1 narrower or broader)\n")
+    _head, rows = table_of(tmp_path / "out.tsv")
+    assert [row["subject_id"] for row in rows] == ["cmt:Author"]
+
+
 def test_same_only_is_refused_where_no_pair_means_the_same(tmp_path: Path) -> None:
     workspace = a_project(tmp_path)
     alignment = an_alignment(workspace, THREE_PAIRS[1:])  # narrower and broader only

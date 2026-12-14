@@ -28,7 +28,14 @@ the model, its effort, the instructions, the question and the form of the
 answer. Asked again with all of these the same, the kept answer is
 returned and nothing is sent: a second run of the same matching costs
 nothing. ``anew`` asks again all the same, and the new answer takes the
-place of the kept one.
+place of the kept one, under the same id.
+
+**What a record says beside the answer.** Who asked first (``asked_by``),
+and who else was given the kept answer later (``also_given_to``): giving
+a kept answer to a new asker writes that into the record. What kept an
+agent from deciding by itself (``doubt``), which is not sent to the
+model. And the things the question was about (``about``), so that a
+program can tell what an answer says without reading the question.
 
 A judgment has no conversation and no tools but ``answer``: its
 instructions are fixed, and its question holds everything the model needs.
@@ -127,15 +134,15 @@ class Judgment(BaseModel):
     # the store, for nothing: each named as ``asked_by`` is.
     also_given_to: list[str] = Field(default_factory=list)
 
-    def was_given_to(self, asker: str) -> bool:
-        """Say whether ``asker`` got this answer: by asking first, or later from the store."""
-
-        return asker == self.asked_by or asker in self.also_given_to
-
     seconds: float  # how long the model took, all tries together
     tries: int  # 1, or more if an answer had to be sent back
     input_tokens: int = 0
     output_tokens: int = 0
+
+    def was_given_to(self, asker: str) -> bool:
+        """Say whether ``asker`` got this answer: by asking first, or later from the store."""
+
+        return asker == self.asked_by or asker in self.also_given_to
 
 
 def judgment_id(

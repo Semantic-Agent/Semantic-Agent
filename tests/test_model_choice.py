@@ -282,3 +282,21 @@ def test_the_debug_log_says_that_a_table_is_used_with_another_model(
         "the model 'claude' is asked for 'claude-haiku-5-5' in place of 'claude-opus-5-5', "
         "as 'claude:claude-haiku-5-5' names it"
     )
+
+
+def test_a_chat_with_an_effort_needs_a_model_to_give_it_to(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Two models, and the settings name neither. A chat alone starts
+    # without a model; with --effort there is no model the level could be
+    # checked against, so it says how one is named.
+    project = a_project(tmp_path, agents="max_steps = 24")
+    made_with = the_model_is(monkeypatch, [])
+
+    result = runner.invoke(
+        app, ["chat", "--by", "ann", "--effort", "high", "--project", str(project)], input="/quit\n"
+    )
+
+    assert result.exit_code == 1
+    assert "there are several models; choose one with --model" in result.output
+    assert made_with == []

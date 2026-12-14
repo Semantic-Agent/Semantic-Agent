@@ -15,7 +15,13 @@ yet. That way the plan for an agent is visible in the code.
 
 Which of its tools an agent is given in a project is decided here too
 (``tools_given_to``): those that are built, and that the project's
-switches leave on (see ``switches.py``).
+switches leave on (see ``switches.py``). ``switches_in_words`` says the
+same in a sentence, for the first lines of a run and for its record.
+
+An agent may have **notes** (``Agent.notes``): lines that the program
+counts about a run when it has ended, which the model did not write. The
+matcher's say how often it asked the judge, and how many of its pairs
+rest on an answer (``second_opinions``).
 """
 
 from __future__ import annotations
@@ -26,7 +32,7 @@ from typing import TYPE_CHECKING
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from semantic_agent.alignments import AlignmentError, AlignmentStore
+from semantic_agent.alignments import Alignment, AlignmentError, AlignmentStore
 from semantic_agent.proposals import ProposalError, ProposalStore
 
 # Imports under TYPE_CHECKING are only used by the type checker (mypy), not
@@ -38,6 +44,7 @@ if TYPE_CHECKING:
     from semantic_agent.switches import Switches
     from semantic_agent.tools import ToolContext, ToolRegistry
 
+# What this file writes down in debug mode (see debug.py).
 log = logging.getLogger(__name__)
 
 
@@ -303,48 +310,72 @@ def second_opinions(context: ToolContext, run: Run) -> list[str]:
         them against it.
 
     A question that was answered from the store cost nothing and is counted
-    apart. No line for a run that did not have the tool ``judge_pairs``:
-    where the project's switches turn it off, a run is as it was before the
-    tool was built.
+    apart. The pairs are those of the alignment the run handed in; for a
+    run that handed in none, those of the last alignment it kept. No line
+    for a run that did not have the tool ``judge_pairs``: where the
+    project's switches turn it off, a run is as it was before the tool was
+    built.
+
+    Raises:
+        SemanticAgentError: if a record of the project cannot be read. The
+            run is saved all the same, without notes (see ``run_agent``).
     """
 
     # Imported here, not at the top: these read this package in turn.
     from semantic_agent.agents.judge import JudgmentStore
-    from semantic_agent.alignments.judging import agrees, second_opinions_asked_by
+    from semantic_agent.alignments.judging import agrees
 
     if "judge_pairs" not in run.tools:
         return []
 
-    store = JudgmentStore(context.workspace.judgments_dir)
-    asked = len(second_opinions_asked_by(run.caller, store))
-    from_the_store = sum(1 for one in store.all() if run.caller in one.also_given_to)
+    # Every judgment is read once. A second opinion is one with a doubt.
+    judgments = JudgmentStore(context.workspace.judgments_dir).all()
+    asked = sum(1 for one in judgments if one.doubt and one.asked_by == run.caller)
+    from_the_store = sum(1 for one in judgments if run.caller in one.also_given_to)
     allowance = context.workspace.settings.agents.max_questions
     line = f"Second opinions: {asked} of {allowance} questions asked"
     if from_the_store:
         line += f", and {from_the_store} more answered from what was kept"
 
-    pairs = [
-        pair
-        for alignment in AlignmentStore(context.workspace.alignments_dir).all()
-        if alignment.created_by == run.caller
-        for pair in alignment.pairs
-    ]
-    if not pairs:
+    alignment = _the_alignment_of(context, run)
+    if alignment is None:
         line += "; no pair was kept."
     else:
-        resting = [(pair, store.find(pair.based_on)) for pair in pairs if pair.based_on]
-        on_a_judgment = [(pair, judgment) for pair, judgment in resting if judgment is not None]
-        against = sum(
-            1
-            for pair, judgment in on_a_judgment
-            if not agrees(judgment, pair.target, pair.relation)
-        )
-        kept = "1 pair kept" if len(pairs) == 1 else f"{len(pairs)} pairs kept"
-        line += f"; {kept}, {len(on_a_judgment)} rest on a judgment, {against} of them against it."
+        by_id = {one.id: one for one in judgments}
+        resting = [pair for pair in alignment.pairs if pair.based_on in by_id]
+        against = 0
+        for pair in resting:
+            if not agrees(by_id[pair.based_on], pair.target, pair.relation):
+                against += 1
+        count = len(alignment.pairs)
+        kept = "1 pair kept" if count == 1 else f"{count} pairs kept"
+        line += f"; {kept}, {len(resting)} rest on a judgment, {against} of them against it."
 
     # The count of a run: at the less detailed level.
     log.debug("run %s: %s", run.id, line)
     return [line]
+
+
+def _the_alignment_of(context: ToolContext, run: Run) -> Alignment | None:
+    """Return the alignment a matching run came to; None if it kept none.
+
+    That is the one the run handed in as its result. A run may keep a first
+    try and then a corrected one: only the one it handed in counts. A run
+    that ended before it handed one in has the last alignment it kept.
+    """
+
+    store = AlignmentStore(context.workspace.alignments_dir)
+    handed_in = (run.result or {}).get("alignment")
+    if handed_in:
+        try:
+            return store.get(handed_in)
+        except AlignmentError:
+            # (The result was accepted, so the alignment was there then.)
+            return None
+    kept_by_the_run = [one for one in store.all() if one.created_by == run.caller]
+    if not kept_by_the_run:
+        return None
+    return max(kept_by_the_run, key=lambda one: one.created_at)
 
 
 # The matcher judges pairs itself: it reads the two ontologies, asks for

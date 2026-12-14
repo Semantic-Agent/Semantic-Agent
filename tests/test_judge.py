@@ -217,3 +217,49 @@ def test_only_an_id_of_the_right_form_is_looked_up(tmp_path: Path) -> None:
     assert store.find("../secrets") is None
     assert store.find("j-xyz") is None
     assert store.all() == []
+
+
+# ----- what a record says beside the answer ----------------------------------------------
+
+
+def test_a_record_keeps_the_doubt_and_what_the_question_was_about(tmp_path: Path) -> None:
+    model = ScriptedProvider([calls(YES)])
+
+    _answer, judgment, _kept = ask(
+        model, tmp_path, doubt="The names differ.", about=["urn:a", "urn:b"]
+    )
+
+    # Both are kept, and neither is sent: the model sees the question alone.
+    assert (judgment.doubt, judgment.about) == ("The names differ.", ["urn:a", "urn:b"])
+    assert "The names differ." not in model.sent[0].text
+    assert JudgmentStore(tmp_path).find(judgment.id) == judgment
+
+
+def test_a_kept_answer_given_to_another_asker_says_so_in_its_record(tmp_path: Path) -> None:
+    store = JudgmentStore(tmp_path)
+    ask(ScriptedProvider([calls(YES)]), tmp_path)  # asked first by ann
+
+    def asked_by(asker: str) -> Judgment:
+        _answer, judgment, kept_already = judge(
+            ScriptedProvider([]),
+            INSTRUCTIONS,
+            QUESTION,
+            YesOrNo,
+            store=store,
+            model="claude",
+            effort="medium",
+            asked_by=asker,
+        )
+        assert kept_already
+        return judgment
+
+    asked_by("agent matcher, run r-0000000001")
+    asked_by("agent matcher, run r-0000000001")  # the same asker again: written once
+    again_by_ann = asked_by("ann")  # the first asker is not written a second time
+
+    kept = store.find(again_by_ann.id)
+    assert kept is not None
+    assert (kept.asked_by, kept.also_given_to) == ("ann", ["agent matcher, run r-0000000001"])
+    assert kept.was_given_to("ann")
+    assert kept.was_given_to("agent matcher, run r-0000000001")
+    assert not kept.was_given_to("somebody else")

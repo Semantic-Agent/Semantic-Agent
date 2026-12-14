@@ -319,7 +319,11 @@ def run_as_text(run: Run, *, full: bool = False) -> str:
         f"  agent:   {run.agent}",
         f"  model:   {run.model}",
         f"  goal:    {run.goal}",
-        *([f"  switches: {run.switches}"] if run.switches else []),
+    ]
+    # Which switches held, where some did (see ``Run.switches``).
+    if run.switches:
+        lines.append(f"  switches: {run.switches}")
+    lines += [
         f"  started: {run.started_at.strftime('%Y-%m-%d %H:%M:%S')} UTC",
         f"  tokens:  {input_tokens} in ({cached_tokens} of them cached), {output_tokens} out",
     ]

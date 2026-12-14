@@ -117,6 +117,12 @@ NAME_PATTERN = r"^[a-z0-9][a-z0-9_-]*$"
 MOST_LETTERS_IN_A_NAME = 64
 Name = Annotated[str, StringConstraints(pattern=NAME_PATTERN, max_length=MOST_LETTERS_IN_A_NAME)]
 
+# The rule of a name in words, for a message (see `describe_problems`).
+NAME_RULE = (
+    "a name starts with a lowercase letter or a digit, and holds only lowercase letters, "
+    'digits, "-" and "_"'
+)
+
 # What names a model wherever one is chosen: the option --model of a command,
 # the argument "model" of a tool, and the lines "model" and "judge_model" of
 # [agents]. Either the name of a [models] table, or that name, a colon and
@@ -143,13 +149,6 @@ def table_of(choice: str) -> str:
     """
 
     return choice.partition(":")[0]
-
-
-# The same rule in words, for a message (see `describe_problems`).
-NAME_RULE = (
-    "a name starts with a lowercase letter or a digit, and holds only lowercase letters, "
-    'digits, "-" and "_"'
-)
 
 
 class StrictModel(BaseModel):

@@ -470,9 +470,15 @@ def run_agent(
         run.outcome = outcome  # type: ignore[assignment]  # one of the Outcome words
         run.problem = problem
         run.ended_at = datetime.now(UTC)
-        # What the program counts about the run, however it ended.
+        # What the program counts about the run, however it ended. The
+        # counting reads other records of the project. If one of them cannot
+        # be read, the run still has to be saved as it ended: it then has no
+        # notes, and the debug log says why.
         if agent.notes is not None:
-            run.notes = agent.notes(context, run)
+            try:
+                run.notes = agent.notes(context, run)
+            except SemanticAgentError as error:
+                log.debug("run %s has no notes: they could not be counted: %s", run.id, error)
         store.save(run)
         if problem:
             log.debug(

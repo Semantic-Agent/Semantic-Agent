@@ -243,7 +243,8 @@ def alignment_judge(
             "--effort",
             metavar="LEVEL",
             help="How hard that model thinks: one of the levels it takes, such as low, "
-            "medium or high. Without it: the level of the model's table.",
+            "medium or high. Without it: the line judge_effort under [agents], or else "
+            "the level of the model's table.",
         ),
     ] = None,
     max_judgments: Annotated[
@@ -298,7 +299,10 @@ def alignment_judge(
         for option, value in of_the_other_form.items():
             if value is not None:
                 fail(f"{option} cannot be used with --with: the candidates are those you name")
-        run_tool(
+        # A judgment says who asked for it: the person named in the
+        # settings, as an alignment says who made it.
+        run_tool_as(
+            person_name(ws, None),
             ws,
             "judge_pairs",
             source=source,
@@ -319,7 +323,8 @@ def alignment_judge(
     if not 1 <= limit <= 50:
         fail("--limit must be between 1 and 50")
 
-    run_tool(
+    run_tool_as(
+        person_name(ws, None),
         ws,
         "judge_candidates",
         source=source,
@@ -379,7 +384,8 @@ def alignment_match(
             "--effort",
             metavar="LEVEL",
             help="With --method judgments: how hard that model thinks, one of the levels "
-            "it takes. Without it: the level of the model's table.",
+            "it takes. Without it: the line judge_effort under [agents], or else the "
+            "level of the model's table.",
         ),
     ] = None,
     max_judgments: Annotated[

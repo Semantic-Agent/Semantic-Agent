@@ -11,6 +11,12 @@ ontology had when it was made. ``alignment_as_text`` compares it with the
 ontology as it is now and says so if they differ, and marks a pair whose
 thing is no longer in its ontology. It changes nothing: looking again at
 such pairs is for a person, or for a later step.
+
+**A pair kept against its judgment.** A pair may rest on a judgment
+(``agents/judge.py``), whose id it names. An agent that asked for a second
+opinion decides by itself, so its pair can say something else than the
+answer it was given. ``alignment_as_text`` reads the judgment and marks
+such a pair with what the judgment said.
 """
 
 from __future__ import annotations
@@ -26,6 +32,8 @@ from semantic_agent.ontology.names import name_in
 # Imports under TYPE_CHECKING are only used by the type checker (mypy), not
 # when the program runs.
 if TYPE_CHECKING:
+    from datetime import datetime
+
     from semantic_agent.agents.judge import JudgmentStore
     from semantic_agent.alignments.model import Alignment, Pair
     from semantic_agent.ontology import Ontology
@@ -71,19 +79,28 @@ def alignment_line(alignment: Alignment) -> str:
     )
 
 
-def _what_its_judgment_said(judgments: JudgmentStore, pair: Pair, second: Ontology | None) -> str:
+def _what_its_judgment_said(
+    judgments: JudgmentStore, pair: Pair, made_at: datetime, second: Ontology | None
+) -> str:
     """Return what the judgment a pair rests on answered, if the pair says something else.
 
     An agent that asked for a second opinion decides by itself: its pair
     may differ from the answer it was given. Then this is the answer, as
     ``none`` or as a sign and a name; otherwise, and for a pair that rests
     on no judgment, the empty text.
+
+    ``made_at`` is when the pair's alignment was made. A judgment that was
+    asked anew since then holds another answer than the pair rested on
+    (the new answer is kept under the same id), so the two are not
+    compared: nothing is said.
     """
 
     from semantic_agent.alignments.judging import agrees, what_it_chose
 
     judgment = judgments.find(pair.based_on)
-    if judgment is None or agrees(judgment, pair.target, pair.relation):
+    if judgment is None or judgment.asked_at > made_at:
+        return ""
+    if agrees(judgment, pair.target, pair.relation):
         return ""
     partner, relation = what_it_chose(judgment)
     if partner is None:
@@ -193,7 +210,7 @@ def alignment_as_text(workspace: Workspace, alignment: Alignment, *, full: bool 
             line += "  (" + "; ".join(gone) + ")"
         # A pair that says something else than the judgment it rests on:
         # the judgment was advice, and whoever kept the pair decided.
-        said = _what_its_judgment_said(judgments, pair, second)
+        said = _what_its_judgment_said(judgments, pair, alignment.created_at, second)
         if said:
             line += f"  (against {pair.based_on}, which said: {said})"
         lines.append(line)

@@ -192,7 +192,29 @@ def tool_show(name: ToolName, workspace: ProjectDir = None) -> None:
     typer.echo(tool.description)
     typer.echo("")
     typer.echo("Arguments:")
-    typer.echo(json.dumps(tool.schema(for_a_person=True), indent=2, ensure_ascii=False))
+    # As a model is given them. What only a person sets is named apart,
+    # with the command that takes it.
+    typer.echo(json.dumps(tool.schema(), indent=2, ensure_ascii=False))
+    for_a_person = tool.only_for_a_person()
+    if for_a_person:
+        typer.echo("")
+        typer.echo(
+            f"For a person only: {', '.join(for_a_person)}. A model is not shown them. "
+            f"{_how_a_person_sets_them(tool)}"
+        )
+
+
+def _how_a_person_sets_them(tool: Tool) -> str:
+    """Say how the arguments of ``tool`` that are for a person only are set.
+
+    'tool run' gives a tool what a model would give it, so it does not
+    take them: the tool's own command does.
+    """
+
+    return (
+        f"You set them with the options of 'semantic-agent {tool.command}'; 'tool run' "
+        f"gives {tool.name} what a model would give it, and does not take them."
+    )
 
 
 # For an argument that does not take text: what it takes, in words, and an
@@ -242,11 +264,12 @@ def tool_run(
     if words and args is not None:
         fail("give the arguments either as words (ARG=VALUE) or as JSON after --args, not both")
 
+    # (A tool that does not exist: the registry says so below, with the
+    # names of the tools.)
+    tool = registry.find(name)
+
     arguments: dict[str, Any]
     if words:
-        tool = registry.find(name)
-        # (A tool that does not exist: the registry says so below, with the
-        # names of the tools.)
         arguments = _arguments_from_words(tool, words) if tool is not None else {}
     else:
         # Read the arguments. They must be a JSON object: {"name": value, ...}.
@@ -261,6 +284,14 @@ def tool_run(
     # specialist's run, the ontologies an endpoint loads. They are printed
     # as they come, so that nobody waits in front of nothing. A model is
     # not given them; what it gets is the text printed at the end.
+    # The tool is run as a model's call is, so what only a person sets is
+    # not taken here. It is said in a person's words, with the command
+    # that does take it. (Written as JSON, it reaches this line unchecked.)
+    if tool is not None:
+        for held_back in tool.only_for_a_person():
+            if held_back in arguments:
+                fail(f"'{held_back}' is for a person only. {_how_a_person_sets_them(tool)}")
+
     context, shown = printing_as_it_works(ToolContext(workspace=ws))
     result = registry.run(context, name, arguments)
     if not result.ok:
@@ -280,10 +311,10 @@ def _arguments_from_words(tool: Tool, words: list[str]) -> dict[str, Any]:
     the command with an error that says what the tool takes.
     """
 
-    # What the tool takes, as a model is told it, and the arguments that only
-    # a person sets: for each argument its name and the kind of value.
-    # `required` lists the ones that must be given.
-    schema = tool.schema(for_a_person=True)
+    # What the tool takes, as a model is told it: for each argument its name
+    # and the kind of value. `required` lists the ones that must be given.
+    # (What only a person sets is not among them: see ``tool_run``.)
+    schema = tool.schema()
     described: dict[str, dict[str, Any]] = schema.get("properties", {})
     takes = ", ".join(described)
 
@@ -302,6 +333,8 @@ def _arguments_from_words(tool: Tool, words: list[str]) -> dict[str, Any]:
                 f"ARG=VALUE, such as {first}={word}, or all of them as JSON after --args. "
                 f"{tool.name} takes: {takes}"
             )
+        if name in tool.only_for_a_person():
+            fail(f"'{name}' is for a person only. {_how_a_person_sets_them(tool)}")
         if name not in described:
             fail(f"{tool.name} has no argument '{name}'. It takes: {takes}")
         if name in arguments:
