@@ -124,13 +124,13 @@ from semantic_agent.tools.registry import (
 # Imports under TYPE_CHECKING are only used by the type checker (mypy), not
 # when the program runs.
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Callable, Sequence
     from pathlib import Path
 
     from semantic_agent.agents.judge import JudgmentStore
     from semantic_agent.agents.provider import Provider
     from semantic_agent.alignments import Alignment, Candidates, Part
-    from semantic_agent.alignments.judging import Judging, Matched, NamedThing
+    from semantic_agent.alignments.judging import JudgedThing, Judging, Matched, NamedThing
     from semantic_agent.ontology import Ontology
 
 # What this file writes down in debug mode (see debug.py).
@@ -465,6 +465,7 @@ def judge_candidates(context: ToolContext, arguments: JudgeCandidatesArguments) 
         asked_by=who_makes_it(context),
         max_new=max_new,
         anew=arguments.anew,
+        report=_progress_shown(context, first, second),
     )
     to_go_on = context.words(
         for_a_person=(
@@ -474,7 +475,34 @@ def judge_candidates(context: ToolContext, arguments: JudgeCandidatesArguments) 
             "Call it again to go on: what is judged is kept. max_judgments raises the limit"
         ),
     )
-    return judging.judging_as_text(judged, first, second, to_go_on=to_go_on)
+    # A person who watched has seen every answer as it came, in full: the
+    # result does not list them a second time. (A model is shown no line
+    # while the tool works, and gets them all here. With one thing to judge
+    # no line was shown: see _progress_shown.)
+    to_judge = len(judged.judged) + judged.not_reached
+    watched = context.read_by_a_person and context.show is not None and to_judge > 1
+    return judging.judging_as_text(judged, first, second, to_go_on=to_go_on, each_thing=not watched)
+
+
+def _progress_shown(
+    context: ToolContext, first: Ontology, second: Ontology
+) -> Callable[[int, int, JudgedThing], None]:
+    """Return what shows each answer as it comes, for a call that judges thing by thing.
+
+    A call can make many requests to a model, and takes as long. Whoever
+    watches sees a line for each answer when it is back, with its place
+    among the things to judge. With one thing to judge there is nothing to
+    wait through, and no line. (A model reads what the tool returns at the
+    end: see ``ToolContext.show_line``.)
+    """
+
+    from semantic_agent.alignments.judging import progress_line
+
+    def show(place: int, of: int, thing: JudgedThing) -> None:
+        if of > 1:
+            context.show_line(progress_line(place, of, thing, first, second))
+
+    return show
 
 
 def _refuse_anew_beyond_the_limit(context: ToolContext, candidates: Candidates, limit: int) -> None:
@@ -1054,6 +1082,7 @@ def _match_by_judgments(
         asked_by=who_makes_it(context),
         max_new=max_new,
         anew=arguments.anew,
+        report=_progress_shown(context, first, second),
     )
 
     source = arguments.source + (f" ({source_part.in_words})" if source_part else "")

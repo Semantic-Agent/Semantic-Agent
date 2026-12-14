@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
+from conftest import progress_in
 from semantic_agent.agents import AGENTS
 from semantic_agent.agents.judge import ANSWER, Judgment, JudgmentStore
 from semantic_agent.agents.scripted import ScriptedProvider, calls
@@ -134,7 +135,12 @@ def the_model_is(monkeypatch: pytest.MonkeyPatch, replies: list[object]) -> Scri
 
 
 def judge(project: Path, *words: str) -> tuple[int, list[str]]:
-    """Run ``semantic-agent alignment judge cmt conference WORDS``; return status and lines."""
+    """Run ``semantic-agent alignment judge cmt conference WORDS``; return status and lines.
+
+    Where several things are judged, each answer is a line of progress,
+    shown as it comes: ``  1 of 3  class Author: ...``. The line of counts
+    follows them.
+    """
 
     result = runner.invoke(
         app, ["alignment", "judge", "cmt", "conference", *words, "--project", str(project)]
@@ -163,11 +169,61 @@ def test_each_thing_with_candidates_is_judged_and_has_a_line(
     assert lines == [
         # Before anything is sent, it says where the data goes.
         FIRST_LINE + "at most 50 new judgments.",
+        # Each answer is shown when it is back, with its place among the three.
+        f'  1 of 3  class Author: = Regular_author  sure  "Both write papers."  ({author})',
+        f'  2 of 3  class Paper: = Paper  sure  "The same name and the same place."  ({paper})',
+        f'  3 of 3  class Person: = Person  sure  "The top class of people in both."  ({person})',
+        # The result does not list them a second time.
         "cmt -> conference: 3 things judged, 3 with a partner, 0 with none; "
         "1 had no candidate; 0 answers were kept already",
-        f'class Author: = Regular_author  sure  "Both write papers."  ({author})',
-        f'class Paper: = Paper  sure  "The same name and the same place."  ({paper})',
-        f'class Person: = Person  sure  "The top class of people in both."  ({person})',
+    ]
+
+
+def test_a_kept_answer_is_marked_and_one_thing_alone_has_no_line_of_progress(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    the_model_is(monkeypatch, THREE_ANSWERS)
+    judge(project)
+    author, paper, _person = the_judgments(project)
+
+    _code, again = judge(project)
+    _code, one_thing = judge(project, "Paper")
+
+    # An answer that was kept, for which nothing is sent, says so.
+    assert again[1] == (
+        f'  1 of 3  class Author: = Regular_author  sure  "Both write papers."  ({author})'
+        "  (kept already)"
+    )
+    # With one thing to judge there is nothing to wait through: its answer
+    # is in the result, as before.
+    assert progress_in(one_thing) == []
+    assert one_thing[2] == (
+        f'class Paper: = Paper  sure  "The same name and the same place."  ({paper})'
+    )
+
+
+def test_a_model_is_shown_no_progress_and_gets_every_answer_in_the_result(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    the_model_is(monkeypatch, THREE_ANSWERS)
+    shown: list[str] = []
+    context = ToolContext(
+        workspace=Workspace.load(project), caller=THE_ASSISTANT, show=shown.append
+    )
+
+    result = default_registry().run(
+        context, "judge_candidates", {"source": "cmt", "target": "conference"}
+    )
+
+    # Whoever watches the chat sees the three answers as they come ...
+    assert len(progress_in(shown)) == 3
+    # ... and the model, which sees none of that, gets them all at the end.
+    lines = result.text.splitlines()
+    assert lines[0].startswith("cmt -> conference: 3 things judged, ")
+    assert [line.split(":")[0] for line in lines[1:]] == [
+        "class Author",
+        "class Paper",
+        "class Person",
     ]
 
 
@@ -212,12 +268,12 @@ def test_the_answer_may_be_none_narrower_or_not_sure(
     _code, lines = judge(project)
 
     author, paper, _person = the_judgments(project)
-    assert lines[1].startswith("cmt -> conference: 3 things judged, 2 with a partner, 1 with none;")
-    assert lines[2] == (
-        "class Author: < Regular_author  not sure  "
+    assert lines[1] == (
+        "  1 of 3  class Author: < Regular_author  not sure  "
         f'"An author here is any author there."  ({author})'
     )
-    assert lines[3] == f'class Paper: none  sure  "Neither is this paper."  ({paper})'
+    assert lines[2] == f'  2 of 3  class Paper: none  sure  "Neither is this paper."  ({paper})'
+    assert lines[4].startswith("cmt -> conference: 3 things judged, 2 with a partner, 1 with none;")
 
 
 def test_a_number_that_names_no_candidate_is_sent_back(
@@ -261,8 +317,9 @@ def test_a_second_call_sends_nothing_for_what_is_judged(
 
     assert code == 0
     assert model.sent == []
-    assert second[1].endswith("1 had no candidate; 3 answers were kept already")
-    assert second[2:] == first[2:]
+    # The same three answers, each marked as kept, and the count of them.
+    assert second[1:4] == [line + "  (kept already)" for line in first[1:4]]
+    assert second[4].endswith("1 had no candidate; 3 answers were kept already")
 
 
 def test_anew_asks_again(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -273,7 +330,7 @@ def test_anew_asks_again(project: Path, monkeypatch: pytest.MonkeyPatch) -> None
     _code, lines = judge(project, "--anew")
 
     assert len(model.sent) == 3
-    assert lines[1].startswith("cmt -> conference: 3 things judged, 0 with a partner, 3 with none;")
+    assert lines[4].startswith("cmt -> conference: 3 things judged, 0 with a partner, 3 with none;")
     # The same three judgments, with their new answers.
     assert len(the_judgments(project)) == 3
 
@@ -291,7 +348,8 @@ def test_a_call_makes_at_most_so_many_new_judgments_and_a_second_goes_on(
     assert code == 0
     assert len(model.sent) == 1
     assert lines[0] == FIRST_LINE + "at most 1 new judgments."
-    assert lines[1].startswith("cmt -> conference: 1 thing judged, 1 with a partner, 0 with none;")
+    assert lines[1].startswith("  1 of 3  class Author: = Regular_author  sure  ")
+    assert lines[2].startswith("cmt -> conference: 1 thing judged, 1 with a partner, 0 with none;")
     assert lines[-1] == (
         "2 things were not judged: the limit of 1 new judgments in one call was reached. "
         "Run it again to go on: what is judged is kept. --max-judgments raises the limit"
@@ -301,8 +359,10 @@ def test_a_call_makes_at_most_so_many_new_judgments_and_a_second_goes_on(
     model = the_model_is(monkeypatch, THREE_ANSWERS[1:2])
     _code, lines = judge(project, "--max-judgments", "1")
     assert len(model.sent) == 1
-    assert lines[1].startswith("cmt -> conference: 2 things judged, 2 with a partner")
-    assert lines[1].endswith("1 answer was kept already")
+    assert lines[1].endswith("  (kept already)")
+    assert lines[2].startswith("  2 of 3  class Paper: = Paper  sure  ")
+    assert lines[3].startswith("cmt -> conference: 2 things judged, 2 with a partner")
+    assert lines[3].endswith("1 answer was kept already")
     assert lines[-1].startswith("1 thing was not judged: ")
 
 
@@ -360,10 +420,13 @@ def test_a_part_of_an_ontology_can_be_judged(
     _code, lines = judge(project, "--source-root", "Person")
 
     assert len(model.sent) == 2
-    assert lines[1].startswith(
+    assert [line.split(":")[0] for line in lines[1:3]] == [
+        "  1 of 2  class Author",
+        "  2 of 2  class Person",
+    ]
+    assert lines[3].startswith(
         "cmt (Person and its descendants) -> conference: 2 things judged, 2 with a partner"
     )
-    assert not [line for line in lines if line.startswith("class Paper")]
 
 
 # ----- which model judges ----------------------------------------------------------------

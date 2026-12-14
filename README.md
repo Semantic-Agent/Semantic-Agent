@@ -651,12 +651,16 @@ uv run semantic-agent alignment judge cmt conference --model small --effort low
 
 ```
 Judging with model 'claude' (claude-opus-5-5, at Anthropic): at most 50 new judgments.
+  1 of 3  class Author: = Regular_author  sure  "Both write papers."  (j-3f9a1c0b72)
+  2 of 3  class Paper: = Paper  sure  "The same name and the same place."  (j-81c2a0d4e6)
+  3 of 3  class Person: = Person  sure  "The top class of people in both."  (j-0b7d5a11c3)
 cmt -> conference: 3 things judged, 3 with a partner, 0 with none; 1 had no candidate; 0 answers were kept already
-class Author: = Regular_author  sure  "Both write papers."  (j-3f9a1c0b72)
-class Paper: = Paper  sure  "The same name and the same place."  (j-81c2a0d4e6)
-class Person: = Person  sure  "The top class of people in both."  (j-0b7d5a11c3)
 ```
 
+- **Each answer is shown as it comes,** with its place among the things to judge, so that
+  you see how far a long run is; the line of counts follows at the end. An answer that was
+  kept, for which nothing is sent, is marked `(kept already)`. With one thing to judge, its
+  line stands after the counts, without a place.
 - A line has the candidate chosen with `=` (same), `<` (narrower) or `>` (broader), or
   `none`; whether the model is sure; its one sentence of reason; and the id of the judgment.
 - **It sends the names, labels and definitions of those things to the model's service**, and
@@ -733,6 +737,7 @@ uv run semantic-agent alignment match cmt conference --method judgments --model 
   limit would do: a run that stopped half-way would mix new answers with old ones.
 - **A part:** it takes a branch or a block of either ontology, as `alignment candidates`
   does, and the alignment says which.
+- **Each answer is shown as it comes,** as `alignment judge` shows it.
 - `--model`, `--effort`, `--limit` and `--anew` are those of `alignment judge`.
 
 It finds no partner that shares no word with the thing: where two ontologies use different

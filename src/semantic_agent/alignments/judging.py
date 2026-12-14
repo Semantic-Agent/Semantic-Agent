@@ -104,7 +104,7 @@ from semantic_agent.prompts import read_prompt
 # Imports under TYPE_CHECKING are only used by the type checker (mypy), not
 # when the program runs.
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Callable, Sequence
     from datetime import datetime
 
     from semantic_agent.agents.judge import Judgment, JudgmentStore
@@ -299,12 +299,18 @@ def judge_candidates(
     asked_by: str,
     max_new: int,
     anew: bool = False,
+    report: Callable[[int, int, JudgedThing], None] | None = None,
 ) -> Judging:
     """Ask a model about every thing that has candidates, and return what it answered.
 
     ``candidates`` are those of ``first`` in ``second`` (``candidates.py``),
     for the whole of each or for a part. At most ``max_new`` new judgments
     are made; with ``anew`` every thing is asked again, a kept answer too.
+
+    ``report`` is called with each answer as it comes: the place of its
+    thing among the things that have candidates, counted from 1, how many
+    those are, and the answer. That is how whoever waits is shown how far
+    the work is (``progress_line``).
 
     Raises:
         JudgmentError: if the model gives no answer of the right form.
@@ -316,8 +322,11 @@ def judge_candidates(
     first_hierarchy = hierarchy_of(first)
     second_hierarchy = hierarchy_of(second)
 
+    # How many things there are to judge, for the count of a line of progress.
+    to_judge = sum(1 for thing in candidates.things if thing.candidates and not thing.in_both)
+
     judged: list[JudgedThing] = []
-    no_candidate = in_both = not_reached = made = 0
+    no_candidate = in_both = not_reached = made = place = 0
     for thing in candidates.things:
         if thing.in_both:
             in_both += 1
@@ -325,6 +334,7 @@ def judge_candidates(
         if not thing.candidates:
             no_candidate += 1
             continue
+        place += 1
 
         shown = [candidate.iri for candidate in thing.candidates]
         question = question_about(
@@ -351,6 +361,8 @@ def judge_candidates(
         if not one.kept_already:
             made += 1
         judged.append(one)
+        if report is not None:
+            report(place, to_judge, one)
 
     judging = Judging(
         source=candidates.source,
@@ -734,12 +746,20 @@ def agrees(judgment: Judgment, target: str, relation: str) -> bool:
 # ---------------------------------------------------------------------------
 
 
-def judging_as_text(judging: Judging, first: Ontology, second: Ontology, *, to_go_on: str) -> str:
+def judging_as_text(
+    judging: Judging,
+    first: Ontology,
+    second: Ontology,
+    *,
+    to_go_on: str,
+    each_thing: bool = True,
+) -> str:
     """Write what the model answered: a line of counts, then one line for each thing.
 
     ``to_go_on`` says how the things that the limit left out are judged:
     an option of the command for a person, an argument of the tool for a
-    model.
+    model. Without ``each_thing`` the lines of the things are left out:
+    for a reader who was shown each answer as it came (``progress_line``).
 
     Example::
 
@@ -763,7 +783,8 @@ def judging_as_text(judging: Judging, first: Ontology, second: Ontology, *, to_g
         head += f"; {judging.in_both} {'is' if judging.in_both == 1 else 'are'} in both ontologies"
     lines = [head]
 
-    lines.extend(_line_of(thing, first, second) for thing in judging.judged)
+    if each_thing:
+        lines.extend(_line_of(thing, first, second) for thing in judging.judged)
 
     if judging.not_reached:
         left = "1 thing was" if judging.not_reached == 1 else f"{judging.not_reached} things were"
@@ -810,6 +831,27 @@ def _line_of(thing: JudgedThing, first: Ontology, second: Ontology) -> str:
         f"{sort} {name_in(first, thing.iri)}: {chosen}  {sure}  "
         f'"{thing.reason}"  ({thing.judgment})'
     )
+
+
+def progress_line(
+    place: int, of: int, thing: JudgedThing, first: Ontology, second: Ontology
+) -> str:
+    """Write one answer as a line of progress, for whoever waits while a model judges.
+
+    ``place`` is the place of the thing among the ``of`` things that have
+    candidates. The answer is written in full, as ``judging_as_text``
+    writes it.
+
+    Example::
+
+          3 of 61  class Author: = Regular_author  sure  "Both write a paper."  (j-3f9a1c0b72)
+          4 of 61  class Reviewer: none  not sure  "..."  (j-5e2f9c7a10)  (kept already)
+    """
+
+    line = f"  {place} of {of}  {_line_of(thing, first, second)}"
+    if thing.kept_already:
+        line += "  (kept already)"
+    return line
 
 
 def _answers_kept(count: int) -> str:

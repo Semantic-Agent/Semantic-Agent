@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
+from conftest import progress_in, without_progress
 from semantic_agent.agents import AGENTS
 from semantic_agent.agents.judge import ANSWER, JudgmentStore
 from semantic_agent.agents.scripted import ScriptedProvider, calls
@@ -123,7 +124,17 @@ def the_model_is(monkeypatch: pytest.MonkeyPatch, replies: list[object]) -> Scri
 
 
 def match(project: Path, *words: str) -> tuple[int, list[str]]:
-    """Run ``alignment match cmt conference --method judgments WORDS``; return status and lines."""
+    """Run ``alignment match cmt conference --method judgments WORDS``; return status and lines.
+
+    The lines of progress are left out (``match_with_progress`` gives them).
+    """
+
+    status, lines = match_with_progress(project, *words)
+    return status, without_progress(lines)
+
+
+def match_with_progress(project: Path, *words: str) -> tuple[int, list[str]]:
+    """Do what ``match`` does, and return every line that was printed."""
 
     result = runner.invoke(
         app,
@@ -180,6 +191,29 @@ def test_the_run_keeps_the_pairs_the_model_chose_one_partner_each(
     ]
     # A person decides on every pair: the run accepts nothing.
     assert {pair.status for pair in alignment.pairs} == {"proposed"}
+
+
+def test_each_answer_is_shown_as_it_comes_with_its_place(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    the_model_is(monkeypatch, FOUR_ANSWERS)
+
+    _code, lines = match_with_progress(project, "--max-judgments", "3")
+
+    # A line for each thing when its answer is back, in full, after the line
+    # that says where the data goes. The fourth thing is not reached, and
+    # has none.
+    kept = JudgmentStore(Workspace.load(project).judgments_dir).all()
+    author, co_author, paper = (judgment.id for judgment in kept)
+    assert lines[:4] == [
+        FIRST_LINE + "at most 3 new judgments.",
+        f'  1 of 4  class Author: = Regular_author  sure  "An author is a regular author."'
+        f"  ({author})",
+        "  2 of 4  class Co_author: = Regular_author  not sure  "
+        f'"Perhaps also a regular author."  ({co_author})',
+        f'  3 of 4  class Paper: none  sure  "Not this paper."  ({paper})',
+    ]
+    assert progress_in(lines) == lines[1:4]
 
 
 def test_the_confidence_of_a_pair_says_what_speaks_for_it(
