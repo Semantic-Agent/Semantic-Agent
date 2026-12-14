@@ -110,7 +110,8 @@ class RunAgentArguments(Arguments):
     model: str | None = Field(
         default=None,
         description=(
-            "The name of one of the project's models. Leave out for the model the "
+            "The name of one of the project's models, or NAME:MODEL-ID for another model "
+            "that is reached the same way. Leave out for the model the "
             "settings name for agents."
         ),
     )

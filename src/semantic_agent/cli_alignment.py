@@ -232,8 +232,9 @@ def alignment_judge(
         str | None,
         typer.Option(
             "--model",
-            help="One of the declared models, by name, to make the judgments. Without it: "
-            "the line judge_model under [agents] in the settings, or else the model of agents.",
+            help="One of the declared models, by name, or NAME:MODEL-ID, to make the judgments. "
+            "Without it: the line judge_model under [agents] in the settings, or else the "
+            "model of agents.",
         ),
     ] = None,
     effort: Annotated[
@@ -367,9 +368,9 @@ def alignment_match(
         str | None,
         typer.Option(
             "--model",
-            help="With --method judgments: one of the declared models, by name, to make "
-            "the judgments. Without it: the line judge_model under [agents] in the "
-            "settings, or else the model of agents.",
+            help="With --method judgments: one of the declared models, by name, or "
+            "NAME:MODEL-ID, to make the judgments. Without it: the line judge_model under "
+            "[agents] in the settings, or else the model of agents.",
         ),
     ] = None,
     effort: Annotated[

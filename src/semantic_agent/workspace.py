@@ -119,6 +119,7 @@ from semantic_agent.settings import (
     layer_settings,
     put_agent_settings,
     put_model,
+    table_of,
     tables_in_short,
 )
 from semantic_agent.system import (
@@ -603,7 +604,10 @@ class Workspace:
         # Step 4: check a rule that involves the files of both. The model a
         # manifest names for agents must be declared, in the project's
         # models file or in the system's.
-        chosen = config.agents.model
+        # (What [agents] names may be NAME:MODEL-ID: the table is what must
+        # be declared.)
+        named = config.agents.model
+        chosen = table_of(named) if named is not None else None
         declared_somewhere = chosen in config.models or chosen in system.models
         # A model whose table was left out because it is wrong is declared
         # all the same: what is wrong is said about the table, and using
@@ -616,7 +620,7 @@ class Workspace:
             declared = ", ".join(sorted({*config.models, *system.models})) or "none"
             msg = (
                 f"{manifest} is not valid:\n"
-                f"  agents.model is '{chosen}', but no [models.{chosen}] is declared, "
+                f"  agents.model is '{named}', but no [models.{chosen}] is declared, "
                 f"{elsewhere} (declared: {declared})"
             )
             raise ManifestError(msg)
@@ -743,10 +747,17 @@ class Workspace:
         file or in the system's. Without it, the usual model is taken (see
         ``usual_model_name``).
 
+        A name may be followed by a colon and the ID of another model that
+        is reached the same way: ``claude:claude-haiku-5-5`` is the table
+        ``claude`` with that model asked for, and everything else of the
+        table as it is. The name returned is the table's. The ID is taken
+        as it is written: whoever is asked for the model says whether it
+        exists, when the first request is sent.
+
         Raises:
             ManifestError: if there is no model of that name, there are
-                several and none is chosen, or the model's table was left
-                out because it is wrong.
+                several and none is chosen, the model's table was left out
+                because it is wrong, or nothing follows the colon.
         """
 
         settings = self.settings
@@ -769,6 +780,16 @@ class Workspace:
                 ),
             )
 
+        # NAME:MODEL-ID: the table, and another model of the same kind.
+        named = chosen
+        chosen, colon, model_id = named.partition(":")
+        if colon and (not model_id or any(sign.isspace() for sign in model_id)):
+            msg = (
+                f"'{named}' does not say which model: after the colon comes the ID of a "
+                f"model, without spaces, such as {chosen}:MODEL-ID"
+            )
+            raise ManifestError(msg)
+
         if chosen in settings.left_out:
             # Its table is wrong. The tool runs without it, and using it is
             # what is refused, with what is wrong and where.
@@ -784,7 +805,20 @@ class Workspace:
                 f"Models are declared in {where}"
             )
             raise ManifestError(msg)
-        return chosen, models[chosen]
+        declared = models[chosen]
+        if not model_id or model_id == declared.model:
+            return chosen, declared
+        # Out of the ordinary: the table is used with another model than it
+        # declares. (The ID is the name of a model, and no secret.)
+        log.debug(
+            "the model '%s' is asked for '%s' in place of '%s', as '%s' names it",
+            chosen,
+            model_id,
+            declared.model,
+            named,
+        )
+        # `model_copy(update=...)` makes a copy with one setting replaced.
+        return chosen, declared.model_copy(update={"model": model_id})
 
     def load_graph(self, name: str) -> tuple[Graph, str]:
         """Read the ontology called ``name`` as it is now, as one graph of statements.

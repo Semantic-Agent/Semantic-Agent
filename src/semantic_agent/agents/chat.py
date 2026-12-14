@@ -82,7 +82,7 @@ from semantic_agent.proposals import (
     read_change_log,
     reject_proposal,
 )
-from semantic_agent.settings import PLAN_MODEL_NAME, ModelConfig, describe_model
+from semantic_agent.settings import PLAN_MODEL_NAME, ModelConfig, describe_model, table_of
 from semantic_agent.switches import switches_of
 from semantic_agent.system import load_system_config, save_system_settings, system_models_path
 from semantic_agent.tools import ToolContext, ToolRegistry
@@ -373,7 +373,8 @@ class ChatSession:
         self.provider: Provider | None = None
         if model_name is None:
             model_name = workspace.usual_model_name()
-            if model_name in workspace.settings.left_out:
+            # (It may be named as NAME:MODEL-ID: its table is NAME.)
+            if model_name is not None and table_of(model_name) in workspace.settings.left_out:
                 model_name = None
         if model_name is not None:
             self.model_name, self.config = workspace.model(model_name)

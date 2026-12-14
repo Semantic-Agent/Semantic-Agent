@@ -23,7 +23,7 @@ import typer
 
 from semantic_agent import debug
 from semantic_agent.debug import DETAIL
-from semantic_agent.settings import NO_NAME_SET, describe_model, settings_in_force
+from semantic_agent.settings import NO_NAME_SET, describe_model, settings_in_force, table_of
 from semantic_agent.state import StateError, state_problems
 from semantic_agent.system import SystemConfigError, system_config_path
 from semantic_agent.tools import ToolContext, default_registry
@@ -271,7 +271,9 @@ def _settings_at_a_glance(workspace: Workspace) -> str:
 
     settings = workspace.settings
     usual = workspace.usual_model_name()
-    if usual in settings.left_out:
+    # (The usual model may be named as NAME:MODEL-ID: its table is NAME.)
+    table = table_of(usual) if usual is not None else None
+    if table in settings.left_out:
         # [agents] names it, and its table is wrong (see ``LeftOut``).
         model = f"usual model: {usual}, which cannot be used: its table was left out"
     elif usual is None and not settings.chosen_from():
@@ -281,8 +283,9 @@ def _settings_at_a_glance(workspace: Workspace) -> str:
         declared = ", ".join(sorted(settings.chosen_from()))
         model = f"no usual model: several are declared ({declared}) and [agents] names none"
     else:
-        described = describe_model(settings.models[usual])
-        model = f"usual model: {usual} = {described} ({settings.origins[f'models.{usual}']})"
+        _name, config = workspace.model(usual)
+        model = f"usual model: {usual} = {describe_model(config)} "
+        model += f"({settings.origins[f'models.{table}']})"
 
     if not workspace.uses_system:
         system = "the system workspace is not used by this project"

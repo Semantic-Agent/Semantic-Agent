@@ -117,6 +117,34 @@ NAME_PATTERN = r"^[a-z0-9][a-z0-9_-]*$"
 MOST_LETTERS_IN_A_NAME = 64
 Name = Annotated[str, StringConstraints(pattern=NAME_PATTERN, max_length=MOST_LETTERS_IN_A_NAME)]
 
+# What names a model wherever one is chosen: the option --model of a command,
+# the argument "model" of a tool, and the lines "model" and "judge_model" of
+# [agents]. Either the name of a [models] table, or that name, a colon and
+# the ID of another model that is reached the same way:
+#
+#     claude                       the table [models.claude], as it is declared
+#     claude:claude-haiku-5-5      the same table, asked for this model
+#     local:Qwen/Qwen3.5-27B       an ID may hold "/" and ":" itself
+#
+# A table's name holds no colon, so the first colon divides the two. With an
+# ID, a command or a line of the settings says by itself which model runs.
+MODEL_CHOICE_PATTERN = r"^[a-z0-9][a-z0-9_-]*(:\S+)?$"
+ModelChoice = Annotated[str, StringConstraints(pattern=MODEL_CHOICE_PATTERN, max_length=300)]
+MODEL_CHOICE_RULE = (
+    "a model is named by the name of its table, or by that name, a colon and the ID of "
+    'a model, without spaces: "claude", or "claude:claude-haiku-5-5"'
+)
+
+
+def table_of(choice: str) -> str:
+    """Return the name of the [models] table in what names a model.
+
+    ``claude`` and ``claude:claude-haiku-5-5`` both give ``claude``.
+    """
+
+    return choice.partition(":")[0]
+
+
 # The same rule in words, for a message (see `describe_problems`).
 NAME_RULE = (
     "a name starts with a lowercase letter or a digit, and holds only lowercase letters, "
@@ -366,8 +394,10 @@ def _without_password(url: str) -> str:
 class AgentsConfig(StrictModel):
     """The ``[agents]`` table: what agents use unless told otherwise."""
 
-    # The name of one of the [models] tables. Leave out if there is only one.
-    model: Name | None = None
+    # The name of one of the [models] tables, or NAME:MODEL-ID for another
+    # model that is reached the same way (see ``ModelChoice``). Leave out if
+    # there is only one.
+    model: ModelChoice | None = None
 
     # How long a run may go on: steps (one reply of the model each), and seconds.
     max_steps: int = Field(default=24, ge=1, le=500)
@@ -385,9 +415,9 @@ class AgentsConfig(StrictModel):
     auto_memory: bool = False
 
     # The model that makes judgments (see agents/judge.py): the name of one
-    # of the [models] tables, for instance a cheaper one. Leave out for the
-    # model agents use.
-    judge_model: Name | None = None
+    # of the [models] tables, for instance a cheaper one, or NAME:MODEL-ID.
+    # Leave out for the model agents use.
+    judge_model: ModelChoice | None = None
 
     # How hard the model that makes judgments thinks: one of the levels it
     # takes. Leave out for the level of that model's own table. With it the
@@ -977,8 +1007,13 @@ def describe_problems(error: ValidationError, whole: str = "(whole file)") -> st
         ):
             # A name does not have the form of a name. pydantic shows the
             # pattern, which is written for a program. (Another pattern
-            # than that of a name keeps pydantic's sentence.)
+            # than these two keeps pydantic's sentence.)
             message = NAME_RULE
+        elif (
+            problem["type"] == "string_pattern_mismatch"
+            and problem["ctx"]["pattern"] == MODEL_CHOICE_PATTERN
+        ):
+            message = MODEL_CHOICE_RULE
 
         lines.append(f"  {location}: {message}")
     return "\n".join(lines)

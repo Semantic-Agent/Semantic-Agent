@@ -117,7 +117,11 @@ def agent_run(
     goal: Annotated[str, typer.Argument(help="What the agent should do, in plain words.")],
     model: Annotated[
         str | None,
-        typer.Option("--model", help="One of the declared models, by name."),
+        typer.Option(
+            "--model",
+            help="One of the declared models, by name; or NAME:MODEL-ID for another "
+            "model that is reached the same way, such as claude:claude-haiku-5-5.",
+        ),
     ] = None,
     effort: Annotated[
         str | None,

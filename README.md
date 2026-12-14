@@ -861,6 +861,34 @@ Claude and the model at OpenAI need their key in your shell. The third is a serv
 own: put its address and the name of its model right, or take the table out. To add or
 change a model, edit the file by hand.
 
+**Naming a model.** Wherever a model is chosen, it is named by its table: `--model claude`.
+To say which model of that kind, put a colon and the model's ID after the name:
+
+```bash
+uv run semantic-agent agent run matcher "Match cmt with conference." --model claude:claude-haiku-5-5 --effort high
+uv run semantic-agent alignment judge cmt conference --model claude:claude-opus-5-5
+uv run semantic-agent chat --model local:Qwen/Qwen3.5-27B
+```
+
+```toml
+# config.toml
+[agents]
+model = "claude:claude-haiku-5-5"
+judge_model = "claude:claude-opus-5-5"
+judge_effort = "high"
+```
+
+- `NAME:MODEL-ID` is the table `NAME`, asked for that model; the address, the key and the
+  effort of the table hold as they are. A table's name has no colon, so an ID may hold `/`
+  and `:` itself.
+- It is taken on every command with `--model` (`chat`, `-p`, `agent run`, `alignment judge`,
+  `alignment match`), by the tools that take a model, and on the lines `model` and
+  `judge_model` of `[agents]`. A command then says by itself which model ran.
+- The ID is not checked before the first request: a model the service does not know is
+  refused by the service.
+- The first line of a run and its record always name both: `'claude' (claude-haiku-5-5, at
+  Anthropic)`.
+
 ```bash
 uv run semantic-agent models                  # the models, and whether each can be reached
 uv run semantic-agent models init             # write the models file of this project

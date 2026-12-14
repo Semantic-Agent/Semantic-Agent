@@ -76,6 +76,7 @@ from semantic_agent.settings import (
     describe_problems,
     put_agent_settings,
     put_model,
+    table_of,
     tables_in_short,
 )
 
@@ -156,7 +157,10 @@ class SystemConfig(SettingsTables):
     def _agents_use_a_declared_model(self, info: ValidationInfo) -> Self:
         # This file is read by every project, so the model it names must be
         # one it declares itself: it cannot count on a project's models.
-        chosen = self.agents.model
+        # (What [agents] names may be NAME:MODEL-ID: the table is what must
+        # be declared.)
+        named = self.agents.model
+        chosen = table_of(named) if named is not None else None
         # A model whose table was left out because it is wrong is declared
         # all the same: what is wrong is said about the table, not here.
         # (``SettingsTables.read`` hands the names of such tables on.)
@@ -167,7 +171,7 @@ class SystemConfig(SettingsTables):
         if chosen is not None and chosen not in self.models and chosen not in PROGRAM_MODELS:
             declared = ", ".join(sorted(self.models)) or "none"
             msg = (
-                f"agents.model is '{chosen}', but no [models.{chosen}] is declared "
+                f"agents.model is '{named}', but no [models.{chosen}] is declared "
                 f"(declared: {declared})"
             )
             raise ValueError(msg)

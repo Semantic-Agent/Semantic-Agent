@@ -350,7 +350,8 @@ class JudgeCandidatesArguments(PartArguments):
     model: str | None = Field(
         default=None,
         description=(
-            "The name of one of the project's models, to make the judgments. Leave out "
+            "The name of one of the project's models, or NAME:MODEL-ID for another model "
+            "that is reached the same way, to make the judgments. Leave out "
             "for the model the settings name for judgments."
         ),
     )
@@ -557,7 +558,8 @@ class JudgePairsArguments(Arguments):
     model: str | None = for_a_person_only(
         default=None,
         description=(
-            "The name of one of the project's models, to make the judgments. Leave out "
+            "The name of one of the project's models, or NAME:MODEL-ID for another model "
+            "that is reached the same way, to make the judgments. Leave out "
             "for the model the settings name for judgments."
         ),
     )
@@ -754,8 +756,8 @@ class MatchOntologiesArguments(PartArguments):
     model: str | None = Field(
         default=None,
         description=(
-            'With "judgments": the name of one of the project\'s models, to make the '
-            "judgments. Leave out for the model the settings name for judgments."
+            'With "judgments": the name of one of the project\'s models, or NAME:MODEL-ID, '
+            "to make the judgments. Leave out for the model the settings name for judgments."
         ),
     )
     effort: str | None = Field(
