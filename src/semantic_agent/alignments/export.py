@@ -240,8 +240,12 @@ def prepare_export(
     *,
     accepted_only: bool = False,
     with_rejected: bool = False,
+    same_only: bool = False,
 ) -> Export:
     """Make the alignment ready to be written to the file ``written``, in the form its ending names.
+
+    With ``same_only`` the pairs that are narrower or broader are left
+    out: the file then holds equivalences alone.
 
     Everything that keeps an export from being made is found here, before
     anybody is asked and before anything is written. A refusal is written
@@ -262,6 +266,7 @@ def prepare_export(
             written,
             accepted_only=accepted_only,
             with_rejected=with_rejected,
+            same_only=same_only,
         )
     except AlignmentError as error:
         # A refusal says which rule refused.
@@ -276,6 +281,7 @@ def _prepare(
     *,
     accepted_only: bool,
     with_rejected: bool,
+    same_only: bool,
 ) -> Export:
     """Do what ``prepare_export`` describes."""
 
@@ -314,6 +320,30 @@ def _prepare(
         count = len(alignment.pairs)
         msg = f"nothing to write: none of the {count} pair(s) of {alignment.id} is {which}"
         raise AlignmentError(msg)
+
+    # Only the pairs that mean the same, if that is asked for. What is left
+    # out for this reason is counted apart from what the lines above left out.
+    if same_only:
+        of_those = len(pairs)
+        pairs = [pair for pair in pairs if pair.relation == "same"]
+        not_the_same = of_those - len(pairs)
+        if not pairs:
+            msg = (
+                f"nothing to write: none of the {of_those} pair(s) of {alignment.id} that "
+                "would be written means the same; leave --same-only out to write them"
+            )
+            raise AlignmentError(
+                msg,
+                for_a_model=(
+                    f"nothing to write: none of the {of_those} pair(s) of {alignment.id} "
+                    "that would be written means the same; leave same_only out to write them"
+                ),
+            )
+        by_status = len(alignment.pairs) - of_those
+        if not_the_same and by_status:
+            why_left_out = f"{by_status} {why_left_out}, {not_the_same} narrower or broader"
+        elif not_the_same:
+            why_left_out = "narrower or broader"
 
     # The two ontologies as they are now: their IRIs, and the labels and
     # sorts of their things.

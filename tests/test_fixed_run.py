@@ -165,9 +165,9 @@ def test_the_run_keeps_the_pairs_the_model_chose_one_partner_each(
     assert lines == [
         # Before anything is sent, it says where the data goes.
         FIRST_LINE + "at most 50 new judgments.",
-        "cmt -> conference: 4 things judged, 0 answers were kept already; 2 pairs, 0 of them "
-        "not sure; 0 chosen as narrower or broader and not kept; 1 with none; 1 lost their "
-        "partner to a stronger pair; 1 had no candidate",
+        "cmt -> conference: 4 things judged, 0 answers were kept already; 2 pairs (2 same, "
+        "0 narrower, 0 broader), 0 of them not sure; 1 with none; 1 lost their partner to a "
+        "stronger pair; 1 had no candidate",
         # Author and Co_author chose the same class: the stronger pair keeps it.
         "  Co_author chose Regular_author, which Author keeps",
         f"Kept alignment {alignment.id}: cmt -> conference, 2 pairs, each proposed. "
@@ -200,7 +200,7 @@ def test_the_confidence_of_a_pair_says_what_speaks_for_it(
     _code, lines = match(project)
 
     (alignment,) = the_alignments(project)
-    author, paper, person = alignment.pairs
+    author, co_author, paper, person = alignment.pairs
     judgments = {
         one.about[0]: one.id for one in JudgmentStore(Workspace.load(project).judgments_dir).all()
     }
@@ -212,9 +212,107 @@ def test_the_confidence_of_a_pair_says_what_speaks_for_it(
     assert author.based_on == judgments[CMT + "Author"]
     assert author.reason == "An author is a regular author."
     assert (author.model_confidence, paper.model_confidence) == (0.9, 0.4)
-    # An answer "narrower" is counted and is no pair yet.
-    assert "3 pairs, 1 of them not sure; 1 chosen as narrower or broader and not kept" in lines[1]
-    assert CMT + "Co_author" not in {pair.source for pair in alignment.pairs}
+    # An answer "narrower" is a pair with that relation. The model was sure
+    # of it; equal names would speak for "same" only, so it is never 0.95.
+    assert (co_author.relation, co_author.found_by, co_author.confidence) == (
+        "narrower",
+        "by a judgment",
+        0.8,
+    )
+    assert "4 pairs (3 same, 1 narrower, 0 broader), 1 of them not sure" in lines[1]
+
+
+# What the model answers where two things are narrower than one class, and
+# one of them at the same time rivals a "same" pair: Author and Co_author
+# both choose Regular_author, the one as the same, the other as narrower.
+WITH_NARROWER = [
+    answer(1, "An author is a regular author."),
+    answer(1, "A co-author is one kind of regular author.", relation="narrower"),
+    answer(2, "An award is given for a paper.", relation="broader", sure=False),
+    answer(1, "The top class of people in both."),
+]
+
+
+def test_narrower_and_broader_pairs_are_kept_and_do_not_compete_for_a_partner(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    the_model_is(monkeypatch, WITH_NARROWER)
+
+    _code, lines = match(project)
+
+    (alignment,) = the_alignments(project)
+    # Regular_author is the same as Author, and Co_author is narrower than
+    # it: the two pairs stand side by side, and nothing lost its partner.
+    assert [(pair.source, pair.relation, pair.target) for pair in alignment.pairs] == [
+        (CMT + "Author", "same", CONFERENCE + "Regular_author"),
+        (CMT + "Co_author", "narrower", CONFERENCE + "Regular_author"),
+        (CMT + "Paper", "broader", CONFERENCE + "Paper_award"),
+        (CMT + "Person", "same", CONFERENCE + "Person"),
+    ]
+    assert lines[1] == (
+        "cmt -> conference: 4 things judged, 0 answers were kept already; 4 pairs (2 same, "
+        "1 narrower, 1 broader), 1 of them not sure; 0 with none; 0 lost their partner to a "
+        "stronger pair; 1 had no candidate"
+    )
+    # A broader pair the model is not sure of has the lower confidence.
+    assert (alignment.pairs[2].found_by, alignment.pairs[2].confidence) == (
+        "by a judgment, not sure",
+        0.6,
+    )
+
+
+def test_same_only_leaves_narrower_and_broader_pairs_out_and_says_so(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    the_model_is(monkeypatch, WITH_NARROWER)
+
+    _code, lines = match(project, "--same-only")
+
+    (alignment,) = the_alignments(project)
+    assert {pair.relation for pair in alignment.pairs} == {"same"}
+    assert [pair.source for pair in alignment.pairs] == [CMT + "Author", CMT + "Person"]
+    # What the option left out is counted, so that it is not taken for "none".
+    assert lines[1].endswith(
+        "2 pairs (2 same, 0 narrower, 0 broader), 0 of them not sure; 0 with none; 0 lost "
+        "their partner to a stronger pair; 1 had no candidate; 2 chosen as narrower or "
+        "broader and left out (--same-only)"
+    )
+
+
+def test_asked_again_without_same_only_the_kept_answers_give_the_other_pairs_for_nothing(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    the_model_is(monkeypatch, WITH_NARROWER)
+    match(project, "--same-only")
+
+    again = the_model_is(monkeypatch, [])
+    _code, lines = match(project)
+
+    # Nothing is sent: the judgments hold the relation the model chose.
+    assert again.sent == []
+    assert "4 answers were kept already; 4 pairs (2 same, 1 narrower, 1 broader)" in lines[1]
+
+
+def test_where_nothing_is_the_same_same_only_keeps_no_alignment(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    the_model_is(monkeypatch, [answer(1, "One kind of it.", relation="narrower")] * 4)
+
+    _code, lines = match(project, "--same-only")
+
+    assert lines[-1] == "The model chose no candidate as the same: no alignment was kept."
+    assert the_alignments(project) == []
+
+
+def test_a_model_is_told_what_same_only_left_out_in_its_own_word(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    the_model_is(monkeypatch, WITH_NARROWER)
+
+    result = run_the_tool(project, same_only=True)
+
+    assert result.ok
+    assert "2 chosen as narrower or broader and left out (same_only)" in result.text
 
 
 def test_an_easy_pair_the_model_does_not_choose_is_not_kept(
@@ -259,7 +357,7 @@ def test_no_alignment_is_kept_where_the_model_chooses_nothing(
     code, lines = match(project)
 
     assert code == 0
-    assert lines[-1] == "The model chose no candidate as the same: no alignment was kept."
+    assert lines[-1] == "The model chose no candidate at all: no alignment was kept."
     assert the_alignments(project) == []
 
 
@@ -578,9 +676,10 @@ def test_the_debug_log_says_what_the_run_kept_and_what_held_it_back(
     lines = [line for line in finished.splitlines() if "by judgments:" in line]
     assert len(lines) == 1
     assert lines[0].endswith(
-        "matched 'cmt' with 'conference' by judgments: 2 pair(s) (1 by a judgment and equal "
-        "names, 1 by a judgment, 0 by a judgment, not sure); 0 chosen as narrower or broader "
-        f"and not kept; 1 lost their partner to a stronger pair; kept as {alignment.id}"
+        "matched 'cmt' with 'conference' by judgments: 2 pair(s) (2 same, 0 narrower, 0 "
+        "broader; 1 by a judgment and equal names, 1 by a judgment, 0 by a judgment, not "
+        "sure); 0 chosen as narrower or broader and left out; 1 lost their partner to a "
+        f"stronger pair; kept as {alignment.id}"
     )
     # What the model was asked and what it answered are not in this log.
     assert "An author is a regular author." not in finished

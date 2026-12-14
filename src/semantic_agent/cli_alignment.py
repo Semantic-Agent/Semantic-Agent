@@ -400,6 +400,15 @@ def alignment_match(
             "kept already.",
         ),
     ] = False,
+    same_only: Annotated[
+        bool,
+        typer.Option(
+            "--same-only",
+            help="With --method judgments: keep only the pairs that mean the same. Without "
+            "it, a candidate the model chose as narrower or broader is kept as such a "
+            "pair too.",
+        ),
+    ] = False,
     by: ByName = None,
     workspace: ProjectDir = None,
 ) -> None:
@@ -446,6 +455,7 @@ def alignment_match(
         effort=effort,
         max_judgments=max_judgments,
         anew=anew,
+        same_only=same_only,
     )
 
 
@@ -560,6 +570,14 @@ def alignment_export(
             help="Keep the rejected pairs too, marked 'Not'. An SSSOM table only.",
         ),
     ] = False,
+    same_only: Annotated[
+        bool,
+        typer.Option(
+            "--same-only",
+            help="Write only the pairs that mean the same, and leave the narrower and "
+            "broader ones out.",
+        ),
+    ] = False,
     licence: Annotated[
         str | None,
         typer.Option(
@@ -601,5 +619,6 @@ def alignment_export(
         to=to,
         accepted_only=accepted_only,
         with_rejected=with_rejected,
+        same_only=same_only,
         force=force,
     )

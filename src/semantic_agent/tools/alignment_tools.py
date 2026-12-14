@@ -781,6 +781,14 @@ class MatchOntologiesArguments(PartArguments):
             'With "judgments": true to ask the model again, also where an answer is kept already.'
         ),
     )
+    same_only: bool = Field(
+        default=False,
+        description=(
+            'With "judgments": true to keep only the pairs that mean the same. Left out: '
+            "a candidate the model chose as narrower or broader is kept as such a pair too. "
+            "Set it when only equivalences are wanted."
+        ),
+    )
 
 
 def match_ontologies(context: ToolContext, arguments: MatchOntologiesArguments) -> str:
@@ -954,17 +962,29 @@ def _match_by_judgments(
 
     # 3. The pairs the model chose, one partner each, as an alignment.
     matched = judging.match_by_judgments(
-        context.workspace, candidates, judged, created_by=_who_makes_it(context)
+        context.workspace,
+        candidates,
+        judged,
+        created_by=_who_makes_it(context),
+        same_only=arguments.same_only,
     )
-    pairs = len(matched.alignment.pairs) if matched.alignment is not None else 0
+    kept = matched.alignment.pairs if matched.alignment is not None else ()
     with_none = sum(1 for thing in judged.judged if thing.partner is None)
-    in_pairs = "1 pair" if pairs == 1 else f"{pairs} pairs"
+    in_pairs = "1 pair" if len(kept) == 1 else f"{len(kept)} pairs"
+    # How many pairs of each relation, as "40 same, 3 narrower, 1 broader".
+    of_each = ", ".join(
+        f"{sum(1 for pair in kept if pair.relation == relation)} {relation}"
+        for relation in ("same", "narrower", "broader")
+    )
     lines = [
-        f"{head}; {in_pairs}, {matched.not_sure} of them not sure; "
-        f"{matched.narrower_or_broader} chosen as narrower or broader and not kept; "
+        f"{head}; {in_pairs} ({of_each}), {matched.not_sure} of them not sure; "
         f"{with_none} with none; {len(matched.lost)} lost their partner to a stronger pair; "
         f"{judged.no_candidate} had no candidate"
     ]
+    if arguments.same_only:
+        # What the option left out is said, so that it is not taken for "none".
+        option = context.words(for_a_person="--same-only", for_a_model="same_only")
+        lines[0] += f"; {matched.left_out} chosen as narrower or broader and left out ({option})"
     if judged.in_both:
         are = "is" if judged.in_both == 1 else "are"
         lines[0] += f"; {judged.in_both} {are} in both ontologies"
@@ -976,7 +996,8 @@ def _match_by_judgments(
             f"{name_in(first, winner)} keeps"
         )
     if matched.alignment is None:
-        lines.append("The model chose no candidate as the same: no alignment was kept.")
+        nothing = "as the same" if arguments.same_only else "at all"
+        lines.append(f"The model chose no candidate {nothing}: no alignment was kept.")
     else:
         lines.append(_what_was_kept(context, matched.alignment, source_part, target_part))
     return "\n".join(lines)
@@ -1225,6 +1246,13 @@ class ExportAlignmentArguments(Arguments):
             "form has no such mark."
         ),
     )
+    same_only: bool = Field(
+        default=False,
+        description=(
+            "Write only the pairs that mean the same, and leave the narrower and broader "
+            "ones out. For a file that is to hold equivalences alone."
+        ),
+    )
     force: bool = Field(
         default=False,
         description=(
@@ -1307,6 +1335,7 @@ def _what_to_export(
         to,
         accepted_only=arguments.accepted_only,
         with_rejected=arguments.with_rejected,
+        same_only=arguments.same_only,
     )
     target = the_file(context, to)
 
@@ -1417,8 +1446,9 @@ TOOLS = [
             "reject; nothing in either ontology changes. With the method 'words' no "
             "model is asked: only the easy pairs are kept, those with the same words "
             "and no rival. With the method 'judgments' a model is asked about every "
-            "thing that has candidates by words, and the pairs it chooses as the same "
-            "are kept, one partner each; each judgment is a request to a model, so one "
+            "thing that has candidates by words, and the pairs it chooses are kept: as "
+            "the same, one partner each, and as narrower or broader, unless same_only is "
+            "set; each judgment is a request to a model, so one "
             "call makes at most max_judgments new ones, and keeps the alignment only "
             "when every thing is judged: call it again to go on. It finds no partner "
             "that shares no word with the thing. With 'source_root' or 'source_block', "
@@ -1483,7 +1513,8 @@ TOOLS = [
             "say yes. The ending of the file names the form: .sssom.tsv (or .tsv) for an "
             "SSSOM table, .rdf (or .xml) for the RDF Alignment format of the OAEI. Every "
             "pair that was not rejected is written, with its confidence; accepted_only "
-            "writes the accepted pairs alone. An SSSOM table names the licence of the "
+            "writes the accepted pairs alone, and same_only leaves the narrower and "
+            "broader pairs out. An SSSOM table names the licence of the "
             "user's mappings, which only the user can set, in the settings; without one "
             "you are told so. A path without a folder in front is counted from the "
             "project folder. A file that exists is replaced only if you set force to "

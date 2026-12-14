@@ -596,14 +596,18 @@ uv run semantic-agent alignment match cmt conference --method judgments --source
 uv run semantic-agent alignment match cmt conference --method judgments --model small --max-judgments 20
 ```
 
-- **Which pairs are kept:** those where the model chose a candidate as the same. A candidate
-  it chose as narrower or broader is counted, and is not a pair yet. Where the model answers
-  none, nothing is kept, also for two things with equal names.
-- **How sure a pair is:** 0.95 where the model is sure and the two also have equal names with
-  no rival; 0.80 where it is sure; 0.60 where it chose the candidate and is not sure. Each pair
-  names the judgment it rests on (`alignment show ID --full`).
-- **One partner each:** where two things choose the same candidate, the stronger pair keeps
-  it, and the other thing is named in what is printed.
+- **Which pairs are kept:** those where the model chose a candidate, with the relation it
+  chose: the same (`=`), narrower (`<`) or broader (`>`). Where the model answers none, nothing
+  is kept, also for two things with equal names.
+- **Equivalences only:** `--same-only` keeps the pairs that mean the same and leaves the
+  narrower and broader ones out; the first line then says how many it left out. The judgments
+  hold all three either way, so a second run without the option costs nothing.
+- **How sure a pair is:** 0.95 where the model is sure that the two mean the same and they
+  also have equal names with no rival; 0.80 where it is sure; 0.60 where it chose the candidate
+  and is not sure. Each pair names the judgment it rests on (`alignment show ID --full`).
+- **One partner each:** where two things choose the same candidate as the same, the stronger
+  pair keeps it, and the other thing is named in what is printed. Narrower and broader pairs
+  do not compete: several things can be narrower than one thing.
 - **The limit:** a run makes at most 50 new judgments (`--max-judgments`, or `max_judgments`
   under `[agents]`). A run that reaches it keeps its judgments and no alignment: run it
   again, and it goes on where it stopped. The alignment is kept when every thing is judged.
@@ -672,7 +676,9 @@ uv run semantic-agent alignment export a-3f9a1c0b72 --to cmt-conference.rdf     
 
 Every pair that was not rejected is written, with its confidence. `--accepted-only` writes
 the pairs you accepted alone. `--with-rejected` keeps the rejected ones in an SSSOM table,
-marked `Not`; the OAEI's form has no such mark. A file that exists is replaced only with
+marked `Not`; the OAEI's form has no such mark. `--same-only` writes the pairs that mean the
+same and leaves the narrower and broader ones out, for a file that is to hold equivalences
+alone; the command says how many it left out. A file that exists is replaced only with
 `--force`, and an export is never written over a file of an ontology. Neither the alignment
 nor an ontology is changed.
 

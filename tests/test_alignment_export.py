@@ -437,6 +437,56 @@ def test_accepted_only_writes_the_accepted_pairs_alone(tmp_path: Path) -> None:
     assert [row["subject_id"] for row in rows] == ["cmt:Author"]
 
 
+def test_same_only_writes_the_pairs_that_mean_the_same_alone(tmp_path: Path) -> None:
+    workspace = a_project(tmp_path)
+    alignment = an_alignment(workspace)  # one the same, one narrower, one broader
+
+    code, output = export(workspace, alignment, "out.tsv", "--same-only")
+    _code, in_the_oaei_form = export(workspace, alignment, "out.rdf", "--same-only")
+
+    assert code == 0
+    assert output.endswith(
+        "1 pair to " + str(tmp_path / "out.tsv") + ", as an SSSOM table; "
+        "2 left out (narrower or broader)\n"
+    )
+    _head, rows = table_of(tmp_path / "out.tsv")
+    assert [(row["subject_id"], row["predicate_id"]) for row in rows] == [
+        ("cmt:Author", "skos:exactMatch")
+    ]
+    # The OAEI's form: one cell, with "=".
+    assert "2 left out (narrower or broader)" in in_the_oaei_form
+    written = (tmp_path / "out.rdf").read_text(encoding="utf-8")
+    assert written.count("<Cell>") == 1
+    assert "<relation>=</relation>" in written
+
+
+def test_same_only_says_apart_what_was_rejected_and_what_was_not_the_same(tmp_path: Path) -> None:
+    workspace = a_project(tmp_path)
+    pairs = [*THREE_PAIRS, NewPair(source=CMT + "writePaper", target=CONFERENCE + "contributes")]
+    # The four pairs: the same, narrower, broader, the same. The last is rejected.
+    alignment = decided(
+        workspace, an_alignment(workspace, pairs), "proposed", "proposed", "proposed", "rejected"
+    )
+
+    _code, output = export(workspace, alignment, "out.tsv", "--same-only")
+
+    assert output.endswith("; 3 left out (1 rejected, 2 narrower or broader)\n")
+
+
+def test_same_only_is_refused_where_no_pair_means_the_same(tmp_path: Path) -> None:
+    workspace = a_project(tmp_path)
+    alignment = an_alignment(workspace, THREE_PAIRS[1:])  # narrower and broader only
+
+    code, output = export(workspace, alignment, "out.tsv", "--same-only")
+
+    assert code == 1
+    assert output == (
+        f"Error: nothing to write: none of the 2 pair(s) of {alignment.id} that would be "
+        "written means the same; leave --same-only out to write them\n"
+    )
+    assert not (tmp_path / "out.tsv").exists()
+
+
 def test_the_options_about_pairs_are_refused_where_they_cannot_be(tmp_path: Path) -> None:
     workspace = a_project(tmp_path)
     alignment = an_alignment(workspace)
@@ -968,6 +1018,7 @@ def test_the_tool_reaches_outside_the_project_so_it_asks_and_is_not_run_where_no
         "to",
         "accepted_only",
         "with_rejected",
+        "same_only",
         "force",
     }
 

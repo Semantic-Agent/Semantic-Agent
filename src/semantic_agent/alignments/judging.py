@@ -18,9 +18,12 @@ kind of judgment (``_judge_one``):
 **From judgments to an alignment.** ``match_by_judgments`` is the last
 step of the fixed run (``alignment match A B --method judgments``): the
 candidates by words, a judgment for every thing that has candidates, and
-then this. It keeps a pair where the model chose a candidate as the same;
-gives each thing of the second ontology to one thing of the first only,
-the one whose pair is the stronger; and keeps the pairs as an alignment.
+then this. It keeps a pair where the model chose a candidate: as the
+same, as narrower or as broader. Of the "same" pairs it gives each thing
+of the second ontology to one thing of the first only, the one whose pair
+is the stronger; narrower and broader pairs stand beside them, however
+many point at one thing. Asked for "same only", it leaves those two
+relations out. Then it keeps the pairs as an alignment.
 The order of these steps is written in code: no model decides what is
 done next.
 
@@ -90,6 +93,7 @@ from semantic_agent.alignments.model import (
     BY_A_JUDGMENT_NOT_SURE,
     BY_JUDGMENTS,
     SIGN_OF,
+    Relation,
     confidence_of,
 )
 from semantic_agent.ontology.card import card_of
@@ -156,7 +160,7 @@ class JudgedThing:
 
     # The IRI of the candidate the model chose; None if it chose none.
     partner: str | None
-    relation: str  # "same", "narrower" or "broader"
+    relation: Relation  # "same", "narrower" or "broader"
     sure: bool
     confidence: float  # the model's own number; kept, and not used
     reason: str
@@ -484,49 +488,61 @@ class Matched:
     alignment: Alignment | None
 
     not_sure: int  # pairs that were kept though the model was not sure
-    # Things for which the model chose a candidate as narrower or broader:
-    # counted, and not kept as pairs. The judgments hold them.
-    narrower_or_broader: int
+    # Things for which the model chose a candidate as narrower or broader,
+    # and which were left out because only "same" pairs were asked for.
+    # The judgments hold them. 0 where all three relations are kept.
+    left_out: int
     # Things that chose a candidate another thing has a stronger pair with:
     # each as the thing, the candidate, and the thing that kept it.
     lost: tuple[tuple[str, str, str], ...]
 
 
 def match_by_judgments(
-    workspace: Workspace, candidates: Candidates, judging: Judging, *, created_by: str
+    workspace: Workspace,
+    candidates: Candidates,
+    judging: Judging,
+    *,
+    created_by: str,
+    same_only: bool = False,
 ) -> Matched:
-    """Keep as an alignment the pairs that a model chose, one partner each.
+    """Keep as an alignment the pairs that a model chose.
 
     ``judging`` is what the model answered about ``candidates``, with
     every thing judged (nothing left by the limit).
 
-    * A pair is kept where the model chose a candidate as the same. A
-      candidate chosen as narrower or broader is counted and not kept.
+    * A pair is kept where the model chose a candidate, with the relation
+      it chose: same, narrower or broader. With ``same_only`` a candidate
+      chosen as narrower or broader is counted and not kept.
     * How the pair was found says what speaks for it, and that sets its
       confidence (``confidence_of``): the model is sure and the pair is
       also an easy one by words; the model is sure; the model is not sure.
-    * Where two things chose the same candidate, the stronger pair keeps
-      it: the higher confidence, and of two with the same confidence the
-      one whose candidate has the higher score by words.
+      Equal names speak for "same" only: a narrower or broader pair is
+      never found "by a judgment and equal names".
+    * One partner each, among the "same" pairs: where two things chose the
+      same candidate as the same, the stronger pair keeps it: the higher
+      confidence, and of two with the same confidence the one whose
+      candidate has the higher score by words. Narrower and broader pairs
+      do not compete: several things can be narrower than one thing.
 
     Raises:
         AlignmentError: if a pair is not good. Then nothing is kept.
     """
 
-    # (a pair to keep, how strong it is) for each thing with a partner
+    # (a pair to keep, how strong it is) for each thing with a partner,
+    # in the order the things were judged
     chosen: list[tuple[NewPair, tuple[float, float]]] = []
-    not_same = 0
+    left_out = 0
     for thing in judging.judged:
         if thing.partner is None:
             continue
-        if thing.relation != "same":
-            not_same += 1
+        if thing.relation != "same" and same_only:
+            left_out += 1
             continue
         its_candidates = candidates.of(thing.iri)
         assert its_candidates is not None  # (it was judged, so it has candidates)
         if not thing.sure:
             found_by = BY_A_JUDGMENT_NOT_SURE
-        elif its_candidates.easy == thing.partner:
+        elif thing.relation == "same" and its_candidates.easy == thing.partner:
             found_by = BY_A_JUDGMENT_AND_EQUAL_NAMES
         else:
             found_by = BY_A_JUDGMENT
@@ -534,7 +550,7 @@ def match_by_judgments(
         pair = NewPair(
             source=thing.iri,
             target=thing.partner,
-            relation="same",
+            relation=thing.relation,
             found_by=found_by,
             based_on=thing.judgment,
             reason=thing.reason,
@@ -542,17 +558,24 @@ def match_by_judgments(
         )
         chosen.append((pair, (confidence_of(found_by), score)))
 
-    # One partner each: of the pairs with the same target, the strongest stays.
+    # One partner each, among the "same" pairs: of those with the same
+    # target, the strongest stays.
     strongest: dict[str, tuple[NewPair, tuple[float, float]]] = {}
     for pair, strength in chosen:
+        if pair.relation != "same":
+            continue
         held = strongest.get(pair.target)
         if held is None or strength > held[1]:
             strongest[pair.target] = (pair, strength)
-    pairs = [pair for pair, _strength in chosen if strongest[pair.target][0] is pair]
+
+    def is_kept(pair: NewPair) -> bool:
+        return pair.relation != "same" or strongest[pair.target][0] is pair
+
+    pairs = [pair for pair, _strength in chosen if is_kept(pair)]
     lost = tuple(
         (pair.source, pair.target, strongest[pair.target][0].source)
         for pair, _strength in chosen
-        if strongest[pair.target][0] is not pair
+        if not is_kept(pair)
     )
 
     alignment = None
@@ -574,7 +597,7 @@ def match_by_judgments(
     matched = Matched(
         alignment=alignment,
         not_sure=sum(1 for pair in pairs if pair.found_by == BY_A_JUDGMENT_NOT_SURE),
-        narrower_or_broader=not_same,
+        left_out=left_out,
         lost=lost,
     )
     # An alignment was kept, or it was decided that there is none to keep:
@@ -583,14 +606,20 @@ def match_by_judgments(
         way: sum(1 for pair in pairs if pair.found_by == way)
         for way in (BY_A_JUDGMENT_AND_EQUAL_NAMES, BY_A_JUDGMENT, BY_A_JUDGMENT_NOT_SURE)
     }
+    by_relation = {
+        relation: sum(1 for pair in pairs if pair.relation == relation)
+        for relation in ("same", "narrower", "broader")
+    }
     log.debug(
-        "matched '%s' with '%s' by judgments: %d pair(s) (%s); %d chosen as narrower or "
-        "broader and not kept; %d lost their partner to a stronger pair; %s",
+        "matched '%s' with '%s' by judgments: %d pair(s) (%s; %s); %d chosen as narrower or "
+        "broader and left out%s; %d lost their partner to a stronger pair; %s",
         candidates.source,
         candidates.target,
         len(pairs),
+        ", ".join(f"{count} {relation}" for relation, count in by_relation.items()),
         ", ".join(f"{count} {way}" for way, count in by_way.items()),
-        not_same,
+        left_out,
+        ", since only 'same' pairs were asked for" if same_only else "",
         len(lost),
         f"kept as {alignment.id}" if alignment is not None else "nothing was kept",
     )
