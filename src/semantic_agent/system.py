@@ -122,6 +122,7 @@ DEFAULT_SYSTEM_CONFIG = f"""\
 # outline_classes = 150 # how much of each class hierarchy agents are shown up front
 # auto_memory = false   # true: the assistant may ask by itself to verify a block
 # judge_model = "claude" # which model makes judgments; without it, the model of agents
+# judge_effort = "high" # how hard that model thinks for a judgment; without it, its own level
 # max_judgments = 50    # how many new judgments one call of 'alignment judge' may make
 # max_questions = 20    # how many questions an agent may put to the judge in one run
 

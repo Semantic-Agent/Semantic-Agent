@@ -551,8 +551,10 @@ class Person: = Person  sure  "The top class of people in both."  (j-0b7d5a11c3)
   second call goes on from there. `--max-judgments N` changes the number for a call, and
   `max_judgments` under `[agents]` in the settings changes the usual one.
 - **Which model judges:** the one named with `--model`; else the line `judge_model` under
-  `[agents]`, for instance a cheaper model; else the model of agents. `--effort` says how hard
-  it thinks for this call.
+  `[agents]`, for instance a cheaper model; else the model of agents.
+- **How hard it thinks:** the level named with `--effort`, for this call; else the line
+  `judge_effort` under `[agents]`; else the level of the model's own table. With `judge_effort
+  = "high"` the same model can judge at a higher level than the one agents work at.
 - A thing with no candidate is not asked about, and no alignment is kept: keep the pairs you
   want with `alignment save`.
 - It takes a part of either ontology, as `alignment candidates` does.
@@ -577,8 +579,8 @@ semantic-agent alignment judge cmt conference Author --with Regular_author --wit
 An assistant has this as the tool `judge_pairs`: a second opinion on pairs it cannot decide by
 itself. It asks at most ten questions in a call, and gives its doubt in a sentence with each.
 The answer is advice: the assistant decides, and keeps its pairs itself. Which model judges and
-how hard it thinks are yours to say, in the settings or with the options of the command; the
-assistant cannot choose them.
+how hard it thinks are yours to say, in the settings (`judge_model`, `judge_effort`) or with
+the options of the command; the assistant cannot choose them.
 
 ### Matching with a model, in one command
 
@@ -1038,6 +1040,10 @@ uv run semantic-agent chat
 answers, takes and writes blocks, and proposes changes. The first line says which model is
 used and where the conversation will be sent.
 
+`chat --model NAME` starts with another of your models, and `chat --effort LEVEL` with that
+level of effort from the first message on, as `/effort LEVEL` sets it inside the chat. A level
+the model does not take is refused before the chat starts.
+
 If your settings declare several models and `[agents]` names none of them, the chat starts
 without a model. The `/` commands work at once. A message is not sent anywhere until you
 have chosen a model with `/model NAME`; `/save` then keeps it for next time. `agent run` has
@@ -1288,6 +1294,8 @@ max_steps = 24
 max_seconds = 600
 outline_classes = 150  # how much of each class hierarchy agents are shown up front
 auto_memory = false    # true: the assistant may ask by itself to verify a block
+judge_model = "local"  # which model makes judgments; without it, the model of agents
+judge_effort = "high"  # how hard it thinks for a judgment; without it, its own level
 ```
 
 A vLLM server must be started with tool calling switched on, for example

@@ -473,8 +473,10 @@ def _the_judge(
     """Find the model that makes judgments, and what a judgment needs of it.
 
     Which model: the one named for this call; else the one the settings name
-    for judgments (``judge_model``); else the model of agents. ``effort`` is
-    how hard it thinks in this call, or None for the level of its table.
+    for judgments (``judge_model``); else the model of agents. How hard it
+    thinks: ``effort``, the level named for this call; else the one the
+    settings name for judgments (``judge_effort``); else the level of the
+    model's own table.
 
     Returns the model's name, the effort it runs with, the model in words
     for the line that says where things are sent, the provider, and the
@@ -490,12 +492,14 @@ def _the_judge(
     from semantic_agent.agents.providers import provider_for
 
     workspace = context.workspace
-    name, config = model_to_run(
-        workspace,
-        model or workspace.settings.agents.judge_model,
-        effort,
-        word=context.words(for_a_person="--effort", for_a_model="effort"),
-    )
+    settings = workspace.settings.agents
+    # A level that the model does not take is refused in the words of
+    # whoever named it: the option or argument of this call, or the settings.
+    word = context.words(for_a_person="--effort", for_a_model="effort")
+    if effort is None and settings.judge_effort is not None:
+        effort = settings.judge_effort
+        word = "judge_effort in the settings"
+    name, config = model_to_run(workspace, model or settings.judge_model, effort, word=word)
     return (
         name,
         config.effort,

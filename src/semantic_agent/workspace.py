@@ -196,6 +196,7 @@ port = {DEFAULT_MANAGED_PORT}
 # outline_classes = 150 # how much of each class hierarchy agents are shown up front
 # auto_memory = false   # true: the assistant may ask by itself to verify a block
 # judge_model = "claude" # which model makes judgments; without it, the model of agents
+# judge_effort = "high" # how hard that model thinks for a judgment; without it, its own level
 # max_judgments = 50    # how many new judgments one call of 'alignment judge' may make
 # max_questions = 20    # how many questions an agent may put to the judge in one run
 
@@ -1107,6 +1108,11 @@ def _rows_about_agents(settings: Settings) -> list[Row]:
             "judge_model",
             agents.judge_model or "not set (the model of agents is used)",
             settings.origins["agents.judge_model"],
+        ),
+        (
+            "judge_effort",
+            agents.judge_effort or "not set (the level of the judge's model is used)",
+            settings.origins["agents.judge_effort"],
         ),
         ("max_judgments", str(agents.max_judgments), settings.origins["agents.max_judgments"]),
         ("max_questions", str(agents.max_questions), settings.origins["agents.max_questions"]),

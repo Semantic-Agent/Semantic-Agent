@@ -1036,6 +1036,34 @@ def test_a_chat_says_at_its_start_which_tools_are_switched_off(
     ) in result.output.splitlines()
 
 
+def test_a_chat_can_be_started_with_an_effort(
+    workspace: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    made_with: list[object] = []
+
+    def make(config: object, *, report: object) -> ScriptedProvider:
+        made_with.append(config)
+        return ScriptedProvider([says("Hello.")])
+
+    monkeypatch.setattr("semantic_agent.agents.chat.provider_for", make)
+    start = ["chat", "--by", "ann", "--project", str(workspace.root)]
+
+    with_a_level = runner.invoke(app, [*start, "--effort", "high"], input="Hi\n/quit\n")
+    not_a_level = runner.invoke(app, [*start, "--effort", "minimal"], input="/quit\n")
+
+    # The first line names the level, and the model is made with it.
+    assert (
+        "Semantic Agent chat · model 'claude' (claude-opus-5-5, at Anthropic), effort high"
+        in with_a_level.output
+    )
+    assert made_with[0].effort == "high"  # type: ignore[attr-defined]
+    # A level the model does not take is refused before the chat starts.
+    assert not_a_level.exit_code == 1
+    assert "--effort is one of: " in not_a_level.output
+    assert "'minimal' is not a level of 'claude'" in not_a_level.output
+    assert len(made_with) == 1
+
+
 def test_the_chat_command(workspace: Workspace, monkeypatch: pytest.MonkeyPatch) -> None:
     model = ScriptedProvider([says("Hello, I can help with the library ontology.")])
     monkeypatch.setattr("semantic_agent.agents.chat.provider_for", lambda _config, *, report: model)

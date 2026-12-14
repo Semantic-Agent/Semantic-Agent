@@ -44,6 +44,7 @@ from rich.text import Text
 
 from semantic_agent.agents import AGENTS, Limits, RunStore
 from semantic_agent.agents.chat import ChatIO, ChatSession, CommandRun, latest_chat
+from semantic_agent.agents.describe import model_to_run
 from semantic_agent.cli_common import (
     ByName,
     ProfileOfTheRun,
@@ -227,6 +228,17 @@ def chat(
         str | None,
         typer.Option("--model", help="One of the declared models, by name."),
     ] = None,
+    effort: Annotated[
+        str | None,
+        typer.Option(
+            "--effort",
+            metavar="LEVEL",
+            help="How hard the model thinks, from the start of the chat: low, medium, high, "
+            "xhigh or max; for a model at OpenAI or on a server of your own also none and "
+            "minimal; for the codex program also ultra. Left out: what the model's settings "
+            "say. In the chat, /effort changes it.",
+        ),
+    ] = None,
     continue_: Annotated[
         bool,
         typer.Option("--continue", "-c", help="Go on with the most recent chat of the workspace."),
@@ -259,6 +271,10 @@ def chat(
     io = terminal_io(plain, read_line)
 
     try:
+        if effort is not None:
+            # A level the model does not take is refused before the chat
+            # starts, as 'agent run --effort' refuses it.
+            model_to_run(ws, model, effort, word="--effort")
         session = ChatSession(
             ws,
             AGENTS["assistant"],
@@ -266,6 +282,7 @@ def chat(
             io,
             person=person_name(ws, by),
             model_name=model,
+            effort=effort,
             limits=Limits(
                 max_steps=ws.settings.agents.max_steps,
                 max_seconds=ws.settings.agents.max_seconds,
@@ -285,7 +302,10 @@ def chat(
         io.show(f"Semantic Agent chat · {session.how_to_choose_a_model()}")
     else:
         where = config.location
-        io.show(f"Semantic Agent chat · model '{session.model_name}' ({config.model}, at {where})")
+        told = f"Semantic Agent chat · model '{session.model_name}' ({config.model}, at {where})"
+        if effort is not None:
+            told += f", effort {effort}"
+        io.show(told)
         # A model whose key is not in the shell: the chat starts all the
         # same, and says which variable is missing. (The first message
         # would fail with the provider's own words.)

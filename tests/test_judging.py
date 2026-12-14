@@ -1028,3 +1028,72 @@ def test_a_person_at_the_terminal_has_no_allowance(
 
         assert code == 0
         assert "are left" not in lines[-1]
+
+
+# ----- the effort of the judge, from the settings ----------------------------------------
+
+
+@pytest.fixture
+def a_judge_that_thinks_hard(project: Path) -> Path:
+    """The project, with the judge's effort set to "high" in its settings."""
+
+    write_manifest(project, MANIFEST + '\n[agents]\njudge_effort = "high"\n')
+    return project
+
+
+def test_the_settings_can_say_how_hard_the_judge_thinks(
+    a_judge_that_thinks_hard: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    model = the_model_is(monkeypatch, [THE_SAME])
+
+    code, lines = judge(a_judge_that_thinks_hard, "Reviewer", "--with", "Referee")
+
+    # No --effort was typed: the level is the one of the settings.
+    assert code == 0
+    assert lines[0] == (
+        "Judging with model 'claude' (claude-opus-5-5, at Anthropic), effort high: 1 question."
+    )
+    assert model.made_with[0].effort == "high"  # type: ignore[attr-defined]
+    (judgment,) = JudgmentStore(Workspace.load(a_judge_that_thinks_hard).judgments_dir).all()
+    assert judgment.effort == "high"
+    # 'config' lists the setting.
+    listed = runner.invoke(app, ["config", "--project", str(a_judge_that_thinks_hard)]).output
+    assert any(line.split()[:2] == ["judge_effort", "high"] for line in listed.splitlines())
+
+
+def test_an_effort_named_for_one_call_holds_in_place_of_the_settings(
+    a_judge_that_thinks_hard: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    model = the_model_is(monkeypatch, THREE_ANSWERS)
+
+    _code, lines = judge(a_judge_that_thinks_hard, "--effort", "low")
+
+    assert "effort low" in lines[0]
+    assert model.made_with[0].effort == "low"  # type: ignore[attr-defined]
+
+
+def test_an_agent_that_asks_the_judge_gets_the_effort_of_the_settings(
+    a_judge_that_thinks_hard: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # An agent cannot name an effort for its question: the settings decide.
+    model = the_model_is(monkeypatch, [THE_SAME])
+
+    result = ask_in_a_run(a_judge_that_thinks_hard, ABOUT_REVIEWER)
+
+    assert result.ok
+    assert model.made_with[0].effort == "high"  # type: ignore[attr-defined]
+
+
+def test_a_level_of_the_settings_that_the_model_does_not_take_is_refused_by_its_name(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # "minimal" is a level of a model at OpenAI, and not one of Claude's.
+    write_manifest(project, MANIFEST + '\n[agents]\njudge_effort = "minimal"\n')
+    model = the_model_is(monkeypatch, [])
+
+    code, lines = judge(project, "Reviewer", "--with", "Referee")
+
+    assert code == 1
+    assert lines[-1].startswith("Error: judge_effort in the settings is one of: ")
+    assert lines[-1].endswith("; 'minimal' is not a level of 'claude'")
+    assert model.sent == []

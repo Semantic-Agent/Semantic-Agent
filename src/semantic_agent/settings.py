@@ -138,6 +138,10 @@ class StrictModel(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
 
+# Every level an effort can have, whatever the kind of model. Which of them
+# one model takes is said by ``ModelConfig.efforts``.
+Effort = Literal["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]
+
 # The levels of ``effort``, from the least thinking to the most. Claude takes
 # five, and so does the ``claude`` program. A model at OpenAI, or on a
 # server that speaks OpenAI's protocol, takes those and two below them;
@@ -201,9 +205,7 @@ class ModelConfig(StrictModel):
     # ChatGPT plan's has this setting, and not all with the same levels (see
     # ``efforts`` below). Leave out for the model's own default: nothing is
     # sent then, and a program is handed no level.
-    effort: Literal["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"] | None = (
-        None
-    )
+    effort: Effort | None = None
 
     # The most one reply may be, in tokens. Leave out for the usual choice:
     # 32000 for Anthropic (Claude's thinking counts towards it), and the
@@ -386,6 +388,13 @@ class AgentsConfig(StrictModel):
     # of the [models] tables, for instance a cheaper one. Leave out for the
     # model agents use.
     judge_model: Name | None = None
+
+    # How hard the model that makes judgments thinks: one of the levels it
+    # takes. Leave out for the level of that model's own table. With it the
+    # same model can answer an agent's doubt at a higher level than the
+    # agent itself works at. An effort named for one call (--effort) holds
+    # in place of it.
+    judge_effort: Effort | None = None
 
     # How many new judgments one call of judge_candidates may make. A judgment is
     # one request to a model; an answer that is kept already does not count.
