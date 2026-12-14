@@ -1,4 +1,4 @@
-"""Tests for subsumption: ``subsumption NAME X Y`` and the tool ``judge_subsumption``.
+"""Tests for subsumption: ``subsumption judge NAME X Y`` and the tool ``judge_subsumption``.
 
 The question is what one class of an ontology is to another: subclass,
 superclass, equivalent, or neither. What the ontology states is answered
@@ -100,9 +100,9 @@ def the_model_is(monkeypatch: pytest.MonkeyPatch, replies: list[object]) -> Scri
 
 
 def subsumption(project: Path, *words: str) -> tuple[int, list[str]]:
-    """Run ``semantic-agent subsumption cmt WORDS``; return the status and the lines."""
+    """Run ``semantic-agent subsumption judge cmt WORDS``; return the status and the lines."""
 
-    result = runner.invoke(app, ["subsumption", "cmt", *words, "--project", str(project)])
+    result = runner.invoke(app, ["subsumption", "judge", "cmt", *words, "--project", str(project)])
     return result.exit_code, result.output.splitlines()
 
 
@@ -369,7 +369,7 @@ def test_the_tool_has_its_command_and_its_place() -> None:
     tool = default_registry().find("judge_subsumption")
 
     assert tool is not None
-    assert (tool.group, tool.effect, tool.command) == ("ontology", "write", "subsumption")
+    assert (tool.group, tool.effect, tool.command) == ("ontology", "write", "subsumption judge")
     # Free in every mode: a specialist's run has nobody to ask.
     assert [level_of(tool, mode) for mode in MODES] == ["free", "free", "free"]
     # The assistant has it. Another chat program is not offered it.
@@ -403,8 +403,8 @@ def test_the_command_can_be_typed_after_a_slash_in_a_chat(
         run_command=run_command_in_chat,  # as the terminal's chat has it
     )
 
-    chat.handle("/subsumption cmt Co_author Author")
-    chat.handle("/subsumption cmt Author Person")
+    chat.handle("/subsumption judge cmt Co_author Author")
+    chat.handle("/subsumption judge cmt Author Person")
 
     text = "\n".join(shown)
     assert 'class Co_author: subclass of Author  sure  "A co-author is an author."' in text
@@ -412,9 +412,11 @@ def test_the_command_can_be_typed_after_a_slash_in_a_chat(
 
 
 def log_of(project: Path, *words: str) -> str:
-    """Run ``subsumption cmt WORDS`` with ``--debug``, and return the log it wrote."""
+    """Run ``subsumption judge cmt WORDS`` with ``--debug``, and return the log it wrote."""
 
-    runner.invoke(app, ["--debug", "subsumption", "cmt", *words, "--project", str(project)])
+    runner.invoke(
+        app, ["--debug", "subsumption", "judge", "cmt", *words, "--project", str(project)]
+    )
     logs = sorted(
         (project / ".semantic-space" / "cache" / "logs").glob("*.log"),
         key=lambda file: file.stat().st_mtime_ns,

@@ -545,6 +545,10 @@ ASSISTANT = Agent(
         # What one class of an ontology is to another: subclass, superclass,
         # equivalent or neither, by statement or by a model's judgment.
         "judge_subsumption",
+        # The subclass statements an ontology may lack: the candidate pairs
+        # by words, and a proposal for each statement a model is sure of.
+        "find_subsumption_candidates",
+        "propose_subsumptions",
         # Writing an alignment as a file for others: a file is written where
         # the call says, so it is asked for, as the export of an ontology is.
         "export_alignment",

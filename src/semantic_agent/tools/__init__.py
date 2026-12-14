@@ -10,7 +10,8 @@ The files in this folder:
 * ``registry.py``        Tool, ToolContext, ToolResult, ToolRegistry
 * ``levels.py``          whether an assistant may call a tool by itself, in each mode
 * ``ontology_tools.py``  look at an ontology: list, search, describe, schema, inspect
-* ``subsumption_tools.py``  what one class is to another: by statement, or by a model's judgment
+* ``subsumption_tools.py``  what one class is to another, by statement or by a model's
+                            judgment; the subclass statements an ontology may lack
 * ``block_tools.py``     take and read blocks, the recorded pieces of an ontology
 * ``proposal_tools.py``  propose changes: add, remove, replace; read proposals
 * ``memory_tools.py``    read long-term memory, the endpoint

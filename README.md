@@ -397,13 +397,23 @@ A running endpoint keeps the old statements until you run `endpoint up` again.
 
 ## Subsumption: what one class is to another
 
-`subsumption` says what one class of an ontology is to another: subclass of it, superclass of
-it, equivalent to it, or neither.
+Three commands, for one ontology:
+
+| Command | What it does | Asks a model |
+|---|---|---|
+| `subsumption judge NAME X Y` | says what the class X is to the class Y | only where the ontology does not state it |
+| `subsumption candidates NAME` | lists the pairs in which the first class may be a subclass of the second, by their words | no |
+| `subsumption propose NAME` | judges every candidate, and proposes each subclass statement that comes of it | yes, about every candidate |
+
+### What one class is to another
+
+`subsumption judge` says what one class of an ontology is to another: subclass of it,
+superclass of it, equivalent to it, or neither.
 
 ```bash
-uv run semantic-agent subsumption people Author Person
-uv run semantic-agent subsumption people Co_author Author
-uv run semantic-agent subsumption people Co_author Author --model claude:claude-haiku-5-5 --effort high
+uv run semantic-agent subsumption judge people Author Person
+uv run semantic-agent subsumption judge people Co_author Author
+uv run semantic-agent subsumption judge people Co_author Author --model claude:claude-haiku-5-5 --effort high
 ```
 
 ```
@@ -421,12 +431,86 @@ class Co_author: subclass of Author  sure  "A co-author is an author of a paper.
   again.
 - **Which model, and how hard it thinks:** `--model` and `--effort`; else `judge_model` and
   `judge_effort` under `[agents]`; else the model of agents and its own level.
-- **Nothing is proposed and nothing is changed.** To add a statement, propose it (`propose
-  add`).
+- **Nothing is proposed and nothing is changed.**
 
 An assistant has it as the tool `judge_subsumption`, for up to ten pairs in a call. It is free
 in every mode. The assistant cannot choose the model or the effort, and another chat program
 that uses the tools through MCP is not offered it.
+
+### Subclass statements an ontology may lack
+
+An ontology often names a narrower class by adding a word to the name of a broader one:
+"Early Bronze age" and "Bronze age". Where it does so and states no subclass relation between
+the two, a statement may be missing. `subsumption candidates` lists such pairs, and asks no
+model:
+
+```bash
+uv run semantic-agent subsumption candidates periods
+uv run semantic-agent subsumption candidates periods --root Bronze_age
+```
+
+```
+periods: 3 pairs in which the first class may be a subclass of the second, by their words
+class Early_Bronze_age: Bronze_age
+class Early_Bronze_age_I: Bronze_age, Early_Bronze_age
+```
+
+- **A pair is a candidate** where every word of a name or label of the second class is among
+  the words of a name or label of the first, and that name of the first has more words.
+- **A pair the ontology settles already is left out:** one class above the other, also
+  through classes in between, or the two declared equivalent or disjoint.
+- **A part of the ontology:** `--root CLASS` for a class and its descendants, `--block ID` for
+  the classes a block is about. A pair belongs to a part where both its classes do.
+
+`subsumption propose` puts every candidate to a model, as `subsumption judge` does, and makes
+a proposal for each subclass statement that comes of it:
+
+```bash
+uv run semantic-agent subsumption propose periods
+uv run semantic-agent subsumption propose periods --root Bronze_age --model claude:claude-haiku-5-5 --effort high
+```
+
+```
+Judging with model 'claude' (claude-haiku-5-5, at Anthropic): at most 50 new judgments.
+  1 of 3  class Early_Bronze_age: subclass of Bronze_age  sure  "An early Bronze age is a Bronze age."  (j-0a1b2c3d4e)
+  2 of 3  class Early_Bronze_age_I: subclass of Bronze_age  sure  "It lies within the Bronze age."  (j-2b3c4d5e6f)
+  3 of 3  class Early_Bronze_age_I: subclass of Early_Bronze_age  sure  "It is its first part."  (j-5f6a7b8c9d)
+periods: 3 pairs judged, 0 answers were kept already; 3 subclass statements, 1 of them left out as following from others; 0 equivalent and 0 not sure, not proposed; 0 neither
+2 proposals were made, each of one statement:
+  p-3f9a1c0b72  class Early_Bronze_age: subclass of Bronze_age  (j-0a1b2c3d4e)
+  p-8d2e4f6a1c  class Early_Bronze_age_I: subclass of Early_Bronze_age  (j-5f6a7b8c9d)
+Nothing has been changed yet. See them with 'semantic-agent proposal list'; accept or reject each with 'semantic-agent proposal accept ID' or 'semantic-agent proposal reject ID'.
+```
+
+- **Each answer is shown as it comes,** in full and with its place among the pairs: what the
+  first class is to the second, whether the model is sure, its sentence of reason, and the id
+  of the judgment. So you see how far a long run is, and how the model reasons. An answer that
+  was kept, for which nothing is sent, is marked `(kept already)`.
+- **One proposal for each statement,** so that you accept the right ones and reject the wrong
+  ones. Its note names the command, the judgment it rests on, and the model's sentence of
+  reason. Nothing in the ontology changes until you accept one.
+- **Which answers become a statement:** "subclass" and "superclass", where the model is sure;
+  the second is a statement in the other direction. A pair it judged equivalent, or was not
+  sure of, is named in the result and not proposed.
+- **A statement that follows from the others is left out.** Of `Early_Bronze_age_I` below
+  `Early_Bronze_age` and below `Bronze_age`, only the first is proposed: the second follows
+  once `Early_Bronze_age` is below `Bronze_age`.
+- **The statement is written in the ontology's own vocabulary:** `skos:broader` between two
+  SKOS concepts, `rdfs:subClassOf` between every other two classes.
+- **A limit on what one call costs:** at most `max_judgments` new judgments (50 unless you set
+  it under `[agents]`; `--max-judgments` for one call). A call that reaches the limit keeps
+  its judgments and proposes nothing yet: run it again to go on. Only when every candidate is
+  judged can a statement that follows from the others be left out.
+- **Run again, it proposes nothing twice.** A statement that an earlier proposal holds, one
+  that still waits or one that you rejected, is not proposed again; the result names it. A
+  statement you accepted is in the ontology, and its pair is no candidate any more.
+- **Which model, and how hard it thinks:** as for `subsumption judge`. `--anew` asks the model
+  again about every candidate, which has to fit into the one call.
+
+An assistant has the two as the tools `find_subsumption_candidates` and
+`propose_subsumptions`, both free in every mode. It cannot choose the model, the effort or
+the limit of `propose_subsumptions`, and another chat program that uses the tools through MCP
+is offered `find_subsumption_candidates` only.
 
 ## Alignments
 

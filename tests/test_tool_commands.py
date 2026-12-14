@@ -127,8 +127,10 @@ def test_how_many_commands_are_in_each_place_today() -> None:
     # with its tool. "models" and "models init" came on 11 December 2026,
     # without a tool. "alignment candidates" and "alignment match" came on
     # 12 December 2026, each with its tool, and "alignment judge" on 13
-    # December, with its. "subsumption" came on 14 December, with its tool.)
-    assert len(commands_of_the_program()) == 59
-    assert len(of_a_tool) == 46
+    # December, with its. "subsumption" came on 14 December, with its tool;
+    # the same day it became "subsumption judge", beside "subsumption
+    # candidates" and "subsumption propose", each with its tool.)
+    assert len(commands_of_the_program()) == 61
+    assert len(of_a_tool) == 48
     assert len(COMMANDS_WITHOUT_A_TOOL) == 13
-    assert len(of_a_tool) + len(COMMANDS_WITHOUT_A_TOOL) == 59
+    assert len(of_a_tool) + len(COMMANDS_WITHOUT_A_TOOL) == 61

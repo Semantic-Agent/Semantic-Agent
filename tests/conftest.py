@@ -13,6 +13,7 @@ pytest also provides fixtures of its own. The one used most here is
 
 import ipaddress
 import os
+import re
 import shutil
 import socket
 from collections.abc import Iterator
@@ -29,6 +30,26 @@ from semantic_agent.endpoints import process as process_module
 from semantic_agent.models_file import models_file_beside
 from semantic_agent.system import HOME_VARIABLE
 from semantic_agent.workspace import MANAGED_HOST, Workspace, manifest_path, write_manifest
+
+# A line of progress, shown while a model judges thing by thing: "  3 of 61  class ...".
+_PROGRESS = re.compile(r"  \d+ of \d+  .*")
+
+
+def progress_in(lines: list[str]) -> list[str]:
+    """Return the lines of progress among what a command printed, in their order."""
+
+    return [line for line in lines if _PROGRESS.fullmatch(line)]
+
+
+def without_progress(lines: list[str]) -> list[str]:
+    """Return what a command printed without its lines of progress.
+
+    A command that asks a model about many things shows a line for each
+    answer as it comes. Most tests are about what the command says at the
+    end; the tests of the progress itself read the lines with ``progress_in``.
+    """
+
+    return [line for line in lines if not _PROGRESS.fullmatch(line)]
 
 
 def write_models_file(root: Path, text: str) -> Path:

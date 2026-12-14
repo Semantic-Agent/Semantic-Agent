@@ -27,7 +27,8 @@ Whoever asks does the two in that order: ``stated`` for each pair, and
 in ``tools/subsumption_tools.py``).
 
 **Nothing is proposed here.** A judgment is kept as a record; turning
-judgments into a proposal to add statements is another step.
+judgments into proposals to add statements is another step
+(``missing_subsumptions.py``).
 
 This file is not read when the package ``ontology`` is: it needs
 ``agents/judge.py``, which reads that package in turn. Whoever uses it
@@ -54,7 +55,7 @@ from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from semantic_agent.agents.judge import judge
+from semantic_agent.agents.judge import judge, judgment_id
 from semantic_agent.ontology.card import card_of
 from semantic_agent.ontology.names import name_in
 from semantic_agent.prompts import read_prompt
@@ -62,7 +63,7 @@ from semantic_agent.prompts import read_prompt
 # Imports under TYPE_CHECKING are only used by the type checker (mypy), not
 # when the program runs.
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Callable, Sequence
 
     from semantic_agent.agents.judge import JudgmentStore
     from semantic_agent.agents.provider import Provider
@@ -227,12 +228,23 @@ def judge_subsumption(
     effort: str | None,
     asked_by: str,
     anew: bool = False,
+    max_new: int | None = None,
+    report: Callable[[int, Subsumed], None] | None = None,
 ) -> list[Subsumed]:
     """Ask a model what the first class of each pair is to the second, in the order given.
 
     Each pair is two IRIs of classes of ``ontology``, and one request to
     the model. Whoever calls this has taken out the pairs the ontology
     states (``stated``): those need no model.
+
+    With ``max_new``, at most that many new judgments are made: an answer
+    that is kept already does not count. A pair beyond the limit is not
+    judged and not among what is returned, so that fewer answers than
+    pairs says the limit was reached.
+
+    ``report`` is called with each answer as it comes, and with the place
+    of its pair among ``pairs``, counted from 1: that is how whoever waits
+    is shown how far the work is (``progress_line``).
 
     Raises:
         JudgmentError: if the model gives no answer of the right form.
@@ -241,13 +253,24 @@ def judge_subsumption(
     """
 
     instructions = read_prompt("judge-subclass")
+    form = WhatItIsTo.model_json_schema()
 
     judged = []
-    for first, second in pairs:
+    made = 0
+    for place, (first, second) in enumerate(pairs, start=1):
+        question = question_about(ontology, hierarchy, first, second)
+        if max_new is not None:
+            # Would this judgment be a new one? Then it counts towards the
+            # limit. (The id is the one `judge` gives it: the same model,
+            # effort, instructions, question and form of an answer.)
+            its_id = judgment_id(provider.model, effort or "", instructions, question, form)
+            is_new = anew or store.find(its_id) is None
+            if is_new and made >= max_new:
+                continue
         answer, record, kept_already = judge(
             provider,
             instructions,
-            question_about(ontology, hierarchy, first, second),
+            question,
             WhatItIsTo,
             store=store,
             model=model,
@@ -256,19 +279,41 @@ def judge_subsumption(
             about=[first, second],
             anew=anew,
         )
-        judged.append(
-            Subsumed(
-                first=first,
-                second=second,
-                relation=answer.relation,
-                sure=answer.sure,
-                confidence=answer.confidence,
-                reason=answer.reason,
-                judgment=record.id,
-                kept_already=kept_already,
-            )
+        one = Subsumed(
+            first=first,
+            second=second,
+            relation=answer.relation,
+            sure=answer.sure,
+            confidence=answer.confidence,
+            reason=answer.reason,
+            judgment=record.id,
+            kept_already=kept_already,
         )
+        judged.append(one)
+        if not kept_already:
+            made += 1
+        if report is not None:
+            report(place, one)
     return judged
+
+
+def progress_line(place: int, of: int, answer: Subsumed, ontology: Ontology) -> str:
+    """Write one answer as a line of progress, for whoever waits while a model judges.
+
+    ``place`` is the place of the pair among the ``of`` pairs of the call.
+    The answer is written in full, as ``subsumption_as_text`` writes it.
+
+    Example::
+
+          3 of 108  class Co_author: subclass of Author  sure  "..."  (j-3f9a1c0b72)
+          4 of 108  class Paper: neither subclass nor superclass of Person  not sure  "..."
+              (j-81c2a0d4e6)  (kept already)                        (all on one line)
+    """
+
+    line = f"  {place} of {of}  {_line_of(answer, ontology)}"
+    if answer.kept_already:
+        line += "  (kept already)"
+    return line
 
 
 def subsumption_as_text(answered: Sequence[Subsumed], ontology: Ontology) -> str:
@@ -280,15 +325,17 @@ def subsumption_as_text(answered: Sequence[Subsumed], ontology: Ontology) -> str
         class Author: subclass of Person  stated in the ontology
     """
 
-    lines = []
-    for one in answered:
-        said = (
-            f"class {name_in(ontology, one.first)}: {IN_WORDS[one.relation]} "
-            f"{name_in(ontology, one.second)}"
-        )
-        if one.how_stated:
-            lines.append(f"{said}  {one.how_stated}")
-        else:
-            sure = "sure" if one.sure else "not sure"
-            lines.append(f'{said}  {sure}  "{one.reason}"  ({one.judgment})')
-    return "\n".join(lines)
+    return "\n".join(_line_of(one, ontology) for one in answered)
+
+
+def _line_of(answer: Subsumed, ontology: Ontology) -> str:
+    """Write what the first class of one pair is to the second, and where the answer is from."""
+
+    said = (
+        f"class {name_in(ontology, answer.first)}: {IN_WORDS[answer.relation]} "
+        f"{name_in(ontology, answer.second)}"
+    )
+    if answer.how_stated:
+        return f"{said}  {answer.how_stated}"
+    sure = "sure" if answer.sure else "not sure"
+    return f'{said}  {sure}  "{answer.reason}"  ({answer.judgment})'

@@ -174,7 +174,7 @@ class PartArguments(Arguments):
     )
 
 
-def _the_part(
+def the_part(
     context: ToolContext,
     ontology: Ontology,
     name: str,
@@ -185,7 +185,9 @@ def _the_part(
     """Return the part of an ontology that a root or a block names; None for the whole.
 
     ``name`` is what the project calls the ontology, and ``which`` says
-    which of the two it is, for the messages: "first" or "second".
+    which ontology it is, for the messages: "the first ontology", "the
+    second ontology", or "the ontology" where a tool works on one
+    (``subsumption_tools.py`` uses this too).
 
     Raises:
         ToolError: if both a root and a block are given; if the root is no
@@ -196,7 +198,7 @@ def _the_part(
     if root is None and block is None:
         return None
     if root is not None and block is not None:
-        msg = f"name a part of the {which} ontology by a root or by a block, not by both"
+        msg = f"name a part of {which} by a root or by a block, not by both"
         raise ToolError(msg)
 
     if root is not None:
@@ -246,12 +248,14 @@ def _the_two_parts(
     for an ontology that is taken whole.
 
     Raises:
-        ToolError: if a part is not named well (see ``_the_part``).
+        ToolError: if a part is not named well (see ``the_part``).
     """
 
-    source_part = _the_part(context, first, source, named.source_root, named.source_block, "first")
-    target_part = _the_part(
-        context, second, target, named.target_root, named.target_block, "second"
+    source_part = the_part(
+        context, first, source, named.source_root, named.source_block, "the first ontology"
+    )
+    target_part = the_part(
+        context, second, target, named.target_root, named.target_block, "the second ontology"
     )
     return source_part, target_part
 
@@ -280,7 +284,7 @@ def find_candidates(context: ToolContext, arguments: FindCandidatesArguments) ->
         AlignmentError: if the two names are the same.
         ToolError: if ``entity`` is no thing of the first ontology, names
             several, or is an individual; or if a part is not named well
-            (see ``_the_part``).
+            (see ``the_part``).
     """
 
     first, second = the_two_ontologies(context.workspace, arguments.source, arguments.target)
@@ -932,7 +936,7 @@ def match_ontologies(context: ToolContext, arguments: MatchOntologiesArguments) 
             that is given.
         AlignmentError: if the two names are the same.
         AgentError: if the model does not take the effort that is asked for.
-        ToolError: if a part is not named well (see ``_the_part``); if an
+        ToolError: if a part is not named well (see ``the_part``); if an
             argument of the method "judgments" is given with the method
             "words"; or if that method is asked for through MCP.
         JudgmentError: if the model gives no answer of the right form.

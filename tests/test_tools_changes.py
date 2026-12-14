@@ -605,6 +605,11 @@ def arguments_for_every_tool(
             "ontology": "library",
             "pairs": [{"entity": "Author", "other": "Person"}],
         },
+        # No two classes of this ontology are a candidate pair by their
+        # words, so the second reaches no model either
+        # (test_missing_subsumptions.py asks one).
+        "find_subsumption_candidates": {"ontology": "library"},
+        "propose_subsumptions": {"ontology": "library"},
         # Never run here, for want of a yes, and there is no alignment to
         # write: no file is written. With one, it is run in
         # test_alignment_export.py.
