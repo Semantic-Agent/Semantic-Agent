@@ -11,7 +11,10 @@ Its instructions are a Markdown file with its name in ``prompts/``.
 
 Some agents are listed here before their tools exist. They name the tools
 they will need, and ``missing_tools`` says which of those are not built
-yet. That way the plan for an agent is visible in the code.
+yet. That way the plan for an agent is visible in the code. An agent whose
+tools are all there may still not be built: what it hands in, and the
+check of that, are still to be written (``is_built``). Such an agent
+cannot be run either.
 
 Which of its tools an agent is given in a project is decided here too
 (``tools_given_to``): those that are built, and that the project's
@@ -54,6 +57,10 @@ class Result(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+class NotBuilt(Result):
+    """The result of an agent that cannot run yet (see ``is_built``)."""
+
+
 # `frozen=True` makes the object read-only after it is created.
 @dataclass(frozen=True)
 class Agent:
@@ -85,6 +92,17 @@ def missing_tools(agent: Agent, registry: ToolRegistry) -> list[str]:
     """Return the tools an agent names that are not built yet."""
 
     return [name for name in agent.tools if registry.find(name) is None]
+
+
+def is_built(agent: Agent) -> bool:
+    """Say whether an agent is written: it has a result of its own, and a check of it.
+
+    An agent that is planned hands in ``NotBuilt``. It may name tools that
+    exist already, and still cannot be run: nothing says yet what it is to
+    hand in, or when that is good enough.
+    """
+
+    return agent.result is not NotBuilt
 
 
 def tools_given_to(agent: Agent, registry: ToolRegistry, switches: Switches) -> ToolRegistry:
@@ -415,12 +433,8 @@ MATCHER = Agent(
 
 
 # ---------------------------------------------------------------------------
-# Agents whose tools are still to be built
+# Agents that are still to be built
 # ---------------------------------------------------------------------------
-
-
-class NotBuilt(Result):
-    """The result of an agent that cannot run yet."""
 
 
 def _never(_context: ToolContext, _run: Run, _result: Result) -> str | None:
@@ -432,7 +446,9 @@ _COMMON = ("list_ontologies", "search_entities", "describe_entity", "get_block_a
 PLACER = Agent(
     name="placer",
     description="Finds where a new concept belongs in an ontology, and proposes to add it.",
-    tools=(*_COMMON, "candidate_parents", "judge_subsumption", "propose_add"),
+    # Its tools are all built. What it is told, what it hands in and how
+    # that is checked are the next step: until then it cannot be run.
+    tools=(*_COMMON, "find_candidate_superclasses", "judge_subsumption", "propose_add"),
     result=NotBuilt,
     check=_never,
 )
@@ -549,6 +565,9 @@ ASSISTANT = Agent(
         # by words, and a proposal for each statement a model is sure of.
         "find_subsumption_candidates",
         "propose_subsumptions",
+        # For a new concept, the classes that may be its superclasses, by
+        # the words of its labels.
+        "find_candidate_superclasses",
         # Writing an alignment as a file for others: a file is written where
         # the call says, so it is asked for, as the export of an ontology is.
         "export_alignment",

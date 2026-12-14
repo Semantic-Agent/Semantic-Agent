@@ -1,11 +1,15 @@
 """The tools about subsumption: what one class of an ontology is to another, and what is missing.
 
-Three tools:
+Four tools:
 
 * ``find_subsumption_candidates``  the pairs of classes of one ontology in
                          which the first may be a subclass of the second, by
                          their words. No model is asked.
                          (``ontology/missing_subsumptions.py``)
+* ``find_candidate_superclasses``  for a new concept, given by its labels:
+                         the classes of one ontology that may be its
+                         superclasses, by its words. No model is asked.
+                         (``ontology/candidate_superclasses.py``)
 * ``judge_subsumption``  for pairs of classes of one ontology: is the first
                          a subclass of the second, a superclass, equivalent
                          to it, or neither? (``ontology/subsumption.py``)
@@ -15,10 +19,11 @@ Three tools:
                          user. The steps are always the same, whatever the
                          model answers.
 
-``find_subsumption_candidates`` only reads. It and ``propose_subsumptions``
-work on a whole ontology or on a part of it: a class with all its
-descendants (``root``), or the classes a block is about (``block``). A pair
-belongs to a part where both its classes do.
+``find_subsumption_candidates`` and ``find_candidate_superclasses`` only
+read. They and ``propose_subsumptions`` work on a whole ontology or on a
+part of it: a class with all its descendants (``root``), or the classes a
+block is about (``block``). A pair belongs to a part where both its classes
+do.
 
 ``judge_subsumption`` answers from the ontology what the ontology states.
 Everything else is asked of a model, which costs money or the user's plan.
@@ -44,8 +49,9 @@ answer is asked again, and the limit of one call are a person's to say
 (``judge_model``, ``judge_effort``, ``max_judgments``).
 
 The terminal commands ``semantic-agent subsumption candidates NAME``,
-``subsumption judge NAME X Y`` and ``subsumption propose NAME`` run these
-tools and print what they give (``cli_subsumption.py``).
+``subsumption superclasses NAME LABEL``, ``subsumption judge NAME X Y`` and
+``subsumption propose NAME`` run these tools and print what they give
+(``cli_subsumption.py``).
 """
 
 from __future__ import annotations
@@ -59,6 +65,11 @@ from pydantic import Field
 from semantic_agent.debug import DETAIL
 from semantic_agent.errors import SemanticAgentError
 from semantic_agent.ontology import OntologyError, read_turtle
+from semantic_agent.ontology.candidate_superclasses import (
+    USUAL_LIMIT,
+    candidate_superclasses,
+    candidate_superclasses_as_text,
+)
 from semantic_agent.ontology.names import name_in
 from semantic_agent.proposals import ProposalStore, propose_add
 from semantic_agent.tools.alignment_tools import the_judge, the_part, who_makes_it
@@ -138,8 +149,10 @@ class _LookedAt:
         return self.part.in_words if self.part is not None else ""
 
 
-def _what_is_looked_at(context: ToolContext, arguments: PartOfOneOntology) -> _LookedAt:
-    """Load the ontology a call names, and find the part of it the call names.
+def _what_is_looked_at(
+    context: ToolContext, name: str, root: str | None, block: str | None
+) -> _LookedAt:
+    """Load the ontology called ``name``, and find the part of it that a root or a block names.
 
     Raises:
         ManifestError: if the project has no ontology of that name.
@@ -150,11 +163,9 @@ def _what_is_looked_at(context: ToolContext, arguments: PartOfOneOntology) -> _L
     from semantic_agent.ontology.hierarchy import hierarchy_of
 
     workspace = context.workspace
-    workspace.require_ontology(arguments.ontology)
-    ontology = workspace.load_snapshot(arguments.ontology).ontology
-    part = the_part(
-        context, ontology, arguments.ontology, arguments.root, arguments.block, "the ontology"
-    )
+    workspace.require_ontology(name)
+    ontology = workspace.load_snapshot(name).ontology
+    part = the_part(context, ontology, name, root, block, "the ontology")
     return _LookedAt(ontology=ontology, hierarchy=hierarchy_of(ontology), part=part)
 
 
@@ -189,7 +200,7 @@ def find_subsumption_candidates(
     # which reads the tools in turn.
     from semantic_agent.ontology import missing_subsumptions as missing
 
-    looked_at = _what_is_looked_at(context, arguments)
+    looked_at = _what_is_looked_at(context, arguments.ontology, arguments.root, arguments.block)
     pairs = missing.candidate_pairs(
         looked_at.ontology, arguments.ontology, looked_at.hierarchy, looked_at.within
     )
@@ -199,6 +210,77 @@ def find_subsumption_candidates(
     if not pairs:
         return _with_why_there_is_no_pair(text, looked_at)
     return text
+
+
+# ---------------------------------------------------------------------------
+# find_candidate_superclasses
+# ---------------------------------------------------------------------------
+
+# The most labels a new concept is given in one call.
+MOST_LABELS = 5
+
+
+class FindCandidateSuperclassesArguments(Arguments):
+    ontology: str = Field(description="The name of the ontology in which to look.")
+    labels: list[str] = Field(
+        description=(
+            "The labels of the new concept, one to five: its preferred label, and any "
+            'other, such as a translation or a synonym. For example ["Early Copper Age"].'
+        )
+    )
+    limit: int = Field(
+        default=USUAL_LIMIT, ge=1, le=50, description="At most this many candidates."
+    )
+    root: str | None = Field(
+        default=None,
+        description=(
+            "A class of the ontology. Only that class and its descendants are looked at. "
+            "Leave out for the whole ontology."
+        ),
+    )
+    block: str | None = Field(
+        default=None,
+        description=(
+            "The id of a block of the ontology, such as b-0d0162bffa. Only the classes the "
+            "block is about are looked at."
+        ),
+    )
+
+
+def find_candidate_superclasses(
+    context: ToolContext, arguments: FindCandidateSuperclassesArguments
+) -> str:
+    """List the classes that may be superclasses of a new concept, by the words of its labels.
+
+    Raises:
+        ManifestError: if the project has no ontology of that name.
+        ToolError: if there are too many labels or none, a label has no
+            word, or the part is not named well.
+    """
+
+    from semantic_agent.ontology.index import words_of
+
+    count = len(arguments.labels)
+    if not 1 <= count <= MOST_LABELS:
+        msg = f"a new concept is given 1 to {MOST_LABELS} labels, and this one has {count}"
+        raise ToolError(msg)
+    for label in arguments.labels:
+        if not words_of(label):
+            msg = f"'{label}' has no word: a label is one or more words, by which classes are found"
+            raise ToolError(msg)
+
+    looked_at = _what_is_looked_at(context, arguments.ontology, arguments.root, arguments.block)
+    found = candidate_superclasses(
+        looked_at.ontology,
+        arguments.ontology,
+        looked_at.hierarchy,
+        arguments.labels,
+        arguments.limit,
+        looked_at.within,
+    )
+    return candidate_superclasses_as_text(
+        found, looked_at.ontology, arguments.ontology, arguments.labels, looked_at.part_in_words
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -443,7 +525,7 @@ def propose_subsumptions(context: ToolContext, arguments: ProposeSubsumptionsArg
 
     workspace = context.workspace
     name = arguments.ontology
-    looked_at = _what_is_looked_at(context, arguments)
+    looked_at = _what_is_looked_at(context, arguments.ontology, arguments.root, arguments.block)
     ontology = looked_at.ontology
     where = f"{name} ({looked_at.part_in_words})" if looked_at.part else name
 
@@ -782,6 +864,25 @@ TOOLS = [
         ),
         parameters=FindSubsumptionCandidatesArguments,
         handler=find_subsumption_candidates,
+    ),
+    Tool(
+        name="find_candidate_superclasses",
+        group="ontology",
+        effect="read",
+        command="subsumption superclasses",
+        description=(
+            "For a new concept that the ontology does not have yet: list the classes that "
+            "may be its superclasses, by the words of its labels. A class is a candidate "
+            "if it shares words with a label, or if one of its direct subclasses does: a "
+            "new concept often shares words with the classes that will be its siblings. "
+            "Each line has a number that orders the list, the class, and why it is a "
+            "candidate, with the subclasses that share words. No model is asked, and "
+            "nothing is kept. Words find about half of all superclasses: if no candidate "
+            "fits, walk down the hierarchy with class_tree and describe_entity. For a part "
+            "of the ontology, name a class (root) or a block (block)."
+        ),
+        parameters=FindCandidateSuperclassesArguments,
+        handler=find_candidate_superclasses,
     ),
     Tool(
         name="judge_subsumption",

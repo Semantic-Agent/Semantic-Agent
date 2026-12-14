@@ -34,7 +34,7 @@ import json
 import logging
 from typing import TYPE_CHECKING
 
-from semantic_agent.agents.catalog import AGENTS, missing_tools
+from semantic_agent.agents.catalog import AGENTS, is_built, missing_tools
 from semantic_agent.agents.context import instructions_for
 from semantic_agent.agents.loop import FINISH, GIVE_UP
 from semantic_agent.errors import SemanticAgentError
@@ -57,6 +57,14 @@ class AgentError(SemanticAgentError):
     """An agent was named that does not exist, or that cannot be run."""
 
 
+# What is said of an agent whose tools are all there, and which is itself
+# still to be written (``is_built`` in catalog.py).
+_NOT_BUILT = (
+    "It is not built yet: its tools are there; what it hands in, and the check of that, "
+    "are not written."
+)
+
+
 def agents_as_text(registry: ToolRegistry, switches: Switches | None = None) -> str:
     """List the agents: their name, whether they can run yet, and what they do.
 
@@ -72,6 +80,8 @@ def agents_as_text(registry: ToolRegistry, switches: Switches | None = None) -> 
             state = "switched off"
         elif missing:
             state = f"waits for {len(missing)} tools"
+        elif not is_built(agent):
+            state = "not built yet"
         elif agent.chat_only:
             state = "ready, in chat"
         else:
@@ -100,6 +110,8 @@ def agent_as_text(
     lines = [f"{agent.name}: {agent.description}", "", "Tools:"]
     if switches is not None and not switches.agent_is_on(agent.name):
         lines.insert(1, "It is switched off in this project.")
+    if not missing and not is_built(agent):
+        lines.insert(1, _NOT_BUILT)
     for tool_name in agent.tools:
         if tool_name in missing:
             mark = "  (not built yet)"
@@ -234,7 +246,8 @@ def agent_to_run(name: str, registry: ToolRegistry, switches: Switches | None = 
     Raises:
         AgentError: if there is no such agent, if it is the agent of a chat
             (which is talked with, and hands in no result), if the project
-            switches it off, or if it waits for tools that are not built yet.
+            switches it off, if it waits for tools that are not built yet, or
+            if it is not built yet itself.
     """
 
     agent = agent_called(name)
@@ -253,6 +266,9 @@ def agent_to_run(name: str, registry: ToolRegistry, switches: Switches | None = 
     missing = missing_tools(agent, registry)
     if missing:
         msg = f"agent '{agent.name}' cannot run yet; it waits for these tools: {', '.join(missing)}"
+        raise AgentError(msg)
+    if not is_built(agent):
+        msg = f"agent '{agent.name}' cannot run yet. {_NOT_BUILT}"
         raise AgentError(msg)
     return agent
 

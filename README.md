@@ -397,13 +397,14 @@ A running endpoint keeps the old statements until you run `endpoint up` again.
 
 ## Subsumption: what one class is to another
 
-Three commands, for one ontology:
+Four commands, for one ontology:
 
 | Command | What it does | Asks a model |
 |---|---|---|
 | `subsumption judge NAME X Y` | says what the class X is to the class Y | only where the ontology does not state it |
 | `subsumption candidates NAME` | lists the pairs in which the first class may be a subclass of the second, by their words | no |
 | `subsumption propose NAME` | judges every candidate, and proposes each subclass statement that comes of it | yes, about every candidate |
+| `subsumption superclasses NAME LABEL` | for a new concept, lists the classes that may be its superclasses, by the words of its label | no |
 
 ### What one class is to another
 
@@ -511,6 +512,50 @@ An assistant has the two as the tools `find_subsumption_candidates` and
 `propose_subsumptions`, both free in every mode. It cannot choose the model, the effort or
 the limit of `propose_subsumptions`, and another chat program that uses the tools through MCP
 is offered `find_subsumption_candidates` only.
+
+### Where a new concept may belong
+
+A new concept is one the ontology does not have yet. `subsumption superclasses` lists the
+classes that may be its superclasses, from its label alone. It asks no model and keeps
+nothing:
+
+```bash
+uv run semantic-agent subsumption superclasses periods Early Copper Age
+uv run semantic-agent subsumption superclasses periods "Early Copper Age" --also "Frühe Kupferzeit"
+uv run semantic-agent subsumption superclasses periods Early Copper Age --root Copper_age --limit 5
+```
+
+```
+periods: 9 candidate superclasses for "Early Copper Age", by its words
+0.75  class Copper_age  shares words itself; 2 subclasses share words: Late_Copper_age, Middle_Copper_age
+0.53  class Early_Bronze_age  shares words itself
+0.41  class Bronze_age  shares words itself; 1 subclass shares words: Early_Bronze_age
+0.36  class Period  3 subclasses share words: Copper_age, Bronze_age, Stone_age
+...
+```
+
+- **The siblings speak for their superclass.** A new concept seldom shares words with its
+  superclass, and often with the classes that will be its siblings. So a class counts by the
+  score of its own names and labels, plus half the score of each of its direct subclasses
+  that shares words with the label. `Period` above shares no word with "Early Copper Age",
+  and is a candidate through three of its subclasses.
+- **The number in front orders the list.** It is a sum, so it can be above 1.
+- **A line says why a class is a candidate,** and names the subclasses that share words:
+  they are what to look at next, as siblings of the new concept or as classes that belong
+  below it.
+- **The label** is typed with or without quotation marks; `--also` gives another label of the
+  same concept, such as a translation, up to four times.
+- **How many, and where:** ten candidates unless `--limit` says otherwise, up to fifty; the
+  whole ontology, or a part of it with `--root CLASS` or `--block ID`.
+- **Words find about half of all superclasses.** Tried on nine vocabularies with 5,488
+  classes, each hidden in turn and looked for by its labels, a real superclass stood first
+  for 26% and among the first five for 44%; for about half, no class above them shares a
+  word with them or with a sibling. Where no candidate fits, walk down the hierarchy with
+  `tree` and `describe`.
+
+An assistant has it as the tool `find_candidate_superclasses`, free in every mode, and so has
+another chat program through MCP. It is the last tool the `placer` agent was waiting for;
+the agent itself is not built yet, and `agent list` says so.
 
 ## Alignments
 

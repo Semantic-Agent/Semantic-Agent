@@ -6,15 +6,17 @@ superclass of it, equivalent to it, or neither (see
 
     semantic-agent subsumption candidates NAME   the pairs in which the first class may be
                                                  a subclass of the second, by their words
+    semantic-agent subsumption superclasses NAME LABEL   for a new concept, the classes that
+                                                 may be its superclasses, by its words
     semantic-agent subsumption judge NAME X Y    say what the class X is to the class Y
     semantic-agent subsumption propose NAME      judge every candidate, and propose each
                                                  subclass statement that comes of it
 
-``candidates`` asks no model. ``judge`` asks one where the ontology does not
+``candidates`` and ``superclasses`` ask no model. ``judge`` asks one where the ontology does not
 state the answer, and ``propose`` asks one about every candidate: both name
 the model and how many requests they may make before anything is sent.
 
-``candidates`` and ``propose`` take the whole ontology, or a part of it:
+``candidates``, ``superclasses`` and ``propose`` take the whole ontology, or a part of it:
 ``--root CLASS`` for a class and its descendants, ``--block ID`` for the
 classes a block is about.
 
@@ -22,7 +24,9 @@ None of these commands does work of its own: each runs its tool
 (``tools/subsumption_tools.py``) and prints what it gives (``run_tool`` in
 ``cli_common.py``), so a command and its tool cannot come to differ. What
 ``judge`` adds is to take one pair as two words, where the tool takes a list
-of pairs.
+of pairs. What ``superclasses`` adds is to take a label as it is typed,
+with or without quotation marks, and further labels with ``--also``, where
+the tool takes a list of labels.
 """
 
 from __future__ import annotations
@@ -33,11 +37,13 @@ import typer
 
 from semantic_agent.cli_common import (
     ProjectDir,
+    fail,
     load_workspace,
     person_name,
     run_tool,
     run_tool_as,
 )
+from semantic_agent.ontology.candidate_superclasses import USUAL_LIMIT
 
 # The group of sub-commands. `cli.py` attaches it to the main application.
 subsumption_app = typer.Typer(
@@ -116,6 +122,64 @@ def subsumption_candidates(
 
     # The work is the tool's (see tools/subsumption_tools.py).
     run_tool(ws, "find_subsumption_candidates", ontology=name, root=root, block=block)
+
+
+@subsumption_app.command("superclasses")
+def subsumption_superclasses(
+    name: OntologyName,
+    label: Annotated[
+        list[str],
+        typer.Argument(
+            metavar="LABEL...",
+            help="The label of the new concept. Several words are one label, with or "
+            "without quotation marks.",
+        ),
+    ],
+    also: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--also",
+            metavar="LABEL",
+            help="Another label of the same concept, such as a translation or a synonym. "
+            "Can be given up to four times.",
+        ),
+    ] = None,
+    limit: Annotated[
+        int, typer.Option("--limit", help="At most this many candidates.")
+    ] = USUAL_LIMIT,
+    root: Root = None,
+    block: Block = None,
+    workspace: ProjectDir = None,
+) -> None:
+    """List the classes that may be superclasses of a new concept, by the words of its label.
+
+    A class is a candidate if it shares words with the label, or if one of
+    its direct subclasses does: a new concept often shares words with the
+    classes that will be its siblings. The number in front orders the
+    list. No model is asked, and nothing is kept.
+
+    Words find about half of all superclasses. Where no candidate fits,
+    walk down the hierarchy with 'tree' and 'describe'.
+    """
+
+    # (The tool would refuse it too, in words about its argument; here it
+    # is said in the words of the command.)
+    if not 1 <= limit <= 50:
+        fail("--limit must be between 1 and 50")
+
+    ws = load_workspace(workspace)
+
+    # The work is the tool's (see tools/subsumption_tools.py), which takes
+    # a list of labels: the words typed are the first, and each --also one more.
+    run_tool(
+        ws,
+        "find_candidate_superclasses",
+        ontology=name,
+        labels=[" ".join(label), *(also or [])],
+        limit=limit,
+        root=root,
+        block=block,
+    )
 
 
 @subsumption_app.command("judge")

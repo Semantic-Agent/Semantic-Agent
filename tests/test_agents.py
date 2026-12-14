@@ -646,9 +646,10 @@ def test_agents_whose_tools_are_not_built_say_so() -> None:
     assert missing_tools(AGENTS["explorer"], registry) == []
     assert missing_tools(AGENTS["editor"], registry) == []
     assert missing_tools(AGENTS["matcher"], registry) == []
-    # (The placer's judge_subsumption is built; the tool that finds candidate
-    # parents is not yet.)
-    assert missing_tools(AGENTS["placer"], registry) == ["candidate_parents"]
+    # (The placer's tools are all built; the agent itself is not written
+    # yet, and cannot be run: test_candidate_superclasses.py.)
+    assert missing_tools(AGENTS["placer"], registry) == []
+    assert "instantiate" in missing_tools(AGENTS["builder"], registry)
     assert "query_source" in missing_tools(AGENTS["querent"], registry)
 
 

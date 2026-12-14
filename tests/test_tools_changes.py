@@ -609,6 +609,7 @@ def arguments_for_every_tool(
         # words, so the second reaches no model either
         # (test_missing_subsumptions.py asks one).
         "find_subsumption_candidates": {"ontology": "library"},
+        "find_candidate_superclasses": {"ontology": "library", "labels": ["Short novel"]},
         "propose_subsumptions": {"ontology": "library"},
         # Never run here, for want of a yes, and there is no alignment to
         # write: no file is written. With one, it is run in

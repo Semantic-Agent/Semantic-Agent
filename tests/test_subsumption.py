@@ -375,9 +375,9 @@ def test_the_tool_has_its_command_and_its_place() -> None:
     # The assistant has it. Another chat program is not offered it.
     assert "judge_subsumption" in AGENTS["assistant"].tools
     assert "judge_subsumption" in NOT_OFFERED
-    # The placer names it, and still waits for the tool that finds candidate parents.
+    # The placer names it; all its tools are built.
     assert "judge_subsumption" in AGENTS["placer"].tools
-    assert missing_tools(AGENTS["placer"], default_registry()) == ["candidate_parents"]
+    assert missing_tools(AGENTS["placer"], default_registry()) == []
     # The matcher is as it was.
     assert "judge_subsumption" not in AGENTS["matcher"].tools
 
