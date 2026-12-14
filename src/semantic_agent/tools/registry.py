@@ -90,8 +90,9 @@ if TYPE_CHECKING:
 #              is started or stopped, a file elsewhere on the disk is read or
 #              written, another agent is run.
 # The effect says whether an assistant may call the tool by itself: see
-# ``levels.py``. No tool has one of the last two effects yet: none changes an
-# ontology directly, and none verifies or accepts.
+# ``levels.py``. A tool of the last two effects is run for a model only
+# after the user's yes in a chat, and never where nobody can be asked (the
+# -p mode, a specialist's run, the MCP server).
 Effect = Literal["read", "write", "propose", "decide", "outside"]
 
 
