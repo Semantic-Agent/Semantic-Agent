@@ -20,7 +20,8 @@ The files in this folder:
 * ``project_tools.py``   look at the project as a whole: check it, its status, its settings
 * ``endpoint_tools.py``  look at the endpoints: are they running?
 * ``run_tools.py``       read the records of runs and chats, and what this one has cost
-* ``assistant_file_tools.py``  write a file into the assistant's own folder of the project
+* ``assistant_file_tools.py``  write a file into the assistant's own folder of the project,
+                               and change pieces of one there
 
 To add a tool, write three things in the file of its group: a class for its
 arguments, the function that does the work, and an entry in that file's

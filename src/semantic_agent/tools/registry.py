@@ -86,9 +86,10 @@ if TYPE_CHECKING:
 #              accepts it.
 #   "decide"   it changes an ontology, or what the long-term memory holds as
 #              verified: accepting or rejecting a proposal, verifying a block.
-#   "outside"  it reaches outside the project, or costs something: a server
-#              is started or stopped, a file elsewhere on the disk is read or
-#              written, another agent is run.
+#   "outside"  it reaches outside the workspace into what is the user's, or
+#              costs something: a server is started or stopped, a file
+#              elsewhere on the disk is read or written, a file of the
+#              user's in the project folder is changed, another agent is run.
 # The effect says whether an assistant may call the tool by itself: see
 # ``levels.py``. A tool of the last two effects is run for a model only
 # after the user's yes in a chat, and never where nobody can be asked (the

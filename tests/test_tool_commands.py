@@ -17,9 +17,9 @@ from semantic_agent.tools.levels import COMMANDS_WITHOUT_A_TOOL
 # tokens of the chat it is called in, and at the terminal there is no chat;
 # in a chat the person has /cost. The two that read a file: at the terminal
 # a person reads a file with their own programs, and in a chat they attach
-# one with /file. The one that writes a file: at the terminal a person
-# writes a file with their own programs.
-NO_COMMAND = {"show_cost", "read_file", "read_outside_file", "write_file"}
+# one with /file. The two that write a file and change one: at the
+# terminal a person does that with their own programs.
+NO_COMMAND = {"show_cost", "read_file", "read_outside_file", "write_file", "edit_file"}
 
 
 def commands_of_the_program() -> dict[str, set[str]]:

@@ -81,7 +81,7 @@ replaces one of them.
 | In `my-project/` | Holds |
 |---|---|
 | your files | ontologies, data, documents; arranged as you like, never modified |
-| `assistant/` | files the assistant wrote: reports, notes, small tables. The one folder it may write in; made when it first writes a file |
+| `assistant/` | where the assistant puts a new file when you name no place: reports, notes, small tables. Made when it first writes one there |
 | `.semantic-space/config.toml` | the *manifest*: which ontologies and endpoints, and settings that differ for this project |
 | `.semantic-space/models.toml` | the models of this project |
 | `.semantic-space/ontologies/NAME/` | the tool's own copy of each ontology file, and the changes accepted since |
@@ -89,7 +89,7 @@ replaces one of them.
 | `.semantic-space/removed/NAME/` | what the tool kept of an ontology that you took out with `remove` |
 | `.semantic-space/state.json` | where each ontology stands; compared with the files whenever a command starts |
 | `.semantic-space/blocks/`, `proposals/`, `history/`, `runs/` | blocks, proposals, the log of decisions, agent runs and chats |
-| `.semantic-space/replaced/` | the earlier content of each file the assistant wrote again |
+| `.semantic-space/replaced/` | the earlier content of each file the assistant changed |
 | `.semantic-space/cache/` | the endpoint's store, logs; can be deleted, and is left out of version control |
 
 **`add` takes a copy.** `add FILE` copies your ontology file into the workspace and writes its
@@ -1374,9 +1374,12 @@ no conversation to choose in, so there it takes `--model NAME`.
   offset=2001 to continue.]`. So a file of any length can be read; for a file outside the
   project you are asked for each page. Some files it never reads, whatever you answer: see
   "Files the assistant never reads" below.
-- **The assistant can write a file, in one folder.** With `write_file` it writes a report, a
-  note or a small table into the folder `assistant/` of the project, and nowhere else: see
-  "The one folder the assistant writes in" below.
+- **The assistant can write a new file, and asks before it changes one.** With `write_file` it
+  writes a new report, note or small table into the project folder. A file that is there it
+  changes only in pieces, with `edit_file`, and only after your yes: you are shown the lines
+  that would change, and then `The assistant asks to change 2 pieces of the file
+  /home/ann/my-project/notes/report.md. [y]es / [n]o, or type what you want instead:`. See
+  "Files the assistant writes and changes" below.
 - **Ctrl-C stops the assistant's current turn**, and the chat goes on. Ctrl-D or `/quit` ends it.
 
 Lines that start with `/` are carried out by the program and never sent to the model:
@@ -1658,13 +1661,13 @@ outside, which are `ask` in
 is told about a tool: its description and the JSON Schema of its arguments, under two lines
 with the command and the levels. Every command that has a tool does its work by running it,
 so that you and an assistant get the same text. Where the two need different words, each gets
-their own: after an error you are told a command to type, a model a tool to call. Four tools
+their own: after an error you are told a command to type, a model a tool to call. Five tools
 have no command.
 `show_cost` tells an assistant how many tokens its chat has used so far, which `/cost` tells
 you in a chat; a chat program on the MCP server is not offered it. `read_file` and
 `read_outside_file` read a file for the assistant; at the terminal you read a file with your
-own programs, and in a chat you attach one with `/file`. `write_file` writes a file for the
-assistant; at the terminal you write a file with your own programs. A result that is given to a
+own programs, and in a chat you attach one with `/file`. `write_file` and `edit_file` write
+and change a file for the assistant; at the terminal you do that with your own programs. A result that is given to a
 model is cut after 40,000 characters, with a last line that says so; at the terminal you get
 it whole. The two tools that read a file limit themselves: a page of up to 2,000 lines or
 50 KB, which the model asks for with `offset` and `limit`. `tool run` takes the arguments as words, each `ARG=VALUE`, or all of them as JSON
@@ -1695,49 +1698,81 @@ The list cannot know a password that stands in ordinary notes. And a file that i
 mistake, such as a public certificate that ends in `.pem`, is refused too: attach it yourself
 with `/file`. The list holds the assistant back, never you.
 
-### The one folder the assistant writes in
+### Files the assistant writes and changes
 
 Your project folder is yours: it holds your ontologies and your notes. So the assistant has
-one rule for files, and the program holds it, whatever a model asks for:
+two tools for files, which differ in what they may touch, and the program holds the
+difference, whatever a model asks for:
 
-**The assistant writes only in the folder `assistant/` of the project. Nothing else in the
-project folder is ever written or changed by it.**
+| Tool | What it does | When |
+|---|---|---|
+| `write_file` | writes a **new** text file whole: a report, a note, a small table | freely, in every mode |
+| `edit_file` | changes **pieces** of a file that is there | in a chat, after your yes; in auto mode by its own judgement; never where nobody can be asked |
 
-With the tool `write_file` it writes a text file there whole: a report, a note, a small
-table. It gives the path, counted from the project folder, and the whole text:
+**A file that is there is never written again whole.** A new file loses nothing of yours; a
+change to a file that is there is yours to allow.
+
+**A new file** goes where the assistant is told, anywhere in the project folder; folders that
+are missing are made. Where you name no place it is told to write into the folder
+`assistant/`:
 
 ```
 Wrote assistant/report.md: 120 lines, 14 KB.
 ```
 
-- **A file that is there is replaced, and nothing is lost.** The earlier content is first kept
-  in `.semantic-space/replaced/`, under the file's path and the moment, and the answer says
-  where: `Wrote assistant/report.md again: 124 lines, 15 KB. The earlier content is kept as
-  .semantic-space/replaced/assistant/report.md.2026-12-15_09-30-12.` So a file you corrected
-  by hand in that folder can be brought back.
-- **Nothing outside the folder.** A place is judged by where the file would really be, with
-  every link followed: a link in `assistant/` that leads elsewhere is a place elsewhere. Your
-  own files are refused, an ontology's file is (an ontology is changed by a proposal), and so
-  is everything in `.semantic-space/`, where the tool keeps the records that the levels
-  protect.
-- **Some names are refused in the folder too:** a name on the list of files that are never
-  read, such as `.env`, since what cannot be read back should not be written; `CLAUDE.md`,
-  `AGENTS.md` and `GEMINI.md`, which give instructions to other programs; and a file of an
-  ontology of the project, wherever you keep it.
+**A change** names pieces: for each, the text that stands in the file and the text that is to
+stand there. Before anything is changed you are shown what would change, line by line:
+
+```
+line 3:
+- The library has one class.
++ The library has two classes.
+line 6:
+- Checked by nobody yet.
++ Checked by Ann.
+The assistant asks to change 2 pieces of the file /home/ann/my-project/notes/report.md. [y]es / [n]o, or type what you want instead:
+```
+
+Only a yes changes the file. The assistant then reads `Changed 2 pieces of notes/report.md: 6
+lines, 79 bytes. The earlier content is kept as
+.semantic-space/replaced/notes/report.md.2026-12-15_09-31-40.`
+
+- **A piece is found exactly, or nothing is changed.** Each old text must stand in the file
+  exactly once, as it is given, with its spaces and line breaks; no two pieces may overlap;
+  all are looked for in the file as it was, not one after the other. At most twenty pieces
+  in a call. If one cannot be made, none is, and the assistant reads what to put right: not
+  found, found three times, two pieces overlap, nothing would change. All of this is checked
+  before you are asked.
+- **Nothing is lost by a yes.** Before a file is changed, its earlier content is kept in
+  `.semantic-space/replaced/`, under the file's path and the moment.
+- **Never written or changed,** whatever you would answer:
+
+  | | |
+  |---|---|
+  | anything in `.semantic-space/` | the tool keeps there the records that the levels protect |
+  | anything outside the project folder | also through a link: a place is judged by where the file would really be |
+  | a file of an ontology | an ontology is changed by a proposal |
+  | a name on the list of files that are never read, such as `.env` or a key file | what cannot be read back should not be written |
+  | a file or folder whose name begins with a dot, such as `.gitignore` | such files steer programs |
+  | `CLAUDE.md`, `AGENTS.md`, `GEMINI.md` | they give instructions to models |
+
 - **A text must have the form its file's ending claims,** or nothing is written and the
   assistant reads what is wrong: `.json` must parse; `.ttl`, `.nt`, `.owl`, `.rdf` and
   `.jsonld` must parse as RDF; in `.csv` and `.tsv` every row has as many cells as the first
-  (a line that begins with `#` is no row). Any other ending is written as it is.
+  (a line that begins with `#` is no row). Any other ending is written as it is. For a
+  change this holds for the file as it would be afterwards.
 - **Only text,** in UTF-8, of at most 200,000 characters. A long table of pairs is not typed
   by a model: `alignment export` writes it from the records.
 - **It is written safely:** under a temporary name and then moved into place, so that a file
-  is never seen half-written.
-- **It is free in every mode,** since nothing of yours can be reached: in a chat, in a `-p`
-  run. To see every file before it is written, set `write_file = "ask"` under `[levels]`
-  (below); you are then shown the whole text with the question. Only the assistant has the
-  tool: no specialist, and not a chat program on the MCP server.
+  is never seen half-written. Line endings are kept as they were.
+- **In a `-p` run** the assistant can write a new file and cannot change one: nobody is there
+  to ask. To be asked before a new file is written too, set `write_file = "ask"` under
+  `[levels]` (below).
+- **Only the assistant has the two tools:** no specialist, and not a chat program on the MCP
+  server.
 
-A file you want elsewhere you move there yourself.
+The two tools follow the pi agent's `write` and `edit`: one for a new file, one for a change
+to a part. What is different here is what each may touch.
 
 ### Making a tool stricter in one project
 

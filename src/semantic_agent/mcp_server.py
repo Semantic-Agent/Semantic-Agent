@@ -63,12 +63,14 @@ CALLER = "a chat program, through MCP"
 # money or their plan. Inside the tool that is started by the user, or by a
 # run they said yes to. Here a program that is not theirs would start it.
 #
-# `write_file` puts a file on the user's disk, in the assistant's folder of
-# the project. A program that is not theirs gets no way to do that.
+# `write_file` and `edit_file` put a file on the user's disk, in the
+# project folder, or change one there. A program that is not theirs gets no
+# way to do that.
 NOT_OFFERED = frozenset(
     {
         "show_cost",
         "write_file",
+        "edit_file",
         "judge_candidates",
         "judge_pairs",
         "judge_subsumption",

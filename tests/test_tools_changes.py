@@ -441,8 +441,11 @@ TOOLS_THAT_DECIDE = {"accept_proposal", "reject_proposal", "verify_block", "unve
 # this machine, two write a file where they are told to (an ontology, an
 # alignment), one reads a file from anywhere into the project, one runs a
 # specialist on a model, one reads a file that lies outside the project.
+# And one reaches outside the workspace, into the user's own files: it
+# changes pieces of a file that is there in the project folder.
 # They decide nothing, and are asked for in the same way.
 TOOLS_THAT_REACH_OUTSIDE = {
+    "edit_file",
     "start_endpoint",
     "stop_endpoint",
     "export_ontology",
@@ -629,6 +632,12 @@ def arguments_for_every_tool(
         # A file is written into the assistant's own folder, and nowhere
         # else (test_write_file.py).
         "write_file": {"file": "assistant/note.md", "content": "A note.\n"},
+        # A piece of that file would be changed. Never run here, for want
+        # of a yes (test_edit_file.py has the yes).
+        "edit_file": {
+            "file": "assistant/note.md",
+            "edits": [{"old": "A note.", "new": "A short note."}],
+        },
         # Never run here, for want of a yes. The file is one that is there
         # and lies outside the project: the file of these tests itself.
         "read_outside_file": {"file": __file__},
