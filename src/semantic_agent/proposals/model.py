@@ -70,6 +70,10 @@ class Proposal(BaseModel):
     # when the user decided unasked, by typing the command.
     asked_by: str = ""
     mode: str = ""
+    # If the assistant decided at its own judgement, in auto mode: the
+    # reason it gave. ``decided_by`` then names the assistant, and ``mode``
+    # is "auto". Empty for every decision of a person.
+    judgement: str = ""
 
     # Accepted proposals only: the fingerprint of the ontology just before
     # and just after the change.
@@ -90,6 +94,9 @@ class Decision(BaseModel):
     reason: str = ""
     asked_by: str = ""  # the assistant that asked for the decision, if one did
     mode: str = ""  # the mode it worked in
+    # The assistant's reason, if it decided at its own judgement (auto mode);
+    # ``by`` then names the assistant.
+    judgement: str = ""
     fingerprint_before: str = ""  # accepted only
     fingerprint_after: str = ""  # accepted only
 

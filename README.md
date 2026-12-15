@@ -1399,6 +1399,7 @@ Lines that start with `/` are carried out by the program and never sent to the m
 | `/effort LEVEL` | how hard the model thinks: `low`, `medium`, `high`, `xhigh` or `max`; for a model at OpenAI or on a server of your own also `none` and `minimal`; for the `codex` program also `ultra`. `/effort off` takes the level off again, so that nothing is sent and the model's own default holds |
 | `/steps N` | how many steps the assistant may take per turn |
 | `/auto-memory`, `/auto-memory on`, `/auto-memory off` | whether the assistant may ask to verify a block by itself: on, whenever it finds one worth it; off, only when you have said so. You are asked either way |
+| `/mode`, `/mode auto`, `/mode manual` | which mode the chat is in; let the assistant do at its own judgement most of what it asks you about; be asked again. See [Auto mode](#auto-mode) |
 | `/config` | show the settings in use |
 | `/save`, `/save project` | keep model, effort, steps and auto memory as your defaults for all your work (`~/.semantic-agent/config.toml`, and the model's table in `models.toml` beside it); or for this project only (its manifest and its models file). If the file declared another model under the same name, a second line says which one was replaced |
 | `/file PATH` | attach a text file to your next message |
@@ -1429,6 +1430,55 @@ turn, nothing is lost: what the model was still owed goes with your next message
 A bug in a tool does not end the chat. If a tool fails through a fault of the program itself,
 the assistant is told that the tool failed, the traceback is printed, and the chat goes on. The
 traceback is kept with the call in the chat's record, where `run show ID` prints it again.
+
+### Auto mode
+
+A chat is in **manual mode**: before the assistant accepts or rejects a proposal, verifies a
+block, changes a file of yours, or does anything else that decides or reaches outside the
+project, you are asked, and it is done only at your yes.
+
+In **auto mode** the assistant does most of that at its own judgement, without asking you.
+Only you can switch it on, and it holds for one conversation:
+
+```bash
+uv run semantic-agent chat --mode auto     # a chat that starts in auto mode
+```
+
+or, inside a chat, `/mode auto`; `/mode manual` ends it, and `/mode` says which it is.
+
+| In auto mode | |
+|---|---|
+| Run at the assistant's judgement | `accept_proposal`, `reject_proposal`, `verify_block`, `unverify_block`, `edit_file`, `start_endpoint`, `stop_endpoint`, `run_agent` |
+| Still asked, every time | `add_ontology`, `export_ontology`, `export_alignment`, `read_outside_file`: each takes a path outside the project folder, and a path is never left to a model |
+| Still asked, whatever the assistant judges | accepting or rejecting a proposal that was **not made in this chat**: one you made at the terminal, one of a specialist's run, one of an earlier chat |
+| Asked again, whatever the assistant judges | anything you were asked about in this chat and **did not say yes to**: a proposal, a block, a file, an endpoint, an agent. A "no" or a "later" of yours is not overruled by a judgement |
+| Never, as before | anything among the program's own records in `.semantic-space/`, and the files that are never read or written |
+
+- **How it judges.** With each such call the assistant gives its judgement, "safe" or "ask",
+  and one sentence of reason. It is told to say "safe" only if you asked for the action in
+  the conversation, it stays inside the project, it can be undone, it is no larger than what
+  you asked for, and the project's check finds nothing wrong. With "ask" you are asked as in
+  manual mode, with its reason shown. A call without a judgement is not run.
+- **What you see.** What the action is about, as the question shows it in manual mode (the
+  proposal, the lines of a file that change, the block), and then one line with the reason:
+  `auto mode: accept_proposal p-3f9a1c0b72 is run at the assistant's own judgement. Its
+  reason: ...`. A proposal of the chat that is still open when the turn is over is put to
+  you, as in manual mode.
+- **What is recorded.** A decision made this way is written down as the assistant's, with
+  its reason: `history` says "by the assistant in auto mode", `proposal show` and `block
+  show` add the chat and the judgement, and `run show ID` says who switched auto mode on,
+  and when.
+- **It is not kept.** Every chat starts in manual mode, a reopened one too, and so does a
+  fresh conversation after `/clear`; `/save` does not save the mode. A project can keep a
+  tool out of the assistant's judgement altogether: `accept_proposal = "ask"` under
+  `[levels]` (see [Making a tool stricter in one project](#making-a-tool-stricter-in-one-project)).
+- **Where it is not.** `-p`, a specialist's run and the MCP server have no auto mode: what
+  decides or reaches outside is not run there.
+
+The judgement is the model's own, and a model can be wrong. The program holds what the table
+says whatever the model judges; whether an action was wise is yours to check afterwards, in
+`history` and in the chat's record. With auto memory on (`/auto-memory on`), a block the
+assistant finds worth it is verified without a question in auto mode.
 
 ## One task, without a chat: `-p`
 
@@ -1649,15 +1699,18 @@ reject), `decide` (it carries a decision out: `accept_proposal`, `reject_proposa
 `start_endpoint` and `stop_endpoint` start and stop a server on this machine,
 `export_ontology` writes a file where it is told to, `add_ontology` takes an ontology
 file from anywhere on your disk into the project, `run_agent` runs a specialist on a
-model, which costs money or uses your plan, and `read_outside_file` reads a file that lies
-outside the project folder). An
+model, which costs money or uses your plan, `read_outside_file` reads a file that lies
+outside the project folder, `export_alignment` writes an alignment as a file where it is
+told to, and `edit_file` changes a file of yours in the project folder). An
 assistant runs a tool that decides, or reaches outside, only after your yes, in a chat, and
-never where nobody can be asked. Beside them stand the terminal command that does the same
+never where nobody can be asked; in a chat that you switched to auto mode it runs most of
+them at its own judgement (see [Auto mode](#auto-mode)). Beside them stand the terminal command that does the same
 as the tool (`block get --about` for `get_block_about`; `-` where there is none), and the
 tool's level in each of three modes, `manual`, `auto` and `-p`: whether an assistant may call it
-by itself. Every tool is `free` in all three but the four that decide and the six that reach
-outside, which are `ask` in
-`manual` mode (a chat), `judge` in `auto` mode (not built yet) and `never` in `-p`. `tool show` prints what a language model
+by itself. Every tool is `free` in all three but the four that decide and the eight that reach
+outside, which are `ask` in `manual` mode (a chat) and `never` in `-p`. In `auto` mode eight
+of the twelve are `judge` (the assistant runs them at its own judgement) and the four that
+take a path outside the project are `ask`. `tool show` prints what a language model
 is told about a tool: its description and the JSON Schema of its arguments, under two lines
 with the command and the levels. Every command that has a tool does its work by running it,
 so that you and an assistant get the same text. Where the two need different words, each gets
@@ -1707,7 +1760,7 @@ difference, whatever a model asks for:
 | Tool | What it does | When |
 |---|---|---|
 | `write_file` | writes a **new** text file whole: a report, a note, a small table | freely, in every mode |
-| `edit_file` | changes **pieces** of a file that is there | in a chat, after your yes; in auto mode by its own judgement; never where nobody can be asked |
+| `edit_file` | changes **pieces** of a file that is there | in a chat, after your yes; in [auto mode](#auto-mode) at the assistant's own judgement; never where nobody can be asked |
 
 **A file that is there is never written again whole.** A new file loses nothing of yours; a
 change to a file that is there is yours to allow.

@@ -20,7 +20,7 @@ from semantic_agent.tools import (
     ToolResult,
     default_registry,
 )
-from semantic_agent.tools.levels import LEVELS, MODES, level_of
+from semantic_agent.tools.levels import ASKED_IN_AUTO_MODE_TOO, LEVELS, MODES, level_of
 from semantic_agent.workspace import Workspace, create_manifest
 
 
@@ -91,16 +91,17 @@ def test_the_tools_of_today_are_free_in_every_mode_but_the_twelve_that_ask() -> 
     # anywhere into the project, running a specialist on a model, and
     # reading a file that lies outside the project. And, outside the
     # workspace: changing pieces of a file of the user's in the project folder.
-    reach_outside = {
-        "edit_file",
-        "start_endpoint",
-        "stop_endpoint",
+    reach_outside = {"edit_file", "start_endpoint", "stop_endpoint", "run_agent"}
+    # Four of those that reach outside are given a path outside the project
+    # folder. A path is never left to a model's judgement: they ask in auto
+    # mode too.
+    take_a_path_outside = {
         "export_ontology",
         "add_ontology",
-        "run_agent",
         "read_outside_file",
         "export_alignment",
     }
+    assert take_a_path_outside == set(ASKED_IN_AUTO_MODE_TOO)
 
     for tool in default_registry().all():
         if tool.name in decide:
@@ -109,6 +110,9 @@ def test_the_tools_of_today_are_free_in_every_mode_but_the_twelve_that_ask() -> 
         elif tool.name in reach_outside:
             assert tool.effect == "outside"
             assert [level_of(tool, mode) for mode in MODES] == ["ask", "judge", "never"]
+        elif tool.name in take_a_path_outside:
+            assert tool.effect == "outside"
+            assert [level_of(tool, mode) for mode in MODES] == ["ask", "ask", "never"]
         else:
             for mode in MODES:
                 assert level_of(tool, mode) == "free", f"{tool.name} in {mode} mode"

@@ -410,7 +410,8 @@ class AgentsConfig(StrictModel):
     # Auto memory: may the assistant of a chat ask the user to verify a
     # block by itself, whenever it finds one worth it? False: only when the
     # user has said that they want it verified. Either way the user is
-    # asked, and nothing is verified without their yes.
+    # asked, and nothing is verified without their yes. (In a chat that the
+    # user switched to auto mode, the assistant verifies without asking.)
     auto_memory: bool = False
 
     # The model that makes judgments (see agents/judge.py): the name of one

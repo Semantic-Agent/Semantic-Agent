@@ -30,7 +30,8 @@ text.
 
 ``proposal accept`` and ``proposal reject`` decide. Typed here, they are
 the decision of whoever typed them, recorded under their name. An assistant
-has the same two tools, and is run only after the user's yes.
+has the same two tools, and is run only after the user's yes, or at its own
+judgement in a chat that the user switched to auto mode.
 """
 
 from __future__ import annotations

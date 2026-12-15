@@ -27,7 +27,8 @@ join; and to read a file of facts, which the tool takes as text.
 
 ``block verify`` and ``block unverify`` decide. Typed here, they are the
 decision of whoever typed them. An assistant has the same two tools, and
-is run only after the user's yes.
+is run only after the user's yes, or at its own judgement in a chat that
+the user switched to auto mode.
 
 Every block that is taken is kept, as a file in the workspace's ``blocks/``
 folder. Blocks are working material: the short-term memory of the workspace.

@@ -79,11 +79,14 @@ def accept_proposal(
     decided_by: str = "command line",
     asked_by: str = "",
     mode: str = "",
+    judgement: str = "",
 ) -> Proposal:
     """Accept a proposal: carry its change out on the ontology.
 
     ``decided_by`` is the person who decided. If an assistant asked them
     for the decision, ``asked_by`` names it and ``mode`` the mode it works in.
+    If the assistant decided at its own judgement (auto mode), ``decided_by``
+    names the assistant and ``judgement`` is the reason it gave.
 
     The change is made whole or not at all. If it cannot be written or
     recorded, whatever the error, the files written so far are put back:
@@ -169,6 +172,7 @@ def accept_proposal(
                 decided_by,
                 asked_by=asked_by,
                 mode=mode,
+                judgement=judgement,
                 fingerprint_before=fingerprint_before,
                 fingerprint_after=fingerprint_after,
             )
@@ -205,10 +209,11 @@ def reject_proposal(
     reason: str = "",
     asked_by: str = "",
     mode: str = "",
+    judgement: str = "",
 ) -> Proposal:
     """Reject a proposal. The ontology is not touched.
 
-    ``asked_by`` and ``mode`` are as for ``accept_proposal``.
+    ``asked_by``, ``mode`` and ``judgement`` are as for ``accept_proposal``.
 
     The rejection is recorded whole or not at all. If the change log cannot
     be written, the proposal is put back as it was: it does not say
@@ -250,6 +255,7 @@ def reject_proposal(
                 reason=reason,
                 asked_by=asked_by,
                 mode=mode,
+                judgement=judgement,
             )
         except BaseException:
             # A write failed, or the person pressed Ctrl-C.
@@ -494,6 +500,7 @@ def _record(
     reason: str = "",
     asked_by: str = "",
     mode: str = "",
+    judgement: str = "",
     fingerprint_before: str = "",
     fingerprint_after: str = "",
 ) -> Proposal:
@@ -511,6 +518,7 @@ def _record(
             "reason": reason,
             "asked_by": asked_by,
             "mode": mode,
+            "judgement": judgement,
             "fingerprint_before": fingerprint_before,
             "fingerprint_after": fingerprint_after,
         }
@@ -528,6 +536,7 @@ def _record(
             reason=reason,
             asked_by=asked_by,
             mode=mode,
+            judgement=judgement,
             fingerprint_before=fingerprint_before,
             fingerprint_after=fingerprint_after,
         ),

@@ -228,6 +228,7 @@ def _to_run(context: ToolContext, arguments: RunAgentArguments) -> Question:
         ),
         not_done=not_run,
         undecided=not_run,
+        subject=agent.name,
     )
 
 

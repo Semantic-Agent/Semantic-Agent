@@ -17,13 +17,21 @@ The four levels:
 
 * ``free``   the assistant may call the tool by itself;
 * ``ask``    it needs the person's permission: it asks, the person answers;
-* ``judge``  the assistant decides whether it is safe to run;
+* ``judge``  the assistant decides whether it is safe to run: it gives its
+  judgement and its reason with the call (see ``registry.py``);
 * ``never``  the assistant may not run it; a person still can.
 
 The level of a tool follows from what it touches, which is its ``effect``
 (see ``registry.py``). So there is one small table here, ``LEVELS``, with a
 row for each effect, and one function, ``level_of``, that looks a tool up
 in it.
+
+**Four tools ask in auto mode too.** Each is given a path outside the
+project: a file is taken in from anywhere on the disk, read there, or
+written there. A wrong path chosen by a model could bring a private file
+into what is sent to a model service, or write over a file of the user's,
+so that is never left to a model's judgement. They are named in
+``ASKED_IN_AUTO_MODE_TOO``.
 
 **A project can make a level stricter.** The table ``[levels]`` of a
 project's settings names a tool and the level it is to have at least::
@@ -82,6 +90,17 @@ LEVELS: dict[Effect, dict[Mode, Level]] = {
 }
 
 
+# The tools that reach outside the project and are asked about in auto mode
+# as well, where the table above would say "judge": each takes a path
+# outside the project folder.
+ASKED_IN_AUTO_MODE_TOO = (
+    "add_ontology",
+    "export_ontology",
+    "export_alignment",
+    "read_outside_file",
+)
+
+
 # The levels from loose to strict. "judge" is looser than "ask": there the
 # assistant decides by itself, and here the user does.
 FROM_LOOSE_TO_STRICT: tuple[Level, ...] = ("free", "judge", "ask", "never")
@@ -104,6 +123,8 @@ def level_of(tool: Tool, mode: Mode, set_by_project: Mapping[str, str] | None = 
     """
 
     built_in = LEVELS[tool.effect][mode]
+    if mode == "auto" and tool.name in ASKED_IN_AUTO_MODE_TOO:
+        built_in = "ask"
     if set_by_project is None or tool.name not in set_by_project:
         return built_in
 
@@ -117,6 +138,16 @@ def level_of(tool: Tool, mode: Mode, set_by_project: Mapping[str, str] | None = 
     if FROM_LOOSE_TO_STRICT.index(built_in) > FROM_LOOSE_TO_STRICT.index("ask"):
         return built_in
     return "ask"
+
+
+def is_judged(tool: Tool, mode: Mode | None, set_by_project: Mapping[str, str] | None) -> bool:
+    """Say whether the assistant runs ``tool`` at its own judgement in ``mode``.
+
+    That is so for a tool of the level "judge", which only auto mode has.
+    Such a tool takes the assistant's judgement with every call.
+    """
+
+    return mode is not None and level_of(tool, mode, set_by_project) == "judge"
 
 
 def changed_by_project(tool: Tool, mode: Mode, set_by_project: Mapping[str, str] | None) -> bool:

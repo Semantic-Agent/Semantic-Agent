@@ -14,8 +14,8 @@ fit in a prompt, with an id it can refer to later.
 * ``list_blocks``         list the blocks that are kept
 * ``write_block``         record something learned: a lesson, or facts
 * ``revise_block``        give a written block a new version
-* ``verify_block``        keep a version in long-term memory; for a model, only after the user's yes
-* ``unverify_block``      take it out again; for a model, only after the user's yes
+* ``verify_block``        keep a version in long-term memory; for a model, only as the user allows
+* ``unverify_block``      take it out again; for a model, only as the user allows
 
 Taking a block keeps a record of it in the workspace, but changes no
 ontology, so it counts as reading. Writing a block adds working material of
@@ -27,6 +27,10 @@ only after the user's yes (the level "ask", see ``levels.py`` and
 ``registry.py``), and where nobody can be asked it is not run at all. The
 user's own commands, ``block verify`` and ``block unverify``, run the same
 tools without a question: typing the command is the decision.
+
+In a chat that its user switched to auto mode, the assistant runs the two at
+its own judgement (the level "judge"). A verification is then written down
+as the assistant's, with its reason, and ``block show`` says so.
 """
 
 from __future__ import annotations
@@ -53,7 +57,6 @@ from semantic_agent.errors import SemanticAgentError
 from semantic_agent.lock import project_lock
 from semantic_agent.memory import refresh_running_endpoints
 from semantic_agent.ontology import read_records
-from semantic_agent.settings import NO_NAME_SET
 from semantic_agent.tools.ontology_tools import find_one_thing, notes_about
 from semantic_agent.tools.registry import Arguments, Question, Tool, ToolContext, ToolError
 
@@ -328,13 +331,23 @@ _HOW_IT_IS_KEPT = (
 # assistant is reminded to ask, at the moment it decides what to do next.
 _ASK_NOW = "\n\nAuto memory is on: if this is worth verifying, ask the user now with verify_block."
 
+# And in a chat that is in auto mode as well, where verify_block is run at
+# the assistant's own judgement and asks nobody.
+_VERIFY_NOW = "\n\nAuto memory is on: if this is worth verifying, verify it now with verify_block."
+
 
 def _how_it_is_kept(context: ToolContext) -> str:
     """Return the last lines of a block that was just written, for whoever reads them."""
 
-    return context.words(
-        for_a_person="", for_a_model=_ASK_NOW if context.auto_memory else _HOW_IT_IS_KEPT
-    )
+    for_a_model = _HOW_IT_IS_KEPT
+    if context.auto_memory:
+        # In auto mode verify_block is run at the assistant's judgement,
+        # unless the project's settings name it: then the user is asked
+        # there too (or it is not run at all), and "verify it now" would
+        # be untrue.
+        judged = context.mode == "auto" and "verify_block" not in context.workspace.config.levels
+        for_a_model = _VERIFY_NOW if judged else _ASK_NOW
+    return context.words(for_a_person="", for_a_model=for_a_model)
 
 
 class WriteBlockArguments(Arguments):
@@ -509,9 +522,10 @@ def verify_block_tool(context: ToolContext, arguments: VerifyBlockArguments) -> 
         block, version = verify_block(
             BlockStore(workspace.blocks_dir),
             arguments.block,
-            by=context.person or NO_NAME_SET,
+            by=context.who_decides(),
             asked_by=asked_by,
             mode=mode,
+            judgement=context.judgement,
         )
     reached = _memory_brought_up_to_date(context)
 

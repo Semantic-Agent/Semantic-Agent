@@ -12,7 +12,8 @@ which ``query_memory`` asks. Three tools:
 Starting and stopping a server reaches outside the project: a program is
 started on this machine, or ended. So the two tools have the effect
 "outside". For a model they are run only after the user's yes in a chat,
-and not at all where nobody can be asked (see ``levels.py``). The user is
+or at its own judgement in a chat the user switched to auto mode, and not
+at all where nobody can be asked (see ``levels.py``). The user is
 asked only if something would be started or stopped: for an endpoint that
 runs already, or is stopped already, the model reads so at once.
 
@@ -197,6 +198,7 @@ def _to_start(context: ToolContext, arguments: StartEndpointArguments) -> Questi
         line=f"The assistant asks to start {_named(stopped)}, {servers} on this machine.",
         not_done=not_started,
         undecided=not_started,
+        subject=", ".join(stopped),
     )
 
 
@@ -225,6 +227,7 @@ def _to_stop(context: ToolContext, arguments: StopEndpointArguments) -> Question
         line=f"The assistant asks to stop {_named(running)}. {whose} stored data is kept.",
         not_done=still_running,
         undecided=still_running,
+        subject=", ".join(running),
     )
 
 

@@ -7,7 +7,8 @@ not the model:
 
     A new file may be written anywhere in the project folder, but for the
     places below. A file that is there is never written again whole: only
-    pieces of it are changed, and only after the user's yes.
+    pieces of it are changed, and only as the user allows: after their yes,
+    or at the assistant's judgement in a chat they switched to auto mode.
 
     Nothing is ever written or changed in the hidden workspace, where the
     records lie that the levels protect; nor outside the project folder.

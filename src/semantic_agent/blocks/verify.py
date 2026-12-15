@@ -31,12 +31,15 @@ def verify_block(
     by: str = "command line",
     asked_by: str = "",
     mode: str = "",
+    judgement: str = "",
 ) -> tuple[Block, BlockVersion]:
     """Mark one version of a block as verified, and save the block.
 
     ``block_ref`` is the id of a block, or "id@version". Without a version,
     the latest is meant. ``by`` is who verifies. If an assistant asked them
-    to, ``asked_by`` names it and ``mode`` the mode it works in.
+    to, ``asked_by`` names it and ``mode`` the mode it works in. If the
+    assistant verified at its own judgement (auto mode), ``by`` names the
+    assistant and ``judgement`` is the reason it gave.
 
     Returns:
         The block as it is now, and the version that was marked.
@@ -56,6 +59,7 @@ def verify_block(
             "verified_at": datetime.now(UTC),
             "asked_by": asked_by,
             "mode": mode,
+            "judgement": judgement,
         }
     )
     log.debug("marking the block %s@%s as verified by %s", block.id, version.version, by)
@@ -79,7 +83,13 @@ def unverify_block(store: BlockStore, block_ref: str) -> tuple[Block, BlockVersi
 
     # Nothing is kept of a verification that is taken back.
     unmarked = version.model_copy(
-        update={"verified_by": "", "verified_at": None, "asked_by": "", "mode": ""}
+        update={
+            "verified_by": "",
+            "verified_at": None,
+            "asked_by": "",
+            "mode": "",
+            "judgement": "",
+        }
     )
     log.debug("taking the verified mark off the block %s@%s", block.id, version.version)
     # The mark comes off every record of this content.
@@ -129,7 +139,7 @@ def _find(store: BlockStore, block_ref: str) -> tuple[Block, BlockVersion]:
 
 
 # What a verification writes into a record of a block, and takes out again.
-_THE_MARK = ("verified_by", "verified_at", "asked_by", "mode")
+_THE_MARK = ("verified_by", "verified_at", "asked_by", "mode", "judgement")
 
 
 def _save_with_mark(
@@ -145,7 +155,7 @@ def _save_with_mark(
 
     It is the content that a person verifies, and that long-term memory
     keeps. So the mark is set on each record of that content, or taken off
-    each, and nothing else of a record is touched: only the four fields of
+    each, and nothing else of a record is touched: only the fields of
     ``_THE_MARK`` are written. With ``only_unmarked`` a record that is
     verified already keeps the mark it has.
     """

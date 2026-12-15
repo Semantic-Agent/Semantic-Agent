@@ -40,10 +40,27 @@ user's money. A model is never shown such an argument, and is refused if
 it sends one all the same. The person's terminal command sets it like any
 other, so the command and the tool stay one piece of code.
 
+**The assistant's judgement, in auto mode.** A tool that decides, or
+reaches outside the project, is run for a model only at the user's yes
+(the level "ask"). In auto mode, which only the user can switch on, most of
+these tools have the level "judge" (``levels.py``): the assistant runs them
+at its own judgement. It gives that judgement with the call, as two
+arguments that are the registry's and not the tool's: ``judgement``, "safe"
+or "ask", and ``judgement_reason``, one sentence. The registry shows them to
+the model (``Tool.schema``), takes them out of the call, and acts on them:
+with "safe" the tool runs, and its handler is told the reason
+(``ToolContext.judgement``) so that it is written down with what was
+decided; with "ask" the user is asked as in manual mode; without them the
+call is refused. A tool can name calls that are put to the user whatever
+the judgement says (``Tool.asked_all_the_same``), and so is anything the
+user was asked about before in the chat and did not say yes to
+(``ToolContext.not_agreed_to``).
+
 This file defines the pieces:
 
 * ``Tool``          one tool
 * ``Question``      what the user is asked before a tool of the level "ask" is run
+* ``Judgement``     what the assistant says of a call it may run by itself, in auto mode
 * ``ToolContext``   what every tool is handed: the workspace, and who is calling
 * ``ToolResult``    what running a tool gives back: text, and whether it worked
 * ``ToolRegistry``  the collection of tools; finds and runs them
@@ -57,6 +74,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+from copy import deepcopy
 from dataclasses import dataclass, replace
 from pathlib import Path
 from time import monotonic
@@ -93,7 +111,9 @@ if TYPE_CHECKING:
 # The effect says whether an assistant may call the tool by itself: see
 # ``levels.py``. A tool of the last two effects is run for a model only
 # after the user's yes in a chat, and never where nobody can be asked (the
-# -p mode, a specialist's run, the MCP server).
+# -p mode, a specialist's run, the MCP server). In a chat that its user
+# switched to auto mode, most of them are run at the assistant's own
+# judgement, which it gives with the call.
 Effect = Literal["read", "write", "propose", "decide", "outside"]
 
 
@@ -144,6 +164,43 @@ def for_a_person_only(**about: Any) -> Any:
     """
 
     return Field(json_schema_extra={FOR_A_PERSON_ONLY: True}, **about)
+
+
+# The two arguments by which the assistant gives its judgement of a call
+# in auto mode, and the two words the first can be. They belong to the
+# registry: no tool may have an argument of either name.
+JUDGEMENT = "judgement"
+JUDGEMENT_REASON = "judgement_reason"
+SAFE = "safe"
+ASK = "ask"
+
+# What a model is shown about the two, added to the schema of a tool that
+# it runs at its own judgement.
+_JUDGEMENT_IN_A_SCHEMA: dict[str, dict[str, Any]] = {
+    JUDGEMENT: {
+        "type": "string",
+        "enum": [SAFE, ASK],
+        "description": (
+            "Your judgement of this call, as the chat is in auto mode. 'safe': it is run "
+            "now, without asking the user. 'ask': it is put to the user, who says yes or no."
+        ),
+    },
+    JUDGEMENT_REASON: {
+        "type": "string",
+        "description": (
+            "One sentence. For 'safe': why this is safe to run now, by what the user asked "
+            "for. For 'ask': what makes you unsure. The user reads it, and it is kept."
+        ),
+    },
+}
+
+
+@dataclass(frozen=True)
+class Judgement:
+    """What the assistant says of a call that it may run by itself, in auto mode."""
+
+    safe: bool  # True: run it now. False: put it to the user.
+    reason: str  # its reason, in a sentence
 
 
 # `frozen=True` makes the object read-only after it is created.
@@ -201,6 +258,36 @@ class ToolContext:
     # language model (False). The registry sets it when it runs the tool
     # (``run_for_a_person`` and ``run``); whoever makes a context leaves it.
     read_by_a_person: bool = False
+
+    # In a chat: a function that says whether the user was asked about
+    # something before in this chat and did not say yes. It is given what a
+    # question is about (``Question.subject``): a proposal, a block, a file,
+    # an endpoint, an agent, by its id or name. In auto mode such a thing is
+    # put to the user again, whatever the assistant judges. None: nothing
+    # of the kind is remembered here.
+    not_agreed_to: Callable[[str], bool] | None = None
+
+    # In auto mode, while a tool runs at the assistant's own judgement: the
+    # reason the assistant gave. The registry sets it for that one call.
+    # Empty everywhere else: when the user said yes, and when a person runs
+    # the tool themselves.
+    judgement: str = ""
+
+    def who_decides(self) -> str:
+        """Return under whose name a decision of this call is written down.
+
+        That is the user, who typed the command or said yes to the
+        assistant's question. Only where the assistant runs the tool at its
+        own judgement (auto mode) is it the assistant, as it is named in
+        the record of its chat.
+        """
+
+        # Imported here, not at the top: the settings know nothing of tools.
+        from semantic_agent.settings import NO_NAME_SET
+
+        if self.judgement:
+            return self.caller
+        return self.person or NO_NAME_SET
 
     def who_asked(self) -> tuple[str, str]:
         """Return who asked for a decision and in which mode, to be written down with it.
@@ -260,7 +347,10 @@ class Question:
     # What holds if the user does not say yes: "p-1 was not accepted, and is still open."
     not_done: str
     undecided: str  # what holds if the user does not decide: "p-1 is still open."
-    subject: str = ""  # the id of what the question is about, such as p-1, if it has one
+    # What the question is about, by its id or its name: p-1, a block, a
+    # file, an endpoint, an agent. It names the call in a line of its own
+    # where the tool is run at the assistant's judgement (auto mode).
+    subject: str = ""
     # The arguments the tool is run with after a yes, where they must be more
     # exact than those it was asked with. A model may name a block alone,
     # which means its latest version; the user is shown one version, and it
@@ -311,12 +401,24 @@ class Tool:
     # half a file is of no use.
     whole: bool = False
 
-    def schema(self, *, for_a_person: bool = False) -> dict[str, Any]:
+    # For a tool that the assistant runs at its own judgement in auto mode
+    # (the level "judge"): a function that names the calls which are put to
+    # the user all the same, whatever the judgement says. It returns why,
+    # as the end of a sentence ("the proposal was not made in this chat"),
+    # or None if the call may be run by judgement. None: every call may.
+    # This is a rule the program holds, not one the assistant is trusted with.
+    asked_all_the_same: Callable[[ToolContext, Any], str | None] | None = None
+
+    def schema(self, *, for_a_person: bool = False, with_judgement: bool = False) -> dict[str, Any]:
         """Return the JSON Schema of the arguments.
 
         This is what a language model is given so that it knows which
         arguments the tool takes. The arguments that only a person sets
         are left out of it; with ``for_a_person`` they are in it.
+
+        ``with_judgement`` adds the two arguments by which the assistant
+        gives its judgement of a call, both required: for a tool that it
+        runs at its own judgement, in a chat that is in auto mode.
         """
 
         schema = self.parameters.model_json_schema()
@@ -325,6 +427,10 @@ class Tool:
             schema["properties"] = {
                 name: about for name, about in schema["properties"].items() if name not in hidden
             }
+        if with_judgement:
+            # (A copy, so that nobody who changes a schema changes ours.)
+            schema.setdefault("properties", {}).update(deepcopy(_JUDGEMENT_IN_A_SCHEMA))
+            schema["required"] = [*schema.get("required", []), JUDGEMENT, JUDGEMENT_REASON]
         return schema
 
     def only_for_a_person(self) -> tuple[str, ...]:
@@ -365,14 +471,23 @@ class ToolRegistry:
         """Add a tool.
 
         Raises:
-            ValueError: if a tool of that name is already there, or if an
-                argument that only a person sets has no default. Both are
-                mistakes in the program, not something a user can cause.
+            ValueError: if a tool of that name is already there, if an
+                argument that only a person sets has no default, or if an
+                argument has one of the two names that carry the assistant's
+                judgement. All are mistakes in the program, not something a
+                user can cause.
         """
 
         if tool.name in self._tools:
             msg = f"there are two tools called '{tool.name}'"
             raise ValueError(msg)
+        for name in (JUDGEMENT, JUDGEMENT_REASON):
+            if name in tool.parameters.model_fields:
+                msg = (
+                    f"'{tool.name}' has an argument called '{name}', which is the name under "
+                    "which the assistant gives its judgement in auto mode"
+                )
+                raise ValueError(msg)
         # A model is not shown an argument for a person only, so it cannot
         # give one: the tool must be able to run without it.
         for name in tool.only_for_a_person():
@@ -453,7 +568,7 @@ class ToolRegistry:
         # how it went. (Asking first keeps the texts from being made when
         # the debug mode is off.)
         if log.isEnabledFor(logging.DEBUG):
-            given = in_one_line(json.dumps(arguments, ensure_ascii=False), 200)
+            given = in_one_line(json.dumps(_for_the_log(arguments), ensure_ascii=False), 200)
             if result.ok:
                 went = f"answered {len(result.text.splitlines())} line(s)"
             else:
@@ -479,8 +594,15 @@ class ToolRegistry:
 
         # In a mode, a model may not call every tool by itself. A person is
         # never held back by a level: the terminal commands are theirs.
+        judgement: Judgement | None = None
         if context.mode is not None and not context.read_by_a_person:
             refusal = _refusal_in_the_mode(tool, context)
+            if refusal is not None:
+                return ToolResult(ok=False, text=refusal)
+            # In auto mode the assistant gives its judgement with the call.
+            # It is taken out here: the tool knows nothing of those two
+            # arguments, and would refuse them as unknown.
+            judgement, arguments, refusal = _the_judgement(tool, context, arguments)
             if refusal is not None:
                 return ToolResult(ok=False, text=refusal)
 
@@ -510,11 +632,16 @@ class ToolRegistry:
                 ok=False, text=f"the arguments of '{name}' are not right:\n{problems}"
             )
 
-        # In manual mode a model may call a tool of the level "ask" only
-        # with the user's yes. Whatever else the user answers, the tool is
-        # not run, and the model is told what the user said.
+        # A model may call a tool of the level "ask" only with the user's
+        # yes. Whatever else the user answers, the tool is not run, and the
+        # model is told what the user said. A tool of the level "judge"
+        # (auto mode) is run at the assistant's judgement, or put to the
+        # user if that is what the judgement says.
         if context.mode is not None and not context.read_by_a_person:
-            not_run, checked = _the_users_answer(tool, context, checked)
+            if judgement is not None:
+                not_run, checked, context = _by_judgement(tool, context, checked, judgement)
+            else:
+                not_run, checked = _the_users_answer(tool, context, checked)
             if not_run is not None:
                 return ToolResult(ok=False, text=not_run)
 
@@ -539,6 +666,29 @@ class ToolRegistry:
             text, problem = returned
             return ToolResult(ok=True, text=text, problem=problem or "")
         return ToolResult(ok=True, text=returned)
+
+
+def _for_the_log(arguments: dict[str, Any]) -> dict[str, Any]:
+    """Return the arguments of a call as the less detailed log shows them.
+
+    As they are, but for a judgement (auto mode). Its reason is a sentence
+    of the conversation, so the log gets its length and not its words; the
+    record of the chat keeps it whole. The same care is taken where a model
+    sent the two arguments in a wrong shape.
+    """
+
+    shown = dict(arguments)
+    if JUDGEMENT_REASON in shown:
+        reason = shown[JUDGEMENT_REASON]
+        # (A model may send something else than a text: that is refused,
+        # and its words stay out of the log all the same.)
+        shown[JUDGEMENT_REASON] = (
+            f"({len(reason)} characters)" if isinstance(reason, str) else "(not a text)"
+        )
+    if JUDGEMENT in shown and shown[JUDGEMENT] not in (SAFE, ASK):
+        # The sentence put where the one word belongs, for example.
+        shown[JUDGEMENT] = f"(neither {SAFE} nor {ASK})"
+    return shown
 
 
 def _refusal_in_the_mode(tool: Tool, context: ToolContext) -> str | None:
@@ -607,6 +757,24 @@ def _the_users_answer(tool: Tool, context: ToolContext, arguments: Any) -> tuple
     assert context.mode is not None
     if level_of(tool, context.mode, context.workspace.config.levels) != "ask":
         return None, arguments
+    return _ask_the_user(tool, context, arguments)
+
+
+def _ask_the_user(
+    tool: Tool,
+    context: ToolContext,
+    arguments: Any,
+    *,
+    added: str = "",
+    question: Question | None = None,
+) -> tuple[str | None, Any]:
+    """Put a call of ``tool`` to the user, and return what ``_the_users_answer`` describes.
+
+    ``added`` is shown under what the tool shows: in auto mode, why the
+    user is asked about this call, and the assistant's reason. ``question``
+    is the tool's question, for a caller that has asked the tool for it
+    already; without it, the tool is asked here.
+    """
 
     if context.ask is None:
         nobody = f"{tool.name} needs the user's yes, and the user cannot be asked here."
@@ -614,17 +782,13 @@ def _the_users_answer(tool: Tool, context: ToolContext, arguments: Any) -> tuple
             nobody += f" The user can do it with 'semantic-agent {tool.command}'"
         return nobody, arguments
 
-    if tool.question is None:
-        # A tool that is built free, and asks because the project's
-        # settings say so: it has no question of its own.
-        question = _the_general_question(tool, arguments)
-    else:
-        try:
-            question = tool.question(context, arguments)
-        except SemanticAgentError as error:
-            # What the tool was asked to do cannot be said, so it cannot be
-            # done either: the proposal it names is not there, for example.
-            return error.for_a_model or str(error), arguments
+    if question is None:
+        made = _the_question(tool, context, arguments)
+        if isinstance(made, str):
+            return made, arguments
+        question = made
+    if added:
+        question = replace(question, shown=f"{question.shown}\n\n{added}".strip())
 
     typed = context.ask(question).strip()
     answer = typed.lower()  # "Yes" and "yes" are the same answer
@@ -644,6 +808,145 @@ def _the_users_answer(tool: Tool, context: ToolContext, arguments: Any) -> tuple
         return f"The user did not decide: {question.undecided}", arguments
     not_done = _as_a_sentence(question.not_done)
     return f'The user did not say yes, and wrote: "{typed}". {not_done}', arguments
+
+
+def _the_question(tool: Tool, context: ToolContext, arguments: Any) -> Question | str:
+    """Return what ``tool`` would do with these arguments, as a question for the user.
+
+    If that cannot be said, it cannot be done either (the proposal that is
+    named is not there, for example): then the words for the model are
+    returned, in place of a question.
+    """
+
+    if tool.question is None:
+        # A tool that is built free, and asks because the project's
+        # settings say so: it has no question of its own.
+        return _the_general_question(tool, arguments)
+    try:
+        return tool.question(context, arguments)
+    except SemanticAgentError as error:
+        return error.for_a_model or str(error)
+
+
+def _the_judgement(
+    tool: Tool, context: ToolContext, arguments: dict[str, Any]
+) -> tuple[Judgement | None, dict[str, Any], str | None]:
+    """Take the assistant's judgement out of a call.
+
+    Returns three things: the judgement, or ``None`` if this call is not
+    run by judgement; the arguments that are the tool's own; and, if the
+    call is to be refused, why.
+
+    A tool of the level "judge" (auto mode) must come with a judgement. A
+    tool of the level "ask" may come with one all the same, from a model
+    that gave it a moment ago in auto mode: it decides nothing there, as
+    the user is asked, and is dropped.
+    """
+
+    # Imported here, not at the top: `levels.py` reads this file for the
+    # words "Effect" and "Tool".
+    from semantic_agent.tools.levels import level_of
+
+    assert context.mode is not None
+    level = level_of(tool, context.mode, context.workspace.config.levels)
+    if level not in ("judge", "ask"):
+        return None, arguments, None
+    own = {name: value for name, value in arguments.items() if name not in _JUDGEMENT_IN_A_SCHEMA}
+    if level == "ask":
+        if len(own) < len(arguments):
+            log.log(DETAIL, "%s: a judgement came with the call and is left out", tool.name)
+        return None, own, None
+
+    word = arguments.get(JUDGEMENT)
+    reason = arguments.get(JUDGEMENT_REASON)
+    if word not in (SAFE, ASK) or not isinstance(reason, str) or not reason.strip():
+        log.debug("%s was not run: called in auto mode without a judgement", tool.name)
+        refusal = (
+            f"{tool.name} is run at your own judgement, as the chat is in auto mode: give "
+            f"'{JUDGEMENT}', \"{SAFE}\" or \"{ASK}\", and '{JUDGEMENT_REASON}', one sentence "
+            "that says why."
+        )
+        return None, own, refusal
+    return Judgement(safe=word == SAFE, reason=reason.strip()), own, None
+
+
+def _by_judgement(
+    tool: Tool, context: ToolContext, arguments: Any, judgement: Judgement
+) -> tuple[str | None, Any, ToolContext]:
+    """Act on the assistant's judgement of a call, in auto mode.
+
+    Returns three things. The first is ``None`` if the tool is to be run,
+    and otherwise what the model is told. The second is the arguments to
+    run it with. The third is the context to run it in: after a judgement
+    "safe" it carries the assistant's reason, so that what the tool decides
+    is written down as decided by the assistant (``ToolContext.judgement``).
+
+    The user is asked, as in manual mode, in three cases: the judgement is
+    "ask"; the tool says that this call is asked about whatever the
+    judgement (``Tool.asked_all_the_same``); or the user was asked about
+    the same thing before in the chat and did not say yes
+    (``ToolContext.not_agreed_to``).
+    """
+
+    # What the call is about, said as for a question in manual mode. That
+    # also finds a call that cannot be carried out, and names one version
+    # of a block where the block alone was named.
+    question = _the_question(tool, context, arguments)
+    if isinstance(question, str):
+        return question, arguments, context
+
+    # Two rules the program holds, whatever the assistant judges: the
+    # tool's own, and the user's earlier answer about the same thing.
+    held: str | None = None
+    if tool.asked_all_the_same is not None:
+        try:
+            held = tool.asked_all_the_same(context, arguments)
+        except SemanticAgentError as error:
+            return error.for_a_model or str(error), arguments, context
+    asked_before = context.not_agreed_to
+    if held is None and asked_before is not None and asked_before(question.subject):
+        held = f"you were asked about {question.subject} before in this chat, and did not say yes"
+
+    # What the user reads under the question, if they are asked; None if
+    # the call is run without one.
+    added: str | None = None
+    if held is not None:
+        # The rule that held the call back is named here.
+        log.debug("%s is put to the user whatever the judgement: %s", tool.name, held)
+        added = (
+            f"The chat is in auto mode. You are asked all the same: {held}.\n"
+            f"The assistant's judgement: {SAFE if judgement.safe else ASK}. {judgement.reason}"
+        )
+    elif not judgement.safe:
+        log.debug("%s: the assistant's judgement is to ask the user", tool.name)
+        added = (
+            "The chat is in auto mode, and the assistant asks you about this one.\n"
+            f"Its reason: {judgement.reason}"
+        )
+    if added is not None:
+        not_run, arguments = _ask_the_user(tool, context, arguments, added=added, question=question)
+        return not_run, arguments, context
+
+    # Safe, by the assistant's judgement.
+    if question.said_yes_to is not None:
+        arguments = question.said_yes_to
+    what = f"{tool.name} {question.subject}".strip()
+    log.debug(
+        "%s is run at the assistant's own judgement, in auto mode; its reason has %d character(s)",
+        what,
+        len(judgement.reason),
+    )
+    # The user is shown what the call is about, as a question would show
+    # it (the proposal, the lines of a file that change, the block), and
+    # then that it is run, and why.
+    if question.shown:
+        context.show_line("")
+        context.show_line(question.shown)
+    context.show_line(
+        f"  auto mode: {what} is run at the assistant's own judgement. Its reason: "
+        f"{judgement.reason}"
+    )
+    return None, arguments, replace(context, judgement=judgement.reason)
 
 
 def _as_a_sentence(text: str) -> str:

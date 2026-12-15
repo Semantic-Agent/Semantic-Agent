@@ -154,9 +154,10 @@ class BlockVersion(_Record):
 
     captured_at: datetime
 
-    # Verification. A block is working material until a person verifies one
-    # of its versions; a verified version is kept in long-term memory (the
-    # endpoint, see the ``memory/`` folder). Empty until then.
+    # Verification. A block is working material until one of its versions is
+    # verified: by a person, or by the assistant where its user chose auto
+    # mode. A verified version is kept in long-term memory (the endpoint,
+    # see the ``memory/`` folder). Empty until then.
     verified_by: str = ""
     verified_at: datetime | None = None
     # If an assistant asked for the verification: the assistant and its
@@ -164,10 +165,14 @@ class BlockVersion(_Record):
     # empty when the user verified unasked, by typing the command.
     asked_by: str = ""
     mode: str = ""
+    # If the assistant verified at its own judgement, in auto mode: the
+    # reason it gave. ``verified_by`` then names the assistant, and ``mode``
+    # is "auto". Empty for every verification by a person.
+    judgement: str = ""
 
     @property
     def verified(self) -> bool:
-        """True if a person has verified this version."""
+        """True if this version is verified: by a person, or by the assistant in auto mode."""
 
         return self.verified_at is not None
 

@@ -1015,7 +1015,8 @@ def test_the_levels_of_the_two_tools_follow_from_what_each_touches() -> None:
     assert inside.effect == "read"
     assert [level_of(inside, mode) for mode in MODES] == ["free", "free", "free"]
     assert outside.effect == "outside"
-    assert [level_of(outside, mode) for mode in MODES] == ["ask", "judge", "never"]
+    # It takes a path outside the project, so it asks in auto mode too.
+    assert [level_of(outside, mode) for mode in MODES] == ["ask", "ask", "never"]
     # Neither has a terminal command, and both give their answer whole.
     assert (inside.command, outside.command) == ("", "")
     assert inside.whole

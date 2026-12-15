@@ -243,6 +243,18 @@ def chat(
             "say. In the chat, /effort changes it.",
         ),
     ] = None,
+    mode: Annotated[
+        str,
+        typer.Option(
+            "--mode",
+            metavar="MODE",
+            help="The mode the chat starts in: manual or auto. In manual mode you are asked "
+            "before the assistant accepts or rejects a proposal, verifies a block, changes a "
+            "file, or does anything else that decides or reaches outside the project. In "
+            "auto mode it does most of that at its own judgement, shown and recorded each "
+            "time. In the chat, /mode changes it. It is not kept for the next chat.",
+        ),
+    ] = "manual",
     continue_: Annotated[
         bool,
         typer.Option("--continue", "-c", help="Go on with the most recent chat of the workspace."),
@@ -269,6 +281,8 @@ def chat(
     'semantic-agent switches'); --profile names a profile for this chat only.
     """
 
+    if mode not in ("manual", "auto"):
+        fail(f"--mode is manual or auto, not '{mode}'")
     ws = load_workspace(workspace, profile=profile)
     earlier = chat_to_reopen(ws, continue_, resume)
     read_line = _line_reader(ws.cache_dir / "chat-history")
@@ -293,6 +307,8 @@ def chat(
             ),
             resume=earlier,
             run_command=run_command_in_chat,
+            # (`mode` is one of the two words here; mypy is told so.)
+            mode="auto" if mode == "auto" else "manual",
         )
     except SemanticAgentError as error:
         fail(str(error))
@@ -322,7 +338,12 @@ def chat(
     # Which profile is in use, and which of the assistant's tools are off.
     if session.switches_in_words:
         io.show(f"Switches: {session.switches_in_words}")
-    io.show(f"Ontologies: {names}. Nothing changes until you accept it. /help for commands.")
+    if mode == "auto":
+        # Chosen with --mode auto: say what it means before the first message.
+        io.show(session.the_mode_in_words())
+        io.show(f"Ontologies: {names}. /help for commands.")
+    else:
+        io.show(f"Ontologies: {names}. Nothing changes until you accept it. /help for commands.")
     if earlier is not None:
         io.show(f"Reopened chat {earlier.id}.")
         session.show_recent()

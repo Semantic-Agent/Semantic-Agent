@@ -1,16 +1,17 @@
 """Tools for proposing changes to an ontology.
 
-An agent never changes an ontology. It makes a *proposal* (see the
-``proposals/`` folder), which says exactly what would be taken out and put
-in, and a person accepts or rejects it. So there are tools for making and
-reading proposals, and none for accepting one.
+An agent never changes an ontology by writing into it. It makes a
+*proposal* (see the ``proposals/`` folder), which says exactly what would
+be taken out and put in, and the proposal is accepted or rejected. That
+decision is the user's: the two tools for it are run for a model only as
+the user allows (see "accept_proposal and reject_proposal" below).
 
 * ``propose_add``      put new statements into an ontology
 * ``propose_remove``   take the statements of a block out
 * ``propose_replace``  replace a block by a rewritten version of itself
 * ``show_proposal``    read a proposal, and what became of it
-* ``accept_proposal``  carry a proposal out; for a model, only after the user's yes
-* ``reject_proposal``  close a proposal; for a model, only after the user's yes
+* ``accept_proposal``  carry a proposal out; for a model, only as the user allows
+* ``reject_proposal``  close a proposal; for a model, only as the user allows
 * ``list_proposals``   list the proposals that are kept
 * ``show_history``     read the change log: every proposal accepted or rejected
 
@@ -42,7 +43,6 @@ from semantic_agent.proposals import (
     read_change_log,
     reject_proposal,
 )
-from semantic_agent.settings import NO_NAME_SET
 from semantic_agent.tools.registry import Arguments, Question, Tool, ToolContext
 
 # Descriptions that several arguments share.
@@ -195,13 +195,22 @@ def show_proposal(context: ToolContext, arguments: ShowProposalArguments) -> str
     decided = ""
     if proposal.decided_at is not None:
         decided = proposal.decided_at.strftime("%Y-%m-%d %H:%M")
-    line = f"{proposal.status.capitalize()} by {proposal.decided_by}, {decided}"
-    if proposal.asked_by:
-        # The user decided, at an assistant's asking.
-        line += ", asked for by the assistant"
+    if proposal.judgement:
+        # The assistant decided, at its own judgement: auto mode.
+        line = (
+            f"{proposal.status.capitalize()} by the assistant in auto mode "
+            f"({proposal.decided_by}), {decided}"
+        )
+    else:
+        line = f"{proposal.status.capitalize()} by {proposal.decided_by}, {decided}"
+        if proposal.asked_by:
+            # The user decided, at an assistant's asking.
+            line += ", asked for by the assistant"
     lines.append(line)
     if proposal.reason:
         lines.append(f"  reason: {proposal.reason}")
+    if proposal.judgement:
+        lines.append(f"  judgement: {proposal.judgement}")
     if proposal.status == "accepted":
         lines.append(
             "  fingerprint of the ontology: "
@@ -275,6 +284,12 @@ def list_proposals(context: ToolContext, arguments: ListProposalsArguments) -> s
 # ``registry.py``), and where nobody can be asked it is not run at all. The
 # user's own commands, ``proposal accept`` and ``proposal reject``, run the
 # same tools without a question: typing the command is the decision.
+#
+# In auto mode, which only the user switches on, the assistant decides at
+# its own judgement (the level "judge"), and the decision is written down
+# as the assistant's, with its reason. That holds for a proposal made in
+# the same chat. Any other proposal is put to the user whatever the
+# assistant judges (``_not_of_this_chat``): the program holds that rule.
 
 
 class AcceptProposalArguments(Arguments):
@@ -301,6 +316,26 @@ def _reached_the_endpoints(context: ToolContext, changed_ontology: str | None = 
     if not reports:
         return "No endpoint is running; it is brought up to date by 'endpoint up'."
     return "\n".join(f"Endpoint '{name}' is up to date." for name in reports)
+
+
+def _not_of_this_chat(
+    context: ToolContext, arguments: AcceptProposalArguments | RejectProposalArguments
+) -> str | None:
+    """Say why the user is asked about this proposal in auto mode too, or None if they are not.
+
+    The assistant decides at its own judgement only on a proposal that was
+    made in the chat it works in: by itself, at the user's asking. One made
+    by a person at the terminal, by a specialist's run or in an earlier
+    chat is the user's to decide.
+
+    Raises:
+        ProposalError: if there is no such proposal.
+    """
+
+    proposal = ProposalStore(context.workspace.proposals_dir).get(arguments.proposal)
+    if proposal.created_by == context.caller:
+        return None
+    return f"{proposal.id} was not made in this chat"
 
 
 def _to_accept(context: ToolContext, arguments: AcceptProposalArguments) -> Question:
@@ -340,9 +375,10 @@ def accept_proposal_tool(context: ToolContext, arguments: AcceptProposalArgument
     accepted = accept_proposal(
         workspace,
         arguments.proposal,
-        decided_by=context.person or NO_NAME_SET,
+        decided_by=context.who_decides(),
         asked_by=asked_by,
         mode=mode,
+        judgement=context.judgement,
     )
     reached = _reached_the_endpoints(context, accepted.ontology)
 
@@ -372,10 +408,11 @@ def reject_proposal_tool(context: ToolContext, arguments: RejectProposalArgument
     rejected = reject_proposal(
         context.workspace,
         arguments.proposal,
-        decided_by=context.person or NO_NAME_SET,
+        decided_by=context.who_decides(),
         reason=arguments.reason,
         asked_by=asked_by,
         mode=mode,
+        judgement=context.judgement,
     )
     reached = _reached_the_endpoints(context)
     return context.words(
@@ -516,6 +553,7 @@ TOOLS = [
         parameters=AcceptProposalArguments,
         handler=accept_proposal_tool,
         question=_to_accept,
+        asked_all_the_same=_not_of_this_chat,
     ),
     Tool(
         name="reject_proposal",
@@ -533,6 +571,7 @@ TOOLS = [
         parameters=RejectProposalArguments,
         handler=reject_proposal_tool,
         question=_to_reject,
+        asked_all_the_same=_not_of_this_chat,
     ),
     Tool(
         name="show_history",

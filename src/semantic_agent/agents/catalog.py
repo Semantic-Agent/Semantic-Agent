@@ -811,8 +811,8 @@ ASSISTANT = Agent(
         "read_file",
         "read_outside_file",
         # Writing a new file into the project folder, and changing pieces
-        # of one that is there: the second only after the user's yes (see
-        # assistant_files.py).
+        # of one that is there: the second only after the user's yes, or at
+        # the assistant's judgement in auto mode (see assistant_files.py).
         "write_file",
         "edit_file",
     ),

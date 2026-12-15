@@ -21,8 +21,10 @@ program holds that, whatever a model asks for:
   it are changed, by ``edit_file``, and only after the user's yes: in a
   chat they are shown what would change, line by line, and it is done only
   if they say yes. Where nobody can be asked (the -p mode, a specialist's
-  run, the MCP server) it is not done at all. Its effect is "outside": it
-  reaches outside the workspace, into the user's own files.
+  run, the MCP server) it is not done at all. In a chat that its user
+  switched to auto mode it is done at the assistant's own judgement. Its
+  effect is "outside": it reaches outside the workspace, into the user's
+  own files.
 * **Never, by either tool:** anything in the hidden workspace, where the
   tool keeps the records that the levels protect; a place outside the
   project folder; a file of an ontology, which is changed by proposals; a
@@ -266,13 +268,15 @@ def _to_edit(context: ToolContext, arguments: EditFileArguments) -> Question:
         ),
         not_done=not_changed,
         undecided=not_changed,
+        subject=edit.shown,
     )
 
 
 def edit_file(context: ToolContext, arguments: EditFileArguments) -> str:
     """Change pieces of a file in the project folder, and say what was changed.
 
-    For a model this runs only after the user's yes (see ``_to_edit``).
+    For a model this runs only after the user's yes (see ``_to_edit``), or,
+    in auto mode, at the assistant's own judgement.
     Everything is checked again here, since the file may have changed in
     the meantime: all pieces are made, or none.
 
@@ -294,7 +298,9 @@ def edit_file(context: ToolContext, arguments: EditFileArguments) -> str:
 
     # A person who runs the tool by hand was asked nothing, and so was not
     # shown what changes: they see it now. (A user who said yes in a chat
-    # has just read it in the question.)
+    # has just read it in the question; and where the assistant changes the
+    # file at its own judgement, in auto mode, the registry shows them what
+    # the question would have shown.)
     if context.mode is None:
         for line in difference_as_lines(edit.before, edit.after):
             context.show_line(f"  {line}")

@@ -94,19 +94,24 @@ def history_as_text(decisions: Sequence[Decision]) -> str:
 
     An accepted proposal changed the ontology, so its line ends with the
     ontology's fingerprint before and after. A reason is added in brackets.
+    A decision the assistant made at its own judgement, in auto mode, says
+    so in place of a person's name, and its reason follows as "judged: ...".
     """
 
     lines = []
     for decision in decisions:
+        who = "the assistant in auto mode" if decision.judgement else decision.by
         line = (
             f"{decision.time.strftime('%Y-%m-%d %H:%M')}  {decision.proposal}  "
-            f"{decision.decision}  {decision.ontology}  by {decision.by}"
+            f"{decision.decision}  {decision.ontology}  by {who}"
         )
         if decision.decision == "accepted":
             # The fingerprints are long; their first 12 characters are enough to compare.
             line += f"  {decision.fingerprint_before[:12]} -> {decision.fingerprint_after[:12]}"
         if decision.reason:
             line += f"  ({decision.reason})"
+        if decision.judgement:
+            line += f"  (judged: {decision.judgement})"
         lines.append(line)
 
     if not lines:

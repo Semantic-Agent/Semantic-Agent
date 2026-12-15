@@ -11,6 +11,7 @@ did it take, how many tokens did it cost, and how did it end.
 
 * ``CallRecord``  one tool call and its answer
 * ``StepRecord``  one reply of the model, with the calls it made
+* ``ModeChange``  in a chat: the user chose auto mode, or manual mode again
 * ``Run``         the whole run
 * ``RunStore``    reads and writes the files
 * ``runs_as_text``  the runs, one per line
@@ -122,6 +123,22 @@ class StepRecord(BaseModel):
     seconds: float = 0.0  # how long the model took to reply
 
 
+class ModeChange(BaseModel):
+    """One choice of a mode in a chat: which mode, who chose it, and when.
+
+    A chat is in manual mode unless its user chooses auto mode, in which
+    the assistant decides some things at its own judgement (see
+    ``tools/levels.py``). What it decided then is recorded as its own, so
+    the record of the chat says who let it.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    time: datetime
+    mode: str  # "auto", or "manual" when auto mode was ended
+    by: str  # the user's name
+
+
 class Run(BaseModel):
     """One run of an agent, from the goal to the outcome."""
 
@@ -138,6 +155,14 @@ class Run(BaseModel):
     # the tools of the agent that were off (``switches_in_words``). Empty
     # where nothing was switched.
     switches: str = ""
+    # In a chat: each time the user chose auto mode, or manual mode again.
+    # Empty for a chat that stayed in manual mode, and for every run.
+    mode_changes: list[ModeChange] = Field(default_factory=list)
+    # In a chat: what the user was asked about and did not say yes to (a
+    # proposal, a block, a file, an endpoint, an agent, by id or name). In
+    # auto mode the assistant does not decide on these by itself: the user
+    # is asked again. Kept here so that it holds in a reopened chat too.
+    not_agreed_to: list[str] = Field(default_factory=list)
     version: str = __version__  # the version of this program
     started_at: datetime
     ended_at: datetime | None = None
@@ -323,6 +348,10 @@ def run_as_text(run: Run, *, full: bool = False) -> str:
     # Which switches held, where some did (see ``Run.switches``).
     if run.switches:
         lines.append(f"  switches: {run.switches}")
+    # When the chat was in auto mode, and who chose that.
+    for change in run.mode_changes:
+        at = change.time.strftime("%Y-%m-%d %H:%M:%S")
+        lines.append(f"  mode:    {change.mode}, chosen by {change.by} at {at} UTC")
     lines += [
         f"  started: {run.started_at.strftime('%Y-%m-%d %H:%M:%S')} UTC",
         f"  tokens:  {input_tokens} in ({cached_tokens} of them cached), {output_tokens} out",

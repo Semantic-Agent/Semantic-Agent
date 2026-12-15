@@ -66,7 +66,7 @@ from semantic_agent.agents.loop import Limits, Turn, take_turn
 from semantic_agent.agents.owed import Owed
 from semantic_agent.agents.provider import Exchange, ProviderError, ToolSpec
 from semantic_agent.agents.providers import missing_key, names_offered, provider_for
-from semantic_agent.agents.record import RunStore, cost_as_text, new_run
+from semantic_agent.agents.record import ModeChange, RunStore, cost_as_text, new_run
 from semantic_agent.blocks import BlockStore, block_as_text, unverify_block, verify_block
 from semantic_agent.check import check_as_text
 from semantic_agent.debug import in_one_line
@@ -86,7 +86,7 @@ from semantic_agent.settings import PLAN_MODEL_NAME, ModelConfig, describe_model
 from semantic_agent.switches import switches_of
 from semantic_agent.system import load_system_config, save_system_settings, system_models_path
 from semantic_agent.tools import ToolContext, ToolRegistry
-from semantic_agent.tools.levels import changed_by_project, level_of
+from semantic_agent.tools.levels import changed_by_project, is_judged, level_of
 from semantic_agent.workspace import Workspace, save_settings, status_as_text
 
 # Imports under TYPE_CHECKING are only used by the type checker (mypy), not
@@ -113,6 +113,48 @@ _AUTO_MEMORY_IS_ON = (
     "Auto memory is on: when you have written or found a block that is worth verifying, ask "
     "the user to verify it with verify_block, in the same turn. Do not tell them to type "
     "/verify: the tool asks them, and they may say no."
+)
+
+# What the assistant is told when the user switches auto mode on, and when
+# the chat starts in it (see ``ChatSession._about_auto_mode``, which puts
+# the names of the tools in). The measures are those of the tool design:
+# what makes an action safe to run without asking.
+_AUTO_MODE_IS_ON = (
+    "Auto mode is on: the user has chosen that you run these tools at your own judgement, "
+    "without asking them: {judged}. Each takes two more arguments now: judgement, "
+    '"safe" or "ask", and judgement_reason, one sentence, which the user reads and which '
+    'is kept. Say "safe" only if all of this holds: the user asked for the action in this '
+    "conversation, or it follows plainly from what they asked; it stays inside the project; "
+    "it can be undone; it is no larger than what they asked for; and, before a change to an "
+    'ontology, the project\'s check finds nothing wrong. Otherwise say "ask": the user is '
+    "then asked, as in manual mode."
+)
+# Added, in auto mode, to the description of each tool that the assistant
+# runs at its own judgement: the description itself says "Ask the user",
+# which is how the tool works in manual mode.
+_JUDGED_IN_AUTO_MODE = (
+    " The chat is in auto mode: this tool is run at your own judgement, without a question, "
+    'unless your judgement is "ask".'
+)
+_NOT_OF_THIS_CONVERSATION = (
+    " A proposal that was not made in this conversation is put to the user whatever you say."
+)
+_WHAT_THEY_DID_NOT_AGREE_TO = (
+    " Whatever the user was asked about in this conversation and did not say yes to is put to "
+    "them again, whatever you say."
+)
+_STILL_ASKED = " The user is still asked every time before: {asked}."
+_VERIFIED_WITHOUT_A_QUESTION = (
+    " A block is verified without a question now: with auto memory on, verify one that is "
+    "worth keeping; with auto memory off, only one the user has asked you to verify."
+)
+_NOTHING_IS_JUDGED = (
+    "Auto mode is on, and changes nothing here: the settings of this project leave no tool "
+    "to your own judgement. The user is asked as before."
+)
+_AUTO_MODE_IS_OFF = (
+    "Auto mode is off: the chat is in manual mode again. The user is asked before each of "
+    "those tools is run, and they take no judgement any more."
 )
 
 # What the assistant is told at the start of a chat about the tools that
@@ -150,6 +192,10 @@ Settings
   /auto-memory           whether the assistant may ask to verify a block by itself
   /auto-memory on        let it ask whenever it finds a block worth it; you are asked each time
   /auto-memory off       let it ask only when you have said so
+  /mode                  the mode the chat is in: manual or auto
+  /mode auto             let the assistant accept, reject, verify and more at its own
+                         judgement, without asking you; shown and recorded each time
+  /mode manual           be asked again before each such action
   /config                the settings in use
   /save                  keep the model, effort, steps and auto memory as your defaults, for all
                          your work
@@ -316,7 +362,10 @@ class ChatSession:
         says how the work goes and ends. ``mode`` is the mode the assistant
         works in, which decides which tools it may call by itself (see
         ``tools/levels.py``). A chat is in manual mode: before a tool that
-        decides is run, the person is asked (``_ask_the_user``).
+        decides is run, the person is asked (``_ask_the_user``). In auto
+        mode, which the person chooses with ``chat --mode auto`` or with
+        /mode in the chat, the assistant runs most of those tools at its
+        own judgement (``_set_mode``).
         ``effort`` sets how hard the model thinks, in place of what its
         settings say.
 
@@ -392,11 +441,12 @@ class ChatSession:
         # Which profile is in use and which tools are off, in a sentence:
         # said at the start of the chat, and kept in its record.
         self.switches_in_words = switches_in_words(agent, registry, switches)
-        self.specs = [
-            ToolSpec(tool.name, tool.description, tool.schema()) for tool in self.tools.all()
-        ]
-        self.instructions = instructions_for(agent.name, ending=ending)
+        # The mode the assistant works in. A chat is in manual mode unless
+        # its user chooses auto mode, at the start or with /mode; the
+        # assistant has no way to change it.
         self.mode = mode
+        self.specs = self._specs_in(mode)
+        self.instructions = instructions_for(agent.name, ending=ending)
         self.store = RunStore(workspace.runs_dir)
 
         # Set by `_begin`, again on /clear and /resume.
@@ -435,7 +485,10 @@ class ChatSession:
             self.record.kind = "chat"
             self.record.switches = self.switches_in_words
             self.owed = Owed(
-                text=briefing(self.workspace) + self._about_auto_memory() + self._about_the_levels()
+                text=briefing(self.workspace)
+                + self._about_auto_memory()
+                + self._about_the_levels()
+                + self._about_the_mode()
             )
             # The record is first saved when the model has replied once: a
             # chat in which nothing was said is not worth keeping.
@@ -447,12 +500,32 @@ class ChatSession:
             if self.config is not None:
                 self.record.model = self.config.model
             history = history_of(resume)
+            # A chat that was left in auto mode is in manual mode now, as
+            # every chat is at its start, unless auto mode was chosen again
+            # for this start. The record says so; and the model is told,
+            # which reads in the earlier conversation that auto mode is on.
+            no_longer_auto = ""
+            left_in_auto_mode = bool(resume.mode_changes) and resume.mode_changes[-1].mode == "auto"
+            if left_in_auto_mode and self.mode != "auto":
+                self._record_the_mode("manual")
+                no_longer_auto = "\n\n" + _AUTO_MODE_IS_OFF
+                log.debug("chat %s was left in auto mode: it is reopened in manual mode", resume.id)
             self.owed = Owed(
-                text=self._reopening_note() + self._about_auto_memory() + self._about_the_levels()
+                text=self._reopening_note()
+                + no_longer_auto
+                + self._about_auto_memory()
+                + self._about_the_levels()
+                + self._about_the_mode()
             )
             # The chat may have ended while the model was still owed the
             # answers to its last tool calls. They go with the next message.
             self.owed.take_over(answers_owed(resume))
+
+        # A chat that begins in auto mode was started with that choice
+        # ('chat --mode auto'): the record says who chose it, as for /mode.
+        if self.mode == "auto":
+            self._record_the_mode("auto")
+            log.debug("chat %s begins in auto mode, chosen at its start", self.record.id)
 
         # When the message that is being answered arrived; None before the first.
         self.message_arrived: datetime | None = None
@@ -493,9 +566,85 @@ class ChatSession:
         there no block can be verified, so there is nothing to say.
         """
 
-        if self.mode != "manual":
+        if not self._is_a_chat():
             return ""
         return "\n\n" + (_AUTO_MEMORY_IS_ON if self.auto_memory else _AUTO_MEMORY_IS_OFF)
+
+    def _is_a_chat(self) -> bool:
+        """Say whether a person is at the keyboard: manual or auto mode, and not the -p mode."""
+
+        return self.mode in ("manual", "auto")
+
+    def _specs_in(self, mode: Mode | None) -> list[ToolSpec]:
+        """Return what the model is told about each tool, in ``mode``.
+
+        The same in every mode, but for the tools the assistant runs at its
+        own judgement in auto mode: those are shown with the two arguments
+        that carry the judgement (``Tool.schema``), and their description,
+        which says that the user is asked, ends with what holds there.
+        """
+
+        set_by_project = self.workspace.config.levels
+        specs = []
+        for tool in self.tools.all():
+            judged = is_judged(tool, mode, set_by_project)
+            description = tool.description + (_JUDGED_IN_AUTO_MODE if judged else "")
+            specs.append(ToolSpec(tool.name, description, tool.schema(with_judgement=judged)))
+        return specs
+
+    def _tools_of_the_level(self, level: str, mode: Mode) -> list[str]:
+        """Return the names of the assistant's tools that have ``level`` in ``mode``."""
+
+        set_by_project = self.workspace.config.levels
+        return [
+            tool.name for tool in self.tools.all() if level_of(tool, mode, set_by_project) == level
+        ]
+
+    def _about_the_mode(self) -> str:
+        """Return what the assistant is told at the start about auto mode, if the chat is in it.
+
+        Two line breaks and the text of ``_about_auto_mode``; empty in
+        manual mode, which needs no word, and outside a chat.
+        """
+
+        if self.mode != "auto":
+            return ""
+        return "\n\n" + self._about_auto_mode()
+
+    def _about_auto_mode(self) -> str:
+        """Return what the assistant is told when the chat is in auto mode.
+
+        It names the tools that are now run at its own judgement, says how
+        the judgement is given and what it goes by, and what is still the
+        user's: a proposal from elsewhere, and the tools that ask in every
+        mode. The names are those of this chat: a project's settings may
+        make a tool ask, and its switches may turn one off.
+        """
+
+        judged = self._tools_of_the_level("judge", "auto")
+        if not judged:
+            return _NOTHING_IS_JUDGED
+        text = _AUTO_MODE_IS_ON.format(judged=", ".join(judged))
+        if "accept_proposal" in judged or "reject_proposal" in judged:
+            text += _NOT_OF_THIS_CONVERSATION
+        text += _WHAT_THEY_DID_NOT_AGREE_TO
+        asked = self._tools_of_the_level("ask", "auto")
+        if asked:
+            text += _STILL_ASKED.format(asked=", ".join(asked))
+        if "verify_block" in judged:
+            text += _VERIFIED_WITHOUT_A_QUESTION
+        return text
+
+    def _record_the_mode(self, mode: str) -> None:
+        """Write into the record of the chat that it is in ``mode`` from now on, and by whom.
+
+        That is the user: they chose auto mode, or manual mode again; or
+        they reopened a chat that was left in auto mode, which ends it.
+        """
+
+        self.record.mode_changes.append(
+            ModeChange(time=datetime.now(UTC), mode=mode, by=self.person)
+        )
 
     def _about_the_levels(self) -> str:
         """Return what the assistant is told at the start about tools the project made stricter.
@@ -507,16 +656,19 @@ class ChatSession:
         calls one. Two line breaks and one or two sentences; empty if the
         project changes none of the assistant's tools, and outside a chat
         (the -p mode), where a refusal says it at the call.
+
+        It says what holds in manual mode, also for a chat that begins in
+        auto mode: what holds there besides is said by ``_about_auto_mode``.
         """
 
-        if self.mode != "manual":
+        if not self._is_a_chat():
             return ""
         set_by_project = self.workspace.config.levels
         asked, not_run = [], []
         for tool in self.tools.all():
-            if not changed_by_project(tool, self.mode, set_by_project):
+            if not changed_by_project(tool, "manual", set_by_project):
                 continue
-            if level_of(tool, self.mode, set_by_project) == "ask":
+            if level_of(tool, "manual", set_by_project) == "ask":
                 asked.append(tool.name)
             else:
                 not_run.append(tool.name)
@@ -541,9 +693,12 @@ class ChatSession:
             ask=self._ask_the_user,
             show=self._show_while_a_tool_works,
             # Only in a chat can the assistant ask to verify a block.
-            auto_memory=self.auto_memory and self.mode == "manual",
+            auto_memory=self.auto_memory and self._is_a_chat(),
             # A limit for one message counts from when the message arrived.
             since=self.message_arrived,
+            # What the person did not say yes to is theirs to be asked again.
+            # (Read when a tool is called: an answer given a moment ago counts.)
+            not_agreed_to=lambda subject: subject in self.record.not_agreed_to,
         )
 
     def _ask_the_user(self, question: Question) -> str:
@@ -564,7 +719,22 @@ class ChatSession:
         self.io.show("")
         if question.shown:
             self.io.show(question.shown)
-        return self.io.ask(f"{question.line} [y]es / [n]o, or type what you want instead: ")
+        typed = self.io.ask(f"{question.line} [y]es / [n]o, or type what you want instead: ")
+        if typed.strip().lower() not in _YES:
+            self._remember_what_was_not_agreed_to(question.subject)
+        return typed
+
+    def _remember_what_was_not_agreed_to(self, subject: str) -> None:
+        """Keep that the person was asked about ``subject`` and did not say yes.
+
+        In auto mode the assistant does not decide on it by itself after
+        that: the person is asked again, whatever it judges (see
+        ``ToolContext.not_agreed_to``). It is kept in the chat's record, so
+        that it holds when the chat is reopened.
+        """
+
+        if subject and subject not in self.record.not_agreed_to:
+            self.record.not_agreed_to.append(subject)
 
     def _show_while_a_tool_works(self, line: str) -> None:
         """Show a line of a tool that is still at work, such as a step of a specialist's run."""
@@ -927,10 +1097,12 @@ class ChatSession:
                 reason = self.io.ask("Why not? (optional, Enter to skip): ").strip()
                 self._reject(proposal.id, reason)
             elif choice in _LATER:
+                self._remember_what_was_not_agreed_to(proposal.id)
                 self.io.show(f"Left for later. Decide with /accept {proposal.id} or /reject.")
             else:
                 # A sentence, or a command. The proposal stays open; the
                 # proposals after it are asked about after the next turn.
+                self._remember_what_was_not_agreed_to(proposal.id)
                 self.io.show(f"Left open. Decide with /accept {proposal.id} or /reject.")
                 if not answer.startswith("/"):
                     # The words go to the assistant, which should know that
@@ -1102,6 +1274,8 @@ class ChatSession:
             self._set_steps(rest)
         elif word == "auto-memory":
             self._set_auto_memory(rest)
+        elif word == "mode":
+            self._set_mode(rest)
         elif word == "config":
             self._show_config()
         elif word == "save":
@@ -1116,9 +1290,10 @@ class ChatSession:
             self._attach(rest)
         elif word == "clear":
             kept = self.close()
+            was_in_auto_mode = self._back_to_manual_mode()
             self._begin()
             was_kept = f" The earlier one is kept as {kept.id}." if kept is not None else ""
-            self.io.show(f"Started a fresh conversation.{was_kept}")
+            self.io.show(f"Started a fresh conversation.{was_kept}{was_in_auto_mode}")
         elif word == "resume":
             if rest:
                 self._resume(rest)
@@ -1581,21 +1756,14 @@ class ChatSession:
 
         Only the person can: a line that starts with "/" is theirs, and the
         assistant has no tool for it. What changes is what the assistant is
-        told about when it may ask to verify a block; the question to the
-        person stays, and nothing is verified without their yes.
+        told about when it may verify a block by itself. In manual mode
+        that means when it may ask: the question to the person stays, and
+        nothing is verified without their yes. In auto mode a block is
+        verified at the assistant's judgement, so it means when it does so.
         """
 
         if word == "":
-            if self.auto_memory:
-                self.io.show(
-                    "Auto memory is on: the assistant may ask to verify a block whenever it "
-                    "finds one worth it. You are asked each time. /auto-memory off ends that."
-                )
-            else:
-                self.io.show(
-                    "Auto memory is off: the assistant asks to verify a block only when you "
-                    "have said so. /auto-memory on lets it ask whenever it finds a block worth it."
-                )
+            self.io.show(self._auto_memory_in_words() + self._how_to_change_auto_memory())
             return
         if word not in ("on", "off"):
             self.io.show("Type /auto-memory on, or /auto-memory off.")
@@ -1609,18 +1777,161 @@ class ChatSession:
         # The tools are told too: a note that is written from now on ends
         # with what holds now (see ``tools/block_tools.py``).
         self.context = self._context_for_the_tools()
-        if switched_on:
-            self.io.show(
-                "Auto memory is now on: the assistant may ask to verify a block whenever it "
-                "finds one worth it. You are asked each time. /save keeps it for next time."
+        self.io.show(self._auto_memory_in_words(changed=True) + " /save keeps it for next time.")
+        told = _AUTO_MEMORY_IS_ON if switched_on else _AUTO_MEMORY_IS_OFF
+        if self._verifies_without_asking():
+            # What holds in auto mode is said last, so that it is what the
+            # model read last.
+            told += _VERIFIED_WITHOUT_A_QUESTION
+        self._note(f"The user switched auto memory {word}. {told}")
+
+    def _auto_memory_in_words(self, *, changed: bool = False) -> str:
+        """Say to the person how auto memory stands, and what that means in the chat's mode."""
+
+        now = "now " if changed else ""
+        state = "on" if self.auto_memory else "off"
+        if self._verifies_without_asking():
+            when = "whenever it finds one worth it" if self.auto_memory else "only when you say so"
+            return (
+                f"Auto memory is {now}{state}, and the chat is in auto mode: the assistant "
+                f"verifies a block itself, without asking you, {when}."
             )
-            self._note(f"The user switched auto memory on. {_AUTO_MEMORY_IS_ON}")
+        if self.auto_memory:
+            return (
+                f"Auto memory is {now}on: the assistant may ask to verify a block whenever it "
+                "finds one worth it. You are asked each time."
+            )
+        return (
+            f"Auto memory is {now}off: the assistant asks to verify a block only when you "
+            "have said so."
+        )
+
+    def _how_to_change_auto_memory(self) -> str:
+        """Return the sentence that follows the state of auto memory: how to switch it."""
+
+        if self.auto_memory:
+            return " /auto-memory off ends that."
+        if self._verifies_without_asking():
+            return " /auto-memory on lets it verify whenever it finds a block worth it."
+        return " /auto-memory on lets it ask whenever it finds a block worth it."
+
+    def _verifies_without_asking(self) -> bool:
+        """Say whether the assistant verifies a block at its own judgement: so in auto mode."""
+
+        return self.mode == "auto" and "verify_block" in self._tools_of_the_level("judge", "auto")
+
+    def _set_mode(self, word: str) -> None:
+        """Switch the chat to auto mode or back to manual mode, or say which it is in.
+
+        Only the person can: a line that starts with "/" is theirs, and the
+        assistant has no tool for it. In auto mode the assistant runs, at
+        its own judgement and without a question, most of the tools that it
+        asks about in manual mode (``tools/levels.py``; how the judgement is
+        given and acted on: ``tools/registry.py``).
+
+        Three things change with the mode. The tools are run by its levels.
+        The model is shown the judged tools with the two arguments of a
+        judgement, or without them again; for that the conversation is
+        handed to the provider anew, with everything said so far, as when
+        the model is changed. And the assistant is told, in a note.
+
+        The mode is not kept: every chat starts in manual mode, and /save
+        does not save it.
+        """
+
+        if not self._is_a_chat():
+            self.io.show("There is no mode to choose here.")
+            return
+        if word == "":
+            self.io.show(self.the_mode_in_words())
+            return
+        if word not in ("auto", "manual"):
+            self.io.show("Type /mode auto, or /mode manual.")
+            return
+        if word == self.mode:
+            self.io.show(f"The chat is in {word} mode already.")
+            return
+
+        # (`word` is one of the two modes now; mypy is told so.)
+        mode: Mode = "auto" if word == "auto" else "manual"
+        specs = self._specs_in(mode)
+        if self.provider is not None and self.conversation is not None:
+            try:
+                conversation = self.provider.start(
+                    self.instructions, specs, history_of(self.record)
+                )
+            except SemanticAgentError as error:
+                self.io.show(f"Error: {error}")  # the chat goes on in the mode it was in
+                return
+            self.conversation = conversation
+            # The conversation was built from the record, so the answers
+            # that are owed are taken from it as well (as in ``_switch``).
+            self.owed.take_over(answers_owed(self.record))
+
+        self.mode, self.specs = mode, specs
+        self.context = self._context_for_the_tools()
+        self._record_the_mode(mode)
+        log.debug("chat %s is now in %s mode, chosen with /mode", self.record.id, mode)
+        self.io.show(self.the_mode_in_words(changed=True))
+        if mode == "auto":
+            self._note(f"The user switched auto mode on. {self._about_auto_mode()}")
         else:
-            self.io.show(
-                "Auto memory is now off: the assistant asks to verify a block only when you "
-                "have said so. /save keeps it for next time."
+            self._note(f"The user switched auto mode off. {_AUTO_MODE_IS_OFF}")
+
+    def the_mode_in_words(self, *, changed: bool = False) -> str:
+        """Say to the person which mode the chat is in, and what that means for them."""
+
+        now = "now " if changed else ""
+        if self.mode != "auto":
+            again = " again" if changed else ""
+            return (
+                f"The chat is {now}in manual mode{again}: you are asked before the assistant "
+                "accepts or rejects a proposal, verifies a block, changes a file, or does "
+                "anything else that decides or reaches outside the project. /mode auto lets "
+                "it do most of that at its own judgement."
             )
-            self._note(f"The user switched auto memory off. {_AUTO_MEMORY_IS_OFF}")
+        judged = self._tools_of_the_level("judge", "auto")
+        if not judged:
+            return (
+                f"The chat is {now}in auto mode, which changes nothing here: the settings of "
+                "this project leave no tool to the assistant's judgement. /mode manual ends it."
+            )
+        # What is still the person's: a proposal from elsewhere, where the
+        # assistant decides on proposals at all, and the tools that ask.
+        still = []
+        if "accept_proposal" in judged or "reject_proposal" in judged:
+            still.append("about a proposal that was not made in this chat")
+        still.append("about anything you were asked before in it and did not say yes to")
+        asked = self._tools_of_the_level("ask", "auto")
+        if asked:
+            still.append("before each of: " + ", ".join(asked))
+        # ("a, b, and c"; with two parts "a, and b".)
+        still_asked = f"You are still asked {', '.join(still[:-1])}, and {still[-1]}. "
+        return (
+            f"The chat is {now}in auto mode. The assistant runs these at its own judgement, "
+            f"without asking you: {', '.join(judged)}. Each is shown with its reason as it "
+            "happens, and recorded as done by the assistant in auto mode. "
+            f"{still_asked}/mode manual ends it. Auto mode is not kept: the next chat starts "
+            "in manual mode."
+        )
+
+    def _back_to_manual_mode(self) -> str:
+        """Put the chat into manual mode for a conversation that begins or is reopened.
+
+        Every conversation starts in manual mode: auto mode is chosen for
+        one conversation, by the person, and not carried into the next.
+
+        Returns:
+            A sentence that says so, to follow what the person is told; ""
+            if the chat was in manual mode anyway.
+        """
+
+        if self.mode != "auto":
+            return ""
+        self.mode = "manual"
+        self.specs = self._specs_in("manual")
+        log.debug("the chat is in manual mode again: a conversation begins or is reopened")
+        return " It is in manual mode, as every conversation is at its start; /mode auto switches."
 
     def _model_lines(self) -> list[str]:
         """Return the lines that say which model is in use, its provider and its effort.
@@ -1689,6 +2000,8 @@ class ChatSession:
         else:
             how = "off (the assistant asks to verify a block only when you say so)"
         self.io.show(f"  auto memory: {how}")
+        if self._is_a_chat():
+            self.io.show(f"  mode:       {self.mode} (/mode says what that means)")
         self.io.show(f"  you:        {self.person} (written into what you accept and verify)")
         ontologies = ", ".join(sorted(self.workspace.config.ontologies)) or "none"
         self.io.show(f"  ontologies: {ontologies}")
@@ -1863,9 +2176,10 @@ class ChatSession:
             return
 
         kept = self.close()
+        was_in_auto_mode = self._back_to_manual_mode()
         self._begin(earlier)
         was_kept = f" The chat you were in is kept as {kept.id}." if kept is not None else ""
-        self.io.show(f"Reopened {earlier.id}.{was_kept}")
+        self.io.show(f"Reopened {earlier.id}.{was_kept}{was_in_auto_mode}")
         self.show_recent()
 
 

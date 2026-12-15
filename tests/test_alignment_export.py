@@ -1037,7 +1037,8 @@ def test_the_tool_reaches_outside_the_project_so_it_asks_and_is_not_run_where_no
 
     assert tool.effect == "outside"
     assert tool.command == "alignment export"
-    assert [level_of(tool, mode) for mode in MODES] == ["ask", "judge", "never"]
+    # It takes a path outside the project, so it asks in auto mode too.
+    assert [level_of(tool, mode) for mode in MODES] == ["ask", "ask", "never"]
     # The licence is the user's alone to give: the tool has no argument for it.
     assert set(tool.schema()["properties"]) == {
         "alignment",
