@@ -207,8 +207,14 @@ def test_where_nobody_can_be_asked_no_file_is_changed(project: Workspace) -> Non
     )
     nobody_there = edit_in_a_chat(project, None, ("one class", "two classes"))
 
+    # No command does what the tool does, so the model is told what it can do.
     assert in_p_mode == ToolResult(
-        ok=False, text="edit_file is not run in -p mode: nobody is there to ask."
+        ok=False,
+        text=(
+            "edit_file is not run in -p mode: nobody is there to ask. Write what you would "
+            "have changed into a new file with write_file, under another name, and say so in "
+            "your result."
+        ),
     )
     assert nobody_there.text.startswith(
         "edit_file needs the user's yes, and the user cannot be asked here."

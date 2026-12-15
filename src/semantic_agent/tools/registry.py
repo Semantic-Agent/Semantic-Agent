@@ -401,6 +401,12 @@ class Tool:
     # half a file is of no use.
     whole: bool = False
 
+    # What a model can do in the tool's place where it is not run because
+    # nobody can be asked (the -p mode): a sentence, added to the refusal.
+    # Empty for most tools, whose refusal names the command a person types;
+    # for a tool without a command it is the only next step there is.
+    instead: str = ""
+
     # For a tool that the assistant runs at its own judgement in auto mode
     # (the level "judge"): a function that names the calls which are put to
     # the user all the same, whatever the judgement says. It returns why,
@@ -724,10 +730,13 @@ def _refusal_in_the_mode(tool: Tool, context: ToolContext) -> str | None:
         refusal = f"{tool.name} is not run here: user is not in the loop to authorize."
         if tool.command:
             refusal += f" User can do it with 'semantic-agent {tool.command}'"
-        return refusal
-    refusal = f"{tool.name} is not run in {context.mode} mode: nobody is there to ask."
-    if tool.command:
-        refusal += f" A person can do it with 'semantic-agent {tool.command}'"
+    else:
+        refusal = f"{tool.name} is not run in {context.mode} mode: nobody is there to ask."
+        if tool.command:
+            refusal += f" A person can do it with 'semantic-agent {tool.command}'"
+    if tool.instead:
+        # What the model can do in its place (see ``Tool.instead``).
+        refusal += f" {tool.instead}"
     return refusal
 
 

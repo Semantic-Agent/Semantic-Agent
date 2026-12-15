@@ -469,5 +469,12 @@ TOOLS = [
         parameters=EditFileArguments,
         handler=edit_file,
         question=_to_edit,
+        # There is no command for a person to type in its place. What the
+        # model can still do where nobody can be asked: leave the file as
+        # it is, and write the changed text beside it.
+        instead=(
+            "Write what you would have changed into a new file with write_file, under "
+            "another name, and say so in your result."
+        ),
     ),
 ]
