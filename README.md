@@ -921,8 +921,9 @@ the pairs you accepted alone. `--with-rejected` keeps the rejected ones in an SS
 marked `Not`; the OAEI's form has no such mark. `--same-only` writes the pairs that mean the
 same and leaves the narrower and broader ones out, for a file that is to hold equivalences
 alone; the command says how many it left out. A file that exists is replaced only with
-`--force`, and an export is never written over a file of an ontology. Neither the alignment
-nor an ontology is changed.
+`--force`, and an export is never written over a file of an ontology, nor into
+`.semantic-space/`, where the tool keeps its own records. Neither the alignment nor an
+ontology is changed.
 
 **The address an ontology is named by.** The OAEI's form names each ontology by an address,
 and an SSSOM table gives it where there is one. The tool takes the first of these:
@@ -1808,7 +1809,9 @@ The format follows the file ending: `.ttl` (Turtle), `.owl` or `.rdf` (RDF/XML),
 The file is written with rdflib and then read back to confirm it holds the same ontology. Its
 content is complete, but its layout is rdflib's: comments and the order of statements in the
 original file are not kept. An existing file is only replaced with `--force`, and the ontology's
-own files are never written over. Prefer `.ttl`: RDF/XML cannot hold a property whose IRI ends in
+own files are never written over. Nor is an export written into `.semantic-space/`, where the
+tool keeps its own records, or among the tool's settings: such a place is refused, also
+through a link. Prefer `.ttl`: RDF/XML cannot hold a property whose IRI ends in
 something that is not a legal XML name (for example `.../property/123`).
 
 ## The endpoint

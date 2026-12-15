@@ -420,10 +420,28 @@ def why_never_read(path: Path) -> str:
     return _why_on_the_list(as_written) or _why_on_the_list(as_it_is)
 
 
-def _why_on_the_list(path: Path) -> str:
-    """Say why one full path is on the list (groups 1 to 4); empty if it is not."""
+def why_the_programs_own(path: Path) -> str:
+    """Say why ``path`` is a place of this program's own files; empty if it is not.
 
-    # Group 1: this program's own files.
+    Its own files are its settings and saved sign-in, and the hidden
+    workspace of any project, which holds the records: proposals, blocks,
+    alignments, judgments, the manifest. They are group 1 of the list of
+    files that are never read for a model. The same places are never
+    written to by a tool that writes a file where it is told: a file a
+    model chose would then lie among the records that the levels protect.
+
+    ``path`` is looked at as it is written and as it really is, with every
+    link followed, as ``why_never_read`` does. It need not exist.
+    """
+
+    as_written = Path(os.path.abspath(path))
+    as_it_is = path.resolve()
+    return _why_its_own(as_written) or _why_its_own(as_it_is)
+
+
+def _why_its_own(path: Path) -> str:
+    """Say why one full path is among this program's own files (group 1); empty if it is not."""
+
     if any(_is_in(path, place) for place in _own_places()):
         return "it is one of this program's own files"
     # Imported here, not at the top: `workspace.py` is a large module, and
@@ -432,6 +450,16 @@ def _why_on_the_list(path: Path) -> str:
 
     if SPACE_DIR_NAME in path.parts:
         return f"it is in a project's {SPACE_DIR_NAME}"
+    return ""
+
+
+def _why_on_the_list(path: Path) -> str:
+    """Say why one full path is on the list (groups 1 to 4); empty if it is not."""
+
+    # Group 1: this program's own files.
+    its_own = _why_its_own(path)
+    if its_own:
+        return its_own
 
     # Group 2: places in the home folder. The home folder may itself be
     # reached through a link, so both of its paths count.

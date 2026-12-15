@@ -35,12 +35,14 @@ tool cannot come to differ.
 from __future__ import annotations
 
 import json
+import logging
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from pydantic import Field
 
 from semantic_agent.blocks import BlockStore, written_about
+from semantic_agent.files import why_the_programs_own
 from semantic_agent.ontology import (
     ClassRecord,
     IndividualRecord,
@@ -63,11 +65,15 @@ from semantic_agent.tools.registry import (
     ToolError,
     the_file,
 )
+from semantic_agent.workspace import SPACE_DIR_NAME
 
 # Imports under TYPE_CHECKING are only used by the type checker (mypy), not
 # when the program runs.
 if TYPE_CHECKING:
     from semantic_agent.workspace import Workspace
+
+# What this file writes down in debug mode (see debug.py).
+log = logging.getLogger(__name__)
 
 # A record of any of the three sorts of named thing.
 Record = ClassRecord | PropertyRecord | IndividualRecord
@@ -574,6 +580,7 @@ def _where_to_export(context: ToolContext, arguments: ExportOntologyArguments) -
             file is your own file of an ontology or one the project keeps
             of an ontology, it is a folder, or it exists and is not to be
             replaced.
+        ToolError: if the file would lie among the program's own files.
     """
 
     workspace = context.workspace
@@ -585,10 +592,11 @@ def _where_to_export(context: ToolContext, arguments: ExportOntologyArguments) -
     # (The message is made from the path as it was written.)
     rdflib_format_of(Path(to))
 
-    # Never over a file of an ontology. (The removed lists and the manifest
-    # are not looked for: their endings are not those of an RDF format, so
-    # an export to one of them is refused in any case.)
+    # Never over a file of an ontology, and never among the program's own
+    # files. (The first is asked first: a file the project keeps of an
+    # ontology lies among them, and is named as what it is.)
     refuse_a_file_of_an_ontology(workspace, to, target)
+    refuse_the_programs_own_places(to, target)
 
     if target.is_dir():
         msg = f"{to} is a folder; name a file to write"
@@ -604,6 +612,38 @@ def _where_to_export(context: ToolContext, arguments: ExportOntologyArguments) -
             for_a_model=msg + "set force to true to ask the user to replace it",
         )
     return target, replaces
+
+
+def refuse_the_programs_own_places(to: str, target: Path) -> None:
+    """Make sure that an export to ``target`` would not lie among the program's own files.
+
+    A project's hidden workspace holds the records that the levels protect:
+    proposals, blocks, alignments, judgments, the manifest. A file that a
+    model chose the place of has no business there, with or without the
+    user's yes, and neither has one a person typed: it is no place for
+    files of theirs. The same holds for the program's settings and its
+    saved sign-in. The place is judged by where the file would really be,
+    with every link followed (``why_the_programs_own`` in ``files.py``).
+    An export of an alignment asks here too. ``to`` is the file as it was
+    written: the message names it so.
+
+    Raises:
+        ToolError: if ``target`` is such a place.
+    """
+
+    why = why_the_programs_own(target)
+    if not why:
+        return
+    # The rule that refused it: at the less detailed level.
+    log.debug("not exported to %s: %s", target.resolve(), why)
+    if SPACE_DIR_NAME in target.resolve().parts or SPACE_DIR_NAME in target.parts:
+        msg = (
+            f"{to} is inside {SPACE_DIR_NAME}/, where the tool keeps its own records; "
+            "export to another place"
+        )
+    else:
+        msg = f"{to} is among this program's own files; export to another place"
+    raise ToolError(msg)
 
 
 def refuse_a_file_of_an_ontology(workspace: Workspace, to: str, target: Path) -> None:

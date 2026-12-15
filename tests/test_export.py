@@ -461,6 +461,63 @@ def test_an_export_that_cannot_be_made_is_refused_before_the_user_is_asked(
     assert (tmp_path / "library.ttl").read_text(encoding="utf-8") == before
 
 
+def test_an_export_is_never_written_into_the_tools_own_records(tmp_path: Path) -> None:
+    make_workspace(tmp_path)
+    space = tmp_path / ".semantic-space"
+    # A link in the project folder that leads into the workspace.
+    (tmp_path / "out").symlink_to(space / "blocks", target_is_directory=True)
+    (space / "blocks").mkdir(exist_ok=True)
+    before = sorted(path.name for path in space.rglob("*"))
+    user = User()  # any question would find no answer, and fail the test
+
+    for to in (".semantic-space/blocks/x.ttl", "out/x.ttl", str(space / "x.ttl")):
+        # For the assistant: refused before the user is asked.
+        result = default_registry().run(
+            in_a_chat(tmp_path, user), "export_ontology", {"ontology": "library", "to": to}
+        )
+        assert not result.ok, to
+        assert "where the tool keeps its own records; export to another place" in result.text
+        # And for a person at the terminal, who names a file from the folder
+        # they are in: the place is the tool's, not a place for files.
+        typed = runner.invoke(
+            app, ["export", "library", "--to", str(tmp_path / to), "--project", str(tmp_path)]
+        )
+        assert typed.exit_code == 1, to
+        assert "where the tool keeps its own records" in typed.output
+
+    assert user.asked == []
+    assert sorted(path.name for path in space.rglob("*")) == before
+
+
+def test_the_debug_log_says_which_rule_refused_an_export(tmp_path: Path) -> None:
+    make_workspace(tmp_path)
+    target = tmp_path / ".semantic-space" / "x.ttl"
+
+    runner.invoke(
+        app, ["--debug", "export", "library", "--to", str(target), "--project", str(tmp_path)]
+    )
+
+    (log,) = (tmp_path / ".semantic-space" / "cache" / "logs").glob("*.log")
+    assert f"not exported to {target}: it is in a project's .semantic-space" in log.read_text(
+        encoding="utf-8"
+    )
+
+
+def test_an_export_is_never_written_among_the_tools_settings(
+    tmp_path: Path, system_home: Path
+) -> None:
+    make_workspace(tmp_path)
+
+    typed = runner.invoke(
+        app,
+        ["export", "library", "--to", str(system_home / "x.ttl"), "--project", str(tmp_path)],
+    )
+
+    assert typed.exit_code == 1
+    assert "is among this program's own files; export to another place" in typed.output
+    assert not (system_home / "x.ttl").exists()
+
+
 def test_a_path_as_a_tool_writes_it_for_a_model_is_read_back(tmp_path: Path) -> None:
     # What a model reads never holds the full path of the project: a tool
     # writes it as <workspace>. A model may hand such a path back.

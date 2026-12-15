@@ -932,6 +932,18 @@ def test_a_file_that_is_there_is_kept_unless_forced(tmp_path: Path) -> None:
     assert (tmp_path / "out.rdf").read_text(encoding="utf-8").startswith("<?xml")
 
 
+def test_an_export_is_never_written_into_the_tools_own_records(tmp_path: Path) -> None:
+    workspace = a_project(tmp_path)
+    alignment = an_alignment(workspace)
+    before = sorted(path.name for path in workspace.space.rglob("*"))
+
+    code, output = export(workspace, alignment, ".semantic-space/pairs.sssom.tsv")
+
+    assert code == 1
+    assert "where the tool keeps its own records; export to another place" in output
+    assert sorted(path.name for path in workspace.space.rglob("*")) == before
+
+
 def test_an_export_is_never_written_over_a_file_of_an_ontology(tmp_path: Path) -> None:
     # The ontology's own file ends in .rdf here, so its ending names a form.
     (tmp_path / "cmt.rdf").write_text(

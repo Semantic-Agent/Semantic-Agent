@@ -110,7 +110,11 @@ from semantic_agent.blocks import BlockStore
 from semantic_agent.debug import DETAIL
 from semantic_agent.ontology.index import Found, found_as_a_line
 from semantic_agent.ontology.names import name_in
-from semantic_agent.tools.ontology_tools import find_one_thing, refuse_a_file_of_an_ontology
+from semantic_agent.tools.ontology_tools import (
+    find_one_thing,
+    refuse_a_file_of_an_ontology,
+    refuse_the_programs_own_places,
+)
 from semantic_agent.tools.registry import (
     Arguments,
     Question,
@@ -1532,6 +1536,7 @@ def _what_to_export(
             written in the form asked for (see ``prepare_export``); if the
             file is a folder, or exists and is not to be replaced.
         OntologyError: if the file is a file of an ontology.
+        ToolError: if the file would lie among the program's own files.
     """
 
     workspace = context.workspace
@@ -1546,8 +1551,10 @@ def _what_to_export(
     )
     target = the_file(context, to)
 
-    # Never over a file of an ontology, as for the export of an ontology.
+    # Never over a file of an ontology, and never among the program's own
+    # files, as for the export of an ontology.
     refuse_a_file_of_an_ontology(workspace, to, target)
+    refuse_the_programs_own_places(to, target)
 
     if target.is_dir():
         msg = f"{to} is a folder; name a file to write"
