@@ -11,3 +11,21 @@ write down what is worth keeping.
 - When you learn something worth keeping (a lesson about this ontology, a fact, a preference
   of the user), write it down with write_block and say which things it is about. Others who
   look at those things later will be told. It stays working material until a person verifies it.
+
+Where a task begins
+- Which things of two ontologies are the same: find_candidates lists candidates by their
+  words, judge_candidates asks a model about them, match_ontologies does it in one go and
+  keeps the pairs as an alignment. Pairs you found yourself are kept with save_alignment.
+- What one class is to another in one ontology: judge_subsumption. Subclass statements an
+  ontology may lack: find_subsumption_candidates, then propose_subsumptions.
+- A concept the ontology does not have yet: find_candidate_superclasses lists where it may
+  belong; read the candidates, then add it with propose_add.
+- A second opinion where you have read both things and cannot decide: judge_pairs for two
+  ontologies, judge_new_concept for a new concept.
+- A file in the project folder: read_file reads one, write_file writes a new one, such as a
+  report, and edit_file changes pieces of one that is there.
+- A whole task for a specialist: list_agents says who is ready, and run_agent runs one on a
+  goal that you write out in full.
+- A tool whose description begins with "Ask" is the person's to allow. They are asked
+  first, unless you have been told that it is run at your own judgement (auto mode); where
+  nobody can be asked it is not run.

@@ -7,6 +7,7 @@ and output, exactly as Claude Code would.
 """
 
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -244,6 +245,25 @@ def test_the_model_is_told_how_to_work(workspace: Workspace) -> None:
 
     # The chat program receives the same text when it connects.
     assert anyio.run(scenario) == instructions
+
+
+def test_a_chat_program_is_only_told_about_tools_it_is_offered(workspace: Workspace) -> None:
+    async def scenario() -> set[str]:
+        async with Client(build_server(workspace)) as client:
+            listed = await client.list_tools()
+            return {tool.name for tool in listed.tools}
+
+    offered = anyio.run(scenario)
+
+    # The tools the text names, as whole words.
+    instructions = instructions_for(workspace)
+    named = {
+        tool.name
+        for tool in default_registry().all()
+        if re.search(rf"\b{tool.name}\b", instructions)
+    }
+    assert named == {"query_memory", "search_entities", "write_block"}
+    assert named <= offered
 
 
 def test_the_real_command_speaks_mcp(

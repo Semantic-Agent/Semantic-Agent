@@ -668,24 +668,42 @@ def tools_named_in(text: str) -> set[str]:
     return {name for name in every_tool if re.search(rf"\b{name}\b", text)}
 
 
+# What an agent is told about and does not have. The text every agent reads
+# (prompts/base.md) says that long-term memory "is asked with query_memory",
+# and these three do not have that tool. It is known and left as it is: the
+# matcher reads the same text, and what the matcher is told is not changed.
+TOLD_ABOUT_AND_NOT_ITS_OWN = {
+    "placer": {"query_memory"},
+    "builder": {"query_memory"},
+    "querent": {"query_memory"},
+}
+
+
 def test_an_agent_is_only_told_about_tools_it_has() -> None:
-    # The agents that can run. The assistant works in a chat, which ends differently.
-    told = {
-        "assistant": instructions_for("assistant", ending="chat"),
-        "explorer": instructions_for("explorer"),
-        "editor": instructions_for("editor"),
-        "matcher": instructions_for("matcher"),
-    }
+    # Every agent, as it is told in a run. The assistant has no run: it works
+    # in a chat and in the -p mode, which end differently.
+    told = [(name, instructions_for(name)) for name in AGENTS if name != "assistant"]
+    told.append(("assistant", instructions_for("assistant", ending="chat")))
+    told.append(("assistant", instructions_for("assistant", ending="p-mode")))
 
-    for name, instructions in told.items():
+    for name, instructions in told:
         not_its_own = tools_named_in(instructions) - set(AGENTS[name].tools)
-        assert not not_its_own, f"{name} is told about {sorted(not_its_own)}"
+        known = TOLD_ABOUT_AND_NOT_ITS_OWN.get(name, set())
+        # (If a known case is put right, this fails too: take it off the list.)
+        assert not_its_own == known, (
+            f"{name}: told about {sorted(not_its_own)}, known are {sorted(known)}"
+        )
 
+
+def test_what_an_agent_is_told_fits_what_it_can_do() -> None:
     # The explorer only reads: it is not told that it can write or propose.
-    assert "You can make proposals" not in told["explorer"]
+    assert "You can make proposals" not in instructions_for("explorer")
+    # It reads of a class's superclasses and subclasses, in those words.
+    assert "its superclasses" in instructions_for("explorer")
+    assert "parents" not in instructions_for("explorer")
     # The agents that have write_block are still told how to use it.
-    for name in ("assistant", "editor"):
-        assert "say which things it is about" in told[name]
+    assert "say which things it is about" in instructions_for("assistant", ending="chat")
+    assert "say which things it is about" in instructions_for("editor")
 
 
 def test_no_agent_is_told_to_begin_by_listing_the_ontologies() -> None:
