@@ -476,10 +476,10 @@ Judging with model 'claude' (claude-haiku-5-5, at Anthropic): at most 50 new jud
   1 of 3  class Early_Bronze_age: subclass of Bronze_age  sure  "An early Bronze age is a Bronze age."  (j-0a1b2c3d4e)
   2 of 3  class Early_Bronze_age_I: subclass of Bronze_age  sure  "It lies within the Bronze age."  (j-2b3c4d5e6f)
   3 of 3  class Early_Bronze_age_I: subclass of Early_Bronze_age  sure  "It is its first part."  (j-5f6a7b8c9d)
+  1 of 2  p-3f9a1c0b72  class Early_Bronze_age: subclass of Bronze_age  (j-0a1b2c3d4e)
+  2 of 2  p-8d2e4f6a1c  class Early_Bronze_age_I: subclass of Early_Bronze_age  (j-5f6a7b8c9d)
 periods: 3 pairs judged, 0 answers were kept already; 3 subclass statements, 1 of them left out as following from others; 0 equivalent and 0 not sure, not proposed; 0 neither
-2 proposals were made, each of one statement:
-  p-3f9a1c0b72  class Early_Bronze_age: subclass of Bronze_age  (j-0a1b2c3d4e)
-  p-8d2e4f6a1c  class Early_Bronze_age_I: subclass of Early_Bronze_age  (j-5f6a7b8c9d)
+2 proposals were made, each of one statement.
 Nothing has been changed yet. See them with 'semantic-agent proposal list'; accept or reject each with 'semantic-agent proposal accept ID' or 'semantic-agent proposal reject ID'.
 ```
 
@@ -490,6 +490,9 @@ Nothing has been changed yet. See them with 'semantic-agent proposal list'; acce
 - **One proposal for each statement,** so that you accept the right ones and reject the wrong
   ones. Its note names the command, the judgment it rests on, and the model's sentence of
   reason. Nothing in the ontology changes until you accept one.
+- **Each proposal is shown as it is made,** with its place among those to make: every one is
+  tried on a copy of the ontology first, which takes a moment for a large ontology. The line
+  of counts follows at the end.
 - **Which answers become a statement:** "subclass" and "superclass", where the model is sure;
   the second is a statement in the other direction. A pair it judged equivalent, or was not
   sure of, is named in the result and not proposed.

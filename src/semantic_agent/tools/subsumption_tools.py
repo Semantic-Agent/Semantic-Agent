@@ -596,7 +596,7 @@ def propose_subsumptions(context: ToolContext, arguments: ProposeSubsumptionsArg
 
     # 3. The statements the answers give, and 4. a proposal for each.
     found = missing.statements_from(judged, looked_at.hierarchy)
-    proposing = _propose_each(context, arguments, found, judge.name)
+    proposing = _propose_each(context, arguments, found, judge.name, ontology)
 
     # Proposals were made: at the less detailed level. (Counts and ids, and
     # not what was asked or answered.)
@@ -621,7 +621,13 @@ def propose_subsumptions(context: ToolContext, arguments: ProposeSubsumptionsArg
         len(found.not_sure),
         found.neither,
     )
-    return _the_run_in_words(context, head, found, proposing, ontology)
+    # A person who watched has seen every proposal as it was made: the
+    # result does not list them a second time. (A model is shown no line
+    # while the tool works, and gets them all here. With one statement to
+    # propose no line was shown: see _propose_each.)
+    to_propose = len(proposing.made) + len(proposing.failed)
+    watched = context.read_by_a_person and context.show is not None and to_propose > 1
+    return _the_run_in_words(context, head, found, proposing, ontology, each_proposal=not watched)
 
 
 def _refuse_anew_beyond_the_limit(candidates: int, limit: int) -> None:
@@ -652,6 +658,7 @@ def _propose_each(
     arguments: ProposeSubsumptionsArguments,
     found: Statements,
     judging_model: str,
+    looked_at_ontology: Ontology,
 ) -> _Proposing:
     """Make one proposal for each statement, and say what became of every statement.
 
@@ -659,6 +666,11 @@ def _propose_each(
     still waits or one that was rejected, is not proposed again. A
     statement that cannot be proposed is handed back with what went wrong,
     and the others are proposed all the same.
+
+    The ontology is read once for all of them: every proposal is tried on
+    a copy of it, which takes a moment for a large ontology. So whoever
+    watches is shown each proposal as it is made, with its place among
+    those to make (``_made_in_words``).
     """
 
     from semantic_agent.ontology import missing_subsumptions as missing
@@ -667,19 +679,25 @@ def _propose_each(
     graph, _fingerprint = workspace.load_graph(arguments.ontology)
     earlier = _in_earlier_proposals(context, arguments.ontology, graph)
 
+    # 1. What is held back: a statement that an earlier proposal holds.
     proposing = _Proposing()
+    to_propose: list[Statement] = []
     for statement in found.statements:
         before = earlier.get(missing.as_triple(graph, statement))
-        if before is not None:
-            # The rule that holds it back is said: at the less detailed level.
-            log.debug(
-                "not proposed again: the proposal %s, which %s, holds the statement already",
-                before.id,
-                "still waits" if before.status == "proposed" else "was rejected",
-            )
-            held = proposing.waiting if before.status == "proposed" else proposing.rejected
-            held.append((statement, before))
+        if before is None:
+            to_propose.append(statement)
             continue
+        # The rule that holds it back is said: at the less detailed level.
+        log.debug(
+            "not proposed again: the proposal %s, which %s, holds the statement already",
+            before.id,
+            "still waits" if before.status == "proposed" else "was rejected",
+        )
+        held = proposing.waiting if before.status == "proposed" else proposing.rejected
+        held.append((statement, before))
+
+    # 2. A proposal for each of the others.
+    for place, statement in enumerate(to_propose, start=1):
         try:
             proposal = propose_add(
                 workspace,
@@ -687,6 +705,7 @@ def _propose_each(
                 missing.as_turtle(graph, statement),
                 created_by=context.caller,
                 note=_the_note(arguments, statement, judging_model),
+                graph=graph,
             )
         except SemanticAgentError as error:
             # One statement that cannot be proposed does not hold up the rest.
@@ -694,7 +713,22 @@ def _propose_each(
             proposing.failed.append((statement, str(error)))
             continue
         proposing.made.append((statement, proposal))
+        # (With one proposal there is nothing to wait through, and no line.)
+        if len(to_propose) > 1:
+            made = _made_in_words(statement, proposal, looked_at_ontology)
+            context.show_line(f"  {place} of {len(to_propose)}  {made}")
     return proposing
+
+
+def _made_in_words(statement: Statement, proposal: Proposal, ontology: Ontology) -> str:
+    """Write one proposal that was made: its id, its statement, and the judgment it rests on.
+
+    ``p-3f9a1c0b72  class Early Bronze age: subclass of Bronze age  (j-0a1b2c3d4e)``
+    """
+
+    below = name_in(ontology, statement.subclass)
+    above = name_in(ontology, statement.superclass)
+    return f"{proposal.id}  class {below}: subclass of {above}  ({statement.answer.judgment})"
 
 
 def _in_earlier_proposals(context: ToolContext, name: str, graph: Graph) -> dict[Triple, Proposal]:
@@ -761,11 +795,15 @@ def _the_run_in_words(
     found: Statements,
     proposing: _Proposing,
     ontology: Ontology,
+    *,
+    each_proposal: bool = True,
 ) -> str:
     """Write what a finished call came to: a line of counts, the proposals, what was not proposed.
 
     ``head`` is the beginning of the first line, which names the ontology
-    and how many pairs were judged.
+    and how many pairs were judged. Without ``each_proposal`` the lines of
+    the proposals are left out: for a reader who was shown each as it was
+    made.
 
     Example::
 
@@ -792,15 +830,20 @@ def _the_run_in_words(
         f"{len(found.not_sure)} not sure, not proposed; {found.neither} neither"
     ]
 
-    if proposing.made:
-        if len(proposing.made) == 1:
-            lines.append("1 proposal was made, of one statement:")
-        else:
-            lines.append(f"{len(proposing.made)} proposals were made, each of one statement:")
-        for statement, proposal in proposing.made:
-            lines.append(f"  {proposal.id}  {in_words(statement)}  ({statement.answer.judgment})")
-    else:
+    if not proposing.made:
         lines.append("No proposal was made.")
+    else:
+        if len(proposing.made) == 1:
+            how_many = "1 proposal was made, of one statement"
+        else:
+            how_many = f"{len(proposing.made)} proposals were made, each of one statement"
+        if each_proposal:
+            lines.append(f"{how_many}:")
+            for statement, proposal in proposing.made:
+                lines.append(f"  {_made_in_words(statement, proposal, ontology)}")
+        else:
+            # (They were shown one by one, as each was made.)
+            lines.append(f"{how_many}.")
 
     # What was not proposed is named, each with why: a person or an agent
     # may want to look at it.

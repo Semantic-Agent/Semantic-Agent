@@ -68,13 +68,20 @@ def propose_add(
     *,
     created_by: str = "command line",
     note: str = "",
+    graph: Graph | None = None,
 ) -> Proposal:
     """Propose to put the statements in ``turtle`` into an ontology.
 
     Statements that the ontology already makes are left out of the proposal.
+
+    ``graph`` is for a caller that makes many proposals in a row: the
+    ontology's statements as they are now (``workspace.load_graph``), read
+    once and handed to every call, so that the files are not read again
+    each time. It is not changed. Without it the files are read here.
     """
 
-    graph, _fingerprint = workspace.load_graph(ontology_name)
+    if graph is None:
+        graph, _fingerprint = workspace.load_graph(ontology_name)
     new = read_turtle(turtle, graph)
 
     # Keep only what the ontology does not say yet.

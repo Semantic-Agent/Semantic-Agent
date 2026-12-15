@@ -7,6 +7,7 @@ model is sure of. A scripted model stands in for a real one.
 """
 
 from pathlib import Path
+from typing import Any
 
 import pytest
 from rdflib import RDFS, SKOS, Graph, URIRef
@@ -278,20 +279,25 @@ def test_each_statement_the_model_is_sure_of_becomes_a_proposal_of_its_own(
 ) -> None:
     model = the_model_is(monkeypatch, THE_FIVE)
 
-    status, lines = run(project, "subsumption", "propose", "periods")
+    status, lines = run_with_progress(project, "subsumption", "propose", "periods")
 
     judgments = the_judgments(project)
     first, second = the_proposals(project)
     assert status == 0
     assert len(model.sent) == 5
-    assert lines == [
-        FIRST_LINE + "at most 50 new judgments.",
+    # After the five answers, each proposal is shown as it is made, with its
+    # place among those to make ...
+    assert lines[6:8] == [
+        f"  1 of 2  {first.id}  class Early_Bronze_age: subclass of Bronze_age  ({judgments[1]})",
+        f"  2 of 2  {second.id}  class Early_Bronze_age_I: subclass of Early_Bronze_age  "
+        f"({judgments[3]})",
+    ]
+    # ... and the result counts them, and does not list them a second time.
+    assert lines[8:] == [
         "periods: 5 pairs judged, 0 answers were kept already; 3 subclass statements, 1 of "
         "them left out as following from others; 1 equivalent and 0 not sure, not proposed; "
         "1 neither",
-        "2 proposals were made, each of one statement:",
-        f"  {first.id}  class Early_Bronze_age: subclass of Bronze_age  ({judgments[1]})",
-        f"  {second.id}  class Early_Bronze_age_I: subclass of Early_Bronze_age  ({judgments[3]})",
+        "2 proposals were made, each of one statement.",
         "Not proposed:",
         "  class Chalcolithic_period: equivalent to Chalcolithic  sure  "
         f'"The Chalcolithic is a period by itself."  ({judgments[0]})',
@@ -333,12 +339,34 @@ def test_each_answer_is_shown_as_it_comes_with_its_place(
         f'  5 of 5  class Stone_age_site: subclass of Stone_age  not sure  "It may be."'
         f"  ({judgments[4]})",
     ]
-    assert progress_in(lines) == lines[1:6]
+    assert progress_in(lines)[:5] == lines[1:6]
     # An answer that was kept, for which nothing is sent, says so.
     assert progress_in(again)[0] == lines[1] + "  (kept already)"
     # With one pair to judge there is nothing to wait through.
     assert progress_in(one_pair) == []
     assert one_pair[2] == "1 proposal was made, of one statement:"
+
+
+def test_the_ontology_is_read_once_for_all_the_proposals_of_a_call(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    the_model_is(monkeypatch, THE_FIVE)
+    read = Workspace.load_graph
+    times: list[str] = []
+
+    def counted(workspace: Workspace, name: str) -> Any:
+        times.append(name)
+        return read(workspace, name)
+
+    monkeypatch.setattr(Workspace, "load_graph", counted)
+
+    status, _lines = run(project, "subsumption", "propose", "periods")
+
+    # Two proposals were made, each tried on a copy of the ontology: its
+    # statements were read from the files once, and not again for each.
+    assert status == 0
+    assert len(the_proposals(project)) == 2
+    assert times == ["periods"]
 
 
 def test_the_note_of_a_proposal_names_the_command_and_the_judgment_it_rests_on(
@@ -639,7 +667,7 @@ def test_a_statement_that_cannot_be_proposed_does_not_hold_up_the_others(
 ) -> None:
     the_model_is(monkeypatch, THE_FIVE)
 
-    def fails_for_one(workspace: Workspace, name: str, turtle: str, **more: str) -> Proposal:
+    def fails_for_one(workspace: Workspace, name: str, turtle: str, **more: Any) -> Proposal:
         if "Early_Bronze_age_I" in turtle:
             msg = "the statements cannot be stored"
             raise ProposalError(msg)
@@ -650,11 +678,10 @@ def test_a_statement_that_cannot_be_proposed_does_not_hold_up_the_others(
     status, lines = run(project, "subsumption", "propose", "periods")
 
     (made,) = the_proposals(project)
-    judgment = the_judgments(project)[1]
+    assert made.additions.count("subClassOf") == 1
     assert status == 0
-    assert lines[2:6] == [
-        "1 proposal was made, of one statement:",
-        f"  {made.id}  class Early_Bronze_age: subclass of Bronze_age  ({judgment})",
+    assert lines[2:5] == [
+        "1 proposal was made, of one statement.",
         "Not proposed:",
         "  class Early_Bronze_age_I: subclass of Early_Bronze_age  could not be proposed: "
         "the statements cannot be stored",
@@ -678,12 +705,14 @@ def test_an_agent_proposes_under_its_own_name_and_is_told_what_is_a_persons(
 
     result = call_as_the_assistant(project, "propose_subsumptions")
 
-    first, _second = the_proposals(project)
+    first, second = the_proposals(project)
     (judgment, *_others) = JudgmentStore(Workspace.load(project).judgments_dir).all()
     assert result.ok
-    assert result.text.splitlines()[-1] == (
-        "Nothing has been changed. A person has to accept each proposal first."
-    )
+    # A model is shown nothing while the tool works: its result lists every proposal.
+    lines = result.text.splitlines()
+    assert lines[1] == "2 proposals were made, each of one statement:"
+    assert [line.split()[0] for line in lines[2:4]] == [first.id, second.id]
+    assert lines[-1] == "Nothing has been changed. A person has to accept each proposal first."
     assert first.created_by == "assistant"
     assert judgment.asked_by == "assistant"
 
@@ -789,7 +818,8 @@ def test_the_commands_can_be_typed_after_a_slash_in_a_chat(
 
     text = "\n".join(shown)
     assert "class Early_Bronze_age_I: Bronze_age, Early_Bronze_age" in text
-    assert "2 proposals were made, each of one statement:" in text
+    assert "  2 of 2  " in text
+    assert "2 proposals were made, each of one statement." in text
     assert len(the_proposals(project)) == 2
 
 
