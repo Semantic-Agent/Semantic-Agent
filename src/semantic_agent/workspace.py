@@ -480,6 +480,17 @@ class Workspace:
         return self.space / "blocks"
 
     @property
+    def replaced_dir(self) -> Path:
+        """Folder in which the earlier content of files the assistant wrote again is kept.
+
+        Only the program writes here (see ``assistant_files.py``): a copy of
+        each file as it was, under the path it has in the project folder and
+        the moment. It may not exist yet.
+        """
+
+        return self.space / "replaced"
+
+    @property
     def proposals_dir(self) -> Path:
         """Folder in which proposals are kept (see ``proposals/store.py``).
 

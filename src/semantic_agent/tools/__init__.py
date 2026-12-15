@@ -20,6 +20,7 @@ The files in this folder:
 * ``project_tools.py``   look at the project as a whole: check it, its status, its settings
 * ``endpoint_tools.py``  look at the endpoints: are they running?
 * ``run_tools.py``       read the records of runs and chats, and what this one has cost
+* ``assistant_file_tools.py``  write a file into the assistant's own folder of the project
 
 To add a tool, write three things in the file of its group: a class for its
 arguments, the function that does the work, and an entry in that file's
@@ -40,6 +41,7 @@ Other parts of the program import from here, for example::
 from semantic_agent.tools import (
     agent_tools,
     alignment_tools,
+    assistant_file_tools,
     block_tools,
     endpoint_tools,
     file_tools,
@@ -78,6 +80,7 @@ def default_registry() -> ToolRegistry:
             *run_tools.TOOLS,
             *agent_tools.TOOLS,
             *file_tools.TOOLS,
+            *assistant_file_tools.TOOLS,
         ]
     )
 

@@ -626,6 +626,9 @@ def arguments_for_every_tool(
         "export_alignment": {"alignment": "a-0000000000", "to": "pairs.rdf"},
         # A file of the project is read without a question.
         "read_file": {"file": "library.ttl"},
+        # A file is written into the assistant's own folder, and nowhere
+        # else (test_write_file.py).
+        "write_file": {"file": "assistant/note.md", "content": "A note.\n"},
         # Never run here, for want of a yes. The file is one that is there
         # and lies outside the project: the file of these tests itself.
         "read_outside_file": {"file": __file__},

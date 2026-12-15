@@ -810,6 +810,9 @@ ASSISTANT = Agent(
         # read (see files.py).
         "read_file",
         "read_outside_file",
+        # Writing a file: into the assistant's own folder of the project,
+        # and nowhere else (see assistant_files.py).
+        "write_file",
     ),
     result=NoResult,
     check=_talks,
