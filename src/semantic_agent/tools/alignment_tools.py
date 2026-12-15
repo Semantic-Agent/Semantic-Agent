@@ -124,7 +124,7 @@ from semantic_agent.tools.registry import (
 # Imports under TYPE_CHECKING are only used by the type checker (mypy), not
 # when the program runs.
 if TYPE_CHECKING:
-    from collections.abc import Callable, Sequence
+    from collections.abc import Callable
     from pathlib import Path
 
     from semantic_agent.agents.judge import JudgmentStore
@@ -706,8 +706,20 @@ def judge_pairs(context: ToolContext, arguments: JudgePairsArguments) -> str:
     # 2. An agent's allowance, for its run or, in a chat, for one message.
     asker = who_makes_it(context)
     left = None
-    if _has_an_allowance(context):
-        left = _questions_left(context, judge, questions, asker)
+    if has_an_allowance(context):
+        new = judging.how_many_are_new(questions, judge.provider, judge.effort, judge.store)
+        left = questions_left(
+            context,
+            judge,
+            new,
+            asker,
+            if_none_is_left=(
+                "keep the pair if you are sure; if not, leave it out and name it in your summary"
+            ),
+            if_some_are_left=(
+                "keep a pair if you are sure; if not, leave it out and name it in your summary"
+            ),
+        )
 
     # 3. The judgments. (Say where the things and their labels are about to
     # be sent, before anything is sent.)
@@ -804,12 +816,14 @@ def _the_things_asked_about(
     return things
 
 
-def _has_an_allowance(context: ToolContext) -> bool:
-    """Say whether whoever calls ``judge_pairs`` has an allowance of questions.
+def has_an_allowance(context: ToolContext) -> bool:
+    """Say whether whoever asks for a second opinion has an allowance of questions.
 
     An agent has one, in its run or its chat. A person has none: at the
     terminal with the command, and also when they try the tool by hand
     with 'tool run', which gives the tool what a model would and is no run.
+    (The second opinion on a new concept, in ``subsumption_tools.py``, has
+    the same allowance: one for all the second opinions of a run.)
     """
 
     # Imported here, not at the top: the agents read this package in turn.
@@ -818,15 +832,23 @@ def _has_an_allowance(context: ToolContext) -> bool:
     return not context.read_by_a_person and run_id_of(context.caller) is not None
 
 
-def _questions_left(
-    context: ToolContext, judge: Judge, questions: Sequence[str], asker: str
+def questions_left(
+    context: ToolContext,
+    judge: Judge,
+    new: int,
+    asker: str,
+    *,
+    if_none_is_left: str,
+    if_some_are_left: str,
 ) -> int:
     """Return how many questions an agent has left, before those of this call are asked.
 
     An agent has an allowance of questions (``max_questions`` in the
     settings): for a run, or in a chat for one message of the user's. Only
     a question that would be sent counts against it: an answer that is
-    kept costs nothing.
+    kept costs nothing. ``new`` is how many questions of this call would be
+    sent. The two texts say what the agent is to do instead of asking,
+    after "decide by yourself:"; they differ from tool to tool.
 
     Raises:
         ToolError: if this call asks more new questions than are left. The
@@ -838,7 +860,6 @@ def _questions_left(
     allowance = context.workspace.settings.agents.max_questions
     asked = len(judging.second_opinions_asked_by(asker, judge.store, context.since))
     left = max(allowance - asked, 0)
-    new = judging.how_many_are_new(questions, judge.provider, judge.effort, judge.store)
     if new <= left:
         # Something looked up on the way: a detail.
         log.log(
@@ -855,15 +876,13 @@ def _questions_left(
     if left == 0:
         msg = (
             f"the {allowance} questions {of_what} are used up (max_questions in the "
-            "settings). Decide by yourself: keep the pair if you are sure; if not, "
-            "leave it out and name it in your summary"
+            f"settings). Decide by yourself: {if_none_is_left}"
         )
     else:
         msg = (
             f"only {left} of the {allowance} questions {of_what} are left "
             f"(max_questions in the settings), and this call asks {new} new ones. Ask "
-            "only about what matters most, and decide the others by yourself: keep a "
-            "pair if you are sure; if not, leave it out and name it in your summary"
+            f"only about what matters most, and decide the others by yourself: {if_some_are_left}"
         )
     raise ToolError(msg)
 

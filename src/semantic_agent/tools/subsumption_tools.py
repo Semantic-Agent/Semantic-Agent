@@ -1,6 +1,6 @@
 """The tools about subsumption: what one class of an ontology is to another, and what is missing.
 
-Four tools:
+Five tools:
 
 * ``find_subsumption_candidates``  the pairs of classes of one ontology in
                          which the first may be a subclass of the second, by
@@ -13,11 +13,15 @@ Four tools:
 * ``judge_subsumption``  for pairs of classes of one ontology: is the first
                          a subclass of the second, a superclass, equivalent
                          to it, or neither? (``ontology/subsumption.py``)
-* ``propose_subsumptions``  the first two in a row, for every candidate, and
-                         then a proposal for each subclass statement that
-                         comes of it: what the ontology lacks, put to the
-                         user. The steps are always the same, whatever the
-                         model answers.
+* ``judge_new_concept``  a second opinion for whoever places a new concept:
+                         what the concept is to one or more classes of the
+                         ontology. (``ontology/new_concept.py``)
+* ``propose_subsumptions``  the work of ``find_subsumption_candidates`` and
+                         of ``judge_subsumption`` in a row, for every
+                         candidate, and then a proposal for each subclass
+                         statement that comes of it: what the ontology
+                         lacks, put to the user. The steps are always the
+                         same, whatever the model answers.
 
 ``find_subsumption_candidates`` and ``find_candidate_superclasses`` only
 read. They and ``propose_subsumptions`` work on a whole ontology or on a
@@ -42,7 +46,13 @@ candidate is judged can a statement that follows from the others be left
 out. The next call goes on. What it makes are proposals, one for each
 statement, each waiting for a person's yes: its effect is "propose".
 
-Another chat program is offered neither of the two that ask a model
+``judge_new_concept`` is for an agent that has read a class and cannot
+decide whether a new concept belongs below it: it asks about exactly the
+classes it names, says what its doubt is, and gets advice. It has the
+allowance of ``judge_pairs`` (``alignment_tools.py``): so many second
+opinions in a run, or in a chat for one message (``max_questions``).
+
+Another chat program is offered none of the three that ask a model
 (``mcp_server.py``). Which model judges, how hard it thinks, whether a kept
 answer is asked again, and the limit of one call are a person's to say
 (``for_a_person_only`` in ``registry.py``): for an agent the settings decide
@@ -51,7 +61,9 @@ answer is asked again, and the limit of one call are a person's to say
 The terminal commands ``semantic-agent subsumption candidates NAME``,
 ``subsumption superclasses NAME LABEL``, ``subsumption judge NAME X Y`` and
 ``subsumption propose NAME`` run these tools and print what they give
-(``cli_subsumption.py``).
+(``cli_subsumption.py``). ``subsumption judge`` stands for two: with
+``--new LABEL`` it runs ``judge_new_concept``, and without it
+``judge_subsumption``.
 """
 
 from __future__ import annotations
@@ -70,9 +82,17 @@ from semantic_agent.ontology.candidate_superclasses import (
     candidate_superclasses,
     candidate_superclasses_as_text,
 )
+from semantic_agent.ontology.hierarchy import hierarchy_of
+from semantic_agent.ontology.index import words_of
 from semantic_agent.ontology.names import name_in
 from semantic_agent.proposals import ProposalStore, propose_add
-from semantic_agent.tools.alignment_tools import the_judge, the_part, who_makes_it
+from semantic_agent.tools.alignment_tools import (
+    has_an_allowance,
+    questions_left,
+    the_judge,
+    the_part,
+    who_makes_it,
+)
 from semantic_agent.tools.ontology_tools import find_one_thing
 from semantic_agent.tools.registry import (
     Arguments,
@@ -159,8 +179,6 @@ def _what_is_looked_at(
         ToolError: if the part is not named well (see ``the_part`` in
             ``alignment_tools.py``).
     """
-
-    from semantic_agent.ontology.hierarchy import hierarchy_of
 
     workspace = context.workspace
     workspace.require_ontology(name)
@@ -258,8 +276,6 @@ def find_candidate_superclasses(
             word, or the part is not named well.
     """
 
-    from semantic_agent.ontology.index import words_of
-
     count = len(arguments.labels)
     if not 1 <= count <= MOST_LABELS:
         msg = f"a new concept is given 1 to {MOST_LABELS} labels, and this one has {count}"
@@ -350,7 +366,6 @@ def judge_subsumption(context: ToolContext, arguments: JudgeSubsumptionArguments
     # Imported here, not at the top: this module needs agents/judge.py,
     # which reads the tools in turn.
     from semantic_agent.ontology import subsumption
-    from semantic_agent.ontology.hierarchy import hierarchy_of
     from semantic_agent.ontology.subsumption import Subsumed
 
     workspace = context.workspace
@@ -446,6 +461,174 @@ def _a_class(context: ToolContext, ontology: Ontology, named: str, name: str) ->
         msg = f"'{named}' is not a class of '{name}': subsumption is asked about two classes"
         raise ToolError(msg)
     return iri
+
+
+# ---------------------------------------------------------------------------
+# judge_new_concept
+# ---------------------------------------------------------------------------
+
+# The most classes a new concept is held against in one call. A second
+# opinion is for the few classes a caller cannot decide.
+MOST_CANDIDATES = 5
+
+
+class JudgeNewConceptArguments(Arguments):
+    ontology: str = Field(description="The name of the ontology the classes are in.")
+    label: str = Field(description="The label of the new concept.")
+    definition: str = Field(
+        default="",
+        description="The definition of the new concept, as you were given it. Leave out if none.",
+    )
+    candidates: list[str] = Field(
+        description=(
+            "One to five classes of the ontology, each by its IRI, the last part of its "
+            "IRI, or a label. For each you are told what the new concept is to it."
+        )
+    )
+    doubt: str = Field(
+        default="",
+        description=(
+            "One sentence: what you read about these classes, and what keeps you from "
+            "deciding by yourself. A question without it is not asked."
+        ),
+    )
+    # Which model judges, how hard it thinks, and whether a kept answer is
+    # asked again cost the user's money: a person says so, at the command.
+    model: str | None = for_a_person_only(
+        default=None,
+        description=(
+            "The name of one of the project's models, or NAME:MODEL-ID for another model "
+            "that is reached the same way, to make the judgments. Leave out for the model "
+            "the settings name for judgments."
+        ),
+    )
+    effort: str | None = for_a_person_only(
+        default=None,
+        description=(
+            "How hard that model thinks: one of the levels it takes, such as low, medium "
+            "or high. Leave out for the level of the settings, or of the model's table."
+        ),
+    )
+    anew: bool = for_a_person_only(
+        default=False,
+        description="True: ask the model again, also where an answer is kept already.",
+    )
+
+
+def judge_new_concept(context: ToolContext, arguments: JudgeNewConceptArguments) -> str:
+    """Ask a model what a new concept is to the classes the caller names: a second opinion.
+
+    Everything is checked before anything is sent, so that a wrong name
+    costs nothing.
+
+    Raises:
+        ManifestError: if the project has no ontology or no model of a name
+            that is given.
+        AgentError: if the model does not take the effort that is asked for.
+        ToolError: if the label has no word, there are too many classes or
+            none, a doubt is missing, a thing is not named well or is no
+            class, or an agent has no question left.
+        JudgmentError: if the model gives no answer of the right form.
+        ProviderError: if the model cannot be reached.
+    """
+
+    # Imported here, not at the top: this module needs agents/judge.py,
+    # which reads the tools in turn.
+    from semantic_agent.ontology import new_concept
+
+    workspace = context.workspace
+    workspace.require_ontology(arguments.ontology)
+    ontology = workspace.load_snapshot(arguments.ontology).ontology
+
+    # 1. What is asked about: every name is looked up before anything is sent.
+    label = arguments.label.strip()
+    if not words_of(label):
+        msg = f"'{arguments.label}' has no word: give the label of the new concept"
+        raise ToolError(msg)
+    count = len(arguments.candidates)
+    if not 1 <= count <= MOST_CANDIDATES:
+        msg = (
+            f"one call names 1 to {MOST_CANDIDATES} classes, and this one has {count}: a "
+            "second opinion is for the few classes you cannot decide by yourself"
+        )
+        raise ToolError(msg)
+    # An agent says what keeps it from deciding. A person at the terminal
+    # need not: the command is theirs.
+    doubt = arguments.doubt.strip()
+    if not doubt and not context.read_by_a_person:
+        msg = (
+            "the question has no doubt: say in one sentence what you read about these "
+            "classes and what keeps you from deciding. If nothing does, decide by yourself"
+        )
+        raise ToolError(msg)
+    candidates: list[str] = []
+    for named in arguments.candidates:
+        candidate = _a_class(context, ontology, named, arguments.ontology)
+        # A class that is named twice is asked about once.
+        if candidate not in candidates:
+            candidates.append(candidate)
+
+    concept = new_concept.NewConcept(label=label, definition=arguments.definition.strip())
+    hierarchy = hierarchy_of(ontology)
+    judge = the_judge(context, arguments.model, arguments.effort)
+
+    # 2. An agent's allowance, for its run or, in a chat, for one message.
+    asker = who_makes_it(context)
+    left = None
+    if has_an_allowance(context):
+        questions = [
+            new_concept.question_about(concept, ontology, hierarchy, candidate)
+            for candidate in candidates
+        ]
+        # (Asked anew, every question is sent, whatever is kept. Only a
+        # person asks anew, and a person has no allowance.)
+        new = new_concept.how_many_are_new(questions, judge.provider, judge.effort, judge.store)
+        decide = (
+            "choose the superclass you are surest of, and say in your summary what you "
+            "were not sure of"
+        )
+        left = questions_left(
+            context, judge, new, asker, if_none_is_left=decide, if_some_are_left=decide
+        )
+
+    # 3. The judgments. (Say where the label, the definition and the
+    # classes are about to be sent, before anything is sent.)
+    asked = "1 question" if len(candidates) == 1 else f"{len(candidates)} questions"
+    context.show_line(f"Judging with model {judge.in_words}: {asked}.")
+    judged = new_concept.judge_new_concept(
+        concept,
+        candidates,
+        ontology,
+        hierarchy,
+        judge.provider,
+        store=judge.store,
+        model=judge.name,
+        effort=judge.effort,
+        asked_by=asker,
+        doubt=doubt,
+        anew=arguments.anew,
+    )
+
+    # Requests may have been made and records written: at the less detailed
+    # level. (The ids are written, and not what was asked or answered.)
+    made = sum(1 for one in judged if not one.kept_already)
+    log.debug(
+        "a new concept judged for %s against %d class(es) of '%s': %d new judgment(s), "
+        "%d kept already, with the model '%s' (%s)",
+        asker,
+        len(judged),
+        arguments.ontology,
+        made,
+        len(judged) - made,
+        judge.name,
+        ", ".join(one.judgment for one in judged),
+    )
+    text = new_concept.new_concept_as_text(concept, judged, ontology, arguments.ontology)
+    if left is not None:
+        allowance = workspace.settings.agents.max_questions
+        where = "for this message" if context.since is not None else "in this run"
+        text += f"\n{left - made} of {allowance} questions are left {where}."
+    return text
 
 
 # ---------------------------------------------------------------------------
@@ -946,6 +1129,29 @@ TOOLS = [
         ),
         parameters=JudgeSubsumptionArguments,
         handler=judge_subsumption,
+    ),
+    Tool(
+        name="judge_new_concept",
+        group="ontology",
+        # It keeps the answers of a model, as working material. Nothing is
+        # proposed, and nothing leaves the project but what is sent to the model.
+        effect="write",
+        command="subsumption judge --new",
+        description=(
+            "A second opinion for placing a new concept, which the ontology does not have "
+            "yet. Use it only for a class you have read and still cannot decide, and say "
+            "what your doubt is. You give the label of the concept, its definition if it "
+            "has one, and one to five classes of the ontology. A model is shown the "
+            "concept and each class in full, and says what the concept is to that class: "
+            "subclass of it (the class is a superclass of the concept), superclass of it "
+            "(the class belongs below the concept), equivalent to it (the ontology has "
+            "the concept already), or neither; whether it is sure; and why. The answer is "
+            "advice: you decide. You have a limited number of questions in a run, and the "
+            "answer says how many are left. Answers are kept, so asking the same again "
+            "costs nothing. Nothing is proposed and nothing is changed."
+        ),
+        parameters=JudgeNewConceptArguments,
+        handler=judge_new_concept,
     ),
     Tool(
         name="propose_subsumptions",

@@ -406,6 +406,11 @@ Four commands, for one ontology:
 | `subsumption propose NAME` | judges every candidate, and proposes each subclass statement that comes of it | yes, about every candidate |
 | `subsumption superclasses NAME LABEL` | for a new concept, lists the classes that may be its superclasses, by the words of its label | no |
 
+A fifth form asks about a concept the ontology does not have yet: `subsumption judge NAME
+--new LABEL Y...` says what the new concept is to each class named. And the `placer` agent
+puts these together: it finds where a new concept belongs and proposes to add it there
+("Placing a new concept with an agent", below).
+
 ### What one class is to another
 
 `subsumption judge` says what one class of an ontology is to another: subclass of it,
@@ -557,8 +562,72 @@ periods: 9 candidate superclasses for "Early Copper Age", by its words
   `tree` and `describe`.
 
 An assistant has it as the tool `find_candidate_superclasses`, free in every mode, and so has
-another chat program through MCP. It is the last tool the `placer` agent was waiting for;
-the agent itself is not built yet, and `agent list` says so.
+another chat program through MCP.
+
+### What a new concept is to a class
+
+`subsumption judge` with `--new` holds a new concept against classes of the ontology, and
+asks a model about each:
+
+```bash
+uv run semantic-agent subsumption judge periods --new "Early Copper Age" Copper_age Bronze_age
+uv run semantic-agent subsumption judge periods --new "Early Copper Age" --definition "The first part of the Copper Age." Copper_age
+```
+
+```
+Judging with model 'claude' (claude-opus-5-5, at Anthropic): 2 questions.
+periods: 2 questions answered; 0 answers were kept already
+new concept "Early Copper Age": subclass of Copper_age  sure  "It is a part of the Copper Age."  (j-3f9a1c0b72)
+new concept "Early Copper Age": neither subclass nor superclass of Bronze_age  sure  "It is another age."  (j-81c2a0d4e6)
+```
+
+- **The four answers, for a new concept:** subclass of the class (the class is a superclass of
+  the concept); superclass of it (the class belongs below the concept); equivalent to it (the
+  ontology has the concept already); or neither.
+- **Each class is one request to the model,** which is shown the label and the definition of
+  the concept and the class in full. One to five classes in a call. The answers are kept.
+- `--model`, `--effort` and `--anew` are those of `subsumption judge` for two classes.
+
+An assistant and the `placer` have it as the tool `judge_new_concept`: a second opinion, for a
+class they have read and cannot decide. They say what their doubt is, and a run has 20 such
+questions unless you set `max_questions` under `[agents]`. They cannot choose the model or the
+effort, and another chat program through MCP is not offered the tool.
+
+### Placing a new concept with an agent
+
+The `placer` is an agent: a language model that finds where a new concept belongs in an
+ontology and proposes to add it there, with the tools above as its help.
+
+```bash
+uv run semantic-agent agent run placer "Place 'Early Copper Age' in periods. Definition: the first part of the Copper Age."
+uv run semantic-agent proposal list
+uv run semantic-agent proposal show p-3f9a1c0b72
+```
+
+- **The goal names the ontology and the concept:** its label, and its definition if it has
+  one. If it names an IRI for the new class, the placer uses it; if not, it takes the
+  namespace of the superclass and the label with underscores.
+- **It first looks whether the ontology has the concept already.** If a class means the same,
+  it proposes nothing and names that class.
+- **It asks for candidate superclasses** (`find_candidate_superclasses`), reads the classes
+  (`describe_entity`), and where the words find nothing walks down the hierarchy
+  (`class_tree`). It is told to judge by meaning, and to go as far down as is true: to the
+  most specific class of which every instance of the concept is an instance.
+- **For a class it cannot decide** it may ask for a second opinion (`judge_new_concept`,
+  above). The answer is advice: the placer decides. After a run the program prints what it
+  counted, such as `Second opinions: 2 of 20 questions asked.`
+- **It makes one proposal,** with `propose_add`: the new class, its label, its definition, and
+  one statement for each superclass, written as the ontology writes its own classes
+  (`skos:Concept` and `skos:broader` in a SKOS vocabulary, `owl:Class` and `rdfs:subClassOf`
+  otherwise). Nothing changes until you accept it.
+- **It changes no class that exists.** Classes that may belong below the new concept are
+  named in its result, and not moved.
+- **Its result** names the proposal, the superclasses, the classes that may belong below, or
+  the class that is there already, and says in a summary what it was not sure of. The
+  program accepts the result only if the proposal was made in the run, adds one new class,
+  puts it below each superclass named, and states nothing about a class the ontology has.
+- A run has the limits of every agent, 24 steps and 600 seconds unless `--max-steps` and
+  `--max-seconds` or the manifest say otherwise.
 
 ## Alignments
 
@@ -1422,8 +1491,8 @@ uv run semantic-agent agent show explorer --briefing
 ```
 
 `agent list` shows the agents and whether they can run yet; `explorer` (answers questions),
-`editor` (turns a requested change into proposals) and `matcher` (matches two ontologies) can,
-the others wait for their tools.
+`editor` (turns a requested change into proposals), `matcher` (matches two ontologies) and
+`placer` (finds where a new concept belongs) can, the others wait for their tools.
 `agent show` prints exactly what a model is told: the tools, the shape of the result, the
 instructions (Markdown files in `src/semantic_agent/prompts/`), and with `--briefing` the
 outline of the project that goes in front of the goal. Write an `AGENTS.md` in the project folder

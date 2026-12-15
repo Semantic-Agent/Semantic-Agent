@@ -9,6 +9,8 @@ superclass of it, equivalent to it, or neither (see
     semantic-agent subsumption superclasses NAME LABEL   for a new concept, the classes that
                                                  may be its superclasses, by its words
     semantic-agent subsumption judge NAME X Y    say what the class X is to the class Y
+    semantic-agent subsumption judge NAME --new LABEL Y...   say what a new concept is to
+                                                 each class that is named
     semantic-agent subsumption propose NAME      judge every candidate, and propose each
                                                  subclass statement that comes of it
 
@@ -185,14 +187,29 @@ def subsumption_superclasses(
 @subsumption_app.command("judge")
 def subsumption_judge(
     name: OntologyName,
-    first: Annotated[
-        str,
-        typer.Argument(metavar="X", help="A class: its IRI, short name or label."),
+    classes: Annotated[
+        list[str],
+        typer.Argument(
+            metavar="X Y",
+            help="Two classes, each by its IRI, short name or label: what is X to Y? With "
+            "--new: one to five classes that the new concept is held against.",
+        ),
     ],
-    second: Annotated[
-        str,
-        typer.Argument(metavar="Y", help="Another class of the same ontology."),
-    ],
+    new: Annotated[
+        str | None,
+        typer.Option(
+            "--new",
+            metavar="LABEL",
+            help="The label of a new concept, which the ontology does not have yet: say "
+            "what it is to each class that is named.",
+        ),
+    ] = None,
+    definition: Annotated[
+        str | None,
+        typer.Option(
+            "--definition", metavar="TEXT", help="With --new: the definition of the new concept."
+        ),
+    ] = None,
     model: Model = None,
     effort: Effort = None,
     anew: Anew = False,
@@ -205,13 +222,45 @@ def subsumption_judge(
     a model, which is shown both classes in full: that sends their names,
     labels and definitions to the model's service. The answer is kept, so
     a second call sends nothing. Nothing is proposed and nothing is changed.
+
+    With --new LABEL the first of the two is a new concept, which the
+    ontology does not have yet: 'subsumption judge NAME --new "Early Copper
+    Age" Copper_age Bronze_age' says what the concept is to each class
+    named. Every class is then put to the model, with the label and the
+    definition of the concept.
     """
 
     ws = load_workspace(workspace)
 
-    # The work is the tool's (see tools/subsumption_tools.py), which takes
-    # a list of pairs: the command gives it one. A judgment says who asked
-    # for it: the person named in the settings.
+    if new is not None:
+        # A new concept against the classes that are named: the tool
+        # judge_new_concept. A judgment says who asked for it: the person
+        # named in the settings.
+        run_tool_as(
+            person_name(ws, None),
+            ws,
+            "judge_new_concept",
+            ontology=name,
+            label=new,
+            definition=definition or "",
+            candidates=classes,
+            model=model,
+            effort=effort,
+            anew=anew,
+        )
+        return
+
+    # Two classes of the ontology: the tool judge_subsumption, which takes
+    # a list of pairs. The command gives it one.
+    if definition is not None:
+        fail("--definition is for a new concept: use it with --new LABEL")
+    if len(classes) != 2:
+        fail(
+            f"name two classes: subsumption judge NAME X Y. {len(classes)} "
+            f"{'was' if len(classes) == 1 else 'were'} named. For a new concept, which the "
+            "ontology does not have yet, name it with --new LABEL"
+        )
+    first, second = classes
     run_tool_as(
         person_name(ws, None),
         ws,

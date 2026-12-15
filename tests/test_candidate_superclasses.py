@@ -11,7 +11,6 @@ import pytest
 from typer.testing import CliRunner
 
 from semantic_agent.agents import AGENTS, missing_tools
-from semantic_agent.agents.catalog import is_built
 from semantic_agent.cli import app
 from semantic_agent.mcp_server import NOT_OFFERED
 from semantic_agent.ontology.candidate_superclasses import candidate_superclasses
@@ -278,24 +277,13 @@ def test_the_tool_has_its_command_and_its_place() -> None:
     assert "find_candidate_superclasses" not in AGENTS["matcher"].tools
 
 
-def test_the_placer_names_the_tool_and_is_still_not_built(project: Path) -> None:
+def test_the_placer_names_the_tool() -> None:
     placer = AGENTS["placer"]
 
-    # Every tool it names is there now ...
+    # It was the last tool the placer waited for. (The agent itself is
+    # written since: test_placer.py.)
     assert "find_candidate_superclasses" in placer.tools
     assert missing_tools(placer, default_registry()) == []
-    # ... and what it hands in is not written: it cannot be run.
-    assert not is_built(placer)
-    listed = runner.invoke(app, ["agent", "list"]).output.splitlines()
-    assert "  not built yet  " in next(line for line in listed if line.startswith("placer"))
-    run = runner.invoke(app, ["agent", "run", "placer", "Place it.", "--project", str(project)])
-    assert run.exit_code == 1
-    assert run.output.strip() == (
-        "Error: agent 'placer' cannot run yet. It is not built yet: its tools are there; what "
-        "it hands in, and the check of that, are not written."
-    )
-    # The agents that are written are built, the assistant too.
-    assert all(is_built(AGENTS[name]) for name in ("explorer", "editor", "matcher", "assistant"))
 
 
 # ----- in a chat, and the debug log ------------------------------------------------------

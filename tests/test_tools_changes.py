@@ -610,6 +610,15 @@ def arguments_for_every_tool(
         # (test_missing_subsumptions.py asks one).
         "find_subsumption_candidates": {"ontology": "library"},
         "find_candidate_superclasses": {"ontology": "library", "labels": ["Short novel"]},
+        # It would ask a model about every class that is named. Here it is
+        # given none, and says so before any model is reached
+        # (test_placer.py asks one).
+        "judge_new_concept": {
+            "ontology": "library",
+            "label": "Short novel",
+            "candidates": [],
+            "doubt": "None.",
+        },
         "propose_subsumptions": {"ontology": "library"},
         # Never run here, for want of a yes, and there is no alignment to
         # write: no file is written. With one, it is run in
@@ -672,7 +681,7 @@ def test_no_tool_decides_without_the_users_yes(
 
     for tool in registry.all():
         result = registry.run(context, tool.name, arguments[tool.name])
-        # The tool did its real work. Nine tools have nothing to work on
+        # The tool did its real work. Some tools have nothing to work on
         # here: the three that need an endpoint, because the project declares
         # none, the one that counts the tokens of the chat it is called in,
         nothing_to_look_at = tool.name in {
@@ -687,6 +696,8 @@ def test_no_tool_decides_without_the_users_yes(
             "match_ontologies",
             "judge_candidates",
             "judge_pairs",
+            # ... and the one that is given no class to hold a new concept against.
+            "judge_new_concept",
         }
         if tool.name in TOOLS_THAT_DECIDE | TOOLS_THAT_REACH_OUTSIDE:
             # A tool that decides, or reaches outside, was not run: the

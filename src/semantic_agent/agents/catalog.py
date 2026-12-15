@@ -24,7 +24,8 @@ same in a sentence, for the first lines of a run and for its record.
 An agent may have **notes** (``Agent.notes``): lines that the program
 counts about a run when it has ended, which the model did not write. The
 matcher's say how often it asked the judge, and how many of its pairs
-rest on an answer (``second_opinions``).
+rest on an answer (``second_opinions``); the placer's say how often it
+asked (``second_opinions_on_a_concept``).
 """
 
 from __future__ import annotations
@@ -36,13 +37,15 @@ from typing import TYPE_CHECKING
 from pydantic import BaseModel, ConfigDict, Field
 
 from semantic_agent.alignments import Alignment, AlignmentError, AlignmentStore
-from semantic_agent.proposals import ProposalError, ProposalStore
+from semantic_agent.ontology import OntologyError, read_turtle
+from semantic_agent.proposals import Proposal, ProposalError, ProposalStore
 
 # Imports under TYPE_CHECKING are only used by the type checker (mypy), not
 # when the program runs.
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    from semantic_agent.agents.judge import Judgment
     from semantic_agent.agents.record import Run
     from semantic_agent.switches import Switches
     from semantic_agent.tools import ToolContext, ToolRegistry
@@ -346,14 +349,9 @@ def second_opinions(context: ToolContext, run: Run) -> list[str]:
     if "judge_pairs" not in run.tools:
         return []
 
-    # Every judgment is read once. A second opinion is one with a doubt.
+    # Every judgment is read once.
     judgments = JudgmentStore(context.workspace.judgments_dir).all()
-    asked = sum(1 for one in judgments if one.doubt and one.asked_by == run.caller)
-    from_the_store = sum(1 for one in judgments if run.caller in one.also_given_to)
-    allowance = context.workspace.settings.agents.max_questions
-    line = f"Second opinions: {asked} of {allowance} questions asked"
-    if from_the_store:
-        line += f", and {from_the_store} more answered from what was kept"
+    line = _questions_asked_in_words(context, run, judgments)
 
     alignment = _the_alignment_of(context, run)
     if alignment is None:
@@ -372,6 +370,25 @@ def second_opinions(context: ToolContext, run: Run) -> list[str]:
     # The count of a run: at the less detailed level.
     log.debug("run %s: %s", run.id, line)
     return [line]
+
+
+def _questions_asked_in_words(context: ToolContext, run: Run, judgments: list[Judgment]) -> str:
+    """Begin the line about a run's second opinions: how many questions it asked.
+
+    ``Second opinions: 7 of 20 questions asked``, and where some were
+    answered from what was kept, ``, and 2 more answered from what was
+    kept``. ``judgments`` are all the project keeps. A second opinion is a
+    judgment with a doubt; one answered from the store cost nothing, and is
+    counted apart.
+    """
+
+    asked = sum(1 for one in judgments if one.doubt and one.asked_by == run.caller)
+    from_the_store = sum(1 for one in judgments if run.caller in one.also_given_to)
+    allowance = context.workspace.settings.agents.max_questions
+    line = f"Second opinions: {asked} of {allowance} questions asked"
+    if from_the_store:
+        line += f", and {from_the_store} more answered from what was kept"
+    return line
 
 
 def _the_alignment_of(context: ToolContext, run: Run) -> Alignment | None:
@@ -433,6 +450,231 @@ MATCHER = Agent(
 
 
 # ---------------------------------------------------------------------------
+# placer: finds where a new concept belongs, and proposes to add it there
+# ---------------------------------------------------------------------------
+
+
+class Placement(Result):
+    summary: str = Field(
+        description=(
+            "Where you put the concept and why, in plain words, and what you were not sure of."
+        )
+    )
+    proposal: str = Field(
+        default="",
+        description=(
+            "The id of the proposal you made, such as p-3f9a1c0b72. Leave out only if the "
+            "ontology has the concept already."
+        ),
+    )
+    superclasses: list[str] = Field(
+        default_factory=list,
+        description="The full IRIs of the classes you put the concept under.",
+    )
+    subclasses: list[str] = Field(
+        default_factory=list,
+        description=(
+            "The full IRIs of classes of the ontology that may belong below the new "
+            "concept. Often none. You do not move them."
+        ),
+    )
+    already_there: str = Field(
+        default="",
+        description=(
+            "The full IRI of a class that means the same as the new concept, if the "
+            "ontology has one. Then you make no proposal."
+        ),
+    )
+
+
+# The two relations by which a file puts one class below another (see
+# ontology/loader.py). Written out in full, so that they are found whatever
+# prefixes a proposal uses.
+_SUBCLASS_OF = "http://www.w3.org/2000/01/rdf-schema#subClassOf"
+_BROADER = "http://www.w3.org/2004/02/skos/core#broader"
+
+
+def check_placement(context: ToolContext, run: Run, result: Result) -> str | None:
+    """A placement names its proposal, and the proposal puts a new class where the result says.
+
+    Either the ontology has the concept already (``already_there``), and
+    there is no proposal; or there is one proposal, made in this run, that
+    adds a class which the ontology does not have below each superclass
+    named, and states nothing about a thing the ontology has. Every class
+    named must be a class of that ontology.
+    """
+
+    if not isinstance(result, Placement):  # the loop only hands us this agent's own result
+        return "the result is not a placement"
+    if not result.summary.strip():
+        return "the summary is empty"
+
+    if result.already_there:
+        return _check_that_it_is_there_already(context, result)
+
+    if not result.proposal:
+        return (
+            "you named no proposal; make one with propose_add and name its id, name the "
+            "class that means the same as `already_there`, or call give_up"
+        )
+    try:
+        proposal = ProposalStore(context.workspace.proposals_dir).get(result.proposal)
+    except ProposalError:
+        return f"there is no proposal '{result.proposal}'"
+    if proposal.created_by != run.caller:
+        return f"proposal {proposal.id} was not made in this run"
+    if proposal.kind != "add":
+        return f"proposal {proposal.id} does not add: place a new concept with propose_add"
+    if not result.superclasses:
+        return "you named no superclass; name the classes you put the concept under"
+
+    ontology = context.workspace.load_snapshot(proposal.ontology).ontology
+    for named in (*result.superclasses, *result.subclasses):
+        if named not in ontology.classes:
+            return (
+                f"'{named}' is not a class of '{proposal.ontology}'. Name full IRIs exactly "
+                "as the tools show them"
+            )
+    # Everything the ontology has: its classes, properties and individuals.
+    things = {*ontology.classes, *ontology.properties, *ontology.individuals}
+    return _check_what_the_proposal_states(context, proposal, result.superclasses, things)
+
+
+def _check_that_it_is_there_already(context: ToolContext, result: Placement) -> str | None:
+    """A result that says the ontology has the concept names that class, and no proposal."""
+
+    if result.proposal:
+        return (
+            "you named a proposal and a class that is there already; if the ontology has "
+            "the concept, leave `proposal` out, and if it has not, leave `already_there` out"
+        )
+    workspace = context.workspace
+    for name in workspace.config.ontologies:
+        if result.already_there in workspace.load_snapshot(name).ontology.classes:
+            return None
+    return (
+        f"'{result.already_there}' is not a class of any ontology of the workspace. Name "
+        "its full IRI exactly as the tools show it"
+    )
+
+
+def _check_what_the_proposal_states(
+    context: ToolContext, proposal: Proposal, superclasses: list[str], things: set[str]
+) -> str | None:
+    """The statements of a proposal put one new class below each superclass named.
+
+    ``things`` are the IRIs of everything the ontology has. A statement
+    about one of them would change something that exists, which a
+    placement does not do: a class that may belong below the new one is
+    named in the result, and not moved.
+    """
+
+    graph, _fingerprint = context.workspace.load_graph(proposal.ontology)
+    try:
+        additions = read_turtle(proposal.additions, graph)
+    except OntologyError as error:
+        return f"proposal {proposal.id} cannot be read: {error}"
+
+    about_what_exists = sorted({str(subject) for subject, _, _ in additions} & things)
+    if about_what_exists:
+        return (
+            f"proposal {proposal.id} also states something about "
+            + ", ".join(about_what_exists)
+            + ", which the ontology has. A placement adds the new class and changes nothing "
+            "that exists: name a class that may belong below the new one as `subclasses`, "
+            "and make the proposal again"
+        )
+
+    # Which thing each statement of the proposal puts below which class.
+    below: dict[str, set[str]] = {}
+    for subject, relation, above in additions:
+        if str(relation) in (_SUBCLASS_OF, _BROADER):
+            below.setdefault(str(subject), set()).add(str(above))
+
+    # The new class is the one thing that is put below another. (Every
+    # subject is new: what the ontology has was refused above.)
+    new = list(below)
+    if not new:
+        return (
+            f"proposal {proposal.id} puts no new class below another: state it with "
+            "rdfs:subClassOf, or with skos:broader in a SKOS vocabulary, and make the "
+            "proposal again"
+        )
+    if len(new) > 1:
+        return (
+            f"proposal {proposal.id} adds {len(new)} new classes below others; place one "
+            "concept in one proposal"
+        )
+    stated = below[new[0]]
+    missing = [named for named in superclasses if named not in stated]
+    if missing:
+        return (
+            f"proposal {proposal.id} does not put the new class below "
+            + ", ".join(missing)
+            + ": name as `superclasses` the classes the proposal states, or make the "
+            "proposal again"
+        )
+    return None
+
+
+def second_opinions_on_a_concept(context: ToolContext, run: Run) -> list[str]:
+    """Say how often a run that places a concept asked the judge.
+
+    One line, such as ``Second opinions: 2 of 20 questions asked.`` No line
+    for a run that did not have the tool ``judge_new_concept``: where the
+    project's switches turn it off, nothing can have been asked.
+
+    Raises:
+        SemanticAgentError: if a record of the project cannot be read. The
+            run is saved all the same, without notes (see ``run_agent``).
+    """
+
+    # Imported here, not at the top: it reads this package in turn.
+    from semantic_agent.agents.judge import JudgmentStore
+
+    if "judge_new_concept" not in run.tools:
+        return []
+    judgments = JudgmentStore(context.workspace.judgments_dir).all()
+    line = _questions_asked_in_words(context, run, judgments) + "."
+    # The count of a run: at the less detailed level.
+    log.debug("run %s: %s", run.id, line)
+    return [line]
+
+
+# The placer decides itself where a concept belongs: it looks for the
+# concept, asks for candidate superclasses by words, reads the classes and
+# walks down the hierarchy. For a class it cannot decide it may ask for a
+# second opinion, judge_new_concept, a limited number of times; the answer
+# is advice. It proposes the new class under its superclasses, and changes
+# no class that exists.
+PLACER = Agent(
+    name="placer",
+    description="Finds where a new concept belongs in an ontology, and proposes to add it.",
+    tools=(
+        # Looking at the ontology.
+        "list_ontologies",
+        "class_tree",
+        "search_entities",
+        "describe_entity",
+        "get_block_about",
+        "show_block",
+        # The classes that may be superclasses of the new concept, by its words.
+        "find_candidate_superclasses",
+        # A second opinion on a class it has read and cannot decide.
+        "judge_new_concept",
+        # What one class of the ontology is to another.
+        "judge_subsumption",
+        # The new class, as a proposal that waits for a person's yes.
+        "propose_add",
+        "show_proposal",
+    ),
+    result=Placement,
+    check=check_placement,
+    notes=second_opinions_on_a_concept,
+)
+
+
+# ---------------------------------------------------------------------------
 # Agents that are still to be built
 # ---------------------------------------------------------------------------
 
@@ -442,16 +684,6 @@ def _never(_context: ToolContext, _run: Run, _result: Result) -> str | None:
 
 
 _COMMON = ("list_ontologies", "search_entities", "describe_entity", "get_block_about")
-
-PLACER = Agent(
-    name="placer",
-    description="Finds where a new concept belongs in an ontology, and proposes to add it.",
-    # Its tools are all built. What it is told, what it hands in and how
-    # that is checked are the next step: until then it cannot be run.
-    tools=(*_COMMON, "find_candidate_superclasses", "judge_subsumption", "propose_add"),
-    result=NotBuilt,
-    check=_never,
-)
 
 BUILDER = Agent(
     name="builder",
@@ -566,8 +798,10 @@ ASSISTANT = Agent(
         "find_subsumption_candidates",
         "propose_subsumptions",
         # For a new concept, the classes that may be its superclasses, by
-        # the words of its labels.
+        # the words of its labels; and a second opinion on what the concept
+        # is to a class.
         "find_candidate_superclasses",
+        "judge_new_concept",
         # Writing an alignment as a file for others: a file is written where
         # the call says, so it is asked for, as the export of an ontology is.
         "export_alignment",

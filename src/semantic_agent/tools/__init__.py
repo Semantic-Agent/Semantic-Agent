@@ -12,7 +12,8 @@ The files in this folder:
 * ``ontology_tools.py``  look at an ontology: list, search, describe, schema, inspect
 * ``subsumption_tools.py``  what one class is to another, by statement or by a model's
                             judgment; the subclass statements an ontology may lack;
-                            the candidate superclasses of a new concept
+                            the candidate superclasses of a new concept, and a
+                            second opinion on what it is to a class
 * ``block_tools.py``     take and read blocks, the recorded pieces of an ontology
 * ``proposal_tools.py``  propose changes: add, remove, replace; read proposals
 * ``memory_tools.py``    read long-term memory, the endpoint
