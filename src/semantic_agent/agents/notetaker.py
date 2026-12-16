@@ -527,15 +527,19 @@ def _as_a_table(became: WhatBecame) -> str:
         (became.large_name, became.large, became.small, became.of_large),
     ):
         part_of = {iri: part.number for part in parts_of(ontology) for iri in part.things}
+        # A pair is read from the side of the thing that the row is about. Which
+        # side that is, the ontology says, and not the IRI: both can have it.
+        turned = (ontology is became.small) == became.turned
         for iri, one in things.items():
             relation = partner = confidence = ""
             if one.pair is not None:
-                # Every row is read from its own thing.
-                turned = one.pair.target == iri
                 sign = SIGN_OF[one.pair.relation]
                 relation = {"<": ">", ">": "<"}.get(sign, sign) if turned else sign
                 partner = name_in(other, one.pair.source if turned else one.pair.target)
                 confidence = f"{one.pair.confidence:.2f}"
+            elif one.chosen:
+                # A judgment chose it, and no pair was kept: no relation to give.
+                partner = name_in(other, one.chosen)
             # (Only the smaller ontology was asked for its candidates.)
             thing = found.get(iri)
             best = "; ".join(

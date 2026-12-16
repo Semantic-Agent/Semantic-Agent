@@ -385,7 +385,7 @@ def put_pairs_of_a_run(
     judgments: Collection[str],
     source_part: Part | None = None,
     target_part: Part | None = None,
-    looked_at: Sequence[LookedAt] = (),
+    looked_at: Sequence[LookedAt] | None = (),
 ) -> tuple[Alignment, list[tuple[NewPair, Pair]]]:
     """Bring the pairs of a run in an alignment up to what the run has found by now.
 
@@ -406,7 +406,8 @@ def put_pairs_of_a_run(
     The alignment then says that it is for the parts it was made for and for
     ``source_part`` and ``target_part`` (None: the whole). ``looked_at`` are
     the things the run found no partner for; what it says of a thing takes
-    the place of what the alignment said of it before.
+    the place of what the alignment said of it before. None: the run looked
+    in a part of the other ontology only, which says nothing about them.
 
     Raises:
         AlignmentError: if the alignment cannot be read or written, or a
@@ -461,18 +462,19 @@ def put_pairs_of_a_run(
         # A thing whose partner the alignment has in another pair was looked at
         # too. (Of the two things of such a pair, one is in that other pair,
         # and is left out again.)
-        looked_at = [
-            *looked_at,
-            *(
-                LookedAt(thing=iri, became="lost its partner")
-                for new, _ in taken
-                for iri in (new.source, new.target)
-            ),
-        ]
+        if looked_at is not None:
+            looked_at = [
+                *looked_at,
+                *(
+                    LookedAt(thing=iri, became="lost its partner")
+                    for new, _ in taken
+                    for iri in (new.source, new.target)
+                ),
+            ]
         after = alignment.model_copy(
             update={
                 "pairs": tuple(together),
-                "looked_at": _looked_at_together(alignment.looked_at, looked_at, together),
+                "looked_at": _looked_at_together(alignment.looked_at, looked_at or (), together),
                 **changes,
             }
         )

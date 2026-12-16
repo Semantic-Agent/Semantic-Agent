@@ -2026,17 +2026,27 @@ def find_missing(context: ToolContext, arguments: FindMissingArguments) -> str:
         alignment.source,
         alignment.target,
         [alignment],
-        JudgmentStore(workspace.judgments_dir).all(),
+        JudgmentStore(workspace.judgments_dir).all(skip_unreadable=True),
     )
-    beside = second_look(became, candidates_for(became))
+    look = second_look(became, candidates_for(became))
     next_one = arguments.offset + arguments.limit
     go_on = context.words(
         for_a_person=f"Use --offset {next_one} to go on.",
         for_a_model=f"Use offset={next_one} to go on.",
     )
-    return missing_as_text(
-        became, beside, offset=arguments.offset, limit=arguments.limit, go_on=go_on
+    text = missing_as_text(
+        became, look, offset=arguments.offset, limit=arguments.limit, go_on=go_on
     )
+    # What was looked at then may be something else now.
+    changed = [
+        f"'{name}' has changed since this alignment was made: what is new in it was not looked at"
+        for name, ontology, then in (
+            (alignment.source, first, alignment.source_fingerprint),
+            (alignment.target, second, alignment.target_fingerprint),
+        )
+        if ontology.content_hash != then
+    ]
+    return "\n".join([*changed, text])
 
 
 # ---------------------------------------------------------------------------
@@ -2405,7 +2415,10 @@ TOOLS = [
         description=(
             "Check at the end of a matching whether something is missing. First you are told "
             "what became of every class and property of the smaller ontology, and which were "
-            "not looked at yet, by their parts. Then comes a second look that does not go by "
+            "not looked at yet, by their parts. A thing counts as looked at if its partner was "
+            "looked for in the whole other ontology, and not in a part of it only. Then comes "
+            "the list of partners that a judgment chose and nobody kept, if there are any, and "
+            "a second look that does not go by "
             "names: where two things are matched, the subclasses of the one that have no "
             "partner are named with the subclasses of the other that have none, and the same "
             "for superclasses. Go through that list by meaning: 'hand digit' below 'hand' can be "

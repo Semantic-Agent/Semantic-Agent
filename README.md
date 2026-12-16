@@ -1107,7 +1107,7 @@ the run:
 | File | Who writes it | What it holds |
 |---|---|---|
 | `matching/r-3f9a1c0b72/notes.md` | the agent | its plan, what it decided where it was doubtful and why, what it learned |
-| `matching/r-3f9a1c0b72/considered.tsv` | the program | one row for each class and property of both ontologies: its part, what became of it (`clear`, `matched`, `not sure`, `no partner`, `lost its partner`, `nothing like it`, `in both`, `removed`, `not looked at yet`), its partner, its best candidates |
+| `matching/r-3f9a1c0b72/considered.tsv` | the program | one row for each class and property of both ontologies: its part, what became of it (`clear`, `matched`, `not sure`, `no partner`, `lost its partner`, `nothing like it`, `in both`, `removed`, `chosen, not kept`, `not looked at yet`), its partner, its best candidates |
 
 - Only the large matcher can add to its notes, only to those of its own run, and only until the
   run ends. It needs no yes for that: it cannot choose the file, and cannot change or delete what
@@ -1140,15 +1140,22 @@ Second look: 141 of 'mouse' have no partner, but their superclass or a subclass 
   hand digit: Finger, Wrist  (below hand = Hand)
 ```
 
-First it says which parts of the smaller ontology are done, and which classes and properties
-nobody has looked at yet.
+First it says which parts of the smaller ontology are done, and what nobody has looked at yet: a
+part of which nothing was looked at by its number, and in the others the things by name. A thing
+counts as looked at if its partner was looked for in the *whole* other ontology; one that was held
+against a part of it (`--target-root`, say) may have its partner elsewhere.
+
+If a judgment chose a partner that nobody kept as a pair, the two are named next.
+
 Then comes a second look that does not go by names: where two classes are matched, the subclasses
 of the one that have no partner are listed with the subclasses of the other that have none, and
-the same for their superclasses. What you find there you add with `alignment add`. No model is
-asked. A long list comes in pages, with `--offset` and `--limit`.
+the same for their superclasses. Where too many stand side by side to list them, that is said, with
+how many. What you find there you add with `alignment add`. No model is asked. A long list comes in
+pages, with `--offset` and `--limit`.
 
 It knows what was looked at from the pairs, from `--method grouped`, and from the judgments that
-are kept (`alignment judge`, `--method judgments`).
+are kept (`alignment judge`, `--method judgments`). If an ontology has changed since the alignment
+was made, it says so first.
 
 ### Writing an alignment as a file for others
 

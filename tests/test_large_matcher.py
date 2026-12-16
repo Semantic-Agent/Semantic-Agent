@@ -589,6 +589,49 @@ def test_the_table_counts_an_alignment_that_was_made_in_the_other_order_too(
     assert table["body:Elbows"]["partner"] == "Elbow"
 
 
+def test_a_relation_from_the_other_order_is_turned_round_for_the_table(
+    project: Workspace, judging: Knowing
+) -> None:
+    # Elbows is narrower than Elbow, so seen from anatomy Elbow is broader. The table is
+    # written for body to anatomy, since that is the alignment that was worked on last.
+    judging.known["Elbows"] = ("Elbow", "narrower", True)
+    the_other_way = {"source": "anatomy", "target": "body", "method": "grouped"}
+
+    record, _ = run_it(
+        project,
+        ("match_ontologies", {**the_other_way, "target_root": "Elbows"}),
+        ("match_ontologies", {**BOTH, "method": "grouped", "source_root": "Hand"}),
+        ("give_up", {"reason": "Enough."}),
+    )
+
+    table = table_of(file_of(project, record, "considered.tsv"))
+    assert (table["body:Elbows"]["relation"], table["body:Elbows"]["partner"]) == ("<", "Elbow")
+
+
+def test_the_table_names_a_partner_that_a_judgment_chose_and_nobody_kept(
+    project: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def ask_about_digit() -> Reply:
+        chosen = {"candidate": 1, "sure": True, "confidence": 0.9, "reason": "-"}
+        the_model_is(monkeypatch, ScriptedProvider([calls((ANSWER, chosen))]))
+        question = {"entity": "Digit", "candidates": ["Finger"], "doubt": "No name says it."}
+        return ("judge_pairs", {**BOTH, "questions": [question]})
+
+    record, _ = run_it(
+        project,
+        ("match_ontologies", {**BOTH, "method": "grouped", "source_root": "Elbows"}),
+        ask_about_digit,
+        ("give_up", {"reason": "Enough."}),
+    )
+
+    row = table_of(file_of(project, record, "considered.tsv"))["body:Digit"]
+    assert (row["what became of it"], row["partner"], row["confidence"]) == (
+        "chosen, not kept",
+        "Finger",
+        "",
+    )
+
+
 def test_the_table_reads_every_relation_from_its_own_side(
     project: Workspace, judging: Knowing
 ) -> None:

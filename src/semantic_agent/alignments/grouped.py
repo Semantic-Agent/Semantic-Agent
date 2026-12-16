@@ -982,6 +982,9 @@ def _keep(
 
         return pair.target if plan.turned else pair.source
 
+    # A thing that was held against a part of the other ontology only was not
+    # looked at: its partner can stand elsewhere. Nothing is said of it then.
+    asked_in_a_part = (plan.source_part if plan.turned else plan.target_part) is not None
     looked_at = [
         *without,
         *(LookedAt(thing=asks(pair), became="lost its partner") for pair, _ in lost),
@@ -1003,7 +1006,7 @@ def _keep(
             judgments={one.judgment for one in chosen if one.judgment},
             source_part=plan.source_part,
             target_part=plan.target_part,
-            looked_at=looked_at,
+            looked_at=None if asked_in_a_part else looked_at,
         )
     if not pairs:
         return None, []
@@ -1021,6 +1024,6 @@ def _keep(
         target_root=target_part.root if target_part else "",
         target_block=target_part.block if target_part else "",
         target_part=target_part.in_words if target_part and target_part.number else "",
-        looked_at=looked_at,
+        looked_at=() if asked_in_a_part else looked_at,
     )
     return alignment, []
