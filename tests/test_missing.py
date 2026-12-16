@@ -190,8 +190,9 @@ def test_the_parts_that_are_done_are_named(
     id_ = matched(project, "--source-root", "Limb")
     output = typed(project, "missing", id_)
 
-    *most, last = [str(p.number) for p in of_body if p != with_zyx]
-    assert f"Done, nothing left to look at: body parts {', '.join(most)} and {last}." in output
+    # (There are four, and that one is the first.)
+    assert with_zyx.number == 1
+    assert "Done, nothing left to look at: body parts 2 to 4." in output
     assert f"  body part {with_zyx.number}, 2 of its 2: Elbows, Zyx" in output
 
 

@@ -452,7 +452,14 @@ def run_agent(
     # sure of that: any other tool simply does not exist for it.
     if switches is None:
         switches = switches_of(workspace)
+    # Its notes are one thing: without one of the tools for them, which the
+    # switches can turn off, there are none at all. It is then not told of
+    # them either.
     takes_notes = agent.takes_notes and notes
+    for tool_for_notes in agent.tools_for_notes:
+        if takes_notes and not switches.tool_is_on(tool_for_notes):
+            log.debug("no notes are taken: the tool %s is switched off", tool_for_notes)
+            takes_notes = False
     own_tools = tools_given_to(agent, registry, switches, notes=takes_notes)
     specs = [ToolSpec(tool.name, tool.description, tool.schema()) for tool in own_tools.all()]
     specs.append(_finish_spec(agent))
@@ -486,10 +493,7 @@ def run_agent(
         # below is the last word. Notes that cannot be written do not change
         # how the run ended.
         if taker is not None:
-            try:
-                taker.close(outcome)
-            except SemanticAgentError as error:
-                log.debug("the notes of run %s could not be closed: %s", run.id, error)
+            taker.close(outcome, (run.result or {}).get("alignment", ""))
             run.files = taker.files
         run.outcome = outcome  # type: ignore[assignment]  # one of the Outcome words
         run.problem = problem
@@ -694,6 +698,8 @@ def _problem_with_result(
     problem = agent.check(context, run, result)
     if problem is None:
         run.result = result.model_dump()
+        if agent.adds_to_result is not None:
+            run.result |= agent.adds_to_result(context, result)
     return problem
 
 

@@ -59,5 +59,5 @@ In your result, `alignment` is the id of the alignment, and `summary` says in pl
 you matched, what you left out and why, and what the user should look at first. Be exact about
 what you did: say that you read a pair only if you read both things with describe_entity. A pair
 that you judged by its names and the given reason, you call just that. The same holds for your
-notes. `not_looked_at` names the parts or things that you did not look at, and why; leave it
-empty if there are none.
+notes. If you left parts or things out, `why_not_looked_at` gives the reason; which they are, the
+program adds by itself.

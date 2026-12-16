@@ -211,13 +211,30 @@ class JudgmentStore:
             msg = f"cannot keep the judgment {judgment.id}: {error}"
             raise JudgmentError(msg) from error
 
-    def all(self) -> list[Judgment]:
-        """Return every judgment that is kept, the oldest first."""
+    def all(self, *, skip_unreadable: bool = False) -> list[Judgment]:
+        """Return every judgment that is kept, the oldest first.
+
+        With ``skip_unreadable``, a file that cannot be read as a judgment is
+        passed over and named in the debug log.
+
+        Raises:
+            JudgmentError: if a file cannot be read, unless they are passed over.
+        """
 
         if not self.folder.is_dir():
             return []
-        found = [self.find(path.stem) for path in sorted(self.folder.glob("j-*.json"))]
-        return sorted((one for one in found if one is not None), key=lambda one: one.asked_at)
+        found = []
+        for path in sorted(self.folder.glob("j-*.json")):
+            try:
+                one = self.find(path.stem)
+            except JudgmentError as error:
+                if not skip_unreadable:
+                    raise
+                log.debug("a judgment file was passed over: %s", error)
+                continue
+            if one is not None:
+                found.append(one)
+        return sorted(found, key=lambda one: one.asked_at)
 
 
 def judge[T: BaseModel](

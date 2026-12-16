@@ -1088,8 +1088,9 @@ uv run semantic-agent agent run large-matcher "Go on with a-3f9a1c0b72." --max-s
    one alignment. The program keeps the clear pairs and asks the judging model about the rest.
 3. It looks itself only at what is doubtful: pairs the judging model was not sure of, and things
    that lost their partner. It removes what is wrong and adds what is missing.
-4. At the end it checks what is missing (`find_missing`, below), and says what it left out. The
-   program does not take its result while something was not looked at and is not named.
+4. At the end it checks what is missing (`find_missing`, below). The program writes into the
+   result which classes and properties nobody has looked at, by their parts, and takes the
+   result only if the agent says why.
 
 - **Its limits** are 300 steps and 6 hours unless the run says otherwise; `[agents] max_steps` and
   `max_seconds` in the settings do not hold for it. Beside its own steps it asks the judging model,
@@ -1112,11 +1113,15 @@ the run:
   run ends. It needs no yes for that: it cannot choose the file, and cannot change or delete what
   stands there.
 - A file that is there already is never touched: the new one gets another name, such as
-  `notes-2026-12-16.md`.
+  `notes-2026-12-16.md`. That holds also for a table that you change or replace while the run goes
+  on. Your own lines in `notes.md` stay, and the agent adds its notes after them.
+- Nothing is written outside the project folder. Trouble with one of the files does not end a
+  run; only if the notes cannot be begun at all, the run does not start.
 - After the run they are files like any other: yours to keep, change or delete. Which files the
   large matcher made is recorded in `.semantic-space/large-matcher-files.json`, so that a later
   run on the same alignment is given the earlier notes.
-- `--no-notes` switches all of this off for a run: no files, and no check at the end.
+- `--no-notes` switches all of this off for a run: no files, and no check at the end. So does
+  switching off `add_note` or `find_missing` in the project's switches.
 
 ### What is missing?
 

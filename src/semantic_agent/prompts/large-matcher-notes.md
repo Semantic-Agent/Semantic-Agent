@@ -17,6 +17,6 @@ Before you finish
   second look: things without a partner that stand beside a matched pair in the hierarchy. Go
   through that list by the names. Read both things only where a pair seems possible, and add
   with add_pairs what you find. Most things in the list have no partner, and that is fine.
-- Match what was not looked at, or say in `not_looked_at` why not. Your result is not accepted
-  while neither is done. Name there only parts that find_missing does not call done: an earlier
-  run may have looked at some.
+- Match what was not looked at, or say in `why_not_looked_at` why not. Your result is not
+  accepted while neither is done, nor before you have called find_missing after your last
+  matching. The program writes into the result which things were not looked at.

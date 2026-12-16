@@ -80,6 +80,11 @@ class Agent:
     # sentence saying what is wrong, which is sent back to the model.
     check: Callable[[ToolContext, Run, Result], str | None]
 
+    # What the program itself writes into a result that was accepted, beside
+    # what the agent handed in: what the program knows better than the agent.
+    # None for an agent whose result is kept as it is.
+    adds_to_result: Callable[[ToolContext, Result], dict[str, str]] | None = None
+
     # True for an agent that only talks with a person (in `chat`) and never
     # hands in a result, so it cannot be given a goal with `agent run`.
     chat_only: bool = False
@@ -438,7 +443,8 @@ def _the_alignment_of(context: ToolContext, run: Run) -> Alignment | None:
         except AlignmentError:
             # (The result was accepted, so the alignment was there then.)
             return None
-    kept_by_the_run = [one for one in store.all() if one.created_by == run.caller]
+    every_one = store.all(skip_unreadable=True)
+    kept_by_the_run = [one for one in every_one if one.created_by == run.caller]
     if not kept_by_the_run:
         return None
     return max(kept_by_the_run, key=lambda one: one.created_at)
@@ -493,49 +499,75 @@ class LargeMatching(Matching):
             "you judged by their names and the given reason only."
         )
     )
-    not_looked_at: str = Field(
+    why_not_looked_at: str = Field(
         default="",
         description=(
-            "The parts or things you did not look at, and why. Empty if you looked at everything."
+            "Why some parts or things were not looked at. Only the reason: the program adds to "
+            "your result which they are. Empty if everything was looked at."
         ),
     )
 
 
 def check_large_matching(context: ToolContext, run: Run, result: Result) -> str | None:
-    """The alignment must be the run's, and what was not looked at must be named.
+    """The alignment must be the run's, and there must be a reason for what was not looked at.
 
-    The second half holds for a run that takes notes: it has the tool
-    ``find_missing``, and must have used it on the alignment it hands in.
-    The program looks by itself whether something was not looked at.
+    The second half holds for a run that takes notes. The agent must have
+    called ``find_missing`` after it matched for the last time. And if the
+    program finds things that nobody looked at, the agent must say why. Which
+    they are is not left to the agent: the program writes that into the
+    result (``what_was_not_looked_at``).
     """
 
     if not isinstance(result, LargeMatching):  # the loop only hands us this agent's own result
         return "the result is not a matching"
     # An alignment of an earlier run counts as the run's own if its task named it.
-    if result.alignment not in context.goes_on_with:
+    if result.alignment in context.goes_on_with:
+        if not result.summary.strip():
+            return "the summary is empty"
+        try:
+            AlignmentStore(context.workspace.alignments_dir).get(result.alignment)
+        except AlignmentError as error:
+            return f"{error}; was it deleted while you worked? Then call give_up and say so"
+    else:
         problem = check_matching(context, run, result)
         if problem is not None:
             return problem
-    elif not result.summary.strip():
-        return "the summary is empty"
-    if "find_missing" not in run.tools:
+    if context.notes is None:
         return None
 
-    looked = any(
-        call.name == "find_missing"
-        and call.ok
-        and call.arguments.get("alignment") == result.alignment
-        for step in run.steps
-        for call in step.calls
-    )
+    # A look before the last part was matched says nothing about that part.
+    looked = False
+    for call in (call for step in run.steps for call in step.calls if call.ok):
+        if call.name == "match_ontologies" and not call.arguments.get("dry_run"):
+            looked = False
+        elif call.name == "find_missing" and call.arguments.get("alignment") == result.alignment:
+            looked = True
     if not looked:
         return (
-            f"call find_missing with alignment {result.alignment} first, and go through what it "
-            "names"
+            f"call find_missing with alignment {result.alignment} after your last matching, and "
+            "go through what it names"
         )
-    # Imported here, not at the top: it reads this package in turn.
+    left = what_was_not_looked_at(context, result)
+    if left and not result.why_not_looked_at.strip():
+        return (
+            f"these were not looked at: {left['not_looked_at']}. Match them, or say why not in "
+            "why_not_looked_at"
+        )
+    return None
+
+
+def what_was_not_looked_at(context: ToolContext, result: Result) -> dict[str, str]:
+    """Return what the program adds to the result: which things nobody looked at.
+
+    Nothing is added where everything was looked at, and for a run that
+    takes no notes, which has no check at its end.
+    """
+
+    if not isinstance(result, LargeMatching) or context.notes is None:
+        return {}
+    # Imported here, not at the top: these read this package in turn.
     from semantic_agent.agents.judge import JudgmentStore
-    from semantic_agent.alignments.missing import what_became_of
+    from semantic_agent.alignments.missing import not_looked_at_in_words, what_became_of
 
     workspace = context.workspace
     alignment = AlignmentStore(workspace.alignments_dir).get(result.alignment)
@@ -545,16 +577,10 @@ def check_large_matching(context: ToolContext, run: Run, result: Result) -> str 
         alignment.source,
         alignment.target,
         [alignment],
-        JudgmentStore(workspace.judgments_dir).all(),
+        JudgmentStore(workspace.judgments_dir).all(skip_unreadable=True),
     )
-    count = len(became.not_looked_at)
-    if count and not result.not_looked_at.strip():
-        return (
-            f"{count} of the classes and properties of '{became.small_name}' were not looked at "
-            "yet (find_missing names them by their parts). Match them, or say in not_looked_at "
-            "which you left out and why"
-        )
-    return None
+    left = not_looked_at_in_words(became)
+    return {"not_looked_at": left} if left else {}
 
 
 def what_the_matching_took(context: ToolContext, run: Run) -> list[str]:
@@ -572,7 +598,7 @@ def what_the_matching_took(context: ToolContext, run: Run) -> list[str]:
     from semantic_agent.agents.judge import JudgmentStore
     from semantic_agent.alignments.model import BY_A_JUDGMENT_NOT_SURE
 
-    judgments = JudgmentStore(context.workspace.judgments_dir).all()
+    judgments = JudgmentStore(context.workspace.judgments_dir).all(skip_unreadable=True)
     asked = [one for one in judgments if one.asked_by == run.caller]
     there = sum(1 for one in judgments if run.caller in one.also_given_to)
     # (An answer of the wrong form is sent back, which is a request more.)
@@ -584,9 +610,17 @@ def what_the_matching_took(context: ToolContext, run: Run) -> list[str]:
     line = f"Asked the judging model {times}; {were} there already."
 
     alignment = _the_alignment_of(context, run)
-    if alignment is None and context.goes_on_with:
-        # A run that only went on with an earlier one made none itself.
-        alignment = AlignmentStore(context.workspace.alignments_dir).get(min(context.goes_on_with))
+    if alignment is None:
+        # A run that only went on with earlier ones made none itself: the
+        # one that it worked on last.
+        used = [
+            str(call.arguments.get("alignment"))
+            for step in run.steps
+            for call in step.calls
+            if call.ok and call.arguments.get("alignment") in context.goes_on_with
+        ]
+        if used:
+            alignment = AlignmentStore(context.workspace.alignments_dir).get(used[-1])
     if alignment is None:
         line += " No pair was kept."
     else:
@@ -623,6 +657,7 @@ LARGE_MATCHER = Agent(
     ),
     result=LargeMatching,
     check=check_large_matching,
+    adds_to_result=what_was_not_looked_at,
     notes=what_the_matching_took,
     usual_limits=(300, 6 * 60 * 60),
     takes_notes=True,

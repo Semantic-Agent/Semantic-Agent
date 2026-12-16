@@ -131,8 +131,16 @@ class AlignmentStore:
             raise AlignmentError(msg) from error
         log.log(DETAIL, "deleted the file %s", path)
 
-    def all(self) -> list[Alignment]:
-        """Return every stored alignment, oldest first."""
+    def all(self, *, skip_unreadable: bool = False) -> list[Alignment]:
+        """Return every stored alignment, oldest first.
+
+        With ``skip_unreadable``, a file that cannot be read as an alignment
+        is passed over and named in the debug log: for a caller that looks
+        for its own among them, and is not to fail for the sake of another.
+
+        Raises:
+            AlignmentError: if a file cannot be read, unless they are passed over.
+        """
 
         if not self.folder.is_dir():
             log.log(DETAIL, "there is no folder %s yet: no alignment has been made", self.folder)
@@ -148,7 +156,12 @@ class AlignmentStore:
             if not _ALIGNMENT_ID.fullmatch(path.stem):
                 continue
             # `stem` is the file name without ".json", which is the alignment's id.
-            alignments.append(self._read(path.stem))
+            try:
+                alignments.append(self._read(path.stem))
+            except AlignmentError as error:
+                if not skip_unreadable:
+                    raise
+                log.debug("an alignment file was passed over: %s", error)
         alignments.sort(key=lambda alignment: alignment.created_at)
         log.log(DETAIL, "read all %d alignment file(s) in %s", len(alignments), self.folder)
         return alignments

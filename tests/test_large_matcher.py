@@ -24,7 +24,13 @@ from semantic_agent.agents import AGENTS, FINISH, Limits, Run, run_agent
 from semantic_agent.agents.context import instructions_for
 from semantic_agent.agents.describe import limits_of_the_run, time_in_words
 from semantic_agent.agents.judge import ANSWER
-from semantic_agent.agents.notetaker import MATCHING_FOLDER, RECORD_FILE, recorded_files
+from semantic_agent.agents.notetaker import (
+    MATCHING_FOLDER,
+    RECORD_FILE,
+    NotesError,
+    NoteTaker,
+    recorded_files,
+)
 from semantic_agent.agents.scripted import ScriptedProvider, calls
 from semantic_agent.alignments import Alignment, AlignmentStore
 from semantic_agent.cli import app
@@ -295,18 +301,311 @@ def _today() -> str:
     return f"{datetime.now().astimezone():%Y-%m-%d}"
 
 
-def test_a_folder_that_leads_elsewhere_is_not_written_to(
-    project: Workspace, tmp_path_factory: pytest.TempPathFactory
+@pytest.mark.parametrize("inside", [False, True], ids=["elsewhere", "the hidden workspace"])
+def test_a_folder_that_is_a_link_is_refused_and_nothing_is_made_behind_it(
+    project: Workspace, tmp_path_factory: pytest.TempPathFactory, inside: bool
 ) -> None:
-    elsewhere = tmp_path_factory.mktemp("elsewhere")
-    (project.root / MATCHING_FOLDER).symlink_to(elsewhere)
+    behind = project.space if inside else tmp_path_factory.mktemp("elsewhere")
+    (project.root / MATCHING_FOLDER).symlink_to(behind)
 
     record, agent = run_it(project, ("give_up", {"reason": "Never reached."}))
 
     assert record.outcome == "error"
-    assert "it is not inside the project folder" in record.problem
+    assert "the notes cannot be kept in matching/" in record.problem
+    assert "run it without notes: --no-notes" in record.problem
     assert agent.sent == []
-    assert list(elsewhere.rglob("*.md")) == []
+    # Not a file, and not an empty folder either.
+    assert not [path for path in behind.iterdir() if path.name == record.id]
+
+
+def test_when_the_folder_is_moved_away_and_a_link_left_no_note_follows_it(
+    project: Workspace, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    elsewhere = tmp_path_factory.mktemp("elsewhere") / "moved"
+
+    def move_it() -> Reply:
+        folder = project.root / MATCHING_FOLDER
+        folder.rename(elsewhere)
+        folder.symlink_to(elsewhere)
+        return ("add_note", {"text": "Where does this go?"})
+
+    record, agent = run_it(
+        project,
+        move_it,
+        ("match_ontologies", {**BOTH, "method": "grouped"}),
+        ("give_up", {"reason": "Enough."}),
+    )
+
+    (refused,) = agent.sent[1].answers
+    assert "it is not inside the project folder" in refused.text
+    # The run goes on and matches, and nothing more was written over there.
+    assert record.outcome == "gave up"
+    assert len(alignments(project)) == 1
+    (notes,) = elsewhere.rglob("*.*")
+    assert "Where does this go?" not in notes.read_text(encoding="utf-8")
+    assert "The run ended" not in notes.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("how", ["put in its place", "changed"])
+def test_a_table_that_the_user_put_there_or_changed_is_not_written_over(
+    project: Workspace, how: str
+) -> None:
+    def the_users() -> Reply:
+        (table,) = (project.root / MATCHING_FOLDER).glob("*/considered.tsv")
+        if how == "changed":
+            with table.open("a", encoding="utf-8") as file:
+                file.write("my remark\n")
+        else:
+            table.unlink()
+            table.write_text("my remark\n", encoding="utf-8")
+        return ("match_ontologies", {**BOTH, "method": "grouped"})
+
+    match_hand = {**BOTH, "method": "grouped", "source_root": "Hand"}
+    record, _ = run_it(
+        project, ("match_ontologies", match_hand), the_users, ("give_up", {"reason": "Enough."})
+    )
+
+    theirs = file_of(project, record, "considered.tsv")
+    assert theirs.read_text(encoding="utf-8").endswith("my remark\n")
+    assert record.files[1] == f"matching/{record.id}/considered-{_today()}.tsv"
+    assert "my remark" not in (project.root / record.files[1]).read_text(encoding="utf-8")
+
+
+def test_the_user_may_write_into_the_notes_while_the_run_goes_on(project: Workspace) -> None:
+    def write_something() -> Reply:
+        (notes,) = (project.root / MATCHING_FOLDER).glob("*/notes.md")
+        text = notes.read_text(encoding="utf-8")
+        # An editor writes the file anew.
+        notes.unlink()
+        notes.write_text(text + "\nMine: look at the hands.\n", encoding="utf-8")
+        return ("add_note", {"text": "Hands are done."})
+
+    record, _ = run_it(project, write_something, ("give_up", {"reason": "Enough."}))
+
+    text = file_of(project, record, "notes.md").read_text(encoding="utf-8")
+    assert text.index("Mine: look at the hands.") < text.index("Hands are done.")
+    assert record.files == [f"matching/{record.id}/notes.md"]
+
+
+@pytest.mark.parametrize("by", ["another file", "a link"])
+def test_another_file_in_the_place_of_the_notes_is_not_added_to(
+    project: Workspace, tmp_path_factory: pytest.TempPathFactory, by: str
+) -> None:
+    theirs = tmp_path_factory.mktemp("theirs") / "diary.md"
+    theirs.write_text("# My diary\n", encoding="utf-8")
+
+    def put_it_there() -> Reply:
+        (notes,) = (project.root / MATCHING_FOLDER).glob("*/notes.md")
+        notes.unlink()
+        if by == "a link":
+            # Inside the project, so that the place itself is a good one.
+            inside = project.root / "diary.md"
+            inside.write_text(f"# Notes of the large-matcher, run {notes.parent.name}\n", "utf-8")
+            notes.symlink_to(inside)
+        else:
+            notes.write_text("# My diary\n", encoding="utf-8")
+        return ("add_note", {"text": "Hands are done."})
+
+    record, _ = run_it(project, put_it_there, ("give_up", {"reason": "Enough."}))
+
+    theirs_now = (project.root / MATCHING_FOLDER / record.id / "notes.md").read_text("utf-8")
+    assert "Hands are done." not in theirs_now
+    assert record.files == [f"matching/{record.id}/notes-{_today()}.md"]
+    assert "Hands are done." in (project.root / record.files[0]).read_text(encoding="utf-8")
+
+
+# ----- trouble with the files ------------------------------------------------------------
+
+
+def test_a_file_where_the_folder_should_be_is_said_and_is_no_traceback(project: Workspace) -> None:
+    (project.root / MATCHING_FOLDER).write_text("a list of mine", encoding="utf-8")
+
+    record, _ = run_it(project, ("give_up", {"reason": "Never reached."}))
+
+    assert record.outcome == "error"
+    assert "run it without notes: --no-notes" in record.problem
+    assert (project.root / MATCHING_FOLDER).read_text(encoding="utf-8") == "a list of mine"
+
+
+def test_a_file_in_the_place_of_the_runs_own_folder_is_said(project: Workspace) -> None:
+    (project.root / MATCHING_FOLDER).mkdir()
+    (project.root / MATCHING_FOLDER / "r-1").write_text("mine", encoding="utf-8")
+
+    with pytest.raises(NotesError, match="matching/r-1 is there already, and is no folder"):
+        NoteTaker(
+            project,
+            agent="large-matcher",
+            run="r-1",
+            caller="me",
+            goal="-",
+            goes_on_with=frozenset(),
+        )
+
+
+def test_a_table_that_cannot_be_written_does_not_end_the_run(
+    project: Workspace, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    def full(_path: Path, _content: bytes) -> None:
+        raise OSError(28, "No space left on device")
+
+    def the_disk_is_full() -> Reply:
+        monkeypatch.setattr("semantic_agent.agents.notetaker.write_safely", full)
+        return on_the_alignment(project, "match_ontologies", **BOTH, method="grouped")()
+
+    match_hand = {**BOTH, "method": "grouped", "source_root": "Hand"}
+    with caplog.at_level("DEBUG", logger="semantic_agent"):
+        record, _ = run_it(
+            project,
+            ("match_ontologies", match_hand),
+            the_disk_is_full,
+            on_the_alignment(project, "find_missing"),
+            finish(project),
+        )
+
+    assert record.outcome == "finished", record.problem
+    assert pairs(alignments(project)[0]) == ["Hand=Hand", "Elbows=Elbow"]
+    assert "the table of run" in caplog.text
+    # The last note is written all the same.
+    notes = file_of(project, record, "notes.md").read_text(encoding="utf-8")
+    assert "The run ended: finished." in notes
+
+
+def test_records_of_others_that_cannot_be_read_do_not_end_the_run(project: Workspace) -> None:
+    for folder, name in ((project.alignments_dir, "a-"), (project.judgments_dir, "j-")):
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / f"{name}0123456789.json").write_text("spoiled", encoding="utf-8")
+
+    record, _ = run_it(
+        project,
+        ("match_ontologies", {**BOTH, "method": "grouped"}),
+        ("give_up", {"reason": "Enough."}),
+    )
+
+    assert record.outcome == "gave up"
+    assert "body:Hand" in table_of(file_of(project, record, "considered.tsv"))
+    assert "The pairs are in alignment a-" in file_of(project, record, "notes.md").read_text(
+        "utf-8"
+    )
+
+
+def test_the_notes_of_a_run_that_was_killed_are_found_by_the_next(project: Workspace) -> None:
+    class Killed(BaseException):
+        """What ends the program at once, with no time to close anything."""
+
+    def killed() -> Reply:
+        raise Killed
+
+    with pytest.raises(Killed):
+        run_it(
+            project,
+            ("add_note", {"text": "Hands first."}),
+            ("match_ontologies", {**BOTH, "method": "grouped"}),
+            killed,
+        )
+    id_ = alignments(project)[0].id
+
+    _, agent = run_it(
+        project, ("give_up", {"reason": "Enough."}), goal=f"Go on with {id_}, please."
+    )
+
+    assert "Hands first." in agent.sent[0].text
+
+
+def test_an_alignment_that_comes_after_the_table_is_written_down_at_once_too(
+    project: Workspace,
+) -> None:
+    seen: list[set[str]] = []
+
+    def look() -> Reply:
+        seen.append({one.alignment for one in recorded_files(project)})
+        return ("give_up", {"reason": "Only a look."})
+
+    run_it(
+        project,
+        # Zyx has no partner: there is a table now, and no alignment yet.
+        ("match_ontologies", {**BOTH, "method": "grouped", "source_root": "Zyx"}),
+        ("match_ontologies", {**BOTH, "method": "grouped"}),
+        look,
+    )
+
+    assert seen == [{alignments(project)[0].id}]
+
+
+def test_only_the_notes_about_the_alignment_that_is_gone_on_with_are_given(
+    project: Workspace,
+) -> None:
+    for note in ("About the first.", "About the second."):
+        run_it(
+            project,
+            ("add_note", {"text": note}),
+            ("match_ontologies", {**BOTH, "method": "grouped"}),
+            ("give_up", {"reason": "Enough."}),
+        )
+    first, _second = alignments(project)
+
+    _, agent = run_it(project, ("give_up", {"reason": "Enough."}), goal=f"Go on with {first.id}.")
+
+    assert "About the first." in agent.sent[0].text
+    assert "About the second." not in agent.sent[0].text
+
+
+def test_the_notes_name_the_alignment_that_was_handed_in(project: Workspace) -> None:
+    for _ in range(2):
+        run_it(
+            project,
+            ("match_ontologies", {**BOTH, "method": "grouped"}),
+            ("give_up", {"reason": "Enough."}),
+        )
+    older, newer = alignments(project)
+
+    record, _ = run_it(
+        project,
+        ("find_missing", {"alignment": older.id}),
+        (FINISH, {"summary": "Both looked at.", "alignment": older.id}),
+        goal=f"Go on with {older.id} or {newer.id}.",
+    )
+
+    assert record.outcome == "finished", record.problem
+    notes = file_of(project, record, "notes.md").read_text(encoding="utf-8")
+    assert f"The pairs are in alignment {older.id}." in notes
+    # The record names both: the notes may be about either.
+    about = {one.alignment for one in recorded_files(project) if one.run == record.id}
+    assert about == {older.id, newer.id}
+
+
+def test_the_table_counts_an_alignment_that_was_made_in_the_other_order_too(
+    project: Workspace,
+) -> None:
+    the_other_way = {"source": "anatomy", "target": "body", "method": "grouped"}
+    record, _ = run_it(
+        project,
+        ("match_ontologies", {**BOTH, "method": "grouped", "source_root": "Hand"}),
+        ("match_ontologies", {**the_other_way, "target_root": "Elbows"}),
+        ("give_up", {"reason": "Enough."}),
+    )
+
+    table = table_of(file_of(project, record, "considered.tsv"))
+    assert table["body:Hand"]["partner"] == "Hand"
+    assert table["body:Elbows"]["partner"] == "Elbow"
+
+
+def test_the_table_reads_every_relation_from_its_own_side(
+    project: Workspace, judging: Knowing
+) -> None:
+    judging.known["Elbows"] = ("Elbow", "narrower", True)
+
+    record, _ = run_it(
+        project,
+        ("match_ontologies", {**BOTH, "method": "grouped"}),
+        ("give_up", {"reason": "Enough."}),
+    )
+
+    table = table_of(file_of(project, record, "considered.tsv"))
+    assert (table["body:Elbows"]["relation"], table["body:Elbows"]["partner"]) == ("<", "Elbow")
+    assert (table["anatomy:Elbow"]["relation"], table["anatomy:Elbow"]["partner"]) == (
+        ">",
+        "Elbows",
+    )
 
 
 # ----- who may write into the notes -----------------------------------------------------
@@ -400,23 +699,107 @@ def test_a_result_is_not_taken_before_the_run_looked_at_what_is_missing(
     assert "call find_missing with alignment a-" in refused.text
 
 
-def test_what_was_not_looked_at_must_be_matched_or_named(project: Workspace) -> None:
+def test_for_what_was_not_looked_at_there_must_be_a_reason_and_the_program_says_what_it_is(
+    project: Workspace,
+) -> None:
     record, agent = run_it(
         project,
         # Only the part below Hand.
         ("match_ontologies", {**BOTH, "method": "grouped", "source_root": "Hand"}),
         on_the_alignment(project, "find_missing"),
         finish(project),
-        finish(project, not_looked_at="Elbows and Zyx: the task is about hands."),
+        finish(project, why_not_looked_at="The task is about hands."),
+    )
+
+    left = "2 of the 4 classes and properties of 'body': of part 1, 2 of 4"
+    (refused,) = agent.sent[3].answers
+    assert f"these were not looked at: {left}. Match them, or say why not" in refused.text
+    assert record.outcome == "finished"
+    assert record.result is not None
+    assert record.result["why_not_looked_at"] == "The task is about hands."
+    # Not the agent's word: the program's.
+    assert record.result["not_looked_at"] == left
+    table = table_of(file_of(project, record, "considered.tsv"))
+    assert table["body:Elbows"]["what became of it"] == "not looked at yet"
+
+
+def test_the_agent_cannot_say_itself_what_was_not_looked_at(project: Workspace) -> None:
+    _, agent = run_it(
+        project,
+        ("match_ontologies", {**BOTH, "method": "grouped"}),
+        on_the_alignment(project, "find_missing"),
+        finish(project, not_looked_at="nothing"),
+        ("give_up", {"reason": "Enough."}),
     )
 
     (refused,) = agent.sent[3].answers
-    assert "2 of the classes and properties of 'body' were not looked at yet" in refused.text
-    assert record.outcome == "finished"
+    assert "not_looked_at: Extra inputs are not permitted" in refused.text
+
+
+def test_where_everything_was_looked_at_nothing_is_added_to_the_result(project: Workspace) -> None:
+    record, _ = a_whole_run(project)
+
     assert record.result is not None
-    assert record.result["not_looked_at"].startswith("Elbows and Zyx")
-    table = table_of(file_of(project, record, "considered.tsv"))
-    assert table["body:Elbows"]["what became of it"] == "not looked at yet"
+    assert "not_looked_at" not in record.result
+
+
+def test_a_look_before_the_last_matching_is_not_the_one_at_the_end(project: Workspace) -> None:
+    match_hand = {**BOTH, "method": "grouped", "source_root": "Hand"}
+    record, agent = run_it(
+        project,
+        ("match_ontologies", match_hand),
+        on_the_alignment(project, "find_missing"),
+        on_the_alignment(project, "match_ontologies", **BOTH, method="grouped"),
+        finish(project),
+        # A dry run matches nothing, so the look after it would do too.
+        on_the_alignment(project, "find_missing"),
+        on_the_alignment(project, "match_ontologies", **BOTH, method="grouped", dry_run=True),
+        finish(project),
+    )
+
+    (refused,) = agent.sent[4].answers
+    assert "after your last matching" in refused.text
+    assert record.outcome == "finished"
+
+
+def test_an_empty_summary_is_not_taken_when_going_on_either(project: Workspace) -> None:
+    run_it(
+        project,
+        ("match_ontologies", {**BOTH, "method": "grouped"}),
+        ("give_up", {"reason": "No time left."}),
+    )
+    id_ = alignments(project)[0].id
+
+    _, agent = run_it(
+        project,
+        (FINISH, {"summary": " ", "alignment": id_}),
+        ("give_up", {"reason": "Enough."}),
+        goal=f"Go on with {id_}.",
+    )
+
+    (refused,) = agent.sent[1].answers
+    assert "the summary is empty" in refused.text
+
+
+def test_an_alignment_that_was_deleted_while_the_run_went_on_is_said(project: Workspace) -> None:
+    run_it(
+        project,
+        ("match_ontologies", {**BOTH, "method": "grouped"}),
+        ("give_up", {"reason": "No time left."}),
+    )
+    id_ = alignments(project)[0].id
+
+    def delete_it() -> Reply:
+        AlignmentStore(project.alignments_dir).path_of(id_).unlink()
+        return (FINISH, {"summary": "Done.", "alignment": id_})
+
+    record, agent = run_it(
+        project, delete_it, ("give_up", {"reason": "It is gone."}), goal=f"Go on with {id_}."
+    )
+
+    (refused,) = agent.sent[1].answers
+    assert "was it deleted while you worked?" in refused.text
+    assert record.outcome == "gave up"
 
 
 # ----- without notes --------------------------------------------------------------------
@@ -439,6 +822,35 @@ def test_without_notes_there_are_no_files_no_tools_for_them_and_no_check(
     assert not {"add_note", "find_missing"} & {tool.name for tool in agent.tools}
     assert "add_note" not in agent.instructions
     assert "find_missing" not in agent.instructions
+
+
+@pytest.mark.parametrize("off", ["add_note", "find_missing"])
+def test_with_one_of_its_tools_switched_off_there_are_no_notes_at_all(
+    project: Workspace, off: str
+) -> None:
+    (project.space / "switches.toml").write_text(f'[tools]\n{off} = "off"\n', encoding="utf-8")
+
+    record, agent = run_it(
+        project,
+        ("match_ontologies", {**BOTH, "method": "grouped", "source_root": "Hand"}),
+        finish(project),
+    )
+
+    # As with --no-notes: it is not told of what it does not have.
+    assert record.outcome == "finished", record.problem
+    assert record.files == []
+    assert "add_note" not in agent.instructions
+    assert "find_missing" not in agent.instructions
+
+
+def test_a_note_after_the_end_of_the_run_is_refused(project: Workspace) -> None:
+    taker = NoteTaker(
+        project, agent="large-matcher", run="r-1", caller="me", goal="-", goes_on_with=frozenset()
+    )
+    taker.close("finished")
+
+    with pytest.raises(NotesError, match="the run has ended, and its notes are closed"):
+        taker.add("One more thing.")
 
 
 def test_the_option_is_for_the_large_matcher_only(project: Workspace) -> None:
@@ -548,20 +960,25 @@ def test_in_a_chat_the_question_says_it_too(project: Workspace) -> None:
     assert "up to 300 steps and 21600 seconds. Beside its own steps it asks" in asked[0]
 
 
-def test_which_model_judges_and_how_much_is_not_the_agents_to_set(project: Workspace) -> None:
+@pytest.mark.parametrize("tool", ["match_ontologies", "judge_candidates"])
+def test_which_model_judges_and_how_much_is_not_the_agents_to_set(
+    project: Workspace, judging: Knowing, tool: str
+) -> None:
+    method = {"method": "grouped"} if tool == "match_ontologies" else {}
     record, agent = run_it(
         project,
-        ("match_ontologies", {**BOTH, "method": "grouped", "max_judgments": 5_000}),
+        (tool, {**BOTH, **method, "max_judgments": 5_000}),
+        (tool, {**BOTH, **method, "model": "openai"}),
         ("give_up", {"reason": "Enough."}),
     )
 
-    (shown,) = [tool for tool in agent.tools if tool.name == "match_ontologies"]
+    (shown,) = [one for one in agent.tools if one.name == tool]
     assert not {"model", "effort", "max_judgments", "anew"} & set(shown.schema["properties"])
-    assert {"source_part", "alignment", "dry_run"} <= set(shown.schema["properties"])
-    assert (
-        "'max_judgments' of 'match_ontologies' is not one of your arguments"
-        in record.steps[0].calls[0].answer
-    )
+    assert {"source_part", "target_part"} <= set(shown.schema["properties"])
+    told = [step.calls[0].answer for step in record.steps[:2]]
+    assert f"'max_judgments' of '{tool}' is not one of your arguments" in told[0]
+    assert f"'model' of '{tool}' is not one of your arguments" in told[1]
+    assert judging.sent == []
 
 
 def test_a_run_finds_the_candidates_of_the_whole_once(
@@ -573,7 +990,7 @@ def test_a_run_finds_the_candidates_of_the_whole_once(
             ("find_parts", BOTH),
             ("match_ontologies", {**BOTH, "method": "grouped", "source_root": "Hand"}),
             on_the_alignment(project, "find_missing"),
-            finish(project, not_looked_at="The rest."),
+            finish(project, why_not_looked_at="The rest."),
         )
 
     # For the list of parts, the table and the check at the end together.
@@ -593,7 +1010,11 @@ def test_the_debug_log_says_where_the_notes_are_and_never_what_is_in_them(
     log = "\n".join(caplog.messages)
     assert f"run {record.id} keeps its notes in matching/{record.id}/notes.md" in log
     assert f"run {record.id} added a note of 40 characters" in log
+    assert 'add_note {"text": "(40 characters)"}' in log
     assert "what became of 'body' and 'anatomy'" in log
+    # Neither note, in any line of the less detailed log.
+    assert "Plan: everything" not in log
+    assert "Digit is their Finger" not in log
 
 
 def test_the_record_of_files_survives_files_that_were_deleted(project: Workspace) -> None:
@@ -609,7 +1030,7 @@ def test_the_record_of_files_survives_files_that_were_deleted(project: Workspace
     assert [one.run for one in recorded_files(project)] == [
         first.id,
         first.id,
-        second.id,
+        # (It called no tool that says something about the things, so it has no table.)
         second.id,
     ]
 

@@ -450,6 +450,10 @@ class Tool:
     # This is a rule the program holds, not one the assistant is trusted with.
     asked_all_the_same: Callable[[ToolContext, Any], str | None] | None = None
 
+    # The arguments whose text is somebody's own words, such as a note: the
+    # less detailed debug log gives their length and not what they say.
+    not_in_the_log: tuple[str, ...] = ()
+
     # The arguments that whoever is given this tool is not shown: since they
     # do not have the tool that the value comes from (``beside``), or since
     # they are not theirs to set (``without``).
@@ -640,7 +644,10 @@ class ToolRegistry:
         # how it went. (Asking first keeps the texts from being made when
         # the debug mode is off.)
         if log.isEnabledFor(logging.DEBUG):
-            given = in_one_line(json.dumps(_for_the_log(arguments), ensure_ascii=False), 200)
+            tool = self.find(name)
+            kept_out = tool.not_in_the_log if tool is not None else ()
+            shown = _for_the_log(arguments, kept_out)
+            given = in_one_line(json.dumps(shown, ensure_ascii=False), 200)
             if result.ok:
                 went = f"answered {len(result.text.splitlines())} line(s)"
             else:
@@ -749,23 +756,23 @@ class ToolRegistry:
         return ToolResult(ok=True, text=returned)
 
 
-def _for_the_log(arguments: dict[str, Any]) -> dict[str, Any]:
+def _for_the_log(arguments: dict[str, Any], kept_out: Iterable[str] = ()) -> dict[str, Any]:
     """Return the arguments of a call as the less detailed log shows them.
 
-    As they are, but for a judgement (auto mode). Its reason is a sentence
-    of the conversation, so the log gets its length and not its words; the
-    record of the chat keeps it whole. The same care is taken where a model
-    sent the two arguments in a wrong shape.
+    As they are, but for those that hold somebody's own words: the reason of
+    a judgement (auto mode), and the arguments that the tool names in
+    ``kept_out`` (``Tool.not_in_the_log``). The log gets their length; the
+    record of the chat or the run keeps them whole. The same care is taken
+    where a model sent something of a wrong shape.
     """
 
     shown = dict(arguments)
-    if JUDGEMENT_REASON in shown:
-        reason = shown[JUDGEMENT_REASON]
-        # (A model may send something else than a text: that is refused,
-        # and its words stay out of the log all the same.)
-        shown[JUDGEMENT_REASON] = (
-            f"({len(reason)} characters)" if isinstance(reason, str) else "(not a text)"
-        )
+    for name in (JUDGEMENT_REASON, *kept_out):
+        if name in shown:
+            words = shown[name]
+            # (A model may send something else than a text: that is refused,
+            # and its words stay out of the log all the same.)
+            shown[name] = f"({len(words)} characters)" if isinstance(words, str) else "(not a text)"
     if JUDGEMENT in shown and shown[JUDGEMENT] not in (SAFE, ASK):
         # The sentence put where the one word belongs, for example.
         shown[JUDGEMENT] = f"(neither {SAFE} nor {ASK})"

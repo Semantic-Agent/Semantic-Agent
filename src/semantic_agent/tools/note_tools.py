@@ -76,6 +76,7 @@ TOOLS = [
             "keeps a table of that."
         ),
         parameters=AddNoteArguments,
+        not_in_the_log=("text",),
         handler=add_note,
     ),
 ]

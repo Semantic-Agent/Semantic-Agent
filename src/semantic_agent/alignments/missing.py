@@ -43,7 +43,7 @@ if TYPE_CHECKING:
     from semantic_agent.agents.judge import Judgment
     from semantic_agent.alignments.by_letters import FoundByLetters
     from semantic_agent.alignments.candidates import Part
-    from semantic_agent.alignments.model import Alignment, Pair
+    from semantic_agent.alignments.model import Alignment, Pair, Relation, RemovedPair
     from semantic_agent.ontology import Ontology
 
 # What this file writes down in debug mode (see debug.py).
@@ -194,6 +194,40 @@ def what_became_of(
     return result
 
 
+def turned_round(alignment: Alignment) -> Alignment:
+    """Return an alignment as if it had been made in the other direction.
+
+    For reading several alignments of the same two ontologies together. The
+    result is not kept: it has the id of the one it was made from.
+    """
+
+    other_way: dict[Relation, Relation] = {
+        "same": "same",
+        "narrower": "broader",
+        "broader": "narrower",
+    }
+
+    def turn[T: (Pair, RemovedPair)](pair: T) -> T:
+        return pair.model_copy(
+            update={
+                "source": pair.target,
+                "target": pair.source,
+                "relation": other_way[pair.relation],
+            }
+        )
+
+    return alignment.model_copy(
+        update={
+            "source": alignment.target,
+            "target": alignment.source,
+            "source_fingerprint": alignment.target_fingerprint,
+            "target_fingerprint": alignment.source_fingerprint,
+            "pairs": tuple(turn(pair) for pair in alignment.pairs),
+            "removed": tuple(turn(pair) for pair in alignment.removed),
+        }
+    )
+
+
 def _in_order(iris: Iterable[str]) -> list[str]:
     return sorted(iris, key=lambda iri: (short_name(iri), iri))
 
@@ -338,10 +372,53 @@ def missing_as_text(
 
 
 def _numbers_in_words(numbers: Sequence[int]) -> str:
-    """Write the numbers of parts: ``part 2``, ``parts 2 and 5``, ``parts 1, 2 and 5``."""
+    """Write the numbers of parts: ``part 2``, ``parts 2 and 5``, ``parts 1, 3 and 6 to 20``."""
 
-    *most, last = [str(number) for number in numbers]
-    return f"parts {', '.join(most)} and {last}" if most else f"part {last}"
+    # Numbers that follow each other, three or more, are written as "6 to 20".
+    groups: list[list[int]] = []
+    for number in sorted(numbers):
+        if groups and number == groups[-1][-1] + 1:
+            groups[-1].append(number)
+        else:
+            groups.append([number])
+    written = []
+    for group in groups:
+        if len(group) > 2:
+            written.append(f"{group[0]} to {group[-1]}")
+        else:
+            written += [str(number) for number in group]
+    *most, last = written
+    word = "part" if len(numbers) == 1 else "parts"
+    return f"{word} {', '.join(most)} and {last}" if most else f"{word} {last}"
+
+
+def not_looked_at_in_words(became: WhatBecame) -> str:
+    """Say in one line what was not looked at yet, by the parts; "" if there is nothing.
+
+    Example: ``2590 of the 2754 classes and properties of 'mouse': parts 3, 4 and 6 to 20;
+    of part 1, 1 of 7``.
+    """
+
+    open_ones = set(became.not_looked_at)
+    if not open_ones:
+        return ""
+    whole, in_part = [], []
+    for part, things in _by_part(became.small, open_ones):
+        # What is in both ontologies needs no look, so it does not count.
+        looked = [
+            iri
+            for iri in part.things
+            if iri not in open_ones and became.of_small[iri].what != IN_BOTH
+        ]
+        if looked or len(things) < len(part.things):
+            in_part.append(f"of part {part.number}, {len(things)} of {len(part.things)}")
+        else:
+            whole.append(part.number)
+    places = [*([_numbers_in_words(whole)] if whole else []), *in_part]
+    return (
+        f"{len(open_ones)} of the {len(became.of_small)} classes and properties of "
+        f"'{became.small_name}': {'; '.join(places)}"
+    )
 
 
 def _by_part(ontology: Ontology, things: set[str]) -> list[tuple[Part, list[str]]]:

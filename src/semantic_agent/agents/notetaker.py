@@ -19,14 +19,22 @@ and is made when the run begins (``run_agent`` in ``loop.py``), for an agent
 that takes notes (``Agent.takes_notes``). It makes both files anew. If there
 is a file of that name already, whoever made it, it is left alone, and the
 new one gets another name: ``notes-2026-12-16.md``, then
-``notes-2026-12-16-2.md``. When the run has ended, the files are files like
-any other: the user's to keep, change or delete, and an assistant changes
-them only as it may change any file (``edit_file``, after the user's yes).
+``notes-2026-12-16-2.md``. That holds while the run goes on, too: a table
+that somebody put there, or changed, is not written over. And the place is
+looked at before every write, so that nothing is written outside the project
+folder or into the hidden workspace, also if a folder on the way becomes a
+link. When the run has ended, the files are files like any other: the user's
+to keep, change or delete, and an assistant changes them only as it may
+change any file (``edit_file``, after the user's yes).
+
+**Trouble with a file does not end a run.** Only where the notes cannot be
+begun at all is the run not started, before anything is asked of a model.
 
 **The record.** Which files the large matcher has made is written down in
 the workspace, in ``large-matcher-files.json``: each file, its run, the
-alignment it is about, and when. So a later run that goes on with the
-alignment finds the notes of the earlier one (``notes_about``).
+alignment it is about, and when. It is written as soon as there is an alignment,
+so that it holds also for a run that is killed. A later run that goes on with
+the alignment finds the notes of the earlier one by it (``notes_about``).
 """
 
 from __future__ import annotations
@@ -40,7 +48,7 @@ from typing import TYPE_CHECKING, Any
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from semantic_agent.alignments import AlignmentStore
-from semantic_agent.alignments.missing import candidates_for, what_became_of
+from semantic_agent.alignments.missing import candidates_for, turned_round, what_became_of
 from semantic_agent.alignments.model import SIGN_OF
 from semantic_agent.alignments.parts import parts_of
 from semantic_agent.assistant_files import why_not_in_the_project, why_not_under_this_name
@@ -193,7 +201,8 @@ class NoteTaker:
         """Make the file for the notes, with the task at its top.
 
         Raises:
-            NotesError: if it cannot be made there.
+            NotesError: if it cannot be made there. The message says what to
+                do; nothing was made then, in the project or elsewhere.
         """
 
         self.workspace = workspace
@@ -203,18 +212,29 @@ class NoteTaker:
         self.goes_on_with = goes_on_with
         self.begun = datetime.now().astimezone()
         self.ended = False
-        # The two ontologies, once a tool has named them.
+        # The two ontologies, once a tool has named them, and the alignment
+        # that was worked on last.
         self._pair: tuple[str, str] | None = None
+        self._worked_on = ""
         self._folder = workspace.root / MATCHING_FOLDER / run
         self._files: dict[str, Path] = {}  # "notes" and "considered"
+        # What the table was like when this run wrote it last (see ``_mark_of``).
+        self._mark: tuple[int, int, int] | None = None
+        # The alignments that the record names for the files, as last written.
+        self._recorded: tuple[str, ...] | None = None
 
-        head = (
-            f"# Notes of the {agent}, run {run}\n\n"
-            f"Begun {self.begun:%Y-%m-%d %H:%M}. The task:\n\n"
-            + "\n".join(f"> {line}" for line in goal.splitlines())
-            + "\n"
-        )
-        self._make("notes", "notes.md", head)
+        # The first line of the notes says whose they are. It is also how the
+        # file is known again (see ``_is_still_ours``).
+        self._first_line = f"# Notes of the {agent}, run {run}"
+        task = "\n".join(f"> {line}" for line in goal.splitlines())
+        head = f"{self._first_line}\n\nBegun {self.begun:%Y-%m-%d %H:%M}. The task:\n\n{task}\n"
+        try:
+            self._make("notes", "notes.md", head)
+        except NotesError as error:
+            msg = f"{error}. Put that right, or run it without notes"
+            raise NotesError(
+                f"{msg}: --no-notes", for_a_model=f"{msg}: set no_notes to true"
+            ) from error
 
     @property
     def files(self) -> list[str]:
@@ -225,10 +245,34 @@ class NoteTaker:
     def _shown(self, path: Path) -> str:
         return path.relative_to(self.workspace.root).as_posix()
 
-    def _make(self, which: str, name: str, text: str) -> None:
-        """Make one of the files under ``name``, or under another name if that is taken."""
+    # ----- where the files are, and whose ---------------------------------------------
 
-        self._folder.mkdir(parents=True, exist_ok=True)
+    def _must_be_a_place_for_it(self, path: Path) -> None:
+        """Refuse a place that is not in the project folder, or that the program keeps for itself.
+
+        A folder on the way to it can be a link that leads elsewhere, or
+        become one while the run goes on. So this is asked before anything is
+        made there, and again before every write.
+
+        Raises:
+            NotesError: naming the rule.
+        """
+
+        why = why_not_in_the_project(self.workspace, path) or why_not_under_this_name(
+            self.workspace, path
+        )
+        if why:
+            log.debug("the notes of run %s are not written to %s: %s", self.run, path, why)
+            msg = f"the notes cannot be kept in {self._shown(path)}: {why}"
+            raise NotesError(msg)
+
+    def _make(self, which: str, name: str, text: str) -> None:
+        """Make one of the files under ``name``, or under another name if that is taken.
+
+        Raises:
+            NotesError: if it may not be there, or cannot be written.
+        """
+
         stem, _, ending = name.rpartition(".")
         day = f"{self.begun:%Y-%m-%d}"
         # notes.md, notes-2026-12-16.md, notes-2026-12-16-2.md, ...
@@ -237,31 +281,70 @@ class NoteTaker:
             count += 1
             more = "" if count == 1 else f"-{day}" if count == 2 else f"-{day}-{count - 1}"
             path = self._folder / f"{stem}{more}.{ending}"
-            # The folder could be a link that leads elsewhere, so the place
-            # is looked at as for any file an agent writes.
-            why = why_not_in_the_project(self.workspace, path) or why_not_under_this_name(
-                self.workspace, path
-            )
-            if why:
-                log.debug("the notes of run %s cannot be written to %s: %s", self.run, path, why)
-                msg = f"the notes cannot be kept in {self._shown(path)}: {why}"
-                raise NotesError(msg)
+            # First the question, then the folder: nothing is made in a
+            # place that is refused.
+            self._must_be_a_place_for_it(path)
             try:
+                self._folder.mkdir(parents=True, exist_ok=True)
                 # "x" makes a new file, and fails if there is one: a file
                 # that is there is never touched, also if it came this moment.
                 with path.open("x", encoding="utf-8", newline="\n") as file:
                     file.write(text)
                 break
             except FileExistsError:
+                # (The folder itself can be a file of the user's: then no
+                # name would do.)
+                if not self._folder.is_dir():
+                    msg = f"{self._shown(self._folder)} is there already, and is no folder"
+                    raise NotesError(msg) from None
                 continue
             except OSError as error:
                 msg = f"cannot write {self._shown(path)}: {error.strerror or error}"
                 raise NotesError(msg) from error
         self._files[which] = path
         log.debug("run %s keeps its %s in %s", self.run, which, self._shown(path))
-        self._write_record("")
+        self._recorded = None  # there is a file more to write down
+        self._write_the_record()
 
-    def _write_record(self, alignment: str) -> None:
+    def _is_still_ours(self, which: str) -> bool:
+        """Say whether a file of this run is still the one it made.
+
+        It may have been moved or deleted while the run went on, and another
+        put in its place: that one is not ours to write to. The notes are
+        known by their first line, so that the user may write into them too.
+        The table is known by being as the run left it, since it is written
+        anew each time: whatever was changed in it would be lost.
+
+        Raises:
+            NotesError: if its place is now elsewhere than in the project.
+        """
+
+        path = self._files.get(which)
+        if path is None:
+            return False
+        self._must_be_a_place_for_it(path)
+        if path.is_symlink() or not path.is_file():
+            return False
+        if which == "considered":
+            return _mark_of(path) == self._mark
+        try:
+            with path.open(encoding="utf-8") as file:
+                return file.readline().rstrip("\n") == self._first_line
+        except (OSError, UnicodeDecodeError):
+            return False
+
+    # ----- the record ----------------------------------------------------------------
+
+    def _write_the_record(self) -> None:
+        """Write down the files and the alignments they are about, if that has changed.
+
+        It is done as soon as there is something to say, and not at the end:
+        a run can be killed, and the next one is to find its notes.
+        """
+
+        about = tuple(one.id for one in self.its_alignments()) or ("",)
+        if about == self._recorded:
+            return
         _record(
             self.workspace,
             [
@@ -273,14 +356,12 @@ class NoteTaker:
                     made_at=self.begun.astimezone(UTC),
                 )
                 for file in self.files
+                for alignment in about
             ],
         )
+        self._recorded = about
 
-    def _is_still_ours(self, which: str) -> bool:
-        """Say whether a file is where this run made it, and no link to another place."""
-
-        path = self._files.get(which)
-        return path is not None and path.is_file() and not path.is_symlink()
+    # ----- what is written -----------------------------------------------------------
 
     def add(self, text: str) -> str:
         """Add a note at the end of the notes, with the time, and return the file's name.
@@ -294,7 +375,7 @@ class NoteTaker:
             raise NotesError(msg)
         if not self._is_still_ours("notes"):
             # Somebody moved or deleted it while the run went on.
-            self._make("notes", "notes.md", f"# Notes of the {self.agent}, run {self.run}\n")
+            self._make("notes", "notes.md", f"{self._first_line}\n")
         path = self._files["notes"]
         try:
             # "a" adds at the end; what stands there stays.
@@ -307,33 +388,57 @@ class NoteTaker:
         return self._shown(path)
 
     def after_a_call(self, name: str, arguments: dict[str, Any]) -> None:
-        """Bring the table up to date after a tool that the agent called and that worked."""
+        """Bring the table and the record up to date after a call that worked.
+
+        Trouble with a file is written into the debug log and goes no
+        further: hours of matching do not end for the sake of a table.
+        """
 
         source, target = arguments.get("source"), arguments.get("target")
         if isinstance(source, str) and isinstance(target, str) and source != target:
             known = self.workspace.config.ontologies
             if source in known and target in known:
                 self._pair = (source, target)
-        if name in _CHANGE_THE_TABLE:
+        if name not in _CHANGE_THE_TABLE:
+            return
+        try:
+            its_own = self.its_alignments()
+            named = arguments.get("alignment")
+            if named in [one.id for one in its_own]:
+                self._worked_on = str(named)
+            elif its_own and name in ("match_ontologies", "save_alignment"):
+                self._worked_on = its_own[-1].id  # the one that was made just now
+            self._write_the_record()
             self.write_the_table()
+        except SemanticAgentError as error:
+            log.debug("the table of run %s is not up to date: %s", self.run, error)
 
     def its_alignments(self) -> list[Alignment]:
-        """Return the alignments this run made or goes on with, the latest last."""
+        """Return the alignments this run made or goes on with, the latest last.
+
+        A file that cannot be read is passed over: it may be anybody's.
+        """
 
         return [
             one
-            for one in AlignmentStore(self.workspace.alignments_dir).all()
+            for one in AlignmentStore(self.workspace.alignments_dir).all(skip_unreadable=True)
             if one.created_by == self.caller or one.id in self.goes_on_with
         ]
 
     def write_the_table(self) -> None:
-        """Write what became of every thing by now into ``considered.tsv``."""
+        """Write what became of every thing by now into ``considered.tsv``.
+
+        Raises:
+            SemanticAgentError: if an ontology cannot be read, or the file
+                cannot be written.
+        """
 
         from semantic_agent.agents.judge import JudgmentStore
 
         alignments = self.its_alignments()
-        if alignments:
-            self._pair = (alignments[-1].source, alignments[-1].target)
+        for one in alignments:
+            if one.id == self._worked_on:
+                self._pair = (one.source, one.target)
         if self._pair is None:
             return  # no tool has named two ontologies yet
         source, target = self._pair
@@ -342,32 +447,60 @@ class NoteTaker:
             self.workspace.load_snapshot(target).ontology,
             source,
             target,
-            [one for one in alignments if (one.source, one.target) == self._pair],
-            JudgmentStore(self.workspace.judgments_dir).all(),
+            # One that was made in the other order counts too.
+            [
+                one if one.source == source else turned_round(one)
+                for one in alignments
+                if {one.source, one.target} == {source, target}
+            ],
+            JudgmentStore(self.workspace.judgments_dir).all(skip_unreadable=True),
         )
         text = _as_a_table(became)
         if not self._is_still_ours("considered"):
             self._make("considered", "considered.tsv", text)
-            return
-        path = self._files["considered"]
-        try:
-            write_safely(path, text.encode("utf-8"))
-        except OSError as error:
-            msg = f"cannot write {self._shown(path)}: {error.strerror or error}"
-            raise NotesError(msg) from error
+        else:
+            path = self._files["considered"]
+            try:
+                write_safely(path, text.encode("utf-8"))
+            except OSError as error:
+                msg = f"cannot write {self._shown(path)}: {error.strerror or error}"
+                raise NotesError(msg) from error
+        self._mark = _mark_of(self._files["considered"])
 
-    def close(self, outcome: str) -> None:
-        """End the notes: say how the run ended, and write the alignment into the record."""
+    def close(self, outcome: str, handed_in: str = "") -> None:
+        """End the notes: the last table, how the run ended, and the record.
+
+        ``handed_in`` is the alignment of the run's result, if it has one.
+        Each of the three is done whatever became of the others.
+        """
 
         if self.ended:
             return
-        self.write_the_table()
-        alignments = self.its_alignments()
-        about = alignments[-1].id if alignments else ""
+        about = handed_in or self._worked_on
         kept = f"The pairs are in alignment {about}." if about else "No alignment was kept."
-        self.add(f"The run ended: {outcome}. {kept}")
+        for what, do_it in (
+            ("the table", self.write_the_table),
+            ("the last note", lambda: self.add(f"The run ended: {outcome}. {kept}")),
+            ("the record", self._write_the_record),
+        ):
+            try:
+                do_it()
+            except SemanticAgentError as error:
+                log.debug("at the end of run %s, %s was not written: %s", self.run, what, error)
         self.ended = True
-        self._write_record(about)
+
+
+def _mark_of(path: Path) -> tuple[int, int, int] | None:
+    """Return what tells a file from any other, and from itself after a change.
+
+    None if the file is gone.
+    """
+
+    try:
+        about = path.stat(follow_symlinks=False)
+    except OSError:
+        return None
+    return about.st_ino, about.st_mtime_ns, about.st_size
 
 
 def _as_a_table(became: WhatBecame) -> str:
