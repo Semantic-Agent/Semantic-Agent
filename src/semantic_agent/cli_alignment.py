@@ -3,6 +3,7 @@
 An alignment is a record of pairs between two ontologies of a project (see
 the ``alignments/`` folder)::
 
+    semantic-agent alignment parts A B                  the smaller one, cut into parts
     semantic-agent alignment candidates A B [THING]     what in B shares words with A
     semantic-agent alignment candidates A B --method letters   what in B is written like A
     semantic-agent alignment judge A B [THING]          ask a model which candidate is the same
@@ -78,15 +79,15 @@ log = logging.getLogger(__name__)
 
 # The group of sub-commands. `cli.py` attaches it to the main application.
 alignment_app = typer.Typer(
-    help="Find candidates, match, keep, change, list, show and export alignments: pairs "
-    "between two ontologies.",
+    help="List parts, find candidates, match, keep, change, list, show and export alignments: "
+    "pairs between two ontologies.",
     no_args_is_help=True,
 )
 
 AlignmentId = Annotated[str, typer.Argument(help="The id of an alignment, such as a-3f9a1c0b72.")]
 
-# The four options that name a part of an ontology, on `alignment candidates`
-# and `alignment match`. Each is handed to the tool under the same word.
+# The six options that name a part of an ontology, on `alignment candidates`,
+# `alignment judge` and `alignment match`. Each is handed to the tool under the same word.
 SourceRoot = Annotated[
     str | None,
     typer.Option(
@@ -119,6 +120,24 @@ TargetBlock = Annotated[
         metavar="ID",
         help="Look only among the classes and properties that this block of the second "
         "ontology is about.",
+    ),
+]
+SourcePart = Annotated[
+    int | None,
+    typer.Option(
+        "--source-part",
+        metavar="NUMBER",
+        min=1,
+        help="Only this part of the first ontology, by its number in 'alignment parts'.",
+    ),
+]
+TargetPart = Annotated[
+    int | None,
+    typer.Option(
+        "--target-part",
+        metavar="NUMBER",
+        min=1,
+        help="Look only in this part of the second ontology, by its number in 'alignment parts'.",
     ),
 ]
 
@@ -156,6 +175,38 @@ def _pair_from_words(written: str) -> dict[str, str]:
     return {"source": source, "target": target, "relation": relation}
 
 
+@alignment_app.command("parts")
+def alignment_parts(
+    source: Annotated[str, typer.Argument(help="The name of one ontology.")],
+    target: Annotated[str, typer.Argument(help="The name of the other.")],
+    alignment: Annotated[
+        str | None,
+        typer.Option(
+            "--alignment",
+            metavar="ID",
+            help="Also say how many pairs this alignment has from each part.",
+        ),
+    ] = None,
+    workspace: ProjectDir = None,
+) -> None:
+    """Cut the smaller of two ontologies into parts, with the work in each.
+
+    Every class and property is in exactly one part, and no part has more
+    than 200. A line says how many things a part has, how many have an easy
+    partner, how many are open, and which parts of the other ontology hold
+    most of their candidates. No model is asked, and nothing is kept.
+
+    The number of a part is for --source-part and --target-part of
+    'alignment candidates', 'alignment judge' and 'alignment match'. It stays
+    the same as long as the ontology does.
+    """
+
+    # The work is the tool's (see tools/alignment_tools.py).
+    run_tool(
+        load_workspace(workspace), "find_parts", source=source, target=target, alignment=alignment
+    )
+
+
 @alignment_app.command("candidates")
 def alignment_candidates(
     source: Annotated[str, typer.Argument(help="The name of the first ontology.")],
@@ -190,8 +241,10 @@ def alignment_candidates(
     ] = None,
     source_root: SourceRoot = None,
     source_block: SourceBlock = None,
+    source_part: SourcePart = None,
     target_root: TargetRoot = None,
     target_block: TargetBlock = None,
+    target_part: TargetPart = None,
     workspace: ProjectDir = None,
 ) -> None:
     """Find the things of the second ontology that share words with those of the first.
@@ -205,9 +258,10 @@ def alignment_candidates(
     means the same letters, and "easy" the same letters in a label of each,
     with no rival.
 
-    For two large ontologies, work on a part at a time: --source-root or
-    --source-block names the part of the first ontology to ask about, and
-    --target-root or --target-block the part of the second to look in.
+    For two large ontologies, work on a part at a time: --source-root,
+    --source-block or --source-part names the part of the first ontology to
+    ask about, and --target-root, --target-block or --target-part the part of
+    the second to look in. 'alignment parts' lists the parts.
     """
 
     # (The tool would refuse both too, in words about its arguments; here it
@@ -230,8 +284,10 @@ def alignment_candidates(
         method=method,
         source_root=source_root,
         source_block=source_block,
+        source_part=source_part,
         target_root=target_root,
         target_block=target_block,
+        target_part=target_part,
     )
 
 
@@ -267,8 +323,10 @@ def alignment_judge(
     ] = None,
     source_root: SourceRoot = None,
     source_block: SourceBlock = None,
+    source_part: SourcePart = None,
     target_root: TargetRoot = None,
     target_block: TargetBlock = None,
+    target_part: TargetPart = None,
     model: Annotated[
         str | None,
         typer.Option(
@@ -333,8 +391,10 @@ def alignment_judge(
             "--limit": limit,
             "--source-root": source_root,
             "--source-block": source_block,
+            "--source-part": source_part,
             "--target-root": target_root,
             "--target-block": target_block,
+            "--target-part": target_part,
             "--max-judgments": max_judgments,
         }
         for option, value in of_the_other_form.items():
@@ -374,8 +434,10 @@ def alignment_judge(
         limit=limit,
         source_root=source_root,
         source_block=source_block,
+        source_part=source_part,
         target_root=target_root,
         target_block=target_block,
+        target_part=target_part,
         model=model,
         effort=effort,
         max_judgments=max_judgments,
@@ -400,8 +462,10 @@ def alignment_match(
     ] = None,
     source_root: SourceRoot = None,
     source_block: SourceBlock = None,
+    source_part: SourcePart = None,
     target_root: TargetRoot = None,
     target_block: TargetBlock = None,
+    target_part: TargetPart = None,
     limit: Annotated[
         int | None,
         typer.Option(
@@ -462,9 +526,9 @@ def alignment_match(
     """Match two ontologies, and keep the pairs that are found as an alignment.
 
     Every pair is kept as proposed, and nothing in either ontology changes.
-    With --source-root or --source-block, and --target-root or
-    --target-block, only a part of each ontology is matched; the alignment
-    says which.
+    With --source-root, --source-block or --source-part, and --target-root,
+    --target-block or --target-part, only a part of each ontology is matched;
+    the alignment says which.
 
     --method judgments sends the names, labels and definitions of the things
     that have candidates to the model's service, one request for each thing.
@@ -495,8 +559,10 @@ def alignment_match(
         method=method,
         source_root=source_root,
         source_block=source_block,
+        source_part=source_part,
         target_root=target_root,
         target_block=target_block,
+        target_part=target_part,
         limit=limit,
         model=model,
         effort=effort,

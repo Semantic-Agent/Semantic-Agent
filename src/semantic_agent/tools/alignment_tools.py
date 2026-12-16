@@ -1,8 +1,10 @@
 """Tools about alignments: find candidates, judge them, match, keep, list, show, write as a file.
 
 An alignment is a record of pairs between two ontologies of the project
-(see the ``alignments/`` folder). Ten tools:
+(see the ``alignments/`` folder). Eleven tools:
 
+* ``find_parts``        cut the smaller of two ontologies into parts, with the work
+                        in each (``alignments/parts.py``)
 * ``find_candidates``   for the things of one ontology, the things of another
                         that share words with them (``alignments/candidates.py``)
 * ``judge_candidates``  ask a model, thing by thing, which of the candidates
@@ -51,9 +53,10 @@ settings decide.
 
 ``find_candidates``, ``judge_candidates`` and ``match_ontologies`` work on
 two whole ontologies, or on a part of either: a class with all its
-descendants (``source_root``, ``target_root``), or the things a block is
-about (``source_block``, ``target_block``). That is how two large
-ontologies are matched a part at a time. ``judge_pairs`` takes no part:
+descendants (``source_root``, ``target_root``), the things a block is
+about (``source_block``, ``target_block``), or a part of the list that
+``find_parts`` gives, by its number (``source_part``, ``target_part``). That
+is how two large ontologies are matched a part at a time. ``judge_pairs`` takes no part:
 its caller names the things.
 
 ``save_alignment`` makes something that waits for a person's yes, as a
@@ -82,10 +85,11 @@ does. So for a model it is run only after the user's yes in a chat, and not
 at all where nobody can be asked. It has no argument for the licence that
 an SSSOM table must name: that is the user's to set, in the settings.
 
-The terminal commands ``semantic-agent alignment candidates``, ``alignment
-judge``, ``alignment match``, ``alignment save``, ``alignment add``, ``alignment remove``,
-``alignment list``, ``alignment show`` and ``alignment export`` run these tools and
-print what they give. ``alignment judge`` stands for two: with ``--with`` it runs ``judge_pairs``,
+The terminal commands ``semantic-agent alignment parts``, ``alignment
+candidates``, ``alignment judge``, ``alignment match``, ``alignment save``,
+``alignment add``, ``alignment remove``, ``alignment list``, ``alignment
+show`` and ``alignment export`` run these tools and print what they give.
+``alignment judge`` stands for two: with ``--with`` it runs ``judge_pairs``,
 and without it ``judge_candidates``.
 """
 
@@ -128,6 +132,7 @@ from semantic_agent.alignments.export import (
     prepare_export,
     write_export,
 )
+from semantic_agent.alignments.parts import list_of_parts, list_of_parts_as_text, parts_of
 from semantic_agent.alignments.show import as_it_is_now
 from semantic_agent.blocks import BlockStore
 from semantic_agent.debug import DETAIL
@@ -145,6 +150,7 @@ from semantic_agent.tools.registry import (
     ToolContext,
     ToolError,
     for_a_person_only,
+    from_the_tool,
     the_file,
 )
 
@@ -186,6 +192,15 @@ class PartArguments(Arguments):
             "classes and properties the block is about are worked on."
         ),
     )
+    source_part: int | None = from_the_tool(
+        "find_parts",
+        default=None,
+        ge=1,
+        description=(
+            "The number of a part of the first ontology, as find_parts gives it. Only the "
+            "things of that part are worked on."
+        ),
+    )
     target_root: str | None = Field(
         default=None,
         description=(
@@ -200,6 +215,15 @@ class PartArguments(Arguments):
             "the classes and properties the block is about."
         ),
     )
+    target_part: int | None = from_the_tool(
+        "find_parts",
+        default=None,
+        ge=1,
+        description=(
+            "The number of a part of the second ontology, as find_parts gives it. Partners "
+            "are looked for only among the things of that part."
+        ),
+    )
 
 
 def the_part(
@@ -209,25 +233,33 @@ def the_part(
     root: str | None,
     block: str | None,
     which: str,
+    number: int | None = None,
 ) -> Part | None:
-    """Return the part of an ontology that a root or a block names; None for the whole.
+    """Return the part of an ontology that a root, a block or a number names; None for the whole.
 
     ``name`` is what the project calls the ontology, and ``which`` says
     which ontology it is, for the messages: "the first ontology", "the
     second ontology", or "the ontology" where a tool works on one
-    (``subsumption_tools.py`` uses this too).
+    (``subsumption_tools.py`` uses this too). ``number`` is the number of a
+    part in the list of parts (``alignments/parts.py``).
 
     Raises:
-        ToolError: if both a root and a block are given; if the root is no
+        ToolError: if a part is named in more than one way; if the root is no
             class of the ontology; if there is no such block, it is a block
-            of another ontology, or it names no class or property.
+            of another ontology, or it names no class or property; if the
+            ontology has no part of that number.
     """
 
-    if root is None and block is None:
+    if root is None and block is None and number is None:
         return None
     if root is not None and block is not None:
         msg = f"name a part of {which} by a root or by a block, not by both"
         raise ToolError(msg)
+    if number is not None:
+        if root is not None or block is not None:
+            msg = f"name a part of {which} by its number, or by a root or a block, not by both"
+            raise ToolError(msg)
+        return _the_part_with_number(ontology, name, number)
 
     if root is not None:
         iri = find_one_thing(context, ontology, root, name)
@@ -261,6 +293,24 @@ def the_part(
     return part
 
 
+def _the_part_with_number(ontology: Ontology, name: str, number: int) -> Part:
+    """Return the part that the list of parts has under this number.
+
+    Raises:
+        ToolError: if the ontology has no such part.
+    """
+
+    parts = parts_of(ontology)
+    if number > len(parts):
+        log.debug("no part %d of '%s': it has %d part(s)", number, name, len(parts))
+        has = "only part 1" if len(parts) == 1 else f"the parts 1 to {len(parts)}"
+        msg = f"'{name}' has no part {number}; it has {has}"
+        raise ToolError(msg)
+    part = parts[number - 1]
+    log.log(DETAIL, "part %d of '%s': %d things", number, name, len(part.things))
+    return part
+
+
 def _the_two_parts(
     context: ToolContext,
     first: Ontology,
@@ -272,7 +322,7 @@ def _the_two_parts(
     """Return the part of the first ontology and of the second that a call names.
 
     ``source`` and ``target`` are what the project calls the two
-    ontologies, and ``named`` the four arguments that name a part. None
+    ontologies, and ``named`` the six arguments that name a part. None
     for an ontology that is taken whole.
 
     Raises:
@@ -280,12 +330,74 @@ def _the_two_parts(
     """
 
     source_part = the_part(
-        context, first, source, named.source_root, named.source_block, "the first ontology"
+        context,
+        first,
+        source,
+        named.source_root,
+        named.source_block,
+        "the first ontology",
+        named.source_part,
     )
     target_part = the_part(
-        context, second, target, named.target_root, named.target_block, "the second ontology"
+        context,
+        second,
+        target,
+        named.target_root,
+        named.target_block,
+        "the second ontology",
+        named.target_part,
     )
     return source_part, target_part
+
+
+# ---------------------------------------------------------------------------
+# find_parts
+# ---------------------------------------------------------------------------
+
+
+class FindPartsArguments(Arguments):
+    source: str = Field(description="The name of one ontology.")
+    target: str = Field(description="The name of the other.")
+    alignment: str | None = Field(
+        default=None,
+        description=(
+            "The id of an alignment between the two, such as a-3f9a1c0b72. Each line then "
+            "also says how many pairs it has from that part, so you see where to go on."
+        ),
+    )
+
+
+def find_parts(context: ToolContext, arguments: FindPartsArguments) -> str:
+    """Cut the smaller of two ontologies into parts, and say how much work is in each.
+
+    Raises:
+        ManifestError: if the project has no ontology of one of the names.
+        AlignmentError: if the two names are the same; if there is no such
+            alignment, or it is one between other ontologies.
+    """
+
+    workspace = context.workspace
+    first, second = the_two_ontologies(workspace, arguments.source, arguments.target)
+    alignment = None
+    if arguments.alignment is not None:
+        alignment = AlignmentStore(workspace.alignments_dir).get(arguments.alignment)
+    found = list_of_parts(first, second, arguments.source, arguments.target, alignment)
+    text = list_of_parts_as_text(found)
+    if not found.parts:
+        return text
+    # What to do with a number. The ontology that was cut is named first,
+    # whichever way round the two were given: then only its part is asked about.
+    how = context.words(
+        for_a_person=(
+            "To see the candidates of one part: semantic-agent alignment candidates "
+            f"{found.cut} {found.other} --method letters --source-part 1"
+        ),
+        for_a_model=(
+            f"To work on one part, call find_candidates with source '{found.cut}', target "
+            f"'{found.other}', method 'letters' and source_part set to its number."
+        ),
+    )
+    return f"{text}\n\n{how}"
 
 
 class FindCandidatesArguments(PartArguments):
@@ -1801,6 +1913,26 @@ def _what_to_export(
 
 TOOLS = [
     Tool(
+        name="find_parts",
+        group="alignments",
+        effect="read",
+        command="alignment parts",
+        description=(
+            "See the whole job of matching two large ontologies on one page. The smaller of "
+            "the two is cut into numbered parts of at most 200 classes or properties, "
+            "along its hierarchy; every class and property is in exactly one. For each "
+            "part you get how many things it has, how many of them have an easy partner, how "
+            "many are open (they have candidates and someone has to judge), and which parts "
+            "of the other ontology hold most of their candidates. Use it before you match "
+            "ontologies that are too large to go through in one go: choose an order, then "
+            "work on one part at a time with source_part. The numbers stay the same as long "
+            "as the ontology does. Names are compared by letters; no model is asked and "
+            "nothing is kept."
+        ),
+        parameters=FindPartsArguments,
+        handler=find_parts,
+    ),
+    Tool(
         name="find_candidates",
         group="alignments",
         effect="read",
@@ -1850,8 +1982,8 @@ TOOLS = [
             "asking again costs nothing; no alignment is kept: do that with "
             "save_alignment. Each judgment is a request to a model, so one call makes "
             "at most max_judgments new ones and says how many things it did not reach. "
-            "For a large ontology name a part: source_root or source_block, and "
-            "target_root or target_block."
+            "For a large ontology name a part: source_root, source_block or source_part, and "
+            "target_root, target_block or target_part."
         ),
         parameters=JudgeCandidatesArguments,
         handler=judge_candidates,
@@ -1899,10 +2031,10 @@ TOOLS = [
             "set; each judgment is a request to a model, so one "
             "call makes at most max_judgments new ones, and keeps the alignment only "
             "when every thing is judged: call it again to go on. It finds no partner "
-            "that shares no word with the thing. With 'source_root' or 'source_block', "
-            "and 'target_root' or 'target_block', only a part of each ontology is "
-            "matched, and the alignment says so. You are told the id of the alignment, "
-            "or that no pair was found and nothing was kept."
+            "that shares no word with the thing. With 'source_root', 'source_block' or "
+            "'source_part', and 'target_root', 'target_block' or 'target_part', only a part "
+            "of each ontology is matched, and the alignment says so. You are told the id of "
+            "the alignment, or that no pair was found and nothing was kept."
         ),
         parameters=MatchOntologiesArguments,
         handler=match_ontologies,

@@ -140,19 +140,23 @@ class Alignment(BaseModel):
 
     # The part of each ontology the alignment was made for, if it was made
     # for a part only: the IRI of the class the part hangs from (the part
-    # is that class and its descendants), or the id of the block that
-    # names its things. All four are empty for two whole ontologies.
+    # is that class and its descendants); the id of the block that names its
+    # things; or the part in the list of parts (``parts.py``), in words. All
+    # six are empty for two whole ontologies.
     source_root: str = ""
     source_block: str = ""
+    source_part: str = ""
     target_root: str = ""
     target_block: str = ""
+    target_part: str = ""
 
     pairs: tuple[Pair, ...] = ()
 
     def part_of(self, side: Literal["source", "target"]) -> str:
         """Say which part of an ontology the alignment is for; "" for the whole.
 
-        Example: ``Person and its descendants``, or ``block b-0d0162bffa``.
+        Examples: ``Person and its descendants``; ``block b-0d0162bffa``;
+        ``part 7, Person and its descendants``.
         """
 
         root = self.source_root if side == "source" else self.target_root
@@ -164,7 +168,7 @@ class Alignment(BaseModel):
             return f"{last_part or root} and its descendants"
         if block:
             return f"block {block}"
-        return ""
+        return self.source_part if side == "source" else self.target_part
 
 
 def alignment_id(alignment_without_id: Alignment) -> str:

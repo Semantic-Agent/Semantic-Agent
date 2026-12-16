@@ -9,6 +9,7 @@ The files in this folder:
 
 * ``candidates.py``  finds the pairs to look at, by words
 * ``by_letters.py``  finds them by how names are written
+* ``parts.py``  cuts an ontology into parts, to match a large one a part at a time
 * ``model.py``  the records: Alignment and Pair; how a pair's confidence is set
 * ``store.py``  keeps alignments on disk, one JSON file each
 * ``make.py``   checks the pairs that are handed in, keeps them as an alignment,

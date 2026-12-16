@@ -158,14 +158,16 @@ def keep_alignment(
     note: str = "",
     source_root: str = "",
     source_block: str = "",
+    source_part: str = "",
     target_root: str = "",
     target_block: str = "",
+    target_part: str = "",
 ) -> Alignment:
     """Check the pairs between two ontologies of the project, and keep them as an alignment.
 
     ``source`` and ``target`` are the names of the two ontologies. Every
-    pair is kept as "proposed": a person decides on each later. The roots
-    and blocks say which part of each ontology the pairs were looked for
+    pair is kept as "proposed": a person decides on each later. The roots,
+    blocks and parts say which part of each ontology the pairs were looked for
     in, if not in the whole (see ``candidates.py``); they are recorded.
 
     Raises:
@@ -201,8 +203,10 @@ def keep_alignment(
         note=note,
         source_root=source_root,
         source_block=source_block,
+        source_part=source_part,
         target_root=target_root,
         target_block=target_block,
+        target_part=target_part,
         pairs=tuple(kept),
     )
     # `model_copy(update=...)` makes a copy with one field replaced.

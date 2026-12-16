@@ -600,6 +600,8 @@ def arguments_for_every_tool(
         # The two that find pairs need a second ontology too: with one
         # they only say so. With two they are run in test_candidates.py.
         "find_candidates": {"source": "library", "target": "library"},
+        # So does the list of parts (test_parts.py).
+        "find_parts": {"source": "library", "target": "library"},
         "match_ontologies": {"source": "library", "target": "library", "method": "words"},
         # The same for the two that ask a model: with one ontology they say
         # so before any model is reached (test_judging.py).
@@ -708,12 +710,13 @@ def test_no_tool_decides_without_the_users_yes(
             "sync_memory",
             "endpoint_status",
             "show_cost",
-            # ... and the eight that need a second ontology, or an alignment.
+            # ... and the nine that need a second ontology, or an alignment.
             "save_alignment",
             "add_pairs",
             "remove_pairs",
             "show_alignment",
             "find_candidates",
+            "find_parts",
             "match_ontologies",
             "judge_candidates",
             "judge_pairs",

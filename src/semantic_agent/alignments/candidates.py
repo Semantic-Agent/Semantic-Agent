@@ -107,10 +107,13 @@ class Part:
 
     things: frozenset[str]  # the IRIs of the classes and properties of the part
 
-    # One of the two is set: the IRI of the class the part hangs from, or
-    # the id of the block that names its things.
+    # One of the three is set: the IRI of the class the part hangs from; the
+    # id of the block that names its things; or the number of the part in the
+    # list of parts (``parts.py``), with what that list calls it.
     root: str = ""
     block: str = ""
+    number: int = 0
+    name: str = ""
 
     # How the root is named in a list: its name, and its label beside it
     # where the name is an id (see ``ontology/names.py``).
@@ -118,10 +121,16 @@ class Part:
 
     @property
     def in_words(self) -> str:
-        """Say which part it is: ``Person and its descendants``, or ``block b-0d0162bffa``."""
+        """Say which part it is.
+
+        Examples: ``Person and its descendants``; ``block b-0d0162bffa``;
+        ``part 7, Person and its descendants``.
+        """
 
         if self.root:
             return f"{self.root_name or short_name(self.root)} and its descendants"
+        if self.number:
+            return f"part {self.number}, {self.name}"
         return f"block {self.block}"
 
 
@@ -516,8 +525,10 @@ def match_by_words(
         created_by=created_by,
         source_root=source_part.root if source_part else "",
         source_block=source_part.block if source_part else "",
+        source_part=source_part.in_words if source_part and source_part.number else "",
         target_root=target_part.root if target_part else "",
         target_block=target_part.block if target_part else "",
+        target_part=target_part.in_words if target_part and target_part.number else "",
     )
     log.debug(
         "matched '%s' with '%s' by words: %d pair(s), kept as %s",

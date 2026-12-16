@@ -40,6 +40,11 @@ user's money. A model is never shown such an argument, and is refused if
 it sends one all the same. The person's terminal command sets it like any
 other, so the command and the tool stay one piece of code.
 
+An argument can also **take its value from another tool**
+(``from_the_tool``): the number of a part, say, which only ``find_parts``
+gives. An agent that does not have that other tool is not shown the
+argument, and is refused if it sends it (``Tool.beside``).
+
 **The assistant's judgement, in auto mode.** A tool that decides, or
 reaches outside the project, is run for a model only at the user's yes
 (the level "ask"). In auto mode, which only the user can switch on, most of
@@ -164,6 +169,25 @@ def for_a_person_only(**about: Any) -> Any:
     """
 
     return Field(json_schema_extra={FOR_A_PERSON_ONLY: True}, **about)
+
+
+# The word under which an argument names the tool that its value comes from.
+FROM_THE_TOOL = "from_the_tool"
+
+
+def from_the_tool(tool: str, **about: Any) -> Any:
+    """Declare an argument whose value another tool gives, such as the number of a part.
+
+    It is written where ``Field`` would be, with that tool's name first::
+
+        source_part: int | None = from_the_tool("find_parts", default=None, description="...")
+
+    An agent without that tool has no way to know a good value, so it is not
+    shown the argument (``Tool.beside``). Like an argument for a person
+    only, it must have a default.
+    """
+
+    return Field(json_schema_extra={FROM_THE_TOOL: tool}, **about)
 
 
 # The two arguments by which the assistant gives its judgement of a call
@@ -415,12 +439,32 @@ class Tool:
     # This is a rule the program holds, not one the assistant is trusted with.
     asked_all_the_same: Callable[[ToolContext, Any], str | None] | None = None
 
+    # The arguments that whoever is given this tool is not shown, since they
+    # do not have the tool that the value comes from. Set by ``beside``.
+    left_out: tuple[str, ...] = ()
+
+    def beside(self, others: Iterable[str]) -> Tool:
+        """Return this tool as it is given together with the tools named ``others``.
+
+        An argument whose value comes from a tool that is not among them is
+        left out (see ``from_the_tool``).
+        """
+
+        names = set(others)
+        left_out = []
+        for name, field in self.parameters.model_fields.items():
+            extra = field.json_schema_extra
+            if isinstance(extra, dict) and extra.get(FROM_THE_TOOL, None) not in {None, *names}:
+                left_out.append(name)
+        return replace(self, left_out=tuple(left_out)) if left_out else self
+
     def schema(self, *, for_a_person: bool = False, with_judgement: bool = False) -> dict[str, Any]:
         """Return the JSON Schema of the arguments.
 
         This is what a language model is given so that it knows which
         arguments the tool takes. The arguments that only a person sets
-        are left out of it; with ``for_a_person`` they are in it.
+        are left out of it, and so are those of ``left_out``; with
+        ``for_a_person`` they are in it.
 
         ``with_judgement`` adds the two arguments by which the assistant
         gives its judgement of a call, both required: for a tool that it
@@ -429,10 +473,14 @@ class Tool:
 
         schema = self.parameters.model_json_schema()
         if not for_a_person and "properties" in schema:
-            hidden = self.only_for_a_person()
+            hidden = (*self.only_for_a_person(), *self.left_out)
             schema["properties"] = {
                 name: about for name, about in schema["properties"].items() if name not in hidden
             }
+        # Which tool a value comes from is for this program: the argument's
+        # description says it in words.
+        for about in schema.get("properties", {}).values():
+            about.pop(FROM_THE_TOOL, None)
         if with_judgement:
             # (A copy, so that nobody who changes a schema changes ours.)
             schema.setdefault("properties", {}).update(deepcopy(_JUDGEMENT_IN_A_SCHEMA))
@@ -623,6 +671,16 @@ class ToolRegistry:
                         text=(
                             f"'{held_back}' of '{name}' is an argument for a person only: "
                             "a model does not set it. Leave it out."
+                        ),
+                    )
+            # Nor is one whose value comes from a tool that the agent lacks.
+            for held_back in tool.left_out:
+                if held_back in arguments:
+                    return ToolResult(
+                        ok=False,
+                        text=(
+                            f"'{held_back}' of '{name}' takes what another tool gives, "
+                            "which you do not have. Leave it out."
                         ),
                     )
 

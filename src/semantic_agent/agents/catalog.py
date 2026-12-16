@@ -121,7 +121,11 @@ def tools_given_to(agent: Agent, registry: ToolRegistry, switches: Switches) -> 
     from semantic_agent.tools import ToolRegistry
 
     built = [tool for name in agent.tools if (tool := registry.find(name)) is not None]
-    given = ToolRegistry(tool for tool in built if switches.tool_is_on(tool.name))
+    on = [tool for tool in built if switches.tool_is_on(tool.name)]
+    # Each tool as it is beside the others: an argument that takes its value
+    # from a tool the agent does not have is left out (``Tool.beside``).
+    names = [tool.name for tool in on]
+    given = ToolRegistry(tool.beside(names) for tool in on)
 
     # In debug mode: which tools were held back, and by which file.
     for file in switches.files:
@@ -787,6 +791,9 @@ ASSISTANT = Agent(
         # proposed pairs as save_alignment does.
         "find_candidates",
         "match_ontologies",
+        # The smaller of two large ontologies in numbered parts, with the
+        # work in each, to match them a part at a time.
+        "find_parts",
         # Asking a model about the candidates, thing by thing, and a second
         # opinion on the pairs that are named: the answers are kept, and no
         # alignment is.

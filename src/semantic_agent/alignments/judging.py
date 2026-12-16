@@ -615,8 +615,10 @@ def match_by_judgments(
             created_by=created_by,
             source_root=source_part.root if source_part else "",
             source_block=source_part.block if source_part else "",
+            source_part=source_part.in_words if source_part and source_part.number else "",
             target_root=target_part.root if target_part else "",
             target_block=target_part.block if target_part else "",
+            target_part=target_part.in_words if target_part and target_part.number else "",
         )
 
     matched = Matched(

@@ -762,7 +762,7 @@ both commands are typed after `/`, as every command is: `/alignment match cmt co
 --method words`. An assistant has them as the tools `find_candidates` and `match_ontologies`.
 
 **A part of an ontology.** Two large ontologies are matched a part at a time. Both commands
-take a part of the first ontology and a part of the second, each named in one of two ways:
+take a part of the first ontology and a part of the second, each named in one of three ways:
 
 ```bash
 uv run semantic-agent alignment candidates cmt conference --source-root Person
@@ -776,7 +776,8 @@ uv run semantic-agent alignment match cmt conference --method words \
 |---|---|
 | `--source-root CLASS`, `--target-root CLASS` | that class and its descendants, with the properties that have one of them as domain or range |
 | `--source-block ID`, `--target-block ID` | the classes and properties the block is about (see "Blocks": `block get`, `block combine`) |
-| neither | the whole ontology, which is right for a small one |
+| `--source-part NUMBER`, `--target-part NUMBER` | a part of the list that `alignment parts` gives, by its number (below) |
+| none of them | the whole ontology, which is right for a small one |
 
 The things of the part of the first ontology are looked for in the part of the second, and
 rivals are counted within the parts: two classes of one name in two branches are rivals in
@@ -790,6 +791,46 @@ cmt (Person and its descendants) -> conference: 5 classes and properties; 4 have
 An alignment that `alignment match` makes for a part records the part: `alignment list`
 marks it with `(a part)`, `alignment show` has a line such as `of cmt only: Person and its
 descendants`, and an exported SSSOM table says so in its description.
+
+**Which parts are there?** `alignment parts` shows the whole job on one page. It cuts the
+smaller of the two ontologies into numbered parts and says how much work is in each:
+
+```bash
+uv run semantic-agent alignment parts cmt conference
+uv run semantic-agent alignment parts cmt conference --alignment a-3f9a1c0b72
+```
+
+```
+'periods' (412 classes and properties) is cut into 3 parts; 'ages' has 980.
+Counted by letters, with no model.
+
+  part  things  easy  open  candidates mostly in      what it is
+     1     118    20    98  2 (61%), 5 (12%), 1 (9%)  Iron_Age and its descendants
+     2     198    31   167  1 (40%), 2 (22%), 3 (8%)  Period and 64 branches below it, Antiquity to Roman
+     3      96    12    84  4 (75%), 1 (10%)          96 properties, after to within
+   all     412    63   349
+```
+
+- Every class and property is in exactly one part, and a part has at most 200. A class with
+  50 or more classes in its branch is a part of its own, unless it is too large; smaller
+  branches below the same class are gathered. Properties come last, by themselves.
+- **easy** things have a partner with the same letters in a label and no rival; **open** ones
+  have candidates that someone has to judge. A column `none` (no candidate) or `in both` (the
+  same IRI in both ontologies) is there when it has something to say.
+- **candidates mostly in** names the parts of the other ontology that hold most of the
+  candidates of the open things; what those parts are stands below the list.
+- With `--alignment ID` a column `pairs` says how many pairs that alignment has from each
+  part, so you see what is done and what is not.
+
+Then take one part by its number, with `--source-part` or `--target-part` on `alignment
+candidates`, `alignment judge` and `alignment match`. The numbers stay the same as long as the
+ontology does:
+
+```bash
+uv run semantic-agent alignment candidates periods ages --method letters --source-part 2
+```
+
+The assistant has the list as the tool `find_parts`.
 
 **By letters.** Two names can mean the same and share no word: `Submycenean` and
 `Submycenaean`, `Wrack` and `wreck`. With `--method letters` names are compared by how they
