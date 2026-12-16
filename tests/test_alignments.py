@@ -596,6 +596,8 @@ def test_keeping_an_alignment_proposes_and_the_other_two_only_look() -> None:
     # every thing, and about the pairs a caller names (test_judging.py).
     assert by_name.pop("judge_candidates").effect == "write"
     assert by_name.pop("judge_pairs").effect == "write"
+    # Adding pairs to an alignment has tests of its own (test_add_pairs.py).
+    assert by_name.pop("add_pairs").effect == "propose"
 
     assert sorted(by_name) == ["list_alignments", "save_alignment", "show_alignment"]
     assert by_name["save_alignment"].effect == "propose"

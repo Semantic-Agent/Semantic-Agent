@@ -10,6 +10,7 @@ the ``alignments/`` folder)::
     semantic-agent alignment match A B --method words   match by words, keep the pairs
     semantic-agent alignment match A B --method judgments   ask a model, keep the pairs it chooses
     semantic-agent alignment save A B PAIR...   keep pairs as an alignment
+    semantic-agent alignment add ID PAIR...     add pairs to one that is there
     semantic-agent alignment list               the alignments of the project
     semantic-agent alignment show ID            one alignment with its pairs
     semantic-agent alignment export ID --to FILE   write one as a file for others
@@ -531,6 +532,34 @@ def alignment_save(
         pairs=read,
         note=note,
     )
+
+
+@alignment_app.command("add")
+def alignment_add(
+    alignment: Annotated[
+        str, typer.Argument(metavar="ID", help="The id of the alignment, such as a-3f9a1c0b72.")
+    ],
+    pairs: Annotated[
+        list[str],
+        typer.Argument(
+            metavar="PAIR...",
+            help="A pair: SOURCE=TARGET, or SOURCE=TARGET:narrower, or SOURCE=TARGET:broader.",
+        ),
+    ],
+    workspace: ProjectDir = None,
+) -> None:
+    """Add pairs to an alignment, each as proposed.
+
+    A PAIR is written as for 'alignment save'. A pair whose two things the
+    alignment has already is passed over. If one pair is not good, none is
+    added. New pairs come at the end, so every pair keeps its number.
+    """
+
+    ws = load_workspace(workspace)
+    read = [_pair_from_words(written) for written in pairs]
+
+    # The work is the tool's (see tools/alignment_tools.py).
+    run_tool(ws, "add_pairs", alignment=alignment, pairs=read)
 
 
 @alignment_app.command("list")

@@ -668,6 +668,20 @@ you write by hand has 1.00. An alignment records the fingerprint each ontology h
 was made; if one has changed since, `alignment show` says so, and marks a pair whose thing
 is no longer there. `--full` adds each pair's two IRIs, its reason and what it rests on.
 
+**Adding to it later.** A large alignment need not be made in one go. `alignment add` puts
+further pairs into one that is there, written as for `alignment save`:
+
+```bash
+uv run semantic-agent alignment add a-3f9a1c0b72 Review=Report Bid=Offer:narrower
+```
+
+The alignment keeps its id, and every pair its number: new ones come at the end. A pair whose
+two things are there already is passed over and named. If one pair is not good, none of that
+call is added; what was added before stays. If one of the two ontologies has changed since the
+alignment was made, nothing can be added to it.
+
+The assistant has this as the tool `add_pairs`, for an alignment it made itself.
+
 An assistant has the same three as tools: `save_alignment`, `list_alignments` and
 `show_alignment`. A pair it keeps is marked as found by an agent, and waits for you like
 any other.

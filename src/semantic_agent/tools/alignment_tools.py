@@ -59,8 +59,12 @@ proposal does: every pair it keeps is "proposed", and nothing in either
 ontology changes. So its effect is "propose", and it is free in every mode
 (see ``levels.py``). The other two only look.
 
-It is the one way an alignment is made by hand, and the way a run or an
-agent hands in what it found. A pair names its two things as a person or a
+``add_pairs`` puts further pairs into an alignment, so that a large one is
+built up a part at a time and not handed in whole, once, at the end. An
+agent adds only to an alignment that it made itself.
+
+``save_alignment`` is the one way an alignment is made by hand, and the way
+a run or an agent hands in what it found. A pair names its two things as a person or a
 model would: by the last part of an IRI, a label, or the IRI itself. Every
 pair is checked before anything is kept (``keep_alignment``).
 
@@ -71,9 +75,10 @@ at all where nobody can be asked. It has no argument for the licence that
 an SSSOM table must name: that is the user's to set, in the settings.
 
 The terminal commands ``semantic-agent alignment candidates``, ``alignment
-judge``, ``alignment match``, ``alignment save``, ``alignment list``, ``alignment show`` and
-``alignment export`` run these tools and print what they give. ``alignment judge`` stands for
-two: with ``--with`` it runs ``judge_pairs``, and without it ``judge_candidates``.
+judge``, ``alignment match``, ``alignment save``, ``alignment add``, ``alignment list``,
+``alignment show`` and ``alignment export`` run these tools and print what they
+give. ``alignment judge`` stands for two: with ``--with`` it runs ``judge_pairs``,
+and without it ``judge_candidates``.
 """
 
 from __future__ import annotations
@@ -90,6 +95,7 @@ from semantic_agent.alignments import (
     USUAL_LIMIT,
     AlignmentStore,
     NewPair,
+    add_to_alignment,
     alignment_as_text,
     alignment_line,
     candidates_as_text,
@@ -134,7 +140,7 @@ from semantic_agent.tools.registry import (
 # Imports under TYPE_CHECKING are only used by the type checker (mypy), not
 # when the program runs.
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Sequence
     from pathlib import Path
 
     from semantic_agent.agents.judge import JudgmentStore
@@ -1362,6 +1368,47 @@ def _the_thing(
         raise ToolError(msg) from error
 
 
+def _found_by(context: ToolContext) -> str:
+    """Say how the pairs of this call were found.
+
+    A person at the terminal writes pairs by hand; anything else is an
+    agent that states pairs itself.
+    """
+
+    return BY_HAND if context.read_by_a_person else BY_AN_AGENT
+
+
+def _as_named(
+    context: ToolContext,
+    first: Ontology,
+    second: Ontology,
+    source: str,
+    target: str,
+    named: Sequence[PairArgument],
+) -> list[NewPair]:
+    """Find the things that pairs name, and return the pairs with their IRIs.
+
+    An agent's pair names the judgment it rests on, if it rests on one.
+
+    Raises:
+        ToolError: if a name is no thing of its ontology, or names several.
+    """
+
+    by_a_person = context.read_by_a_person
+    pairs = [
+        NewPair(
+            source=_the_thing(context, first, pair.source, source, pair),
+            target=_the_thing(context, second, pair.target, target, pair),
+            relation=pair.relation,
+            found_by=_found_by(context),
+            reason=pair.reason,
+            model_confidence=None if by_a_person else pair.confidence,
+        )
+        for pair in named
+    ]
+    return pairs if by_a_person else _with_their_judgments(context, pairs)
+
+
 def save_alignment(context: ToolContext, arguments: SaveAlignmentArguments) -> str:
     """Keep pairs between two ontologies as an alignment, and say what was kept.
 
@@ -1378,23 +1425,8 @@ def save_alignment(context: ToolContext, arguments: SaveAlignmentArguments) -> s
     first = workspace.load_snapshot(arguments.source).ontology
     second = workspace.load_snapshot(arguments.target).ontology
 
-    # Who makes it: a person at the terminal writes pairs by hand; anything
-    # else is an agent that states pairs itself.
-    by_a_person = context.read_by_a_person
-    found_by = BY_HAND if by_a_person else BY_AN_AGENT
-    pairs = [
-        NewPair(
-            source=_the_thing(context, first, pair.source, arguments.source, pair),
-            target=_the_thing(context, second, pair.target, arguments.target, pair),
-            relation=pair.relation,
-            found_by=found_by,
-            reason=pair.reason,
-            model_confidence=None if by_a_person else pair.confidence,
-        )
-        for pair in arguments.pairs
-    ]
-    if not by_a_person:
-        pairs = _with_their_judgments(context, pairs)
+    found_by = _found_by(context)
+    pairs = _as_named(context, first, second, arguments.source, arguments.target, arguments.pairs)
     alignment = keep_alignment(
         workspace,
         arguments.source,
@@ -1450,6 +1482,63 @@ def _with_their_judgments(context: ToolContext, pairs: list[NewPair]) -> list[Ne
         context.caller,
     )
     return with_them
+
+
+# ---------------------------------------------------------------------------
+# add_pairs
+# ---------------------------------------------------------------------------
+
+
+class AddPairsArguments(Arguments):
+    alignment: str = Field(description="The id of the alignment, such as a-3f9a1c0b72.")
+    pairs: list[PairArgument] = Field(
+        description="The pairs to add: one, or as many as you have ready."
+    )
+
+
+def add_pairs(context: ToolContext, arguments: AddPairsArguments) -> str:
+    """Add pairs to an alignment that is there, and say what became of them.
+
+    Raises:
+        ManifestError: if the project no longer has one of its ontologies.
+        ToolError: if a name is no thing of its ontology, or names several.
+        AlignmentError: if there is no such alignment, it may not be added
+            to, or a pair is not good. Then nothing is added.
+    """
+
+    workspace = context.workspace
+    alignment = AlignmentStore(workspace.alignments_dir).get(arguments.alignment)
+    workspace.require_ontology(alignment.source)
+    workspace.require_ontology(alignment.target)
+    first = workspace.load_snapshot(alignment.source).ontology
+    second = workspace.load_snapshot(alignment.target).ontology
+    pairs = _as_named(context, first, second, alignment.source, alignment.target, arguments.pairs)
+    added = add_to_alignment(
+        workspace,
+        alignment.id,
+        pairs,
+        only_of="" if context.read_by_a_person else context.caller,
+    )
+
+    count, now = len(added.added), len(added.alignment.pairs)
+    in_all = "1 pair" if now == 1 else f"{now} pairs"
+    if count:
+        lines = [
+            f"Added {count} {'pair' if count == 1 else 'pairs'} to alignment {alignment.id}, "
+            f"each proposed. It has {in_all} now."
+        ]
+    else:
+        lines = [f"Nothing to add: alignment {alignment.id} has {in_all}, as before."]
+    if added.there_already:
+        passed_over = ", ".join(
+            f"{name_in(first, pair.source)} and {name_in(second, pair.target)}"
+            for pair in added.there_already
+        )
+        lines.append(f"There already, and left as they were: {passed_over}.")
+    if added.several_partners:
+        named = ", ".join(name_in(first, iri) for iri in added.several_partners)
+        lines.append(f"Now the same as more than one thing of '{alignment.target}': {named}.")
+    return "\n".join(lines)
 
 
 # ---------------------------------------------------------------------------
@@ -1769,6 +1858,23 @@ TOOLS = [
         ),
         parameters=SaveAlignmentArguments,
         handler=save_alignment,
+    ),
+    Tool(
+        name="add_pairs",
+        group="alignments",
+        effect="propose",
+        command="alignment add",
+        description=(
+            "Add pairs to an alignment that you made before in this run or chat, one pair or "
+            "many at a time. Use it to build up a large alignment: match one part of the "
+            "ontology, keep its pairs, go on with the next part. What was added stays, "
+            "whatever happens afterwards. Make the alignment with save_alignment, with the "
+            "pairs of the first part, and add the others to the id it gives you. Every pair "
+            "is kept as proposed. A pair that is there already is passed over. If one pair "
+            "is not good, none of this call is added and you are told which."
+        ),
+        parameters=AddPairsArguments,
+        handler=add_pairs,
     ),
     Tool(
         name="list_alignments",

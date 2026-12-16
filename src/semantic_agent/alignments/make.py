@@ -1,10 +1,15 @@
-"""Make an alignment: check its pairs, and keep it.
+"""Make an alignment: check its pairs, keep it, and add more pairs to it later.
 
 ``keep_alignment`` is the one way an alignment comes into being, whoever
 makes it: a person who writes pairs by hand, a run that finds them, an
 agent. It checks every pair first and keeps the alignment only if all are
 good: an alignment that silently lacked some of the pairs it was given
 would be worse than a refusal.
+
+``add_to_alignment`` puts further pairs into an alignment that is there. A
+large matching is built up so, a part at a time: what was added stays,
+whatever becomes of the parts after it. The pairs of one call are checked
+as those of a new alignment are, all or none.
 
 What is checked:
 
@@ -85,6 +90,63 @@ def pair_in_short(source: str, target: str, relation: str) -> str:
     return f"{short_name(source)} {SIGN_OF[relation]} {short_name(target)}"
 
 
+def _checked(
+    first: Ontology, second: Ontology, source: str, target: str, pairs: Sequence[NewPair]
+) -> list[Pair]:
+    """Check pairs between two ontologies, and return them as they are kept: "proposed".
+
+    ``source`` and ``target`` are the names the project gives the two.
+
+    Raises:
+        AlignmentError: if a pair is not good. The message names the pair
+            and says what is wrong with it.
+    """
+
+    kept: list[Pair] = []
+    seen: set[tuple[str, str]] = set()
+    for new in pairs:
+        named = pair_in_short(new.source, new.target, new.relation)
+        sort_of_source = sort_of(first, new.source)
+        sort_of_target = sort_of(second, new.target)
+        if sort_of_source is None:
+            msg = f"{named}: '{source}' has nothing with the IRI {new.source}"
+            log.debug("refused a pair: %s", msg)
+            raise AlignmentError(msg)
+        if sort_of_target is None:
+            msg = f"{named}: '{target}' has nothing with the IRI {new.target}"
+            log.debug("refused a pair: %s", msg)
+            raise AlignmentError(msg)
+        if sort_of_source != sort_of_target:
+            # ("a class", but "an individual".)
+            one = "an" if sort_of_source == "individual" else "a"
+            other = "an" if sort_of_target == "individual" else "a"
+            msg = (
+                f"{named}: {short_name(new.source)} is {one} {sort_of_source} and "
+                f"{short_name(new.target)} is {other} {sort_of_target}; a pair is between "
+                "two things of the same sort"
+            )
+            log.debug("refused a pair: %s", msg)
+            raise AlignmentError(msg)
+        if (new.source, new.target) in seen:
+            msg = f"{named}: this pair is given twice"
+            log.debug("refused a pair: %s", msg)
+            raise AlignmentError(msg)
+        seen.add((new.source, new.target))
+        kept.append(
+            Pair(
+                source=new.source,
+                target=new.target,
+                relation=new.relation,
+                found_by=new.found_by,
+                based_on=new.based_on,
+                reason=new.reason,
+                confidence=confidence_of(new.found_by),
+                model_confidence=new.model_confidence,
+            )
+        )
+    return kept
+
+
 def keep_alignment(
     workspace: Workspace,
     source: str,
@@ -125,48 +187,7 @@ def keep_alignment(
     first = workspace.load_snapshot(source)
     second = workspace.load_snapshot(target)
 
-    kept: list[Pair] = []
-    seen: set[tuple[str, str]] = set()
-    for new in pairs:
-        named = pair_in_short(new.source, new.target, new.relation)
-        sort_of_source = sort_of(first.ontology, new.source)
-        sort_of_target = sort_of(second.ontology, new.target)
-        if sort_of_source is None:
-            msg = f"{named}: '{source}' has nothing with the IRI {new.source}"
-            log.debug("refused a pair: %s", msg)
-            raise AlignmentError(msg)
-        if sort_of_target is None:
-            msg = f"{named}: '{target}' has nothing with the IRI {new.target}"
-            log.debug("refused a pair: %s", msg)
-            raise AlignmentError(msg)
-        if sort_of_source != sort_of_target:
-            # ("a class", but "an individual".)
-            one = "an" if sort_of_source == "individual" else "a"
-            other = "an" if sort_of_target == "individual" else "a"
-            msg = (
-                f"{named}: {short_name(new.source)} is {one} {sort_of_source} and "
-                f"{short_name(new.target)} is {other} {sort_of_target}; a pair is between "
-                "two things of the same sort"
-            )
-            log.debug("refused a pair: %s", msg)
-            raise AlignmentError(msg)
-        if (new.source, new.target) in seen:
-            msg = f"{named}: this pair is given twice"
-            log.debug("refused a pair: %s", msg)
-            raise AlignmentError(msg)
-        seen.add((new.source, new.target))
-        kept.append(
-            Pair(
-                source=new.source,
-                target=new.target,
-                relation=new.relation,
-                found_by=new.found_by,
-                based_on=new.based_on,
-                reason=new.reason,
-                confidence=confidence_of(new.found_by),
-                model_confidence=new.model_confidence,
-            )
-        )
+    kept = _checked(first.ontology, second.ontology, source, target, pairs)
 
     alignment = Alignment(
         id="",
@@ -200,3 +221,119 @@ def keep_alignment(
         created_by,
     )
     return alignment
+
+
+@dataclass(frozen=True)
+class Added:
+    """What became of pairs that were added to an alignment."""
+
+    alignment: Alignment  # as it is now
+    added: tuple[Pair, ...]
+    # The pairs whose two things the alignment had as a pair already, with
+    # whatever relation and status: they were passed over.
+    there_already: tuple[NewPair, ...]
+    # The things of the first ontology that are "the same" as several things
+    # of the second now, because of a pair that was added.
+    several_partners: tuple[str, ...]
+
+
+def add_to_alignment(
+    workspace: Workspace, alignment_id: str, pairs: Sequence[NewPair], *, only_of: str = ""
+) -> Added:
+    """Put further pairs into an alignment of the project, each "proposed".
+
+    The pairs are checked as those of a new alignment are: if one is not
+    good, none is added. A pair whose two things the alignment has already
+    is no mistake, since whoever works a part at a time may come to the
+    same pair twice: it is passed over, and what the alignment says of it
+    stays. New pairs come at the end, so every pair keeps its number.
+
+    ``only_of`` names who must have made the alignment: an agent adds to
+    its own only. Empty for a person, who may add to any.
+
+    Raises:
+        AlignmentError: if there is no such alignment, it was made by
+            somebody else than ``only_of``, one of its ontologies has
+            changed since, no pair is given, or a pair is not good. Then
+            nothing is added.
+        ManifestError: if the project no longer has one of the ontologies.
+    """
+
+    if not pairs:
+        msg = "name at least one pair to add"
+        raise AlignmentError(msg)
+
+    # The alignment is read and written in one go, with the lock held:
+    # nobody else's pairs can be lost in between (see lock.py).
+    with project_lock(workspace.space):
+        store = AlignmentStore(workspace.alignments_dir)
+        alignment = store.get(alignment_id)
+        if only_of and alignment.created_by != only_of:
+            log.debug(
+                "nothing was added to %s: %s did not make it, and an agent adds to its own only",
+                alignment.id,
+                only_of,
+            )
+            msg = (
+                f"alignment {alignment.id} was not made here: you can add pairs only to an "
+                "alignment that you made in this run or chat. Keep yours with save_alignment"
+            )
+            raise AlignmentError(msg)
+
+        workspace.require_ontology(alignment.source)
+        workspace.require_ontology(alignment.target)
+        first = workspace.load_snapshot(alignment.source)
+        second = workspace.load_snapshot(alignment.target)
+        # An alignment is about one state of each ontology.
+        for name, now, then in (
+            (alignment.source, first.content_hash, alignment.source_fingerprint),
+            (alignment.target, second.content_hash, alignment.target_fingerprint),
+        ):
+            if now != then:
+                log.debug("nothing was added to %s: '%s' has changed", alignment.id, name)
+                msg = (
+                    f"'{name}' has changed since alignment {alignment.id} was made; keep the "
+                    "new pairs as an alignment of their own"
+                )
+                raise AlignmentError(msg)
+
+        checked = _checked(
+            first.ontology, second.ontology, alignment.source, alignment.target, pairs
+        )
+        there = {(pair.source, pair.target) for pair in alignment.pairs}
+        added = tuple(pair for pair in checked if (pair.source, pair.target) not in there)
+        there_already = tuple(new for new in pairs if (new.source, new.target) in there)
+        if added:
+            # `model_copy(update=...)` makes a copy with one field replaced.
+            alignment = alignment.model_copy(update={"pairs": (*alignment.pairs, *added)})
+            store.save(alignment)
+
+    log.debug(
+        "added %d pair(s) to the alignment %s, which has %d now; %d were there already",
+        len(added),
+        alignment.id,
+        len(alignment.pairs),
+        len(there_already),
+    )
+    return Added(
+        alignment=alignment,
+        added=added,
+        there_already=there_already,
+        several_partners=_with_several_partners(alignment, added),
+    )
+
+
+def _with_several_partners(alignment: Alignment, added: Sequence[Pair]) -> tuple[str, ...]:
+    """Return the sources of ``added`` that are "the same" as more than one thing now.
+
+    That can be right, and is often a slip. A rejected pair does not count.
+    """
+
+    partners: dict[str, int] = {}
+    for pair in alignment.pairs:
+        if pair.relation == "same" and pair.status != "rejected":
+            partners[pair.source] = partners.get(pair.source, 0) + 1
+    several = [
+        pair.source for pair in added if pair.relation == "same" and partners[pair.source] > 1
+    ]
+    return tuple(dict.fromkeys(several))  # each once, in their order

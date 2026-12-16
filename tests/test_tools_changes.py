@@ -588,6 +588,11 @@ def arguments_for_every_tool(
             "target": "library",
             "pairs": [{"source": "Book", "target": "Book"}],
         },
+        # No alignment is there to add to (test_add_pairs.py has one).
+        "add_pairs": {
+            "alignment": "a-0000000000",
+            "pairs": [{"source": "Book", "target": "Book"}],
+        },
         "list_alignments": {},
         "show_alignment": {"alignment": "a-0000000000"},
         # The two that find pairs need a second ontology too: with one
@@ -701,8 +706,9 @@ def test_no_tool_decides_without_the_users_yes(
             "sync_memory",
             "endpoint_status",
             "show_cost",
-            # ... and the six that need a second ontology, or an alignment.
+            # ... and the seven that need a second ontology, or an alignment.
             "save_alignment",
+            "add_pairs",
             "show_alignment",
             "find_candidates",
             "match_ontologies",

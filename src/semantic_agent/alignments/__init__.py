@@ -11,7 +11,8 @@ The files in this folder:
 * ``by_letters.py``  finds them by how names are written
 * ``model.py``  the records: Alignment and Pair; how a pair's confidence is set
 * ``store.py``  keeps alignments on disk, one JSON file each
-* ``make.py``   checks the pairs that are handed in, and keeps them as an alignment
+* ``make.py``   checks the pairs that are handed in, keeps them as an alignment,
+                and adds further pairs to one that is there
 * ``show.py``   writes an alignment as text for a person or a model to read
 * ``export.py`` writes an alignment as a file for others: an SSSOM table, or
                 the OAEI's RDF Alignment format
@@ -38,7 +39,14 @@ from semantic_agent.alignments.candidates import (
     part_of_a_block,
     the_two_ontologies,
 )
-from semantic_agent.alignments.make import NewPair, keep_alignment, pair_in_short, sort_of
+from semantic_agent.alignments.make import (
+    Added,
+    NewPair,
+    add_to_alignment,
+    keep_alignment,
+    pair_in_short,
+    sort_of,
+)
 from semantic_agent.alignments.model import (
     BY_AN_AGENT,
     BY_EQUAL_NAMES,
@@ -62,6 +70,7 @@ __all__ = [
     "BY_WORDS",
     "SIGN_OF",
     "USUAL_LIMIT",
+    "Added",
     "Alignment",
     "AlignmentError",
     "AlignmentStore",
@@ -70,6 +79,7 @@ __all__ = [
     "Pair",
     "Part",
     "Relation",
+    "add_to_alignment",
     "alignment_as_text",
     "alignment_line",
     "candidates_as_text",

@@ -16,7 +16,8 @@ Where a task begins
 - Which things of two ontologies are the same: find_candidates lists candidates, by their
   words or by how their names are written, as you choose; judge_candidates asks a model
   about those by words, match_ontologies does it in one go and keeps the pairs as an
-  alignment. Pairs you found yourself are kept with save_alignment.
+  alignment. Pairs you found yourself are kept with save_alignment, and more
+  are added with add_pairs.
 - What one class is to another in one ontology: judge_subsumption. Subclass statements an
   ontology may lack: find_subsumption_candidates, then propose_subsumptions.
 - A concept the ontology does not have yet: find_candidate_superclasses lists where it may
