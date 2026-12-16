@@ -328,8 +328,18 @@ def test_the_second_opinion_is_told_by_its_tool_and_not_in_the_instructions() ->
 def test_the_matcher_is_told_of_the_two_ways_to_find_candidates() -> None:
     told = instructions_for("matcher")
 
-    assert 'method "words" finds names that share\n  whole words' in told
-    assert "Use letters where words find little" in told
+    assert 'method "words" finds names that share whole words' in told
+    assert 'method "letters" finds names that are\n  written alike' in told
+
+
+def test_the_matcher_is_told_to_start_with_letters_and_to_name_the_method() -> None:
+    # The tool's default stays "words" for every other caller, so the
+    # matcher must name the method in its call to start with letters.
+    told = instructions_for("matcher")
+
+    assert 'Start with letters: name\n  method "letters" in your call.' in told
+    assert "Use words as a second look where letters give no candidate" in told
+    assert "A thing with no candidate by letters may have one by words." in told
 
 
 def test_with_the_switches_of_the_snapshot_the_matcher_is_as_the_benchmark_had_it(
