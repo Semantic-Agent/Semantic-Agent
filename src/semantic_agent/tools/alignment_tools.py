@@ -1892,6 +1892,7 @@ def remove_pairs(context: ToolContext, arguments: RemovePairsArguments) -> str:
         context.workspace,
         arguments.alignment,
         arguments.pairs,
+        removed_by=who_makes_it(context),
         only_of="" if context.read_by_a_person else context.caller,
     )
 
@@ -2288,10 +2289,11 @@ TOOLS = [
             "Take pairs out of an alignment that you made before in this run or chat, to put "
             "a slip of your own right: a pair you should not have kept, or one to add again "
             "with another relation. Name each pair by its number in show_alignment or by its "
-            "two things. Nothing of a removed pair stays in the alignment, and the pairs "
-            "after it move up, so their numbers change. Only a pair that is still proposed "
-            "can be removed, and the last pair of an alignment cannot. If one pair cannot be "
-            "removed, none of this call is and you are told why."
+            "two things. A removed pair is remembered, so that matching again does not bring "
+            "it back; add_pairs does. The pairs after it move up, so their numbers change. "
+            "Only a pair that is still proposed can be removed, and the last pair of an "
+            "alignment cannot. If one pair cannot be removed, none of this call is and you "
+            "are told why."
         ),
         parameters=RemovePairsArguments,
         handler=remove_pairs,

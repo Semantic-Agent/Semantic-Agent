@@ -149,6 +149,9 @@ def grouped_as_text(found: Grouped, *, go_on: str | None) -> str:
     if found.taken:
         lines.append("Not kept, since the alignment has another partner already:")
         lines += [f"  {in_short(pair)}; there is {in_short(held)}" for pair, held in found.taken]
+    if found.removed_before:
+        lines.append("Not kept, since they were removed from the alignment before:")
+        lines += [f"  {in_short(pair)}" for pair in found.removed_before]
     lines += _not_asked(plan)
     if found.alignment is None:
         lines.append("There is no pair: no alignment was kept.")

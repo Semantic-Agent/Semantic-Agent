@@ -328,8 +328,16 @@ def add_to_alignment(
         added = tuple(pair for pair in checked if (pair.source, pair.target) not in there)
         there_already = tuple(new for new in pairs if (new.source, new.target) in there)
         if added:
-            # `model_copy(update=...)` makes a copy with one field replaced.
-            alignment = alignment.model_copy(update={"pairs": (*alignment.pairs, *added)})
+            # Whoever adds a pair by name wants it there: it is no longer
+            # one of those that a run leaves out.
+            back = {(pair.source, pair.target) for pair in added}
+            removed = tuple(
+                one for one in alignment.removed if (one.source, one.target) not in back
+            )
+            # `model_copy(update=...)` makes a copy with the fields replaced.
+            alignment = alignment.model_copy(
+                update={"pairs": (*alignment.pairs, *added), "removed": removed}
+            )
             store.save(alignment)
 
     log.debug(

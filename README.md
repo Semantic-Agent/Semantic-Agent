@@ -690,10 +690,11 @@ uv run semantic-agent alignment remove a-3f9a1c0b72 2
 uv run semantic-agent alignment remove a-3f9a1c0b72 Review=Report Document=Paper
 ```
 
-The answer names what was taken out; nothing of it stays in the alignment, and the pairs after
-it move up, so their numbers change. Only a pair that is still proposed can be removed. If one
-pair cannot be removed, none is. The assistant has this as the tool `remove_pairs`, for an
-alignment it made itself.
+The answer names what was taken out, and the pairs after it move up, so their numbers change.
+The alignment remembers what was removed (`alignment show ID --full` lists it), so that
+matching again does not bring it back; adding the pair by name does. Only a pair that is still
+proposed can be removed. If one pair cannot be removed, none is. The assistant has this as the
+tool `remove_pairs`, for an alignment it made itself.
 
 An alignment keeps at least one pair. To take a whole one away, delete it:
 
@@ -1021,8 +1022,8 @@ Nothing was asked and nothing was kept.
 - **Part by part into one alignment.** Take the parts from `alignment parts`, one after the
   other, with `--source-part N` and the same `--alignment ID`. A part takes at most 40 requests.
   What the alignment has already stays: a pair you rejected does not come back, and where it has
-  another partner for a thing, the new pair is not kept but named. A pair you *removed* does
-  come back if its part is matched again.
+  another partner for a thing, the new pair is not kept but named. A pair you removed stays
+  away too.
 - **What is printed** are the counts, and then only what to look at: the pairs the model is not
   sure of, each with its number for `alignment remove`, and those that lost their partner. All
   pairs are in `alignment show`.

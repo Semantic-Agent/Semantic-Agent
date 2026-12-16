@@ -534,6 +534,29 @@ def test_a_rejected_pair_does_not_come_back(project: Workspace, model: Knowing) 
     assert after.pairs == rejected
 
 
+def test_a_removed_pair_does_not_come_back_and_takes_no_partner_from_another(
+    project: Workspace, model: Knowing
+) -> None:
+    # Both choose Potsherds. Amphore is sure of it, so it has the partner.
+    model.known["Amphore"] = ("Potsherds", "same", True)
+    model.known["Potsherd"] = ("Potsherds", "same", False)
+    match(project)
+    (alignment,) = alignments(project)
+    assert "Amphore = Potsherds" in pairs(alignment)
+    at = ["--project", str(project.root)]
+    wrong = ["Amphore=Potsherds", "Bowl=Bowl"]
+    runner.invoke(app, ["alignment", "remove", alignment.id, *wrong, *at])
+
+    output = match(project, "--alignment", alignment.id)
+
+    (after,) = alignments(project)
+    assert "Amphore = Potsherds" not in pairs(after)
+    assert "Bowl = Bowl" not in pairs(after)
+    assert "Potsherd = Potsherds" in pairs(after)
+    assert "Not kept, since they were removed from the alignment before:" in output
+    assert "  Amphore = Potsherds" in output.splitlines()
+
+
 # ----- what is refused -------------------------------------------------------------------------
 
 

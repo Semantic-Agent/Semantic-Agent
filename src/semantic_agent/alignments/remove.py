@@ -1,9 +1,13 @@
 """Take pairs out of an alignment, or delete a whole one.
 
 Removing is for a slip: a pair that should not have been written down. It
-leaves nothing in the alignment, so it is allowed only for a pair that is
-still "proposed". What somebody has decided about (accepted or rejected)
-is a record and stays.
+is allowed only for a pair that is still "proposed". What somebody has
+decided about (accepted or rejected) is a record and stays.
+
+The alignment remembers which pairs were removed (``Alignment.removed``). A
+run that matches the same part again would find them again, and leaves them
+out (``grouped.py``). Adding one by name still works, and takes it off the
+list.
 
 ``remove_from_alignment`` takes pairs out. A pair is named by the number
 that ``alignment show`` gives it, or by its two things, as
@@ -26,10 +30,11 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 from semantic_agent.alignments.make import pair_in_short
-from semantic_agent.alignments.model import Alignment, AlignmentError, Pair
+from semantic_agent.alignments.model import Alignment, AlignmentError, Pair, RemovedPair
 from semantic_agent.alignments.show import as_it_is_now
 from semantic_agent.alignments.store import AlignmentStore
 from semantic_agent.lock import project_lock
@@ -59,13 +64,18 @@ class Removed:
 
 
 def remove_from_alignment(
-    workspace: Workspace, alignment_id: str, named: Sequence[int | str], *, only_of: str = ""
+    workspace: Workspace,
+    alignment_id: str,
+    named: Sequence[int | str],
+    *,
+    removed_by: str,
+    only_of: str = "",
 ) -> Removed:
     """Take the pairs that are named out of an alignment of the project.
 
     Each of ``named`` is a pair's number, such as ``2`` or ``"2"``, or its
     two things, such as ``"Paper=Contribution"``. A pair that is named
-    twice is removed once.
+    twice is removed once. ``removed_by`` is who removes them, for the record.
 
     ``only_of`` names who must have made the alignment: an agent removes
     from its own only. Empty for a person, who may remove from any.
@@ -140,7 +150,20 @@ def remove_from_alignment(
         removed = tuple((number, pair) for number, pair in numbered if number in numbers)
         left = tuple(pair for number, pair in numbered if number not in numbers)
         # `model_copy(update=...)` makes a copy with one field replaced.
-        alignment = alignment.model_copy(update={"pairs": left})
+        now = datetime.now(UTC)
+        remembered = tuple(
+            RemovedPair(
+                source=pair.source,
+                target=pair.target,
+                relation=pair.relation,
+                removed_by=removed_by,
+                removed_at=now,
+            )
+            for _number, pair in removed
+        )
+        alignment = alignment.model_copy(
+            update={"pairs": left, "removed": (*alignment.removed, *remembered)}
+        )
         store.save(alignment)
 
     log.debug(

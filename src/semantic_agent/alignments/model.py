@@ -123,6 +123,18 @@ class Pair(BaseModel):
     decided_at: datetime | None = None
 
 
+class RemovedPair(BaseModel):
+    """A pair that was taken out of an alignment, remembered so that no run brings it back."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    source: str  # the IRIs of its two things
+    target: str
+    relation: Relation = "same"
+    removed_by: str  # a person, or an agent and its run
+    removed_at: datetime
+
+
 class Alignment(BaseModel):
     """Pairs between two ontologies of a project."""
 
@@ -157,6 +169,10 @@ class Alignment(BaseModel):
     target_part: str = ""
 
     pairs: tuple[Pair, ...] = ()
+
+    # The pairs that were taken out of it (``remove.py``). Matching again
+    # leaves them out; whoever adds one by name takes it off this list.
+    removed: tuple[RemovedPair, ...] = ()
 
     def part_of(self, side: Literal["source", "target"]) -> str:
         """Say which part of an ontology the alignment is for; "" for the whole.

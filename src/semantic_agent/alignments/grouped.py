@@ -25,6 +25,10 @@ thing in each request (``judging.py``).
 6. *One partner each.* Where two things chose the same partner as the same,
    the stronger pair keeps it; the other is named in the result.
 
+A pair that was removed from the alignment before (``remove.py``) is left
+out, and named. It is taken out before step 6, so that it takes no partner
+from another thing.
+
 **Why two rounds.** With everything in full, a question about ten things
 holds some forty descriptions. The first round is short and easy, and the
 decision is made on few candidates with their full text.
@@ -72,6 +76,7 @@ from semantic_agent.alignments.model import (
     USUAL_GROUP_SIZE,
     confidence_of,
 )
+from semantic_agent.alignments.store import AlignmentStore
 from semantic_agent.ontology.card import card_of
 from semantic_agent.ontology.hierarchy import hierarchy_of
 from semantic_agent.ontology.records import short_name
@@ -499,6 +504,9 @@ class Grouped:
     # Pairs that were not kept, since the alignment had another partner for
     # one of the two before: each with that pair.
     taken: tuple[tuple[NewPair, Pair], ...]
+    # Pairs that were found and not kept, since they were removed from the
+    # alignment before.
+    removed_before: tuple[NewPair, ...]
 
 
 class _Asker:
@@ -610,8 +618,22 @@ def match_in_groups(
     # The hierarchies are made once: every card asks them.
     hierarchies = (hierarchy_of(plan.asking), hierarchy_of(plan.asked_in))
 
+    # Pairs that somebody took out of the alignment do not come back.
+    removed: set[tuple[str, str]] = set()
+    if alignment_id is not None:
+        there = AlignmentStore(workspace.alignments_dir).get(alignment_id)
+        removed = {(pair.source, pair.target) for pair in there.removed}
+    left_out_again: list[Chosen] = []
+
+    def without_the_removed(found: Sequence[Chosen]) -> list[Chosen]:
+        stay: list[Chosen] = []
+        for one in found:
+            pair = _as_pair(plan, one)
+            (left_out_again if (pair.source, pair.target) in removed else stay).append(one)
+        return stay
+
     # What is clear is kept before anything is asked.
-    chosen = [_an_easy_one(plan, thing) for thing in plan.easy]
+    chosen = without_the_removed([_an_easy_one(plan, thing) for thing in plan.easy])
     alignment, taken = _keep(workspace, plan, chosen, same_only, alignment_id, asked_by)
     if alignment is not None and when_kept is not None:
         when_kept(alignment)
@@ -649,7 +671,7 @@ def match_in_groups(
             second_round += 1
             decided += len(now)
             with_none += len(now) - len(decisions)
-            chosen += decisions
+            chosen += without_the_removed(decisions)
             alignment, taken = _keep(
                 workspace,
                 plan,
@@ -683,12 +705,13 @@ def match_in_groups(
         pairs=tuple(pair for pair in pairs if (pair.source, pair.target) not in not_there),
         lost=tuple(lost),
         taken=tuple(taken),
+        removed_before=tuple(_as_pair(plan, one) for one in left_out_again),
     )
     # Requests were made and records written: at the less detailed level.
     log.debug(
         "grouped '%s' with '%s' with the model '%s': %d question(s) in the first round and %d in "
         "the second, %d of them new, %d answer(s) kept already; %d pair(s), %d with none, %d "
-        "lost to a stronger pair, %d whose partner was taken before; %s",
+        "lost to a stronger pair, %d whose partner was taken before, %d removed before; %s",
         plan.source,
         plan.target,
         model,
@@ -700,6 +723,7 @@ def match_in_groups(
         with_none,
         len(lost),
         len(taken),
+        len(left_out_again),
         f"kept in {alignment.id}" if alignment is not None else "nothing was kept",
     )
     if found.not_reached:
@@ -855,6 +879,19 @@ _SEEN_FROM_THE_OTHER: dict[Relation, Relation] = {
 }
 
 
+def _as_pair(plan: Plan, one: Chosen) -> NewPair:
+    """Make a pair of what was chosen, in the direction the caller named."""
+
+    return NewPair(
+        source=one.partner if plan.turned else one.thing,
+        target=one.thing if plan.turned else one.partner,
+        relation=_SEEN_FROM_THE_OTHER[one.relation] if plan.turned else one.relation,
+        found_by=one.found_by,
+        based_on=one.judgment,
+        reason=one.reason,
+    )
+
+
 def _one_partner_each(
     plan: Plan, chosen: Sequence[Chosen], same_only: bool
 ) -> tuple[list[NewPair], list[tuple[NewPair, NewPair]]]:
@@ -864,16 +901,6 @@ def _one_partner_each(
     pair has the higher confidence, and of two with the same the one that is
     written more alike. Narrower and broader pairs do not compete.
     """
-
-    def as_pair(one: Chosen) -> NewPair:
-        return NewPair(
-            source=one.partner if plan.turned else one.thing,
-            target=one.thing if plan.turned else one.partner,
-            relation=_SEEN_FROM_THE_OTHER[one.relation] if plan.turned else one.relation,
-            found_by=one.found_by,
-            based_on=one.judgment,
-            reason=one.reason,
-        )
 
     wanted = [one for one in chosen if one.relation == "same" or not same_only]
     strongest: dict[str, Chosen] = {}
@@ -890,9 +917,9 @@ def _one_partner_each(
     pairs, lost = [], []
     for one in wanted:
         if one.relation == "same" and strongest[one.partner] is not one:
-            lost.append((as_pair(one), as_pair(strongest[one.partner])))
+            lost.append((_as_pair(plan, one), _as_pair(plan, strongest[one.partner])))
         else:
-            pairs.append(as_pair(one))
+            pairs.append(_as_pair(plan, one))
     return pairs, lost
 
 

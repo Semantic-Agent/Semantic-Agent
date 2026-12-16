@@ -705,14 +705,16 @@ def alignment_remove(
 ) -> None:
     """Take pairs out of an alignment.
 
-    Only a pair that is still proposed can be removed, and nothing of it
-    stays in the alignment. If one pair cannot be removed, none is. The
+    Only a pair that is still proposed can be removed. The alignment
+    remembers it ('alignment show ID --full'), so that matching again does not
+    bring it back; 'alignment add' does. If one pair cannot be removed, none is. The
     pairs after a removed one move up, so their numbers change. The last
     pair stays: 'alignment delete' takes the whole alignment away.
     """
 
     # The work is the tool's (see tools/alignment_tools.py).
-    run_tool(load_workspace(workspace), "remove_pairs", alignment=alignment, pairs=pairs)
+    ws = load_workspace(workspace)
+    run_tool_as(person_name(ws, None), ws, "remove_pairs", alignment=alignment, pairs=pairs)
 
 
 @alignment_app.command("delete")

@@ -189,6 +189,25 @@ def test_a_removed_pair_can_be_added_again_with_another_relation(project: Worksp
     assert the_only(project).pairs[-1].relation == "narrower"
 
 
+def test_a_removed_pair_is_remembered_with_who_removed_it_until_it_is_added_again(
+    project: Workspace,
+) -> None:
+    id_ = an_alignment(project)
+    at = ["--project", str(project.root)]
+    remove(project, id_, "Paper=Contribution", "Review=Report")
+
+    short = runner.invoke(app, ["alignment", "show", id_, *at]).output
+    full = runner.invoke(app, ["alignment", "show", id_, "--full", *at]).output
+    runner.invoke(app, ["alignment", "add", id_, "Review=Report", *at])
+
+    assert "Removed" not in short
+    assert "Removed, and left out when it is matched again:" in full
+    assert "    Paper = Contribution  by run 1, " in full
+    # The one that was added by name is off the list; the other stays on it.
+    (still,) = the_only(project).removed
+    assert still.source == CMT + "Paper"
+
+
 def test_a_pair_can_be_removed_when_its_ontology_has_left_the_project(project: Workspace) -> None:
     id_ = an_alignment(project)
     at = ["--project", str(project.root)]

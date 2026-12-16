@@ -228,4 +228,14 @@ def alignment_as_text(workspace: Workspace, alignment: Alignment, *, full: bool 
             if pair.status != "proposed" and pair.decided_at is not None:
                 decided = pair.decided_at.strftime("%Y-%m-%d %H:%M")
                 lines.append(f"{indent}{pair.status} by {pair.decided_by}, {decided}")
+
+    # What was taken out of it: matching again leaves these out.
+    if full and alignment.removed:
+        lines += ["", "  Removed, and left out when it is matched again:"]
+        for one in alignment.removed:
+            when = one.removed_at.strftime("%Y-%m-%d %H:%M")
+            lines.append(
+                f"    {name_in(first, one.source)} {SIGN_OF[one.relation]} "
+                f"{name_in(second, one.target)}  by {one.removed_by}, {when}"
+            )
     return "\n".join(lines)
