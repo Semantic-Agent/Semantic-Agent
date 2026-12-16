@@ -21,7 +21,9 @@ it. That is what every kind of model the program can reach already does
 (``provider.py``), so a judgment needs no code of its own in any of them.
 The call is checked by the program: its form, and whatever else the caller
 wants checked (that a number names a candidate that was shown, say). An
-answer that fails is sent back with what is wrong, at most twice.
+answer that fails is sent back with what is wrong, at most twice. One slip is
+put right here and not sent back, since asking again costs a request: a list
+that a model wrote as a text, ``"[1, 2]"`` in place of ``[1, 2]``.
 
 **An answer is kept, and given again.** A judgment's id is a fingerprint of
 the model, its effort, the instructions, the question and the form of the
@@ -59,6 +61,7 @@ import hashlib
 import json
 import logging
 import re
+from copy import deepcopy
 from datetime import UTC, datetime
 from time import monotonic
 from typing import TYPE_CHECKING, Any
@@ -345,17 +348,89 @@ def _read[T: BaseModel](
     if len(reply.calls) != 1 or reply.calls[0].name != ANSWER:
         return None, f"Answer with one call of the tool `{ANSWER}`, and nothing else."
 
+    arguments = reply.calls[0].arguments
     try:
         # pydantic checks the arguments against the form of the answer.
-        answer = form.model_validate(reply.calls[0].arguments)
-    except ValidationError as error:
+        answer = form.model_validate(arguments)
+    except ValidationError as first_error:
+        # Was a list, or an object, written as a text? Then it is read as
+        # what it is, and checked once more.
+        error = first_error
+        read = _with_texts_read(arguments, first_error)
+        if read is not None:
+            try:
+                return _checked(form.model_validate(read), check)
+            except ValidationError as second_error:
+                error = second_error
+        # What came in place of what was wanted: its kind and its size, so
+        # that the log says what to look for, and not what the model wrote.
+        for problem in error.errors():
+            log.debug(
+                "an answer does not have the right form: '%s' came as %s",
+                ".".join(str(part) for part in problem["loc"]) or "answer",
+                _kind_in_words(problem["input"]),
+            )
         problems = "; ".join(
             f"{'.'.join(str(part) for part in problem['loc']) or 'answer'}: {problem['msg']}"
             for problem in error.errors()
         )
         return None, f"Your answer does not have the right form ({problems}). Call `{ANSWER}`."
 
+    return _checked(answer, check)
+
+
+def _checked[T: BaseModel](
+    answer: T, check: Callable[[T], str | None] | None
+) -> tuple[T | None, str]:
+    """Let the caller's own check look at an answer of the right form."""
+
     problem = check(answer) if check is not None else None
     if problem is not None:
         return None, f"Your answer was not accepted: {problem} Call `{ANSWER}`."
     return answer, ""
+
+
+def _with_texts_read(arguments: dict[str, Any], error: ValidationError) -> dict[str, Any] | None:
+    """Return the arguments with every list or object that came as a text read as what it is.
+
+    Only the places that pydantic complained about are looked at, so a text
+    that was asked for as a text stays one. None if there is nothing to put
+    right, or a text there cannot be read as JSON.
+    """
+
+    places = [
+        problem["loc"]
+        for problem in error.errors()
+        if problem["type"] in ("list_type", "model_type", "dict_type")
+        and isinstance(problem["input"], str)
+    ]
+    if not places:
+        return None
+    # (A copy: the record of the conversation keeps what the model sent.)
+    read = deepcopy(arguments)
+    for place in places:
+        *way, last = place
+        holder: Any = read
+        for step in way:
+            holder = holder[step]
+        try:
+            holder[last] = json.loads(holder[last])
+        except ValueError:
+            return None
+        log.debug(
+            "an answer had '%s' as a text; it was read as the list or object it is",
+            ".".join(str(part) for part in place),
+        )
+    return read
+
+
+def _kind_in_words(value: object) -> str:
+    """Say what kind of value came, and how large it is, without saying what is in it."""
+
+    if isinstance(value, str):
+        return f"a text of {len(value)} characters"
+    if isinstance(value, dict):
+        return "an object with " + (", ".join(f"'{key}'" for key in value) or "nothing in it")
+    if isinstance(value, list):
+        return f"a list of {len(value)}"
+    return "nothing" if value is None else f"a value of the type {type(value).__name__}"

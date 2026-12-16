@@ -9,7 +9,7 @@ A scripted model stands in for a real one.
 from pathlib import Path
 
 import pytest
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from semantic_agent.agents.judge import (
     ANSWER,
@@ -156,6 +156,86 @@ def test_an_answer_of_the_wrong_form_is_sent_back(tmp_path: Path) -> None:
     assert not back.ok
     assert back.text.startswith("Your answer does not have the right form (")
     assert "reason: Field required" in back.text
+
+
+class Numbers(BaseModel):
+    """An answer with a list in it, and a text."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    numbers: list[int]
+    reason: str
+
+
+def ask_for_numbers(
+    model: ScriptedProvider, folder: Path, **more: object
+) -> tuple[Numbers, Judgment, bool]:
+    return judge(
+        model,
+        "Be brief.",
+        "Which numbers?",
+        Numbers,
+        store=JudgmentStore(folder),
+        model="scripted",
+        effort=None,
+        asked_by="a test",
+        **more,  # type: ignore[arg-type]
+    )
+
+
+def test_a_list_that_came_as_a_text_is_read_and_not_asked_for_again(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    model = ScriptedProvider([calls((ANSWER, {"numbers": "[1, 2]", "reason": "[3]"}))])
+
+    with caplog.at_level("DEBUG", logger="semantic_agent"):
+        answer, judgment, _kept = ask_for_numbers(model, tmp_path)
+
+    assert answer.numbers == [1, 2]
+    # What was asked for as a text stays a text, whatever it looks like.
+    assert answer.reason == "[3]"
+    assert judgment.tries == 1
+    assert judgment.answer == {"numbers": [1, 2], "reason": "[3]"}
+    assert "an answer had 'numbers' as a text; it was read as the list" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("numbers", "kind"),
+    [
+        pytest.param("one and two", "a text of 11 characters", id="a text that is no list"),
+        pytest.param('["a secret"]', "a text of 8 characters", id="a list of the wrong things"),
+        pytest.param({"item": [1]}, "an object with 'item'", id="an object"),
+    ],
+)
+def test_what_cannot_be_read_is_sent_back_and_the_log_says_what_kind_it_was(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, numbers: object, kind: str
+) -> None:
+    wrong = calls((ANSWER, {"numbers": numbers, "reason": "-"}))
+    right = calls((ANSWER, {"numbers": [1], "reason": "-"}))
+
+    with caplog.at_level("DEBUG", logger="semantic_agent"):
+        _answer, judgment, _kept = ask_for_numbers(ScriptedProvider([wrong, right]), tmp_path)
+
+    assert judgment.tries == 2
+    assert f"came as {kind}" in caplog.text
+    assert "a secret" not in caplog.text
+
+
+def test_a_list_that_came_as_a_text_is_still_checked_by_the_caller(tmp_path: Path) -> None:
+    model = ScriptedProvider(
+        [
+            calls((ANSWER, {"numbers": "[9]", "reason": "-"})),
+            calls((ANSWER, {"numbers": "[1]", "reason": "-"})),
+        ]
+    )
+
+    def no_nine(answer: Numbers) -> str | None:
+        return "Not 9." if 9 in answer.numbers else None
+
+    answer, judgment, _kept = ask_for_numbers(model, tmp_path, check=no_nine)
+
+    assert answer.numbers == [1]
+    assert judgment.tries == 2
 
 
 def test_words_in_place_of_the_tool_are_sent_back(tmp_path: Path) -> None:
