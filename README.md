@@ -11,7 +11,7 @@ model is recorded, so you can read later what it looked at and why it decided as
 It works with Claude, with models at OpenAI, and with a model on a server of your own, such as
 vLLM. Much of it needs no model at all.
 
-This is an early version (0.1.0): commands and file formats may still change.
+This is a beta (0.1.0b1): commands and file formats may still change.
 
 ## What you can do with it
 

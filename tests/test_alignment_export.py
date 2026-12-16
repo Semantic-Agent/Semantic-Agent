@@ -22,6 +22,7 @@ import pytest
 from mcp import Client
 from typer.testing import CliRunner
 
+from semantic_agent import __version__
 from semantic_agent.alignments import (
     BY_AN_AGENT,
     Alignment,
@@ -223,7 +224,7 @@ def test_the_sssom_table_of_a_small_alignment_letter_by_letter(tmp_path: Path) -
         "#subject_type: owl class\n"
         "#object_type: owl class\n"
         "#mapping_tool: semantic-agent\n"
-        "#mapping_tool_version: 0.1.0\n"
+        f"#mapping_tool_version: {__version__}\n"
         f"#mapping_date: {day}\n"
         "subject_id\tsubject_label\tpredicate_id\tobject_id\tobject_label\t"
         "mapping_justification\tconfidence\n"
