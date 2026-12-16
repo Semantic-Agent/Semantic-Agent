@@ -80,6 +80,8 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
     from pathlib import Path
 
+    from pydantic_core import ErrorDetails
+
     from semantic_agent.agents.provider import Provider, Reply
 
 # What this file writes down in debug mode (see debug.py).
@@ -91,6 +93,10 @@ ANSWER = "answer"
 # How often the model is asked in one judgment: once, and twice more if its
 # answer does not have the right form.
 TRIES = 3
+
+# How often texts are read as lists or objects in one answer, the one inside
+# the other: a list that is a text, with lists in it that are texts again.
+_TEXTS_IN_TEXTS = 3
 
 # The form of a judgment's id: "j-" and ten characters of a fingerprint.
 # An id becomes a file name, so the store looks up nothing of another form.
@@ -366,34 +372,29 @@ def _read[T: BaseModel](
         return None, f"Answer with one call of the tool `{ANSWER}`, and nothing else."
 
     arguments = reply.calls[0].arguments
-    try:
-        # pydantic checks the arguments against the form of the answer.
-        answer = form.model_validate(arguments)
-    except ValidationError as first_error:
-        # Was a list, or an object, written as a text? Then it is read as
-        # what it is, and checked once more.
-        error = first_error
-        read = _with_texts_read(arguments, first_error)
-        if read is not None:
-            try:
-                return _checked(form.model_validate(read), check)
-            except ValidationError as second_error:
-                error = second_error
-        # What came in place of what was wanted: its kind and its size, so
-        # that the log says what to look for, and not what the model wrote.
-        for problem in error.errors():
-            log.debug(
-                "an answer does not have the right form: '%s' came as %s",
-                ".".join(str(part) for part in problem["loc"]) or "answer",
-                _kind_in_words(problem["input"]),
-            )
-        problems = "; ".join(
-            f"{'.'.join(str(part) for part in problem['loc']) or 'answer'}: {problem['msg']}"
-            for problem in error.errors()
-        )
-        return None, f"Your answer does not have the right form ({problems}). Call `{ANSWER}`."
+    for _ in range(_TEXTS_IN_TEXTS):
+        try:
+            # pydantic checks the arguments against the form of the answer.
+            return _checked(form.model_validate(arguments), check)
+        except ValidationError as error:
+            wrong = error.errors()
+            # Was a list, or an object, written as a text? Then it is read as
+            # what it is, and checked once more: there can be another in it.
+            read = _with_texts_read(arguments, wrong)
+            if read is None:
+                break
+            arguments = read
 
-    return _checked(answer, check)
+    # What came in place of what was wanted: its kind and its size, so that
+    # the log says what to look for, and not what the model wrote.
+    for one in wrong:
+        log.debug(
+            "an answer does not have the right form: %s came as %s",
+            _place_in_words(one),
+            _kind_in_words(one["input"]),
+        )
+    problems = "; ".join(f"{_place_in_words(one)}: {one['msg']}" for one in wrong)
+    return None, f"Your answer does not have the right form ({problems}). Call `{ANSWER}`."
 
 
 def _checked[T: BaseModel](
@@ -407,17 +408,19 @@ def _checked[T: BaseModel](
     return answer, ""
 
 
-def _with_texts_read(arguments: dict[str, Any], error: ValidationError) -> dict[str, Any] | None:
+def _with_texts_read(
+    arguments: dict[str, Any], wrong: Sequence[ErrorDetails]
+) -> dict[str, Any] | None:
     """Return the arguments with every list or object that came as a text read as what it is.
 
-    Only the places that pydantic complained about are looked at, so a text
-    that was asked for as a text stays one. None if there is nothing to put
+    Only the places that pydantic complained about are looked at (``wrong``),
+    so a text that was asked for as a text stays one. None if there is nothing to put
     right, or a text there cannot be read as JSON.
     """
 
     places = [
         problem["loc"]
-        for problem in error.errors()
+        for problem in wrong
         if problem["type"] in ("list_type", "model_type", "dict_type")
         and isinstance(problem["input"], str)
     ]
@@ -432,7 +435,8 @@ def _with_texts_read(arguments: dict[str, Any], error: ValidationError) -> dict[
             holder = holder[step]
         try:
             holder[last] = json.loads(holder[last])
-        except ValueError:
+        except (ValueError, RecursionError):
+            # (The second: thousands of brackets, each inside the one before.)
             return None
         log.debug(
             "an answer had '%s' as a text; it was read as the list or object it is",
@@ -441,13 +445,27 @@ def _with_texts_read(arguments: dict[str, Any], error: ValidationError) -> dict[
     return read
 
 
+def _place_in_words(wrong: ErrorDetails) -> str:
+    """Name the place in an answer where something is wrong: ``things.0.candidates``.
+
+    The names are those of the form. One that the model made up is not given:
+    this goes into the log, and it can be any words of the model's.
+    """
+
+    place = wrong["loc"]
+    if wrong["type"] == "extra_forbidden":
+        holder = ".".join(str(part) for part in place[:-1]) or "the answer"
+        return f"a field in {holder} that was not asked for"
+    return ".".join(str(part) for part in place) or "the answer"
+
+
 def _kind_in_words(value: object) -> str:
     """Say what kind of value came, and how large it is, without saying what is in it."""
 
     if isinstance(value, str):
         return f"a text of {len(value)} characters"
     if isinstance(value, dict):
-        return "an object with " + (", ".join(f"'{key}'" for key in value) or "nothing in it")
+        return f"an object with {len(value)} field(s)"
     if isinstance(value, list):
         return f"a list of {len(value)}"
     return "nothing" if value is None else f"a value of the type {type(value).__name__}"

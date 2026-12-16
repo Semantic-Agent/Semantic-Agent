@@ -204,7 +204,8 @@ def test_a_list_that_came_as_a_text_is_read_and_not_asked_for_again(
     [
         pytest.param("one and two", "a text of 11 characters", id="a text that is no list"),
         pytest.param('["a secret"]', "a text of 8 characters", id="a list of the wrong things"),
-        pytest.param({"item": [1]}, "an object with 'item'", id="an object"),
+        pytest.param({"item": [1]}, "an object with 1 field(s)", id="an object"),
+        pytest.param("[" * 100_000, "a text of 100000 characters", id="brackets without end"),
     ],
 )
 def test_what_cannot_be_read_is_sent_back_and_the_log_says_what_kind_it_was(
@@ -219,6 +220,55 @@ def test_what_cannot_be_read_is_sent_back_and_the_log_says_what_kind_it_was(
     assert judgment.tries == 2
     assert f"came as {kind}" in caplog.text
     assert "a secret" not in caplog.text
+
+
+class Groups(BaseModel):
+    """An answer with lists in a list."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    groups: list[Numbers]
+
+
+def test_a_list_as_a_text_inside_another_is_read_too(tmp_path: Path) -> None:
+    inner = '[{"numbers": "[1, 2]", "reason": "-"}]'
+    sent = {"groups": inner}
+    model = ScriptedProvider([calls((ANSWER, sent))])
+
+    answer, judgment, _kept = judge(
+        model,
+        "Be brief.",
+        "Which groups?",
+        Groups,
+        store=JudgmentStore(tmp_path),
+        model="scripted",
+        effort=None,
+        asked_by="a test",
+    )
+
+    assert answer.groups[0].numbers == [1, 2]
+    assert judgment.tries == 1
+    # What the model sent stays as it was: the conversation goes on with it.
+    assert sent == {"groups": inner}
+
+
+def test_names_that_a_model_made_up_are_not_in_the_log(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    made_up = {"numbers": [1], "reason": "-", "I think that Ann": "is ill"}
+    model = ScriptedProvider(
+        [calls((ANSWER, made_up)), calls((ANSWER, {"numbers": [1], "reason": "-"}))]
+    )
+
+    with caplog.at_level("DEBUG", logger="semantic_agent"):
+        ask_for_numbers(model, tmp_path)
+
+    assert "a field in the answer that was not asked for came as a text of 6 characters" in (
+        caplog.text
+    )
+    assert "Ann" not in caplog.text
+    (back,) = model.sent[1].answers
+    assert "a field in the answer that was not asked for" in back.text
 
 
 def test_a_list_that_came_as_a_text_is_still_checked_by_the_caller(tmp_path: Path) -> None:
