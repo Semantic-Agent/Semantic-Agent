@@ -28,6 +28,7 @@ from semantic_agent.endpoints import EndpointDriver, driver_for
 from semantic_agent.endpoints import oxigraph as oxigraph_module
 from semantic_agent.endpoints import process as process_module
 from semantic_agent.models_file import models_file_beside
+from semantic_agent.ontology.snapshot import forget_snapshots
 from semantic_agent.system import HOME_VARIABLE
 from semantic_agent.workspace import MANAGED_HOST, Workspace, manifest_path, write_manifest
 
@@ -123,6 +124,13 @@ def no_server_left_running() -> Iterator[None]:
         pytest.fail(
             "this test left a server running, which was stopped now:\n  " + "\n  ".join(left)
         )
+
+
+@pytest.fixture(autouse=True)
+def no_ontology_in_memory() -> None:
+    """Let every test begin as a program does that was just started: with nothing loaded."""
+
+    forget_snapshots()
 
 
 @pytest.fixture(autouse=True)

@@ -34,6 +34,7 @@ from semantic_agent.cli import app
 from semantic_agent.endpoints import EndpointDriver, EndpointError, driver_for
 from semantic_agent.endpoints.process import ManagedProcess
 from semantic_agent.lock import LockError, project_lock
+from semantic_agent.ontology.snapshot import forget_snapshots
 from semantic_agent.settings import ModelConfig
 from semantic_agent.workspace import Workspace, space_dir, write_manifest
 from standin import StandIn, claude_stream, openai_answer, responses_answer
@@ -716,6 +717,9 @@ def _debug(project: Path, *words: str, level: str = "--debug-all") -> str:
     detailed level, ``--debug`` for the less detailed one.
     """
 
+    # At the terminal each command is a program of its own, with no ontology
+    # in memory yet. Here they all run in one.
+    forget_snapshots()
     result = runner.invoke(app, [level, *words, "--project", str(project)])
     assert result.exit_code == 0, result.output
     return _newest_log(project / ".semantic-space" / "cache" / "logs")
