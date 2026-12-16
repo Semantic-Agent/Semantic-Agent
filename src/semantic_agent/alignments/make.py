@@ -36,6 +36,7 @@ from semantic_agent.alignments.model import (
     SIGN_OF,
     Alignment,
     AlignmentError,
+    LookedAt,
     Pair,
     Relation,
     alignment_id,
@@ -165,13 +166,15 @@ def keep_alignment(
     target_root: str = "",
     target_block: str = "",
     target_part: str = "",
+    looked_at: Sequence[LookedAt] = (),
 ) -> Alignment:
     """Check the pairs between two ontologies of the project, and keep them as an alignment.
 
     ``source`` and ``target`` are the names of the two ontologies. Every
     pair is kept as "proposed": a person decides on each later. The roots,
     blocks and parts say which part of each ontology the pairs were looked for
-    in, if not in the whole (see ``candidates.py``); they are recorded.
+    in, if not in the whole (see ``candidates.py``); they are recorded, and
+    so are the things that were ``looked_at`` and have no partner.
 
     Raises:
         ManifestError: if the project has no ontology of one of the names.
@@ -211,6 +214,7 @@ def keep_alignment(
         target_block=target_block,
         target_part=target_part,
         pairs=tuple(kept),
+        looked_at=_looked_at_together((), looked_at, kept),
     )
     # `model_copy(update=...)` makes a copy with one field replaced.
     alignment = alignment.model_copy(update={"id": alignment_id(alignment)})
@@ -381,6 +385,7 @@ def put_pairs_of_a_run(
     judgments: Collection[str],
     source_part: Part | None = None,
     target_part: Part | None = None,
+    looked_at: Sequence[LookedAt] = (),
 ) -> tuple[Alignment, list[tuple[NewPair, Pair]]]:
     """Bring the pairs of a run in an alignment up to what the run has found by now.
 
@@ -399,7 +404,9 @@ def put_pairs_of_a_run(
       of its two things. Those are returned, each with the pair that is there.
 
     The alignment then says that it is for the parts it was made for and for
-    ``source_part`` and ``target_part`` (None: the whole).
+    ``source_part`` and ``target_part`` (None: the whole). ``looked_at`` are
+    the things the run found no partner for; what it says of a thing takes
+    the place of what the alignment said of it before.
 
     Raises:
         AlignmentError: if the alignment cannot be read or written, or a
@@ -451,10 +458,37 @@ def put_pairs_of_a_run(
             **_parts_together(alignment, "source", source_part),
             **_parts_together(alignment, "target", target_part),
         }
-        after = alignment.model_copy(update={"pairs": tuple(together), **changes})
+        # A thing whose partner the alignment has in another pair was looked at
+        # too. (Of the two things of such a pair, one is in that other pair,
+        # and is left out again.)
+        looked_at = [
+            *looked_at,
+            *(
+                LookedAt(thing=iri, became="lost its partner")
+                for new, _ in taken
+                for iri in (new.source, new.target)
+            ),
+        ]
+        after = alignment.model_copy(
+            update={
+                "pairs": tuple(together),
+                "looked_at": _looked_at_together(alignment.looked_at, looked_at, together),
+                **changes,
+            }
+        )
         if after != alignment:
             store.save(after)
     return after, taken
+
+
+def _looked_at_together(
+    before: Sequence[LookedAt], now: Sequence[LookedAt], pairs: Sequence[Pair]
+) -> tuple[LookedAt, ...]:
+    """Join what was looked at before and now. What has a pair by now is left out."""
+
+    by_thing = {one.thing: one for one in (*before, *now)}
+    paired = {iri for pair in pairs for iri in (pair.source, pair.target)}
+    return tuple(one for iri, one in by_thing.items() if iri not in paired)
 
 
 def _parts_together(

@@ -315,8 +315,25 @@ def test_the_list_says_how_many_pairs_an_alignment_has_from_each_part(project: W
 def test_a_model_is_told_the_tool_to_go_on_with(project: Workspace) -> None:
     result = as_agent(project, "find_parts", source="finds", target="objects")
 
+    assert (
+        "call match_ontologies with source 'finds', target 'objects', method 'grouped' and "
+        "source_part set to its number." in result.text
+    )
     assert "call find_candidates with source 'finds', target 'objects'" in result.text
     assert "semantic-agent" not in result.text
+
+
+def test_a_model_is_told_the_call_in_the_order_in_which_it_named_the_two(
+    project: Workspace,
+) -> None:
+    # `finds` is cut all the same. The pairs are kept from objects to finds.
+    result = as_agent(project, "find_parts", source="objects", target="finds")
+
+    assert (
+        "To match one finds part with the whole of 'objects', call match_ontologies with source "
+        "'objects', target 'finds', method 'grouped' and target_part set to its number."
+        in result.text
+    )
 
 
 def test_two_ontologies_with_nothing_in_them_to_match(tmp_path: Path) -> None:

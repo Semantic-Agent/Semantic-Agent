@@ -19,7 +19,13 @@ from semantic_agent.tools.levels import COMMANDS_WITHOUT_A_TOOL
 # a person reads a file with their own programs, and in a chat they attach
 # one with /file. The two that write a file and change one: at the
 # terminal a person does that with their own programs.
-NO_COMMAND = {"show_cost", "read_file", "read_outside_file", "write_file", "edit_file"}
+NO_COMMAND = {
+    "show_cost",
+    "read_file",
+    "read_outside_file",
+    "write_file",
+    "edit_file",
+}
 
 
 def commands_of_the_program() -> dict[str, set[str]]:
@@ -133,9 +139,9 @@ def test_how_many_commands_are_in_each_place_today() -> None:
     # candidates" and "subsumption propose", each with its tool; and then
     # "subsumption superclasses", with its. "alignment add" came on 16
     # December, with its tool; then "alignment remove", with its, and
-    # "alignment delete", a person's alone; then "alignment parts", with its
-    # tool.)
-    assert len(commands_of_the_program()) == 66
-    assert len(of_a_tool) == 52
+    # "alignment delete", a person's alone; then "alignment parts" and
+    # "alignment missing", each with its tool.)
+    assert len(commands_of_the_program()) == 67
+    assert len(of_a_tool) == 53
     assert len(COMMANDS_WITHOUT_A_TOOL) == 14
-    assert len(of_a_tool) + len(COMMANDS_WITHOUT_A_TOOL) == 66
+    assert len(of_a_tool) + len(COMMANDS_WITHOUT_A_TOOL) == 67

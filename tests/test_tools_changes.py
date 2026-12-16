@@ -597,6 +597,8 @@ def arguments_for_every_tool(
         "remove_pairs": {"alignment": "a-0000000000", "pairs": [1]},
         "list_alignments": {},
         "show_alignment": {"alignment": "a-0000000000"},
+        # And none that something could be missing from (test_missing.py).
+        "find_missing": {"alignment": "a-0000000000"},
         # The two that find pairs need a second ontology too: with one
         # they only say so. With two they are run in test_candidates.py.
         "find_candidates": {"source": "library", "target": "library"},
@@ -710,13 +712,14 @@ def test_no_tool_decides_without_the_users_yes(
             "sync_memory",
             "endpoint_status",
             "show_cost",
-            # ... and the nine that need a second ontology, or an alignment.
+            # ... and the ten that need a second ontology, or an alignment.
             "save_alignment",
             "add_pairs",
             "remove_pairs",
             "show_alignment",
             "find_candidates",
             "find_parts",
+            "find_missing",
             "match_ontologies",
             "judge_candidates",
             "judge_pairs",

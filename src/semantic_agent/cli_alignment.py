@@ -17,6 +17,7 @@ the ``alignments/`` folder)::
     semantic-agent alignment delete ID          delete a whole one, after a question
     semantic-agent alignment list               the alignments of the project
     semantic-agent alignment show ID            one alignment with its pairs
+    semantic-agent alignment missing ID         what was not looked at, and what it may miss
     semantic-agent alignment export ID --to FILE   write one as a file for others
 
 A PAIR is written as two names with ``=`` between them, and a word after
@@ -779,6 +780,48 @@ def alignment_show(
 
     # The work is the tool's (see tools/alignment_tools.py).
     run_tool(ws, "show_alignment", alignment=alignment_id, full=full)
+
+
+@alignment_app.command("missing")
+def alignment_missing(
+    alignment_id: AlignmentId,
+    offset: Annotated[
+        int,
+        typer.Option(
+            "--offset", metavar="N", min=1, help="From which thing of the second look on."
+        ),
+    ] = 1,
+    limit: Annotated[
+        int,
+        typer.Option(
+            "--limit",
+            metavar="N",
+            min=1,
+            max=500,
+            help="How many things of the second look are shown.",
+        ),
+    ] = 100,
+    workspace: ProjectDir = None,
+) -> None:
+    """Say what an alignment is missing. No model is asked, and nothing is kept.
+
+    First: which classes and properties of the smaller ontology nobody has
+    looked at yet, by their parts (see 'alignment parts').
+
+    Then a second look, which does not go by names. Where two classes are
+    matched, the subclasses of the one that have no partner are listed with
+    the subclasses of the other that have none, and the same for their
+    superclasses. What you find there you add with 'alignment add'.
+    """
+
+    # The work is the tool's (see tools/alignment_tools.py).
+    run_tool(
+        load_workspace(workspace),
+        "find_missing",
+        alignment=alignment_id,
+        offset=offset,
+        limit=limit,
+    )
 
 
 @alignment_app.command("export")

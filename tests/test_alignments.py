@@ -594,6 +594,8 @@ def test_keeping_an_alignment_proposes_and_the_other_two_only_look() -> None:
     assert by_name.pop("match_ontologies").effect == "propose"
     # One lists the parts of a large ontology (test_parts.py).
     assert by_name.pop("find_parts").effect == "read"
+    # And one says what an alignment is missing (test_missing.py).
+    assert by_name.pop("find_missing").effect == "read"
     # And two ask a model and keep its answers: about the candidates of
     # every thing, and about the pairs a caller names (test_judging.py).
     assert by_name.pop("judge_candidates").effect == "write"

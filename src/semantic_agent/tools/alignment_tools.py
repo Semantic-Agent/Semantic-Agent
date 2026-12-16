@@ -1,10 +1,12 @@
 """Tools about alignments: find candidates, judge them, match, keep, list, show, write as a file.
 
 An alignment is a record of pairs between two ontologies of the project
-(see the ``alignments/`` folder). Eleven tools:
+(see the ``alignments/`` folder). Twelve tools:
 
 * ``find_parts``        cut the smaller of two ontologies into parts, with the work
                         in each (``alignments/parts.py``)
+* ``find_missing``      what an alignment is missing: what nobody looked at, and what
+                        stands beside its pairs (``alignments/missing.py``)
 * ``find_candidates``   for the things of one ontology, the things of another
                         that share words with them (``alignments/candidates.py``)
 * ``judge_candidates``  ask a model, thing by thing, which of the candidates
@@ -91,7 +93,7 @@ at all where nobody can be asked. It has no argument for the licence that
 an SSSOM table must name: that is the user's to set, in the settings.
 
 The terminal commands ``semantic-agent alignment parts``, ``alignment
-candidates``, ``alignment judge``, ``alignment match``, ``alignment save``,
+missing``, ``alignment candidates``, ``alignment judge``, ``alignment match``, ``alignment save``,
 ``alignment add``, ``alignment remove``, ``alignment list``, ``alignment
 show`` and ``alignment export`` run these tools and print what they give.
 ``alignment judge`` stands for two: with ``--with`` it runs ``judge_pairs``,
@@ -138,6 +140,12 @@ from semantic_agent.alignments.export import (
     write_export,
 )
 from semantic_agent.alignments.make import may_be_added_to
+from semantic_agent.alignments.missing import (
+    candidates_for,
+    missing_as_text,
+    second_look,
+    what_became_of,
+)
 from semantic_agent.alignments.model import USUAL_GROUP_SIZE
 from semantic_agent.alignments.parts import list_of_parts, list_of_parts_as_text, parts_of
 from semantic_agent.alignments.show import as_it_is_now
@@ -405,10 +413,14 @@ def find_parts(context: ToolContext, arguments: FindPartsArguments) -> str:
             "lie elsewhere."
         ),
         for_a_model=(
-            f"To work on one {cut} part, call find_candidates with source '{cut}', target "
-            f"'{other}', method 'letters' and source_part set to its number. Give target_part, "
-            f"the number of a {other} part, only to look there alone: partners that lie elsewhere "
-            "are then missed."
+            # In the order the caller named them: the pairs are kept in it.
+            f"To match one {cut} part with the whole of '{other}', call match_ontologies with "
+            f"source '{arguments.source}', target '{arguments.target}', method 'grouped' and "
+            f"{'source_part' if cut == arguments.source else 'target_part'} set to its number.\n"
+            f"To see only its candidates, call find_candidates with source '{cut}', target "
+            f"'{other}', method 'letters' and source_part set to its number.\n"
+            f"Name a {other} part too only to look there alone: partners that lie elsewhere are "
+            "then missed."
         ),
     )
     return f"{text}\n\n{how}"
@@ -1967,6 +1979,55 @@ def show_alignment(context: ToolContext, arguments: ShowAlignmentArguments) -> s
 
 
 # ---------------------------------------------------------------------------
+# find_missing
+# ---------------------------------------------------------------------------
+
+
+class FindMissingArguments(Arguments):
+    alignment: str = Field(description="The id of an alignment, such as a-3f9a1c0b72.")
+    offset: int = Field(
+        default=1,
+        ge=1,
+        description="From which thing of the second look on, counted from 1.",
+    )
+    limit: int = Field(
+        default=100, ge=1, le=500, description="How many things of the second look are shown."
+    )
+
+
+def find_missing(context: ToolContext, arguments: FindMissingArguments) -> str:
+    """Say what an alignment is missing: what was not looked at, and what stands beside its pairs.
+
+    Raises:
+        AlignmentError: if there is no such alignment.
+        ManifestError: if the project no longer has one of its ontologies.
+    """
+
+    from semantic_agent.agents.judge import JudgmentStore
+
+    workspace = context.workspace
+    alignment = AlignmentStore(workspace.alignments_dir).get(arguments.alignment)
+    first, second = the_two_ontologies(workspace, alignment.source, alignment.target)
+    became = what_became_of(
+        first,
+        second,
+        alignment.source,
+        alignment.target,
+        [alignment],
+        JudgmentStore(workspace.judgments_dir).all(),
+    )
+    beside = second_look(became, candidates_for(became))
+    next_one = arguments.offset + arguments.limit
+    go_on = context.words(
+        for_a_person=f"Use --offset {next_one} to go on.",
+        for_a_model=f"Use offset={next_one} to go on.",
+    )
+    return missing_as_text(
+        became, beside, offset=arguments.offset, limit=arguments.limit, go_on=go_on
+    )
+
+
+# ---------------------------------------------------------------------------
 # export_alignment
 # ---------------------------------------------------------------------------
 
@@ -2238,12 +2299,12 @@ TOOLS = [
             "asks a model about ten unclear things in one request, and keeps the pairs as "
             "they come; give 'alignment' to add to one you made before, and 'dry_run' to see "
             "first how many requests it takes. You are then told only the pairs to look at: "
-            "those the model is not sure of, and those that lost their partner. With "
-            "'source_root', 'source_block' or 'source_part', and 'target_root', 'target_block' "
-            "'source_root', 'source_block' or 'source_part', and 'target_root', "
-            "'target_block' or 'target_part', only a part of each ontology is matched, and the "
-            "alignment says so. You are told the id of the alignment, or that no pair was "
-            "found and nothing was kept."
+            "those the model is not sure of, and those that lost their partner. The smaller side "
+            "asks for its partners in the other: to match a part of the second ontology with the "
+            "whole first one, give only target_part. With 'source_root', 'source_block' or "
+            "'source_part', and 'target_root', 'target_block' or 'target_part', only a part of "
+            "each ontology is matched, and the alignment says so. You are told the id of the "
+            "alignment, or that no pair was found and nothing was kept."
         ),
         parameters=MatchOntologiesArguments,
         handler=match_ontologies,
@@ -2272,8 +2333,8 @@ TOOLS = [
             "Add pairs to an alignment that you made before in this run or chat, one pair or "
             "many at a time. Use it to build up a large alignment: match one part of the "
             "ontology, keep its pairs, go on with the next part. What was added stays, "
-            "whatever happens afterwards. Make the alignment with save_alignment, with the "
-            "pairs of the first part, and add the others to the id it gives you. Every pair "
+            "whatever happens afterwards. The alignment is one that save_alignment or "
+            "match_ontologies made for you, by the id it gave you. Every pair "
             "is kept as proposed. A pair that is there already is passed over. If one pair "
             "is not good, none of this call is added and you are told which."
         ),
@@ -2323,6 +2384,24 @@ TOOLS = [
         ),
         parameters=ShowAlignmentArguments,
         handler=show_alignment,
+    ),
+    Tool(
+        name="find_missing",
+        group="alignments",
+        effect="read",
+        command="alignment missing",
+        description=(
+            "Check at the end of a matching whether something is missing. First you are told "
+            "what became of every class and property of the smaller ontology, and which were "
+            "not looked at yet, by their parts. Then comes a second look that does not go by "
+            "names: where two things are matched, the subclasses of the one that have no "
+            "partner are named with the subclasses of the other that have none, and the same "
+            "for superclasses. Go through that list by meaning: 'hand digit' below 'hand' can be "
+            "'Finger' below 'Hand'. Most things in it have no partner. 'offset' and 'limit' give "
+            "a long list in pages. No model is asked and nothing is kept."
+        ),
+        parameters=FindMissingArguments,
+        handler=find_missing,
     ),
     Tool(
         name="export_alignment",

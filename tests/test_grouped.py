@@ -8,16 +8,14 @@ named. No real model is asked here: ``Knowing`` stands in for one. It reads
 the question and answers what a test says it knows.
 """
 
-import re
-from dataclasses import dataclass, field
 from pathlib import Path
 
 import pytest
 from typer.testing import CliRunner
 
+from knowing import Knowing, Known, the_model_is
 from semantic_agent.agents import AGENTS
 from semantic_agent.agents.judge import ANSWER, JudgmentStore
-from semantic_agent.agents.provider import ProviderError, Reply
 from semantic_agent.agents.scripted import ScriptedProvider, calls
 from semantic_agent.alignments import Alignment, AlignmentStore, parts
 from semantic_agent.alignments.grouped import LEAST_LIKE, plan_groups
@@ -67,73 +65,11 @@ OBJECTS = (
 """
 )
 
-# What the stand-in knows: for a thing, its partner, the relation, and
-# whether it is sure. A thing that is not here has no partner.
-Known = dict[str, tuple[str, str, bool]]
 KNOWN: Known = {
     "Shipwrecks": ("Shipwreck", "same", True),
     "Amphore": ("Amphora", "same", True),
     "Potsherd": ("Pottery", "narrower", False),
 }
-
-
-@dataclass
-class Knowing(ScriptedProvider):
-    """A stand-in for a model: it reads the question and answers what it knows."""
-
-    known: Known = field(default_factory=dict)
-    # After so many requests it cannot be reached any more; None: always there.
-    breaks_after: int | None = None
-
-    def questions(self, round_: int) -> list[str]:
-        """Return the questions it was sent in the first round, or in the second."""
-
-        begins = "THINGS\n" if round_ == 1 else "THING 1\n"
-        return [sent.text for sent in self.sent if sent.text.startswith(begins)]
-
-    def send(self, text: str = "", answers: object = (), on_text: object = None) -> Reply:
-        if self.breaks_after is not None and len(self.sent) >= self.breaks_after:
-            msg = "the model cannot be reached"
-            raise ProviderError(msg)
-        self.replies = [self._first(text) if text.startswith("THINGS\n") else self._second(text)]
-        return super().send(text)
-
-    def _first(self, text: str) -> Reply:
-        things, candidates = text.split("\nCANDIDATES\n")
-        names = re.findall(r"^\d+\. class (\w+)", candidates, re.M)
-        entries = []
-        for number, name in re.findall(r"^(\d+)\. class (\w+)", things, re.M):
-            partner = self.known.get(name, ("", "", True))[0]
-            left = [names.index(partner) + 1] if partner in names else []
-            entries.append({"thing": int(number), "candidates": left})
-        return calls((ANSWER, {"things": entries}))
-
-    def _second(self, text: str) -> Reply:
-        entries: list[dict[str, object]] = []
-        for block in text.split("\n\nTHING "):
-            name = re.search(r"^class (\w+)", block, re.M)
-            assert name is not None
-            candidates = re.findall(r"^\d+\. class (\w+)", block, re.M)
-            partner, relation, sure = self.known[name[1]]
-            entries.append(
-                {
-                    "thing": len(entries) + 1,
-                    "candidate": candidates.index(partner) + 1,
-                    "relation": relation,
-                    "sure": sure,
-                    "reason": f"{name[1]} is {partner}.",
-                }
-            )
-        return calls((ANSWER, {"things": entries}))
-
-
-def the_model_is(monkeypatch: pytest.MonkeyPatch, model: ScriptedProvider) -> ScriptedProvider:
-    """Let the run reach this stand-in in place of a real model."""
-
-    monkeypatch.setattr(
-        "semantic_agent.agents.providers.provider_for", lambda _config, *, report: model
-    )
-    return model
 
 
 def a_project(folder: Path, **ontologies: str) -> Workspace:
@@ -306,7 +242,7 @@ def test_where_nothing_is_found_no_alignment_is_kept(
 
     output = match(project, names=("one", "other"))
 
-    assert "There is no pair: no alignment was kept." in output
+    assert "There is no pair: no alignment was kept, so nothing records" in output
     assert alignments(project) == []
 
 
@@ -629,6 +565,25 @@ def test_an_answer_that_leaves_a_thing_out_is_sent_back(
     assert "Things 2, 3, 4 have no entry; every thing needs one." in told[0]
     assert "99 is none of them" in told[1]
     assert "4 with none" in output
+
+
+def test_requests_are_counted_and_not_only_answers(
+    project: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The first answer has to be sent back: two requests for one answer.
+    wrong = calls((ANSWER, {"things": "nothing to read"}))
+    none: list[dict[str, object]] = [{"thing": n, "candidates": []} for n in (1, 2)]
+    right = calls((ANSWER, {"things": none}))
+    the_model_is(monkeypatch, ScriptedProvider([wrong, right, right]))
+
+    stopped = match(project, "--group-size", "2", "--max-judgments", "2")
+    finished = match(project, "--group-size", "2")
+
+    # The limit is one on requests, so the second group was not asked about.
+    assert "1 answer in 2 requests, 0 of them kept already" in stopped
+    assert "the limit of 2 new judgments in one call was reached" in stopped
+    # Where each answer took one request, nothing is said of requests.
+    assert "2 answers, 1 of them kept already" in finished
 
 
 def test_another_chat_program_is_not_given_the_method(project: Workspace, model: Knowing) -> None:

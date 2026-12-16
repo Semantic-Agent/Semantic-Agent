@@ -118,8 +118,12 @@ def grouped_as_text(found: Grouped, *, go_on: str | None) -> str:
         for relation in ("same", "narrower", "broader")
     )
     not_sure = [pair for pair in found.pairs if pair.found_by == BY_A_JUDGMENT_NOT_SURE]
+    # Said only where it is more than one for each new answer.
+    new = answers - found.kept_already
+    again = f" in {found.requests} requests" if found.requests > new else ""
     counts = (
-        f"{_count(answers, 'answer', 'answers')}, {found.kept_already} of them kept already; "
+        f"{_count(answers, 'answer', 'answers')}{again}, {found.kept_already} of them kept "
+        f"already; "
         f"{_count(len(found.pairs), 'pair', 'pairs')} ({relations}), {len(not_sure)} of them not "
         f"sure; {found.with_none} with none"
     )
@@ -154,5 +158,8 @@ def grouped_as_text(found: Grouped, *, go_on: str | None) -> str:
         lines += [f"  {in_short(pair)}" for pair in found.removed_before]
     lines += _not_asked(plan)
     if found.alignment is None:
-        lines.append("There is no pair: no alignment was kept.")
+        lines.append(
+            "There is no pair: no alignment was kept, so nothing records that these were looked "
+            "at. Once there is an alignment, match them into it: what was answered costs nothing."
+        )
     return "\n".join(lines)

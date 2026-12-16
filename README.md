@@ -1073,6 +1073,31 @@ uv run semantic-agent alignment show a-3f9a1c0b72 --full
 It does not have `match_ontologies`: the pairs with equal names are marked `easy` in the
 candidates it reads, and it keeps one alignment of its own.
 
+### What is missing?
+
+```bash
+uv run semantic-agent alignment missing a-3f9a1c0b72
+```
+
+```
+Of the 2754 classes and properties of 'mouse', the smaller of the two: 940 clear, 507 matched, 12 in both, 1171 no partner, 1 lost its partner, 28 nothing like it, 95 not looked at yet.
+
+Not looked at yet: 95.
+  mouse part 4, 95 of its 200: skin, scalp, hair ...
+
+Second look: 141 of 'mouse' have no partner, but their superclass or a subclass has one. Beside that partner stand things of 'human' that have none either:
+  hand digit: Finger, Wrist  (below hand = Hand)
+```
+
+First it says which classes and properties of the smaller ontology nobody has looked at yet.
+Then comes a second look that does not go by names: where two classes are matched, the subclasses
+of the one that have no partner are listed with the subclasses of the other that have none, and
+the same for their superclasses. What you find there you add with `alignment add`. No model is
+asked. A long list comes in pages, with `--offset` and `--limit`.
+
+It knows what was looked at from the pairs, from `--method grouped`, and from the judgments that
+are kept (`alignment judge`, `--method judgments`).
+
 ### Writing an alignment as a file for others
 
 An alignment can be written in the two forms that other people and programs read. The

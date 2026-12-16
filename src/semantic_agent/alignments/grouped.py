@@ -74,6 +74,7 @@ from semantic_agent.alignments.model import (
     BY_EQUAL_NAMES,
     BY_GROUPS,
     USUAL_GROUP_SIZE,
+    LookedAt,
     confidence_of,
 )
 from semantic_agent.alignments.store import AlignmentStore
@@ -491,7 +492,10 @@ class Grouped:
     first_round: int  # how many questions of each round were answered
     second_round: int
     kept_already: int  # how many of those answers were kept from before
-    limit: int  # how many new judgments the call was allowed
+    # How many requests the others took: more than there are answers where
+    # one had to be sent back for its form.
+    requests: int
+    limit: int  # how many new requests the call was allowed
 
     with_none: int  # things that were asked about and have no partner
     not_reached: int  # things that the limit left undecided
@@ -530,7 +534,8 @@ class _Asker:
         self.asked_by = asked_by
         self.max_new = max_new
         self.anew = anew
-        self.new = 0  # how many requests were made
+        self.new = 0  # how many answers are new
+        self.requests = 0  # how many requests they took: an answer can be sent back
         self.kept_already = 0  # how many answers were there before
 
     def ask[T: BaseModel](
@@ -541,10 +546,14 @@ class _Asker:
         about: Sequence[str],
         check: Callable[[T], str | None],
     ) -> tuple[T, Judgment] | None:
-        """Ask one question; None if that would be one new judgment more than allowed."""
+        """Ask one question; None if the requests that are allowed are used up.
+
+        (The last question that is asked can take two requests more, if its
+        answer has to be sent back.)
+        """
 
         instructions = read_prompt(prompt)
-        if self.new >= self.max_new:
+        if self.requests >= self.max_new:
             known = judgment_id(
                 self.provider.model,
                 self.effort or "",
@@ -571,6 +580,7 @@ class _Asker:
             self.kept_already += 1
         else:
             self.new += 1
+            self.requests += record.tries
         return answer, record
 
 
@@ -634,7 +644,9 @@ def match_in_groups(
 
     # What is clear is kept before anything is asked.
     chosen = without_the_removed([_an_easy_one(plan, thing) for thing in plan.easy])
-    alignment, taken = _keep(workspace, plan, chosen, same_only, alignment_id, asked_by)
+    # And what was looked at and has no partner: first what is not asked about.
+    without = [LookedAt(thing=iri, became="nothing like it") for iri in plan.unlike]
+    alignment, taken = _keep(workspace, plan, chosen, same_only, alignment_id, asked_by, without)
     if alignment is not None and when_kept is not None:
         when_kept(alignment)
 
@@ -648,6 +660,12 @@ def match_in_groups(
             break
         left, judgment = answered
         first_round += 1
+        left_over = {thing.iri for thing, _ in left}
+        without += [
+            LookedAt(thing=thing.iri, became="no partner")
+            for thing in group
+            if thing.iri not in left_over
+        ]
         with_none += len(group) - len(left)
         decided += len(group) - len(left)
         waiting += left
@@ -671,6 +689,12 @@ def match_in_groups(
             second_round += 1
             decided += len(now)
             with_none += len(now) - len(decisions)
+            with_one = {one.thing for one in decisions}
+            without += [
+                LookedAt(thing=thing.iri, became="no partner")
+                for thing, _ in now
+                if thing.iri not in with_one
+            ]
             chosen += without_the_removed(decisions)
             alignment, taken = _keep(
                 workspace,
@@ -679,6 +703,7 @@ def match_in_groups(
                 same_only,
                 alignment.id if alignment is not None else alignment_id,
                 asked_by,
+                without,
             )
             if alignment is not None and when_kept is not None:
                 when_kept(alignment)
@@ -690,6 +715,12 @@ def match_in_groups(
         if stopped:
             break
 
+    # (The last group can have left nothing for the second round: what came
+    # of it is kept here.)
+    if alignment is not None:
+        alignment, taken = _keep(
+            workspace, plan, chosen, same_only, alignment.id, asked_by, without
+        )
     pairs, lost = _one_partner_each(plan, chosen, same_only)
     not_there = {(pair.source, pair.target) for pair, _ in taken}
     found = Grouped(
@@ -698,6 +729,7 @@ def match_in_groups(
         first_round=first_round,
         second_round=second_round,
         kept_already=asker.kept_already,
+        requests=asker.requests,
         limit=max_new,
         with_none=with_none,
         not_reached=plan.to_ask - decided,
@@ -710,7 +742,8 @@ def match_in_groups(
     # Requests were made and records written: at the less detailed level.
     log.debug(
         "grouped '%s' with '%s' with the model '%s': %d question(s) in the first round and %d in "
-        "the second, %d of them new, %d answer(s) kept already; %d pair(s), %d with none, %d "
+        "the second, %d of them new in %d request(s), %d answer(s) kept already; %d pair(s), %d "
+        "with none, %d "
         "lost to a stronger pair, %d whose partner was taken before, %d removed before; %s",
         plan.source,
         plan.target,
@@ -718,6 +751,7 @@ def match_in_groups(
         first_round,
         second_round,
         asker.new,
+        asker.requests,
         asker.kept_already,
         len(found.pairs),
         with_none,
@@ -930,16 +964,35 @@ def _keep(
     same_only: bool,
     alignment_id: str | None,
     created_by: str,
+    without: Sequence[LookedAt],
 ) -> tuple[Alignment | None, list[tuple[NewPair, Pair]]]:
     """Keep the pairs of this call as they are now, in a new alignment or in the one named.
 
     All pairs of the call are handed in each time, since a later answer can
     take a partner from an earlier one. Returns the alignment, or None if
     there is neither one nor a pair to make one of; and the pairs whose
-    partner the alignment had for another thing before.
+    partner the alignment had for another thing before. ``without`` are the
+    things that were looked at and have no partner; they are recorded.
     """
 
-    pairs, _lost = _one_partner_each(plan, chosen, same_only)
+    pairs, lost = _one_partner_each(plan, chosen, same_only)
+
+    def asks(pair: NewPair) -> str:
+        """Return the thing of a pair that asked for a partner."""
+
+        return pair.target if plan.turned else pair.source
+
+    looked_at = [
+        *without,
+        *(LookedAt(thing=asks(pair), became="lost its partner") for pair, _ in lost),
+        # Where only "same" was asked for, a thing that is narrower or
+        # broader than another has no partner.
+        *(
+            LookedAt(thing=one.thing, became="no partner")
+            for one in chosen
+            if same_only and one.relation != "same"
+        ),
+    ]
     if alignment_id is not None:
         return put_pairs_of_a_run(
             workspace,
@@ -950,6 +1003,7 @@ def _keep(
             judgments={one.judgment for one in chosen if one.judgment},
             source_part=plan.source_part,
             target_part=plan.target_part,
+            looked_at=looked_at,
         )
     if not pairs:
         return None, []
@@ -967,5 +1021,6 @@ def _keep(
         target_root=target_part.root if target_part else "",
         target_block=target_part.block if target_part else "",
         target_part=target_part.in_words if target_part and target_part.number else "",
+        looked_at=looked_at,
     )
     return alignment, []

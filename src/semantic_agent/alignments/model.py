@@ -135,6 +135,18 @@ class RemovedPair(BaseModel):
     removed_at: datetime
 
 
+class LookedAt(BaseModel):
+    """A thing that a run looked at and found no partner for, and why it has none."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    thing: str  # its IRI, in either ontology
+    # "no partner": a model was asked, and chose none; "nothing like it": no
+    # name is written enough like it to ask; "lost its partner": the one it
+    # chose belongs to a stronger pair.
+    became: Literal["no partner", "nothing like it", "lost its partner"]
+
+
 class Alignment(BaseModel):
     """Pairs between two ontologies of a project."""
 
@@ -173,6 +185,11 @@ class Alignment(BaseModel):
     # The pairs that were taken out of it (``remove.py``). Matching again
     # leaves them out; whoever adds one by name takes it off this list.
     removed: tuple[RemovedPair, ...] = ()
+
+    # What was looked at and has no partner. Together with the pairs it says
+    # what a run that matches a part at a time has been through, and so what
+    # it has not (``missing.py``). Written by the method "grouped".
+    looked_at: tuple[LookedAt, ...] = ()
 
     def part_of(self, side: Literal["source", "target"]) -> str:
         """Say which part of an ontology the alignment is for; "" for the whole.
