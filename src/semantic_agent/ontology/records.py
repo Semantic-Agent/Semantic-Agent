@@ -160,6 +160,12 @@ class ClassRecord:
     # identify a member of the class (like a passport number identifies a person).
     keys: tuple[tuple[str, ...], ...] = ()
 
+    # Other names: alternative and hidden labels, and synonyms. Only finding
+    # by letters reads them (``alignments/by_letters.py``). They are kept
+    # apart from ``labels``: `search`, `describe` and the candidates by words
+    # read the labels alone.
+    other_names: tuple[Label, ...] = ()
+
     def label(self, language: str = "en") -> str:
         """Return the best name to show a person. See ``best_label``."""
 
@@ -202,6 +208,8 @@ class PropertyRecord:
     # Property chains. The chain (hasParent, hasBrother) on "hasUncle" means:
     # if x hasParent y and y hasBrother z, then x hasUncle z.
     chains: tuple[tuple[str, ...], ...] = ()
+
+    other_names: tuple[Label, ...] = ()  # as for a class: see ``ClassRecord.other_names``
 
     def label(self, language: str = "en") -> str:
         """Return the best name to show a person. See ``best_label``."""

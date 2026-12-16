@@ -4,6 +4,7 @@ An alignment is a record of pairs between two ontologies of a project (see
 the ``alignments/`` folder)::
 
     semantic-agent alignment candidates A B [THING]     what in B shares words with A
+    semantic-agent alignment candidates A B --method letters   what in B is written like A
     semantic-agent alignment judge A B [THING]          ask a model which candidate is the same
     semantic-agent alignment judge A B THING --with OTHER   ask it about one pair you name
     semantic-agent alignment match A B --method words   match by words, keep the pairs
@@ -46,6 +47,7 @@ import typer
 from pydantic import ValidationError
 
 from semantic_agent.alignments import USUAL_LIMIT
+from semantic_agent.alignments.by_letters import USUAL_LIMIT_BY_LETTERS
 from semantic_agent.cli_common import (
     ByName,
     ProjectDir,
@@ -151,9 +153,24 @@ def alignment_candidates(
             "Without it: every class and property.",
         ),
     ] = None,
+    method: Annotated[
+        str,
+        typer.Option(
+            "--method",
+            metavar="METHOD",
+            help="How names are compared. words: by whole words, in names and labels. "
+            "letters: by how they are written, so that 'Wrack' finds 'wreck'; alternative "
+            "labels and synonyms count too.",
+        ),
+    ] = "words",
     limit: Annotated[
-        int, typer.Option("--limit", help="At most this many candidates for a thing.")
-    ] = USUAL_LIMIT,
+        int | None,
+        typer.Option(
+            "--limit",
+            help=f"At most this many candidates for a thing: {USUAL_LIMIT} unless you say "
+            f"otherwise, and {USUAL_LIMIT_BY_LETTERS} with --method letters.",
+        ),
+    ] = None,
     source_root: SourceRoot = None,
     source_block: SourceBlock = None,
     target_root: TargetRoot = None,
@@ -167,14 +184,20 @@ def alignment_candidates(
     "easy" marks a pair with the same words and no rival on either side.
     Nothing is kept.
 
+    With --method letters the names are compared by how they are written: 1
+    means the same letters, and "easy" the same letters in a label of each,
+    with no rival.
+
     For two large ontologies, work on a part at a time: --source-root or
     --source-block names the part of the first ontology to ask about, and
     --target-root or --target-block the part of the second to look in.
     """
 
-    # (The tool would refuse it too, in words about its argument; here it
+    # (The tool would refuse both too, in words about its arguments; here it
     # is said in the words of the command.)
-    if not 1 <= limit <= 50:
+    if method not in ("words", "letters"):
+        fail(f"--method is words or letters, not '{method}'")
+    if limit is not None and not 1 <= limit <= 50:
         fail("--limit must be between 1 and 50")
 
     ws = load_workspace(workspace)
@@ -187,6 +210,7 @@ def alignment_candidates(
         target=target,
         entity=thing,
         limit=limit,
+        method=method,
         source_root=source_root,
         source_block=source_block,
         target_root=target_root,

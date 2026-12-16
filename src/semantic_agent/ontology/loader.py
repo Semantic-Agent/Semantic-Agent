@@ -24,6 +24,8 @@ What is read, for OWL 1 and OWL 2 alike:
   characteristics (functional, transitive, ...), inverses, equivalent and
   disjoint properties, property chains, deprecation
 * individuals: labels and the classes they belong to
+* classes and properties: other names (alternative labels, synonyms), in a
+  field of their own beside the labels
 * the ontology's own IRI, version IRI and list of imports
 
 Not done:
@@ -237,6 +239,7 @@ def _read_class(graph: Graph, subject: URIRef, disjoint: DisjointTable) -> Class
         equivalent_to=_sorted_expressions(equivalents),
         disjoint_with=tuple(sorted(disjoint.get(str(subject), set()))),
         keys=tuple(sorted(keys)),
+        other_names=_other_names(graph, subject),
     )
 
 
@@ -286,6 +289,7 @@ def _read_property(
         equivalent_to=tuple(sorted(set(equivalent_to))),
         disjoint_with=tuple(sorted(disjoint.get(str(subject), set()))),
         chains=tuple(sorted(chains)),
+        other_names=_other_names(graph, subject),
     )
 
 
@@ -522,6 +526,38 @@ def _labels(graph: Graph, subject: URIRef) -> tuple[Label, ...]:
                 found.add(Label(text=str(value), language=language))
 
     # Sort by language, then text, so that the order is always the same.
+    return tuple(sorted(found, key=lambda label: (label.language, label.text)))
+
+
+# Where an ontology writes the other names of a thing. SKOS has alternative
+# labels, and hidden ones, which are for searching: common misspellings, say.
+# The biomedical ontologies write synonyms. (Their broad and narrow synonyms
+# are left out: those are names of something wider or narrower.)
+_OBO = "http://www.geneontology.org/formats/oboInOwl#"
+_OTHER_NAMES = (
+    SKOS.altLabel,
+    SKOS.hiddenLabel,
+    URIRef(_OBO + "hasExactSynonym"),
+    URIRef(_OBO + "hasRelatedSynonym"),
+)
+
+
+def _other_names(graph: Graph, subject: URIRef) -> tuple[Label, ...]:
+    """Return the other names of ``subject``: alternative and hidden labels, and synonyms.
+
+    A synonym is written in one of two ways: as a text, or as a thing of
+    its own that has the text as its label. A name that is also a label of
+    ``subject``, in the same language, is left out.
+    """
+
+    found = set()
+    for predicate in _OTHER_NAMES:
+        for value in graph.objects(subject, predicate):
+            texts = [value] if isinstance(value, Literal) else graph.objects(value, RDFS.label)
+            for text in texts:
+                if isinstance(text, Literal):
+                    found.add(Label(text=str(text), language=text.language or ""))
+    found -= set(_labels(graph, subject))
     return tuple(sorted(found, key=lambda label: (label.language, label.text)))
 
 

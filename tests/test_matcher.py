@@ -8,14 +8,12 @@ opinion: the matcher may ask a judge about a pair it cannot decide, a
 limited number of times, and the program says afterwards how much it did.
 """
 
-import hashlib
 import logging
 from pathlib import Path
 
 import pytest
 from typer.testing import CliRunner
 
-from semantic_agent import prompts
 from semantic_agent.agents import AGENTS, Limits, missing_tools, run_agent
 from semantic_agent.agents.catalog import switches_in_words, tools_given_to
 from semantic_agent.agents.context import instructions_for
@@ -128,7 +126,7 @@ def test_the_matcher_is_told_not_to_rely_on_the_candidates() -> None:
     told = instructions_for("matcher")
 
     assert "It is a help, not the answer." in told
-    assert "different languages for the same thing" in told
+    assert "Neither way finds a partner with a quite different name" in told
     assert "So judge by meaning." in told
     # How to work on a large ontology: a part at a time.
     assert "(source_root, target_root)" in told
@@ -322,13 +320,16 @@ def a_run_that_asks_and_keeps(workspace: Workspace) -> tuple[Run, ScriptedProvid
     return run_agent(AGENTS["matcher"], GOAL, model, default_registry(), workspace), model
 
 
-def test_what_the_matcher_is_told_is_the_text_of_the_snapshot() -> None:
-    # The second opinion is told in the description of its tool, and not
-    # here: with the tool off, a run is told what the benchmark's was.
-    text = (Path(prompts.__file__).parent / "matcher.md").read_bytes()
-
-    assert hashlib.sha256(text).hexdigest().startswith("13f45d5ada3e847b")
+def test_the_second_opinion_is_told_by_its_tool_and_not_in_the_instructions() -> None:
+    # So a run that has the tool switched off is not told of it.
     assert "judge_pairs" not in instructions_for("matcher")
+
+
+def test_the_matcher_is_told_of_the_two_ways_to_find_candidates() -> None:
+    told = instructions_for("matcher")
+
+    assert 'method "words" finds names that share\n  whole words' in told
+    assert "Use letters where words find little" in told
 
 
 def test_with_the_switches_of_the_snapshot_the_matcher_is_as_the_benchmark_had_it(

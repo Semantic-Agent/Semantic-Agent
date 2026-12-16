@@ -755,6 +755,35 @@ An alignment that `alignment match` makes for a part records the part: `alignmen
 marks it with `(a part)`, `alignment show` has a line such as `of cmt only: Person and its
 descendants`, and an exported SSSOM table says so in its description.
 
+**By letters.** Two names can mean the same and share no word: `Submycenean` and
+`Submycenaean`, `Wrack` and `wreck`. With `--method letters` names are compared by how they
+are written, every three letters in a row:
+
+```bash
+uv run semantic-agent alignment candidates periods ages --method letters
+```
+
+```
+periods -> ages, by letters: 6 classes and properties; 4 with candidates, 1 of them easy; 1 without; 1 in both ontologies
+class p2 "Copper Age": 1.00 Chalcolithic (other name "Copper Age"), 0.13 i1 "Iron Age" (other name "Coper Age")
+class p4 "Submycenean": 0.64 Submycenaean
+class p5 "Bronze Age": 1.00 b "Bronze_Age" (easy), 0.18 i1 "Iron Age"
+```
+
+- **Other names count too:** `skos:altLabel`, `skos:hiddenLabel`, and the synonyms that
+  biomedical ontologies write. A candidate that was found by one says which. `search`,
+  `describe` and the candidates by words read labels only.
+- `1.00` means the same letters. An **easy** pair has them in a *label* of each, with no
+  rival; another name never makes a pair easy.
+- A thing gets its ten best candidates; names that are alike by chance are among them, with
+  low scores.
+
+**Agents choose for themselves.** The assistant and the `matcher` have both ways in their tool
+`find_candidates`, as its argument `method`, and are told when each helps: words where both
+ontologies use the same terms; letters where words find little, where the labels are in
+different languages or spellings, or where there are synonyms. `alignment judge` and
+`alignment match` work on the candidates by words.
+
 ### Asking a model about the candidates
 
 `alignment judge` asks a language model, thing by thing, which candidate means the same. For

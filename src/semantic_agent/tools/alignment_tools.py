@@ -100,6 +100,12 @@ from semantic_agent.alignments import (
     part_of_a_block,
     the_two_ontologies,
 )
+from semantic_agent.alignments.by_letters import (
+    USUAL_LIMIT_BY_LETTERS,
+    candidates_by_letters,
+    found_by_letters_as_text,
+    how_it_was_found,
+)
 from semantic_agent.alignments.export import (
     FORM_IN_WORDS,
     Export,
@@ -134,6 +140,7 @@ if TYPE_CHECKING:
     from semantic_agent.agents.judge import JudgmentStore
     from semantic_agent.agents.provider import Provider
     from semantic_agent.alignments import Alignment, Candidates, Part
+    from semantic_agent.alignments.by_letters import FoundByLetters
     from semantic_agent.alignments.judging import JudgedThing, Judging, Matched, NamedThing
     from semantic_agent.ontology import Ontology
 
@@ -275,13 +282,31 @@ class FindCandidatesArguments(PartArguments):
             "or of the part of it that is named."
         ),
     )
-    limit: int = Field(
-        default=USUAL_LIMIT, ge=1, le=50, description="At most this many candidates for a thing."
+    # Whoever calls the tool chooses, a person or an agent: which way helps
+    # depends on the two ontologies, and the description says when.
+    method: Literal["words", "letters"] = Field(
+        default="words",
+        description=(
+            'How names are compared. "words": by the whole words they share. "letters": by '
+            "how they are written, alternative labels and synonyms included."
+        ),
+    )
+    limit: int | None = Field(
+        default=None,
+        ge=1,
+        le=50,
+        description=(
+            f"At most this many candidates for a thing. Left out: {USUAL_LIMIT} by words, "
+            f"{USUAL_LIMIT_BY_LETTERS} by letters."
+        ),
     )
 
 
 def find_candidates(context: ToolContext, arguments: FindCandidatesArguments) -> str:
-    """Find, for the things of one ontology, the things of another that share words with them.
+    """Find, for the things of one ontology, the things of another that could be the same.
+
+    By the words they share, or by how their names are written, as
+    ``arguments.method`` says.
 
     Raises:
         ManifestError: if the project has no ontology of one of the names.
@@ -311,12 +336,24 @@ def find_candidates(context: ToolContext, arguments: FindCandidatesArguments) ->
             )
             raise ToolError(msg)
 
+    if arguments.method == "letters":
+        found_alike = candidates_by_letters(
+            first,
+            second,
+            arguments.source,
+            arguments.target,
+            arguments.limit or USUAL_LIMIT_BY_LETTERS,
+            source_part=source_part,
+            target_part=target_part,
+        )
+        return _candidates_by_letters_as_text(found_alike, first, second, arguments, asked)
+
     candidates = candidates_between(
         first,
         second,
         arguments.source,
         arguments.target,
-        arguments.limit,
+        arguments.limit or USUAL_LIMIT,
         source_part=source_part,
         target_part=target_part,
     )
@@ -347,6 +384,40 @@ def find_candidates(context: ToolContext, arguments: FindCandidatesArguments) ->
         if candidate.iri == thing.easy:
             line += "  (easy)"
         lines.append(line)
+    return "\n".join(lines)
+
+
+def _candidates_by_letters_as_text(
+    found: FoundByLetters,
+    first: Ontology,
+    second: Ontology,
+    arguments: FindCandidatesArguments,
+    asked: str | None,
+) -> str:
+    """Write candidates by letters, as ``find_candidates`` writes those by words.
+
+    ``asked`` is the IRI of the one thing that was asked about, if one was:
+    then its candidates stand each on a line of its own.
+    """
+
+    if asked is None:
+        return found_by_letters_as_text(found, first, second)
+    thing = found.of(asked)
+    if thing is not None and thing.in_both:
+        return (
+            f"'{arguments.entity}' is the same thing in both ontologies, with the same IRI: "
+            "it is no pair, and has no candidates."
+        )
+    if thing is None or not thing.candidates:
+        return f"'{arguments.entity}' has no candidate in '{arguments.target}'."
+    lines = []
+    for candidate in thing.candidates:
+        records = second.classes if candidate.iri in second.classes else second.properties
+        line = found_as_a_line(
+            Found(score=candidate.score, iri=candidate.iri, sort=thing.sort),
+            records[candidate.iri].labels,
+        )
+        lines.append(line + how_it_was_found(thing, candidate))
     return "\n".join(lines)
 
 
@@ -1584,10 +1655,20 @@ TOOLS = [
         command="alignment candidates",
         description=(
             "Find, for the classes and properties of one ontology, the things of "
-            "another ontology of the project that could be the same: those that share "
-            "words in a name or label, the best first, each with a score from 0 to 1 "
-            "(1: the same words). A class gets classes, a property gets properties. "
-            "'easy' marks a pair with the same words and no rival on either side. A "
+            "another ontology of the project that could be the same, the best first, each "
+            "with a score from 0 to 1. You choose how names are compared, with 'method'. "
+            '"words", the usual way: things that share whole words in a name or label; 1 '
+            'means the same words. "letters": things whose names are written alike, so '
+            "that 'Neolithikum' finds 'Neolithic' and 'Wrack' finds 'wreck'; alternative "
+            "labels and synonyms count too, and a candidate found by one says which; 1 "
+            "means the same letters. Take words first where both ontologies use the same "
+            "language and terms. Take letters where words find few or no candidates, "
+            "where the labels are in different languages or spellings, or where the "
+            "ontologies have synonyms; you can also ask about one thing both ways. Letters "
+            "give more candidates, and more that are only alike by chance: judge them by "
+            "meaning. A class gets classes, a property gets properties. "
+            "'easy' marks a pair with the same words, or the same letters in a label, and "
+            "no rival on either side. A "
             "thing that both ontologies have, with the same IRI, is one thing and no "
             "pair: it gets no candidates. With "
             "'entity' you get the candidates of that one thing, one per line; without "
