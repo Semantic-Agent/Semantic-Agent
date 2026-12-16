@@ -970,6 +970,61 @@ words or different languages, the `matcher` below finds more. An assistant has i
 `match_ontologies` with the method `judgments`; another chat program that uses the tools
 through MCP is refused that method, and can still match by words.
 
+### Matching large ontologies with a model, in groups
+
+One request for each thing is slow and costly where there are thousands. `--method grouped` is
+made for that. It asks about ten things in one request, only about those that are not clear,
+and it finds partners by how names are written, so also where no word is shared:
+
+```bash
+uv run semantic-agent alignment match periods ages --method grouped --dry-run
+uv run semantic-agent alignment match periods ages --method grouped
+uv run semantic-agent alignment match periods ages --method grouped --source-part 2 --alignment a-3f9a1c0b72
+```
+
+What it does, in this order:
+
+1. The smaller of the two sides asks for its partners in the larger one. The pairs are kept in
+   the direction you named all the same.
+2. Ten candidates are found for each thing, by letters (see "By letters" above), over
+   alternative labels and synonyms too.
+3. A pair with the same letters in a label of each, and no rival in either ontology, is kept
+   without a question. A thing that nothing is written like (no candidate scores 0.20) is not
+   asked about, and is named in the result.
+4. First round: the model sees ten things and their candidates, a line for each, and says which
+   could be meant, at most two for each thing.
+5. Second round: it sees ten things with the candidates that are left, each with its definition
+   and its place in the hierarchy, and decides: the same, narrower, broader or none; whether it is
+   sure; and why.
+6. Where two things chose the same partner, the stronger pair keeps it.
+
+`--dry-run` does the first three and says what the rest would take. Nothing is asked:
+
+```
+periods -> ages, grouped: 271 classes and properties of 'periods', the smaller side: 69 clear, 160 to ask about, 42 that nothing resembles
+Requests: 16 in the first round and at most 16 in the second, in groups of 10; one call makes at most 50.
+Nothing was asked and nothing was kept.
+```
+
+- **Nothing is lost.** The pairs are kept after every answer of the second round. A call that
+  reaches the limit (50 new requests unless `--max-judgments` or the settings say otherwise), or
+  that breaks off, names its alignment: run it again with `--alignment ID`, and it goes on where
+  it stopped. Answers that are there cost nothing.
+- **Part by part into one alignment.** Take the parts from `alignment parts`, one after the
+  other, with `--source-part N` and the same `--alignment ID`. A part takes at most 40 requests.
+  What the alignment has already stays: a pair you rejected does not come back, and where it has
+  another partner for a thing, the new pair is not kept but named. A pair you *removed* does
+  come back if its part is matched again.
+- **What is printed** are the counts, and then only what to look at: the pairs the model is not
+  sure of, each with its number for `alignment remove`, and those that lost their partner. All
+  pairs are in `alignment show`.
+- `--same-only`, `--limit`, `--model`, `--effort` and `--anew` are as for `judgments`.
+  `--group-size N` puts another number of things into one request, up to 20.
+
+An assistant has it as the tool `match_ontologies` with the method `grouped`; another chat
+program that uses the tools through MCP is refused it. How well a model chooses when it is asked
+in groups has not been measured yet; `--method judgments` asks about one thing at a time.
+
 ### Matching with an agent
 
 The two commands above find pairs by a rule. The `matcher` is an agent: a language model that

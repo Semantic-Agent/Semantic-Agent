@@ -13,8 +13,9 @@ An alignment is a record of pairs between two ontologies of the project
 * ``judge_pairs``       a second opinion: ask a model about the pairs the
                         caller names, and only those
 * ``match_ontologies``  match two ontologies and keep what is found as an
-                        alignment: by words alone, with no model, or by
-                        asking a model about the candidates of every thing
+                        alignment: by words alone, with no model; by asking a
+                        model about the candidates of every thing; or, for a
+                        large ontology, by asking about the unclear ones in groups
 * ``save_alignment``    keep pairs between two ontologies as an alignment
 * ``add_pairs``         add further pairs to an alignment that is there
 * ``remove_pairs``      take pairs out of one again
@@ -39,8 +40,12 @@ money while a program that is not theirs drives.
 
 ``match_ontologies`` with the method "judgments" asks a model too, in the
 same way and with the same limit as ``judge_candidates``, whose work it
-does first; then it keeps the pairs. It is free as well. Through MCP that
-method is refused, while the method "words" is offered: it asks no model.
+does first; then it keeps the pairs. It is free as well. With the method
+"grouped" it asks about many things in one request, in two rounds, and only
+about what is not clear by the letters of the names
+(``alignments/grouped.py``); the limit counts requests there, and the pairs
+are kept as they come. Through MCP both methods are refused, while the
+method "words" is offered: it asks no model.
 
 The two are for different callers. ``judge_candidates`` goes through
 everything, and is for a person, or for the assistant at a person's word.
@@ -132,10 +137,13 @@ from semantic_agent.alignments.export import (
     prepare_export,
     write_export,
 )
+from semantic_agent.alignments.make import may_be_added_to
+from semantic_agent.alignments.model import USUAL_GROUP_SIZE
 from semantic_agent.alignments.parts import list_of_parts, list_of_parts_as_text, parts_of
 from semantic_agent.alignments.show import as_it_is_now
 from semantic_agent.blocks import BlockStore
 from semantic_agent.debug import DETAIL
+from semantic_agent.errors import SemanticAgentError
 from semantic_agent.ontology.index import Found, found_as_a_line
 from semantic_agent.ontology.names import name_in
 from semantic_agent.tools.ontology_tools import (
@@ -1116,54 +1124,61 @@ def _a_class_or_property(context: ToolContext, ontology: Ontology, named: str, n
 class MatchOntologiesArguments(PartArguments):
     source: str = Field(description="The name of the first ontology.")
     target: str = Field(description="The name of the second ontology.")
-    method: Literal["words", "judgments"] = Field(
+    method: Literal["words", "judgments", "grouped"] = Field(
         description=(
             'How to match. "words": by words alone, with no model: a pair is kept '
             "where a class or property of the first ontology has the same words in a "
             'name or label as one of the second, and neither has a rival. "judgments": '
             "a model is asked, thing by thing, which of the candidates that share words "
-            "with it means the same, and the pairs it chooses are kept, one partner each."
+            "with it means the same, and the pairs it chooses are kept, one partner each. "
+            '"grouped": for large ontologies. Candidates are found by letters, over '
+            "alternative labels and synonyms too; clear pairs are kept without a question, "
+            "and a model is asked about the others ten at a time. The pairs are kept after "
+            "every answer, in a new alignment or in the one you name with 'alignment'."
         )
     )
-    # The five below are for the method "judgments" only: they are those of
-    # judge_candidates, whose work that method does first. With the method
-    # "words" they are refused, so that nobody thinks a model was asked.
+    # The five below are for the two methods that ask a model. With the
+    # method "words" they are refused, so that nobody thinks one was asked.
     limit: int | None = Field(
         default=None,
         ge=1,
         le=50,
         description=(
-            'With "judgments": at most this many candidates are shown to the model for '
-            f"a thing. Leave out for {USUAL_LIMIT}."
+            'With "judgments" and "grouped": at most this many candidates are shown to the '
+            f"model for a thing. Leave out for {USUAL_LIMIT}, and {USUAL_LIMIT_BY_LETTERS} "
+            'with "grouped".'
         ),
     )
     model: str | None = Field(
         default=None,
         description=(
-            'With "judgments": the name of one of the project\'s models, or NAME:MODEL-ID, '
-            "to make the judgments. Leave out for the model the settings name for judgments."
+            'With "judgments" and "grouped": the name of one of the project\'s models, or '
+            "NAME:MODEL-ID, to make the judgments. Leave out for the model the settings name "
+            "for judgments."
         ),
     )
     effort: str | None = Field(
         default=None,
         description=(
-            'With "judgments": how hard that model thinks, one of the levels it takes. '
-            "Leave out for the level the settings name for judgments, or else that of the "
-            "model's table."
+            'With "judgments" and "grouped": how hard that model thinks, one of the levels '
+            "it takes. Leave out for the level the settings name for judgments, or else that "
+            "of the model's table."
         ),
     )
     max_judgments: int | None = Field(
         default=None,
         ge=1,
         description=(
-            'With "judgments": at most this many new judgments in this call. Leave out '
-            "for the limit of the settings. An answer that is kept already does not count."
+            'With "judgments" and "grouped": at most this many new judgments, each a request '
+            "to the model, in this call. Leave out for the limit of the settings. An answer "
+            "that is kept already does not count."
         ),
     )
     anew: bool = Field(
         default=False,
         description=(
-            'With "judgments": true to ask the model again, also where an answer is kept already.'
+            'With "judgments" and "grouped": true to ask the model again, also where an '
+            "answer is kept already."
         ),
     )
     # This one is taken with both methods. By words every pair means the
@@ -1172,9 +1187,35 @@ class MatchOntologiesArguments(PartArguments):
         default=False,
         description=(
             "True to keep only the pairs that mean the same. Left out: with "
-            '"judgments", a candidate the model chose as narrower or broader is kept as '
-            'such a pair too. Set it when only equivalences are wanted. With "words" '
-            "every pair means the same already."
+            '"judgments" and "grouped", a candidate the model chose as narrower or '
+            "broader is kept as such a pair too. Set it when only equivalences are wanted. "
+            'With "words" every pair means the same already.'
+        ),
+    )
+    # The three below are for the method "grouped" only.
+    alignment: str | None = Field(
+        default=None,
+        description=(
+            'With "grouped": the id of an alignment between the two, such as a-3f9a1c0b72, '
+            "that the pairs are added to. So a large ontology is matched a part at a time "
+            "into one alignment, and a call that reached its limit is gone on with. Leave "
+            "out to make a new one."
+        ),
+    )
+    dry_run: bool = Field(
+        default=False,
+        description=(
+            'With "grouped": true to ask nothing and keep nothing, and only be told how '
+            "many pairs are clear and how many requests the rest would take."
+        ),
+    )
+    group_size: int | None = for_a_person_only(
+        default=None,
+        ge=1,
+        le=20,
+        description=(
+            'With "grouped": how many things stand in one request. Leave out for '
+            f"{USUAL_GROUP_SIZE}."
         ),
     )
 
@@ -1188,38 +1229,19 @@ def match_ontologies(context: ToolContext, arguments: MatchOntologiesArguments) 
         AlignmentError: if the two names are the same.
         AgentError: if the model does not take the effort that is asked for.
         ToolError: if a part is not named well (see ``the_part``); if an
-            argument of the method "judgments" is given with the method
-            "words"; or if that method is asked for through MCP.
+            argument is given that the method does not take; or if a method
+            that asks a model is asked for through MCP.
         JudgmentError: if the model gives no answer of the right form.
         ProviderError: if the model cannot be reached.
     """
 
-    if arguments.method == "words":
-        # What only the other method takes would do nothing here. It is
-        # said, so that nobody thinks a model was asked.
-        # (Each with whether it was given: "anew" is given when it is true.)
-        only_with_judgments = {
-            "limit": arguments.limit is not None,
-            "model": arguments.model is not None,
-            "effort": arguments.effort is not None,
-            "max_judgments": arguments.max_judgments is not None,
-            "anew": arguments.anew,
-        }
-        for name, given in only_with_judgments.items():
-            if given:
-                named = context.words(
-                    for_a_person="--" + name.replace("_", "-"), for_a_model=f"'{name}'"
-                )
-                msg = (
-                    f'{named} is for the method "judgments" only; the method "words" asks no model'
-                )
-                raise ToolError(msg)
-    elif context.through_mcp:
+    _refuse_what_the_method_does_not_take(context, arguments)
+    if arguments.method != "words" and context.through_mcp:
         msg = (
-            'matching with the method "judgments" asks one of the user\'s models, which '
+            f'matching with the method "{arguments.method}" asks one of the user\'s models, which '
             "costs their money or their plan: it is not run for another program. The "
             "user can run it: semantic-agent alignment match "
-            f"{arguments.source} {arguments.target} --method judgments"
+            f"{arguments.source} {arguments.target} --method {arguments.method}"
         )
         raise ToolError(msg)
 
@@ -1230,6 +1252,8 @@ def match_ontologies(context: ToolContext, arguments: MatchOntologiesArguments) 
 
     if arguments.method == "judgments":
         return _match_by_judgments(context, arguments, first, second, source_part, target_part)
+    if arguments.method == "grouped":
+        return _match_in_groups(context, arguments, first, second, source_part, target_part)
 
     alignment = match_by_words(
         context.workspace,
@@ -1252,6 +1276,177 @@ def match_ontologies(context: ToolContext, arguments: MatchOntologiesArguments) 
             f"{of_the_second} with no rival: no alignment was kept."
         )
     return _what_was_kept(context, alignment, source_part, target_part)
+
+
+def _refuse_what_the_method_does_not_take(
+    context: ToolContext, arguments: MatchOntologiesArguments
+) -> None:
+    """Refuse an argument that would do nothing with the method that was chosen.
+
+    It is said, so that nobody thinks a model was asked, or that pairs went
+    into an alignment they named.
+
+    Raises:
+        ToolError: naming the argument and the methods that take it.
+    """
+
+    # Each with whether it was given. (A yes-or-no argument is given when
+    # it is true.)
+    with_a_model = {
+        "limit": arguments.limit is not None,
+        "model": arguments.model is not None,
+        "effort": arguments.effort is not None,
+        "max_judgments": arguments.max_judgments is not None,
+        "anew": arguments.anew,
+    }
+    with_groups = {
+        "alignment": arguments.alignment is not None,
+        "dry_run": arguments.dry_run,
+        "group_size": arguments.group_size is not None,
+    }
+
+    def named(name: str) -> str:
+        return context.words(for_a_person="--" + name.replace("_", "-"), for_a_model=f"'{name}'")
+
+    for name, given in with_groups.items():
+        if given and arguments.method != "grouped":
+            msg = f'{named(name)} is for the method "grouped" only'
+            raise ToolError(msg)
+    for name, given in with_a_model.items():
+        if given and arguments.method == "words":
+            msg = (
+                f'{named(name)} is for the methods "judgments" and "grouped"; the method "words" '
+                "asks no model"
+            )
+            raise ToolError(msg)
+
+
+def _match_in_groups(
+    context: ToolContext,
+    arguments: MatchOntologiesArguments,
+    first: Ontology,
+    second: Ontology,
+    source_part: Part | None,
+    target_part: Part | None,
+) -> str:
+    """Keep what is clear, ask a model about the rest in groups, and say what came of it.
+
+    The pairs are kept as they come, so whatever ends the call early (the
+    limit, a model that cannot be reached) leaves an alignment to go on with.
+    """
+
+    from semantic_agent.alignments import grouped
+    from semantic_agent.alignments.grouped_text import grouped_as_text, plan_as_text
+
+    workspace = context.workspace
+    # An alignment that pairs cannot be added to is refused before any work.
+    if arguments.alignment is not None:
+        there = may_be_added_to(
+            workspace,
+            arguments.alignment,
+            only_of="" if context.read_by_a_person else context.caller,
+        )
+        if (there.source, there.target) != (arguments.source, arguments.target):
+            msg = (
+                f"alignment {there.id} is from '{there.source}' to '{there.target}'; name the two "
+                "ontologies in that order to add to it"
+            )
+            raise ToolError(msg)
+
+    plan = grouped.plan_groups(
+        first,
+        second,
+        arguments.source,
+        arguments.target,
+        limit=arguments.limit or USUAL_LIMIT_BY_LETTERS,
+        group_size=arguments.group_size or USUAL_GROUP_SIZE,
+        source_part=source_part,
+        target_part=target_part,
+    )
+    max_new = arguments.max_judgments or workspace.settings.agents.max_judgments
+    if arguments.dry_run:
+        return plan_as_text(plan, max_new)
+    # Asked anew, a call that stopped at the limit could not be gone on with
+    # (see _refuse_anew_beyond_the_limit).
+    if arguments.anew and plan.most_requests > max_new:
+        raise_it = context.words(
+            for_a_person=f"raise the limit with --max-judgments {plan.most_requests}",
+            for_a_model=f"set max_judgments to {plan.most_requests}",
+        )
+        msg = (
+            f"asked anew, every question is asked again in one call: up to {plan.most_requests} "
+            f"requests, and one call makes at most {max_new} new judgments. Name a part of the "
+            f"ontology, or {raise_it}"
+        )
+        raise ToolError(msg)
+
+    kept_in: list[str] = [arguments.alignment] if arguments.alignment else []
+
+    def when_kept(alignment: Alignment) -> None:
+        """Say once, when there is an alignment, where the pairs are kept."""
+
+        if not kept_in:
+            kept_in.append(alignment.id)
+            context.show_line(f"The pairs are kept in alignment {alignment.id} as they come.")
+
+    # Which model judges is found before anything is sent.
+    judge = the_judge(context, arguments.model, arguments.effort)
+    if plan.groups:
+        context.show_line(
+            f"Asking model {judge.in_words}: {plan.to_ask} things in groups of "
+            f"{plan.group_size}, at most {max_new} new judgments."
+        )
+    try:
+        found = grouped.match_in_groups(
+            workspace,
+            plan,
+            judge.provider,
+            store=judge.store,
+            model=judge.name,
+            effort=judge.effort,
+            asked_by=who_makes_it(context),
+            max_new=max_new,
+            anew=arguments.anew,
+            same_only=arguments.same_only,
+            alignment_id=arguments.alignment,
+            report=context.show_line,
+            when_kept=when_kept,
+        )
+    except SemanticAgentError as error:
+        if not kept_in:
+            raise
+        # What was decided before is not lost, and whoever reads the error
+        # is told where it is.
+        kept = f"What was decided before that is kept in alignment {kept_in[0]}. " + context.words(
+            for_a_person=f"Go on with --alignment {kept_in[0]}",
+            for_a_model=f"Go on with alignment set to {kept_in[0]}",
+        )
+        raise ToolError(
+            f"{error}\n{kept}", for_a_model=f"{error.for_a_model or error}\n{kept}"
+        ) from error
+
+    go_on = None
+    if found.not_reached:
+        there_is = found.alignment.id if found.alignment is not None else None
+        person = "run it again" + (f" with --alignment {there_is}" if there_is else "")
+        model = "call it again" + (f" with alignment set to {there_is}" if there_is else "")
+        go_on = context.words(for_a_person=person, for_a_model=model)
+    lines = [grouped_as_text(found, go_on=go_on)]
+    if found.alignment is not None:
+        lines.append(_where_the_pairs_are(context, found.alignment))
+    return "\n".join(lines)
+
+
+def _where_the_pairs_are(context: ToolContext, alignment: Alignment) -> str:
+    """Say which alignment holds the pairs of a run in groups, and how to see it."""
+
+    count = len(alignment.pairs)
+    look = context.words(
+        for_a_person=f"See it with 'semantic-agent alignment show {alignment.id}'",
+        for_a_model=f"See it with show_alignment and the id {alignment.id}",
+    )
+    pairs = "1 pair" if count == 1 else f"{count} pairs"
+    return f"Kept in alignment {alignment.id}, which has {pairs} now. {look}"
 
 
 def _match_by_judgments(
@@ -2031,10 +2226,17 @@ TOOLS = [
             "set; each judgment is a request to a model, so one "
             "call makes at most max_judgments new ones, and keeps the alignment only "
             "when every thing is judged: call it again to go on. It finds no partner "
-            "that shares no word with the thing. With 'source_root', 'source_block' or "
-            "'source_part', and 'target_root', 'target_block' or 'target_part', only a part "
-            "of each ontology is matched, and the alignment says so. You are told the id of "
-            "the alignment, or that no pair was found and nothing was kept."
+            "that shares no word with the thing. The method 'grouped' is for large "
+            "ontologies: it finds partners by how names are written, synonyms included, "
+            "asks a model about ten unclear things in one request, and keeps the pairs as "
+            "they come; give 'alignment' to add to one you made before, and 'dry_run' to see "
+            "first how many requests it takes. You are then told only the pairs to look at: "
+            "those the model is not sure of, and those that lost their partner. With "
+            "'source_root', 'source_block' or 'source_part', and 'target_root', 'target_block' "
+            "'source_root', 'source_block' or 'source_part', and 'target_root', "
+            "'target_block' or 'target_part', only a part of each ontology is matched, and the "
+            "alignment says so. You are told the id of the alignment, or that no pair was "
+            "found and nothing was kept."
         ),
         parameters=MatchOntologiesArguments,
         handler=match_ontologies,

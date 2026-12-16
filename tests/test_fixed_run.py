@@ -504,7 +504,7 @@ def test_the_model_and_the_effort_can_be_named_for_one_run(
         (["--anew"], "--anew"),
     ],
 )
-def test_what_is_for_judgments_only_is_refused_with_the_method_words(
+def test_what_is_for_a_method_that_asks_a_model_is_refused_with_the_method_words(
     project: Path, monkeypatch: pytest.MonkeyPatch, words: list[str], named: str
 ) -> None:
     model = the_model_is(monkeypatch, [])
@@ -526,7 +526,8 @@ def test_what_is_for_judgments_only_is_refused_with_the_method_words(
 
     assert result.exit_code == 1
     assert result.output == (
-        f'Error: {named} is for the method "judgments" only; the method "words" asks no model\n'
+        f'Error: {named} is for the methods "judgments" and "grouped"; the method "words" asks '
+        "no model\n"
     )
     # Nothing was asked, and nothing was kept.
     assert model.sent == []

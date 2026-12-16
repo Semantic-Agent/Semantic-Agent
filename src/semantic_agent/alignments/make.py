@@ -9,7 +9,8 @@ would be worse than a refusal.
 ``add_to_alignment`` puts further pairs into an alignment that is there. A
 large matching is built up so, a part at a time: what was added stays,
 whatever becomes of the parts after it. The pairs of one call are checked
-as those of a new alignment are, all or none.
+as those of a new alignment are, all or none. ``put_pairs_of_a_run`` does it
+for a run that keeps its pairs as it goes (``grouped.py``).
 
 What is checked:
 
@@ -26,9 +27,10 @@ The alignment records the fingerprint each ontology has at that moment
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 from semantic_agent.alignments.model import (
     SIGN_OF,
@@ -46,8 +48,9 @@ from semantic_agent.ontology.records import short_name
 # Imports under TYPE_CHECKING are only used by the type checker (mypy), not
 # when the program runs.
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Collection, Sequence
 
+    from semantic_agent.alignments.candidates import Part
     from semantic_agent.ontology import Ontology
     from semantic_agent.workspace import Workspace
 
@@ -241,6 +244,49 @@ class Added:
     several_partners: tuple[str, ...]
 
 
+def may_be_added_to(workspace: Workspace, alignment_id: str, *, only_of: str = "") -> Alignment:
+    """Return the alignment with this id, if pairs may be added to it.
+
+    ``only_of`` names who must have made the alignment: an agent adds to
+    its own only. Empty for a person, who may add to any.
+
+    Raises:
+        AlignmentError: if there is no such alignment, it was made by
+            somebody else than ``only_of``, or one of its ontologies has
+            changed since.
+        ManifestError: if the project no longer has one of the ontologies.
+    """
+
+    alignment = AlignmentStore(workspace.alignments_dir).get(alignment_id)
+    if only_of and alignment.created_by != only_of:
+        log.debug(
+            "nothing was added to %s: %s did not make it, and an agent adds to its own only",
+            alignment.id,
+            only_of,
+        )
+        msg = (
+            f"alignment {alignment.id} was not made here: you can add pairs only to an "
+            "alignment that you made in this run or chat. Keep yours with save_alignment"
+        )
+        raise AlignmentError(msg)
+
+    workspace.require_ontology(alignment.source)
+    workspace.require_ontology(alignment.target)
+    # An alignment is about one state of each ontology.
+    for name, then in (
+        (alignment.source, alignment.source_fingerprint),
+        (alignment.target, alignment.target_fingerprint),
+    ):
+        if workspace.load_snapshot(name).content_hash != then:
+            log.debug("nothing was added to %s: '%s' has changed", alignment.id, name)
+            msg = (
+                f"'{name}' has changed since alignment {alignment.id} was made; keep the "
+                "new pairs as an alignment of their own"
+            )
+            raise AlignmentError(msg)
+    return alignment
+
+
 def add_to_alignment(
     workspace: Workspace, alignment_id: str, pairs: Sequence[NewPair], *, only_of: str = ""
 ) -> Added:
@@ -271,35 +317,9 @@ def add_to_alignment(
     # nobody else's pairs can be lost in between (see lock.py).
     with project_lock(workspace.space):
         store = AlignmentStore(workspace.alignments_dir)
-        alignment = store.get(alignment_id)
-        if only_of and alignment.created_by != only_of:
-            log.debug(
-                "nothing was added to %s: %s did not make it, and an agent adds to its own only",
-                alignment.id,
-                only_of,
-            )
-            msg = (
-                f"alignment {alignment.id} was not made here: you can add pairs only to an "
-                "alignment that you made in this run or chat. Keep yours with save_alignment"
-            )
-            raise AlignmentError(msg)
-
-        workspace.require_ontology(alignment.source)
-        workspace.require_ontology(alignment.target)
+        alignment = may_be_added_to(workspace, alignment_id, only_of=only_of)
         first = workspace.load_snapshot(alignment.source)
         second = workspace.load_snapshot(alignment.target)
-        # An alignment is about one state of each ontology.
-        for name, now, then in (
-            (alignment.source, first.content_hash, alignment.source_fingerprint),
-            (alignment.target, second.content_hash, alignment.target_fingerprint),
-        ):
-            if now != then:
-                log.debug("nothing was added to %s: '%s' has changed", alignment.id, name)
-                msg = (
-                    f"'{name}' has changed since alignment {alignment.id} was made; keep the "
-                    "new pairs as an alignment of their own"
-                )
-                raise AlignmentError(msg)
 
         checked = _checked(
             first.ontology, second.ontology, alignment.source, alignment.target, pairs
@@ -341,3 +361,130 @@ def _with_several_partners(alignment: Alignment, added: Sequence[Pair]) -> tuple
         pair.source for pair in added if pair.relation == "same" and partners[pair.source] > 1
     ]
     return tuple(dict.fromkeys(several))  # each once, in their order
+
+
+def put_pairs_of_a_run(
+    workspace: Workspace,
+    alignment_id: str,
+    first: Ontology,
+    second: Ontology,
+    pairs: Sequence[NewPair],
+    *,
+    judgments: Collection[str],
+    source_part: Part | None = None,
+    target_part: Part | None = None,
+) -> tuple[Alignment, list[tuple[NewPair, Pair]]]:
+    """Bring the pairs of a run in an alignment up to what the run has found by now.
+
+    A run that asks a model in groups keeps its pairs after every answer
+    (``grouped.py``), and each time hands in all it has: a later answer can
+    take a partner from an earlier one. ``judgments`` are the ids of the
+    run's judgments: a pair that rests on one of them and is still
+    "proposed" is the run's own, and leaves the alignment if it is no longer
+    among ``pairs``. So a run that was stopped is gone on with by the next.
+
+    Every other pair of the alignment stays as it is:
+
+    * a pair whose two things it has already is passed over, whatever the
+      alignment says of it (it may have been rejected);
+    * a "same" pair is not kept if the alignment has another partner for one
+      of its two things. Those are returned, each with the pair that is there.
+
+    The alignment then says that it is for the parts it was made for and for
+    ``source_part`` and ``target_part`` (None: the whole).
+
+    Raises:
+        AlignmentError: if the alignment cannot be read or written, or a
+            pair is not good. Then it stays as it was.
+    """
+
+    with project_lock(workspace.space):
+        store = AlignmentStore(workspace.alignments_dir)
+        alignment = store.get(alignment_id)
+
+        others = [
+            pair
+            for pair in alignment.pairs
+            if not (pair.status == "proposed" and pair.based_on in judgments)
+        ]
+        there = {(pair.source, pair.target) for pair in others}
+        of_source: dict[str, Pair] = {}
+        of_target: dict[str, Pair] = {}
+        for pair in others:
+            if pair.relation == "same" and pair.status != "rejected":
+                of_source.setdefault(pair.source, pair)
+                of_target.setdefault(pair.target, pair)
+
+        good: list[NewPair] = []
+        taken: list[tuple[NewPair, Pair]] = []
+        for new in pairs:
+            if (new.source, new.target) in there:
+                continue
+            holder = of_source.get(new.source) or of_target.get(new.target)
+            if new.relation == "same" and holder is not None:
+                taken.append((new, holder))
+            else:
+                good.append(new)
+
+        # What stays keeps its place and so its number; what is new comes at the end.
+        checked = {
+            (pair.source, pair.target): pair
+            for pair in _checked(first, second, alignment.source, alignment.target, good)
+        }
+        together = []
+        for pair in alignment.pairs:
+            if (pair.source, pair.target) in there:
+                together.append(pair)
+            elif (pair.source, pair.target) in checked:
+                together.append(checked.pop((pair.source, pair.target)))
+        together += checked.values()
+
+        changes = {
+            **_parts_together(alignment, "source", source_part),
+            **_parts_together(alignment, "target", target_part),
+        }
+        after = alignment.model_copy(update={"pairs": tuple(together), **changes})
+        if after != alignment:
+            store.save(after)
+    return after, taken
+
+
+def _parts_together(
+    alignment: Alignment, side: Literal["source", "target"], part: Part | None
+) -> dict[str, str]:
+    """Say what changes in an alignment's record of its parts when pairs of ``part`` come to it.
+
+    Example: an alignment for ``part 3, Vessel and its descendants`` that
+    pairs of part 7 are added to is for ``parts 3 and 7``.
+    """
+
+    before = alignment.part_of(side)
+    if not before:
+        return {}  # it is for the whole ontology already
+    names = {"root": f"{side}_root", "block": f"{side}_block", "part": f"{side}_part"}
+    nothing = dict.fromkeys(names.values(), "")
+    if part is None:
+        return nothing
+    if (part.root and part.root == getattr(alignment, names["root"])) or (
+        part.block and part.block == getattr(alignment, names["block"])
+    ):
+        return {}
+
+    # The numbers of the parts it is for, if it is for parts with a number:
+    # "part 3, Vessel and its descendants", or "parts 3, 5 and 7".
+    written = getattr(alignment, names["part"])
+    numbers: set[int] = set()
+    if one := re.match(r"part (\d+), ", written):
+        numbers = {int(one[1])}
+    elif re.fullmatch(r"parts [\d, and]+", written):
+        numbers = {int(number) for number in re.findall(r"\d+", written)}
+    if numbers and part.number:
+        if part.number in numbers:
+            return {}
+        *most, last = sorted({*numbers, part.number})
+        text = f"parts {', '.join(str(number) for number in most)} and {last}"
+    elif part.in_words in before.split("; "):
+        return {}
+    else:
+        text = f"{before}; {part.in_words}"
+    return {**nothing, names["part"]: text}

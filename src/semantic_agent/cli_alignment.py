@@ -10,6 +10,7 @@ the ``alignments/`` folder)::
     semantic-agent alignment judge A B THING --with OTHER   ask it about one pair you name
     semantic-agent alignment match A B --method words   match by words, keep the pairs
     semantic-agent alignment match A B --method judgments   ask a model, keep the pairs it chooses
+    semantic-agent alignment match A B --method grouped   the same for large ontologies, in groups
     semantic-agent alignment save A B PAIR...   keep pairs as an alignment
     semantic-agent alignment add ID PAIR...     add pairs to one that is there
     semantic-agent alignment remove ID PAIR...  take pairs out of one again
@@ -63,6 +64,7 @@ from semantic_agent.alignments import (
     delete_alignment,
 )
 from semantic_agent.alignments.by_letters import USUAL_LIMIT_BY_LETTERS
+from semantic_agent.alignments.model import USUAL_GROUP_SIZE
 from semantic_agent.cli_common import (
     ByName,
     ProjectDir,
@@ -142,7 +144,7 @@ TargetPart = Annotated[
 ]
 
 # The ways `alignment match` can match.
-_METHODS = ("words", "judgments")
+_METHODS = ("words", "judgments", "grouped")
 
 # The words that may follow a pair, and the relation each stands for.
 _RELATION_WORDS = ("narrower", "broader")
@@ -457,7 +459,9 @@ def alignment_match(
             help="How to match. words: by words alone, with no model; a pair is kept "
             "where the two have the same words and neither has a rival. judgments: a "
             "model is asked, thing by thing, which of the candidates that share words "
-            "with it means the same, and the pairs it chooses are kept.",
+            "with it means the same, and the pairs it chooses are kept. grouped: for large "
+            "ontologies; clear pairs are kept without a question, and a model is asked about "
+            "the others ten at a time.",
         ),
     ] = None,
     source_root: SourceRoot = None,
@@ -470,15 +474,16 @@ def alignment_match(
         int | None,
         typer.Option(
             "--limit",
-            help="With --method judgments: at most this many candidates are shown for a "
-            f"thing; {USUAL_LIMIT} unless you say otherwise.",
+            help="With --method judgments or grouped: at most this many candidates are shown "
+            f"for a thing; {USUAL_LIMIT} unless you say otherwise, and {USUAL_LIMIT_BY_LETTERS} "
+            "with grouped.",
         ),
     ] = None,
     model: Annotated[
         str | None,
         typer.Option(
             "--model",
-            help="With --method judgments: one of the declared models, by name, or "
+            help="With --method judgments or grouped: one of the declared models, by name, or "
             "NAME:MODEL-ID, to make the judgments. Without it: the line judge_model under "
             "[agents] in the settings, or else the model of agents.",
         ),
@@ -488,8 +493,8 @@ def alignment_match(
         typer.Option(
             "--effort",
             metavar="LEVEL",
-            help="With --method judgments: how hard that model thinks, one of the levels "
-            "it takes. Without it: the line judge_effort under [agents], or else the "
+            help="With --method judgments or grouped: how hard that model thinks, one of the "
+            "levels it takes. Without it: the line judge_effort under [agents], or else the "
             "level of the model's table.",
         ),
     ] = None,
@@ -498,7 +503,8 @@ def alignment_match(
         typer.Option(
             "--max-judgments",
             min=1,
-            help="With --method judgments: at most this many new judgments in this call. "
+            help="With --method judgments or grouped: at most this many new judgments, each a "
+            "request to the model, in this call. "
             "Without it: the line max_judgments under [agents] in the settings, 50 "
             "unless you set it.",
         ),
@@ -507,7 +513,7 @@ def alignment_match(
         bool,
         typer.Option(
             "--anew",
-            help="With --method judgments: ask the model again, also where an answer is "
+            help="With --method judgments or grouped: ask the model again, also where an answer is "
             "kept already.",
         ),
     ] = False,
@@ -515,11 +521,40 @@ def alignment_match(
         bool,
         typer.Option(
             "--same-only",
-            help="With --method judgments: keep only the pairs that mean the same. Without "
-            "it, a candidate the model chose as narrower or broader is kept as such a "
+            help="With --method judgments or grouped: keep only the pairs that mean the same. "
+            "Without it, a candidate the model chose as narrower or broader is kept as such a "
             "pair too.",
         ),
     ] = False,
+    alignment: Annotated[
+        str | None,
+        typer.Option(
+            "--alignment",
+            metavar="ID",
+            help="With --method grouped: add the pairs to this alignment. So a large ontology "
+            "is matched a part at a time into one alignment, and a call that reached its "
+            "limit is gone on with. Without it: a new alignment.",
+        ),
+    ] = None,
+    dry_run: Annotated[
+        bool,
+        typer.Option(
+            "--dry-run",
+            help="With --method grouped: ask nothing and keep nothing; say how many pairs are "
+            "clear and how many requests the rest would take.",
+        ),
+    ] = False,
+    group_size: Annotated[
+        int | None,
+        typer.Option(
+            "--group-size",
+            metavar="N",
+            min=1,
+            max=20,
+            help="With --method grouped: how many things stand in one request; "
+            f"{USUAL_GROUP_SIZE} unless you say otherwise.",
+        ),
+    ] = None,
     by: ByName = None,
     workspace: ProjectDir = None,
 ) -> None:
@@ -535,12 +570,19 @@ def alignment_match(
     The answers are kept. A call that reaches the limit on new judgments
     keeps no alignment yet: run it again, and it goes on where it stopped.
     It finds no partner that shares no word with the thing.
+
+    --method grouped is for large ontologies. Candidates are found by how
+    names are written, alternative labels and synonyms included. What is
+    clear is kept without a question; the rest is asked about in groups of
+    ten, in two rounds: which could it be, and then, with everything about
+    the few that are left, which one it is. The pairs are kept after every
+    answer. --dry-run says first how many requests it takes.
     """
 
     if method is None:
-        fail("say how to match: --method words, or --method judgments")
+        fail("say how to match: --method words, --method judgments or --method grouped")
     if method not in _METHODS:
-        fail("--method must be words or judgments")
+        fail("--method must be words, judgments or grouped")
     # (The tool would refuse it too, in words about its argument; here it
     # is said in the words of the command.)
     if limit is not None and not 1 <= limit <= 50:
@@ -569,6 +611,9 @@ def alignment_match(
         max_judgments=max_judgments,
         anew=anew,
         same_only=same_only,
+        alignment=alignment,
+        dry_run=dry_run,
+        group_size=group_size,
     )
 
 

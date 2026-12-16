@@ -9,6 +9,8 @@ read, compared and changed like any other text:
 * ``chat.md``        added in a chat: how a conversation with a person works
 * ``<agent>.md``     one per agent: its task, and how to do it well
 * ``judge-same.md``  the text of a judgment: which candidate means the same as a thing
+* ``group-could-be.md``, ``group-decide.md``  the same question about several things at
+  once, in two rounds: which candidates are possible, and which one it is
 
 ``read_prompt("base")`` returns the text of ``base.md``.
 """

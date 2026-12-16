@@ -63,9 +63,15 @@ BY_A_JUDGMENT_NOT_SURE = "by a judgment, not sure"
 
 # How an alignment was made, where that is not one of the ways above: by
 # matching the two ontologies by words alone, or by asking a model about
-# the candidates of every thing.
+# the candidates of every thing, one by one or in groups.
 BY_WORDS = "by words"
 BY_JUDGMENTS = "by judgments"
+BY_GROUPS = "by grouped judgments"
+
+# How many things stand in one request of the method "grouped", unless the
+# caller says otherwise. (It stands here, and not in ``grouped.py``, since
+# the commands and tools name it and that file reads the agents.)
+USUAL_GROUP_SIZE = 10
 
 # The confidence the program gives a pair, by how it was found. A pair that
 # a person wrote is that person's own statement. Equal names with no rival

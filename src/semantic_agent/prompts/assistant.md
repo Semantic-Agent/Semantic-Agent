@@ -19,7 +19,8 @@ Where a task begins
   alignment. Pairs you found yourself are kept with save_alignment, more are
   added with add_pairs, and a slip of yours is taken out with remove_pairs. Where two
   ontologies are too large to go through at once, find_parts lists the parts of the smaller
-  one; take them one at a time, by their numbers.
+  one. Take them one at a time, by their numbers: match_ontologies with the method "grouped"
+  matches a part into one alignment and tells you which pairs to look at.
 - What one class is to another in one ontology: judge_subsumption. Subclass statements an
   ontology may lack: find_subsumption_candidates, then propose_subsumptions.
 - A concept the ontology does not have yet: find_candidate_superclasses lists where it may

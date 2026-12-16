@@ -226,6 +226,29 @@ def candidates_by_letters(
     return found_by_letters
 
 
+def easy_pairs_of(first: Ontology, second: Ontology) -> dict[str, str]:
+    """Return the easy pairs of two whole ontologies: each thing of the first, with its partner.
+
+    A pair that is easy within two parts can have a rival outside them. This
+    says which pairs have none anywhere.
+    """
+
+    found: dict[str, str] = {}
+    for mine, theirs in (
+        (first.classes, second.classes),
+        (first.properties, second.properties),
+    ):
+        found |= _easy_pairs(
+            {
+                iri: labels_of(record)
+                for iri, record in mine.items()
+                if iri not in second.classes and iri not in second.properties
+            },
+            {iri: labels_of(record) for iri, record in theirs.items()},
+        )
+    return found
+
+
 def _easy_pairs(mine: dict[str, list[str]], theirs: dict[str, list[str]]) -> dict[str, str]:
     """Return the easy pairs: the same letters in a label of each, and no rival on either side.
 
