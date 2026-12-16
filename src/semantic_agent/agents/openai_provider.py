@@ -67,6 +67,7 @@ from semantic_agent.agents.provider import (
     log_reply,
     log_request,
 )
+from semantic_agent.errors import how_to_add_a_part
 
 # Imports under TYPE_CHECKING are only used by the type checker (mypy), not
 # when the program runs.
@@ -187,7 +188,7 @@ class OpenAIProvider:
                 # optional extra: the rest of the program works without it.
                 import openai
             except ImportError:
-                msg = "the openai library is not installed; run 'uv sync --extra openai'"
+                msg = how_to_add_a_part("the openai library is", "openai")
                 raise ProviderError(msg) from None
 
             variable = self.config.api_key_env or "OPENAI_API_KEY"

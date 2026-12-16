@@ -43,3 +43,22 @@ class SemanticAgentError(Exception):
     def __init__(self, message: str = "", *, for_a_model: str = "") -> None:
         super().__init__(message)
         self.for_a_model = for_a_model
+
+
+def how_to_add_a_part(missing: str, part: str) -> str:
+    """Say that a library is missing, and how to get it: the message of an error.
+
+    The libraries for the models and for MCP are optional parts of the tool.
+    ``missing`` begins the sentence, such as "the openai library is", and
+    ``part`` is the name of the part that holds it, such as "openai".
+
+    Both ways to have the tool are named, since each gets a part in its own
+    way. An installed tool has the parts that stood in the brackets when it
+    was installed last, so the others are named again with the new one.
+    """
+
+    return (
+        f"{missing} not installed. Install semantic-agent again with the part '{part}' beside "
+        f'those you use (README, "Install"); in a checkout of the code, run '
+        f"'uv sync --extra {part}'"
+    )

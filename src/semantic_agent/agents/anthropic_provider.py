@@ -57,6 +57,7 @@ from semantic_agent.agents.provider import (
     log_reply,
     log_request,
 )
+from semantic_agent.errors import how_to_add_a_part
 
 # Imports under TYPE_CHECKING are only used by the type checker (mypy), not
 # when the program runs.
@@ -193,7 +194,7 @@ class AnthropicProvider:
                 # optional extra: the rest of the program works without it.
                 import anthropic
             except ImportError:
-                msg = "the anthropic library is not installed; run 'uv sync --extra anthropic'"
+                msg = how_to_add_a_part("the anthropic library is", "anthropic")
                 raise ProviderError(msg) from None
 
             if self.config.api_key_env is None and self.config.base_url is not None:

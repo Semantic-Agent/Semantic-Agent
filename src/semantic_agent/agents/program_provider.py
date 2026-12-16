@@ -74,6 +74,7 @@ from semantic_agent.agents.provider import (
     Usage,
 )
 from semantic_agent.debug import DETAIL, as_json, in_one_line
+from semantic_agent.errors import how_to_add_a_part
 from semantic_agent.settings import USUAL_MODEL
 
 # Imports under TYPE_CHECKING are only used by the type checker (mypy), not
@@ -320,7 +321,7 @@ class ProgramConversation:
         # The program is given our tools through MCP (see program_tools.py).
         # The library for it is an optional extra.
         if importlib.util.find_spec("mcp") is None:
-            msg = "the MCP library is not installed; run 'uv sync --extra mcp'"
+            msg = how_to_add_a_part("the MCP library is", "mcp")
             raise ProviderError(msg)
         self._path = path
 

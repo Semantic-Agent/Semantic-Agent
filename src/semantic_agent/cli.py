@@ -83,7 +83,7 @@ from semantic_agent.cli_subsumption import subsumption_app
 from semantic_agent.cli_switches import switches
 from semantic_agent.cli_tool import tool_app
 from semantic_agent.endpoints import driver_for
-from semantic_agent.errors import SemanticAgentError
+from semantic_agent.errors import SemanticAgentError, how_to_add_a_part
 from semantic_agent.lock import LockError
 from semantic_agent.memory import drop_graphs_of_removed_ontologies
 from semantic_agent.models_file import models_file_beside
@@ -705,7 +705,7 @@ def mcp(profile: ProfileOfTheRun = None, workspace: ProjectDir = None) -> None:
         # is an optional extra: the other commands must work without it.
         from semantic_agent.mcp_server import serve
     except ImportError:
-        fail("the MCP library is not installed; run 'uv sync --extra mcp'")
+        fail(how_to_add_a_part("the MCP library is", "mcp"))
     try:
         serve(ws)
     except SwitchesError as error:

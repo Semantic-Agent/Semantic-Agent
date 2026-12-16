@@ -58,6 +58,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 
 from semantic_agent.agents.provider import ProviderError
 from semantic_agent.debug import DETAIL
+from semantic_agent.errors import how_to_add_a_part
 
 # Imports under TYPE_CHECKING are only used by the type checker (mypy), not
 # when the program runs. The two libraries are optional extras, so they are
@@ -91,7 +92,7 @@ PLAN_SCOPE = "chatgpt.tokens.use.direct"
 USAGE_URL = "https://chatgpt.com/settings/usage"
 
 # Two instructions that several messages end with.
-INSTALL_HELP = "install ChatGPT sign-in with 'uv sync --extra chatgpt'"
+INSTALL_HELP = how_to_add_a_part("the libraries for signing in with ChatGPT are", "chatgpt")
 LOGIN_HELP = "run 'semantic-agent chatgpt login' to sign in with ChatGPT"
 
 # How long we wait for the browser to come back from OpenAI, in seconds.
