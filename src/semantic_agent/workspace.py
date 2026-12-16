@@ -22,6 +22,8 @@ it, the **project workspace**::
         ├── history/changes.jsonl   every decision, in order
         ├── runs/                   agent runs and chats
         ├── state.json              where each ontology stands (see state.py)
+        ├── large-matcher-files.json    the files in the project folder that runs of the
+        │                           large matcher made: their notes (agents/notetaker.py)
         └── cache/                  can be deleted: the endpoint's store and pid
                                     file, the debug logs, the lock
 

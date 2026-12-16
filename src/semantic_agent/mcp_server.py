@@ -65,12 +65,14 @@ CALLER = "a chat program, through MCP"
 #
 # `write_file` and `edit_file` put a file on the user's disk, in the
 # project folder, or change one there. A program that is not theirs gets no
-# way to do that.
+# way to do that. `add_note` is for the notes of a run of the large matcher,
+# and no chat program is in one.
 NOT_OFFERED = frozenset(
     {
         "show_cost",
         "write_file",
         "edit_file",
+        "add_note",
         "judge_candidates",
         "judge_pairs",
         "judge_subsumption",

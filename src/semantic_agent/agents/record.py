@@ -175,6 +175,9 @@ class Run(BaseModel):
     # What the program says about the run when it has ended, a line each:
     # counted from the records, not written by the model (``Agent.notes``).
     notes: list[str] = Field(default_factory=list)
+    # The files this run made in the project folder: the notes of the large
+    # matcher (``notetaker.py``). Counted from the project folder.
+    files: list[str] = Field(default_factory=list)
 
     @property
     def caller(self) -> str:

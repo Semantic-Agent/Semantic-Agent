@@ -29,6 +29,7 @@ counts against the limit, so a model that never finishes ends the run.
 from __future__ import annotations
 
 import logging
+import re
 import traceback
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
@@ -39,6 +40,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from semantic_agent.agents.catalog import switches_in_words, tools_given_to
 from semantic_agent.agents.context import briefing, instructions_for
+from semantic_agent.agents.notetaker import NoteTaker, notes_about
 from semantic_agent.agents.provider import (
     UNREADABLE_CALL,
     ProviderError,
@@ -48,6 +50,7 @@ from semantic_agent.agents.provider import (
     ToolSpec,
 )
 from semantic_agent.agents.record import CallRecord, Run, RunStore, StepRecord, new_run
+from semantic_agent.alignments import AlignmentError, AlignmentStore
 from semantic_agent.debug import DETAIL, traceback_of
 from semantic_agent.errors import SemanticAgentError
 from semantic_agent.switches import switches_of
@@ -423,6 +426,7 @@ def run_agent(
     limits: Limits | None = None,
     on_step: Callable[[StepRecord], None] | None = None,
     switches: Switches | None = None,
+    notes: bool = True,
 ) -> Run:
     """Run an agent on a goal, and return the record of the run.
 
@@ -433,6 +437,9 @@ def run_agent(
     ``switches.py``). Whoever starts the run has read them already, to
     refuse an agent that is off, and passes them on; left out, they are
     read here.
+
+    ``notes`` says whether an agent that takes notes does so in this run
+    (``notetaker.py``); for every other agent it changes nothing.
 
     A run never raises for something that went wrong during the run: the
     record says how it ended (see ``Outcome`` in ``record.py``).
@@ -445,12 +452,13 @@ def run_agent(
     # sure of that: any other tool simply does not exist for it.
     if switches is None:
         switches = switches_of(workspace)
-    own_tools = tools_given_to(agent, registry, switches)
+    takes_notes = agent.takes_notes and notes
+    own_tools = tools_given_to(agent, registry, switches, notes=takes_notes)
     specs = [ToolSpec(tool.name, tool.description, tool.schema()) for tool in own_tools.all()]
     specs.append(_finish_spec(agent))
     specs.append(_GIVE_UP_SPEC)
 
-    instructions = instructions_for(agent.name)
+    instructions = instructions_for(agent.name, notes=takes_notes)
     run = new_run(agent.name, goal, provider.model, instructions, [spec.name for spec in specs])
     # Which profile was in use and which tools were off, for whoever reads
     # the record later.
@@ -460,13 +468,29 @@ def run_agent(
     # mode, in which a tool that decides, or reaches outside the project,
     # is not run (see tools/levels.py).
     context = ToolContext(workspace=workspace, caller=run.caller, mode="-p", treated_like_p=True)
+    # The notes of this run, if it keeps any.
+    taker: NoteTaker | None = None
 
     def after_step(step: StepRecord) -> None:
+        if taker is not None:
+            for call in step.calls:
+                if call.ok:
+                    taker.after_a_call(call.name, call.arguments)
+            run.files = taker.files
         store.save(run)
         if on_step is not None:
             on_step(step)
 
     def end(outcome: str, problem: str = "") -> Run:
+        # The notes are closed first, so that what is counted and saved
+        # below is the last word. Notes that cannot be written do not change
+        # how the run ended.
+        if taker is not None:
+            try:
+                taker.close(outcome)
+            except SemanticAgentError as error:
+                log.debug("the notes of run %s could not be closed: %s", run.id, error)
+            run.files = taker.files
         run.outcome = outcome  # type: ignore[assignment]  # one of the Outcome words
         run.problem = problem
         run.ended_at = datetime.now(UTC)
@@ -502,8 +526,27 @@ def run_agent(
     answers: list[ToolAnswer] = []
 
     try:
+        earlier = ""
+        if agent.goes_on:
+            going_on = named_in_the_task(workspace, agent, goal)
+            context = replace(context, goes_on_with=going_on)
+            # What an earlier run noted about them comes before the task.
+            for alignment in sorted(going_on):
+                noted = notes_about(workspace, alignment)
+                if noted:
+                    earlier += f"\n\nNotes of earlier runs on alignment {alignment}:\n{noted}"
+        if takes_notes:
+            taker = NoteTaker(
+                workspace,
+                agent=agent.name,
+                run=run.id,
+                caller=run.caller,
+                goal=goal,
+                goes_on_with=context.goes_on_with,
+            )
+            context = replace(context, notes=taker)
         # The first message: what there is to know about the workspace, then the goal.
-        text = briefing(workspace) + "\n\nYour task:\n" + goal
+        text = briefing(workspace) + earlier + "\n\nYour task:\n" + goal
         conversation = provider.start(instructions, specs)
 
         while True:
@@ -601,6 +644,33 @@ def run_agent(
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+
+def named_in_the_task(workspace: Workspace, agent: Agent, goal: str) -> frozenset[str]:
+    """Return the alignments a task names that earlier runs of the same agent made, by their ids.
+
+    The user wrote the task, or said yes to it: an alignment they name there
+    may be gone on with. One that somebody else made is not among them: it
+    is not the agent's to change.
+    """
+
+    found = set()
+    store = AlignmentStore(workspace.alignments_dir)
+    for alignment_id in re.findall(r"\ba-[0-9a-f]{10}\b", goal):
+        try:
+            alignment = store.get(alignment_id)
+        except AlignmentError as error:
+            log.debug("the task names %s, which is not there: %s", alignment_id, error)
+            continue
+        if alignment.created_by.startswith(f"agent {agent.name}, run "):
+            found.add(alignment.id)
+        else:
+            log.debug(
+                "the task names %s, which %s made: it is not gone on with",
+                alignment.id,
+                alignment.created_by,
+            )
+    return frozenset(found)
 
 
 def _problem_with_result(

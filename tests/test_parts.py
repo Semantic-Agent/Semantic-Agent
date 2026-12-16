@@ -501,7 +501,7 @@ def test_an_agent_without_the_list_is_refused_if_it_sends_a_number(project: Work
     )
 
     assert not result.ok
-    assert "'source_part' of 'find_candidates' takes what another tool gives" in result.text
+    assert "'source_part' of 'find_candidates' is not one of your arguments" in result.text
 
 
 def test_the_debug_log_says_which_ontology_was_cut_and_why(project: Workspace) -> None:

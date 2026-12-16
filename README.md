@@ -1073,6 +1073,51 @@ uv run semantic-agent alignment show a-3f9a1c0b72 --full
 It does not have `match_ontologies`: the pairs with equal names are marked `easy` in the
 candidates it reads, and it keeps one alignment of its own.
 
+### Matching large ontologies with an agent
+
+The `large-matcher` is for ontologies that are too large to read whole. It works a part at a
+time, into one alignment, and leaves to the program what needs no judgement:
+
+```bash
+uv run semantic-agent agent run large-matcher "Match periods with ages."
+uv run semantic-agent agent run large-matcher "Go on with a-3f9a1c0b72." --max-steps 500 --max-seconds 43200
+```
+
+1. It looks at both hierarchies, asks for the parts (`find_parts`), and makes a plan.
+2. It matches one part after the other (`match_ontologies` with the method `grouped`), all into
+   one alignment. The program keeps the clear pairs and asks the judging model about the rest.
+3. It looks itself only at what is doubtful: pairs the judging model was not sure of, and things
+   that lost their partner. It removes what is wrong and adds what is missing.
+4. At the end it checks what is missing (`find_missing`, below), and says what it left out. The
+   program does not take its result while something was not looked at and is not named.
+
+- **Its limits** are 300 steps and 6 hours unless the run says otherwise; `[agents] max_steps` and
+  `max_seconds` in the settings do not hold for it. Beside its own steps it asks the judging model,
+  at most `max_judgments` new requests in each call (50 unless you set it). A line says so before
+  the run begins, and at its end you read how often it asked.
+- **What is matched is kept** as it comes. A run that ends early is gone on with: name its
+  alignment in the task. Only an alignment that the large matcher made can be gone on with.
+- Which model judges and how hard it thinks is for the settings to say (`judge_model`,
+  `judge_effort`), not for the agent.
+
+**Its notes.** While it works it keeps two files in your project folder, in a folder named after
+the run:
+
+| File | Who writes it | What it holds |
+|---|---|---|
+| `matching/r-3f9a1c0b72/notes.md` | the agent | its plan, what it decided where it was doubtful and why, what it learned |
+| `matching/r-3f9a1c0b72/considered.tsv` | the program | one row for each class and property of both ontologies: its part, what became of it (`clear`, `matched`, `not sure`, `no partner`, `lost its partner`, `nothing like it`, `in both`, `removed`, `not looked at yet`), its partner, its best candidates |
+
+- Only the large matcher can add to its notes, only to those of its own run, and only until the
+  run ends. It needs no yes for that: it cannot choose the file, and cannot change or delete what
+  stands there.
+- A file that is there already is never touched: the new one gets another name, such as
+  `notes-2026-12-16.md`.
+- After the run they are files like any other: yours to keep, change or delete. Which files the
+  large matcher made is recorded in `.semantic-space/large-matcher-files.json`, so that a later
+  run on the same alignment is given the earlier notes.
+- `--no-notes` switches all of this off for a run: no files, and no check at the end.
+
 ### What is missing?
 
 ```bash

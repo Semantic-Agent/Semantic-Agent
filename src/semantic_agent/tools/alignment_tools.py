@@ -1362,7 +1362,7 @@ def _match_in_groups(
         there = may_be_added_to(
             workspace,
             arguments.alignment,
-            only_of="" if context.read_by_a_person else context.caller,
+            only_of=_only_of(context, arguments.alignment),
         )
         if (there.source, there.target) != (arguments.source, arguments.target):
             msg = (
@@ -1704,6 +1704,18 @@ def _the_thing(
         raise ToolError(msg) from error
 
 
+def _only_of(context: ToolContext, alignment_id: str) -> str:
+    """Say who must have made an alignment for the caller to change it; "" if it does not matter.
+
+    A person may change any. An agent changes its own only, and those of an
+    earlier run that its task names (``ToolContext.goes_on_with``).
+    """
+
+    if context.read_by_a_person or alignment_id in context.goes_on_with:
+        return ""
+    return context.caller
+
+
 def _found_by(context: ToolContext) -> str:
     """Say how the pairs of this call were found.
 
@@ -1853,7 +1865,7 @@ def add_pairs(context: ToolContext, arguments: AddPairsArguments) -> str:
         workspace,
         alignment.id,
         pairs,
-        only_of="" if context.read_by_a_person else context.caller,
+        only_of=_only_of(context, arguments.alignment),
     )
 
     count, now = len(added.added), len(added.alignment.pairs)
@@ -1905,7 +1917,7 @@ def remove_pairs(context: ToolContext, arguments: RemovePairsArguments) -> str:
         arguments.alignment,
         arguments.pairs,
         removed_by=who_makes_it(context),
-        only_of="" if context.read_by_a_person else context.caller,
+        only_of=_only_of(context, arguments.alignment),
     )
 
     alignment = result.alignment

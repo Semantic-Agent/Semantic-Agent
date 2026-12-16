@@ -8,6 +8,7 @@ read, compared and changed like any other text:
 * ``ending-run.md``  added in a run: how to end it (finish or give_up)
 * ``chat.md``        added in a chat: how a conversation with a person works
 * ``<agent>.md``     one per agent: its task, and how to do it well
+* ``<agent>-notes.md``  added for an agent that keeps notes on its run, unless they are off
 * ``judge-same.md``  the text of a judgment: which candidate means the same as a thing
 * ``group-could-be.md``, ``group-decide.md``  the same question about several things at
   once, in two rounds: which candidates are possible, and which one it is

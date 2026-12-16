@@ -20,6 +20,7 @@ The files in this folder:
 * ``project_tools.py``   look at the project as a whole: check it, its status, its settings
 * ``endpoint_tools.py``  look at the endpoints: are they running?
 * ``run_tools.py``       read the records of runs and chats, and what this one has cost
+* ``note_tools.py``      add to the notes of a run: for the large matcher alone
 * ``assistant_file_tools.py``  write a file into the assistant's own folder of the project,
                                and change pieces of one there
 
@@ -47,6 +48,7 @@ from semantic_agent.tools import (
     endpoint_tools,
     file_tools,
     memory_tools,
+    note_tools,
     ontology_tools,
     project_tools,
     proposal_tools,
@@ -79,6 +81,7 @@ def default_registry() -> ToolRegistry:
             *project_tools.TOOLS,
             *endpoint_tools.TOOLS,
             *run_tools.TOOLS,
+            *note_tools.TOOLS,
             *agent_tools.TOOLS,
             *file_tools.TOOLS,
             *assistant_file_tools.TOOLS,

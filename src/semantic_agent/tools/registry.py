@@ -96,6 +96,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
     from datetime import datetime
 
+    from semantic_agent.agents.notetaker import NoteTaker
     from semantic_agent.tools.levels import Mode
     from semantic_agent.workspace import Workspace
 
@@ -291,6 +292,16 @@ class ToolContext:
     # of the kind is remembered here.
     not_agreed_to: Callable[[str], bool] | None = None
 
+    # The notes of the run that calls, if it keeps any: only a run of the
+    # large matcher does (``agents/notetaker.py``). None for everybody else,
+    # and the tool ``add_note`` then refuses.
+    notes: NoteTaker | None = None
+
+    # In a run: the alignments of earlier runs that it may add to and remove
+    # from as if it had made them itself, by their ids. They are those that
+    # the user named in its task.
+    goes_on_with: frozenset[str] = frozenset()
+
     # In auto mode, while a tool runs at the assistant's own judgement: the
     # reason the assistant gave. The registry sets it for that one call.
     # Empty everywhere else: when the user said yes, and when a person runs
@@ -439,9 +450,16 @@ class Tool:
     # This is a rule the program holds, not one the assistant is trusted with.
     asked_all_the_same: Callable[[ToolContext, Any], str | None] | None = None
 
-    # The arguments that whoever is given this tool is not shown, since they
-    # do not have the tool that the value comes from. Set by ``beside``.
+    # The arguments that whoever is given this tool is not shown: since they
+    # do not have the tool that the value comes from (``beside``), or since
+    # they are not theirs to set (``without``).
     left_out: tuple[str, ...] = ()
+
+    def without(self, arguments: Iterable[str]) -> Tool:
+        """Return this tool as it is given to an agent that may not set these arguments."""
+
+        more = tuple(name for name in arguments if name not in self.left_out)
+        return replace(self, left_out=(*self.left_out, *more)) if more else self
 
     def beside(self, others: Iterable[str]) -> Tool:
         """Return this tool as it is given together with the tools named ``others``.
@@ -456,7 +474,7 @@ class Tool:
             extra = field.json_schema_extra
             if isinstance(extra, dict) and extra.get(FROM_THE_TOOL, None) not in {None, *names}:
                 left_out.append(name)
-        return replace(self, left_out=tuple(left_out)) if left_out else self
+        return self.without(left_out)
 
     def schema(self, *, for_a_person: bool = False, with_judgement: bool = False) -> dict[str, Any]:
         """Return the JSON Schema of the arguments.
@@ -673,14 +691,13 @@ class ToolRegistry:
                             "a model does not set it. Leave it out."
                         ),
                     )
-            # Nor is one whose value comes from a tool that the agent lacks.
+            # Nor is one that was left out for this agent (``Tool.left_out``).
             for held_back in tool.left_out:
                 if held_back in arguments:
                     return ToolResult(
                         ok=False,
                         text=(
-                            f"'{held_back}' of '{name}' takes what another tool gives, "
-                            "which you do not have. Leave it out."
+                            f"'{held_back}' of '{name}' is not one of your arguments. Leave it out."
                         ),
                     )
 

@@ -55,14 +55,16 @@ _NOTES_LIMIT = 4000
 _OUTLINE_ITEMS = 8
 
 
-def instructions_for(agent_name: str, ending: str = "ending-run") -> str:
+def instructions_for(agent_name: str, ending: str = "ending-run", *, notes: bool = False) -> str:
     """Return the instructions of an agent: base text, the agent's own text, how to end.
 
     ``ending`` names the prompt file that says how the work ends; a run and
-    a chat end differently.
+    a chat end differently. With ``notes``, what the agent is told about the
+    notes it keeps follows its own text (``<agent>-notes.md``).
     """
 
-    return "\n\n".join([read_prompt("base"), read_prompt(agent_name), read_prompt(ending)])
+    parts = ["base", agent_name, *([f"{agent_name}-notes"] if notes else []), ending]
+    return "\n\n".join(read_prompt(part) for part in parts)
 
 
 def briefing(workspace: Workspace) -> str:

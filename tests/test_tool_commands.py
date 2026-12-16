@@ -18,13 +18,15 @@ from semantic_agent.tools.levels import COMMANDS_WITHOUT_A_TOOL
 # in a chat the person has /cost. The two that read a file: at the terminal
 # a person reads a file with their own programs, and in a chat they attach
 # one with /file. The two that write a file and change one: at the
-# terminal a person does that with their own programs.
+# terminal a person does that with their own programs. And the one that adds
+# to the notes of a run, which is for the large matcher alone.
 NO_COMMAND = {
     "show_cost",
     "read_file",
     "read_outside_file",
     "write_file",
     "edit_file",
+    "add_note",
 }
 
 

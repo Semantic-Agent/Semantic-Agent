@@ -23,6 +23,8 @@ project's switches says so in its text:
 * ``agent_to_run``      the same, for an agent that is to be run on a goal
 * ``agent_must_be_on``  refuse an agent that the project's switches turn off
 * ``model_to_run``      the model a run uses, with the effort it was given for this run
+* ``limits_of_the_run`` how many steps and seconds a run may take
+* ``what_it_may_ask``   that a run asks a second model too, said before it begins
 * ``model_in_words``    that model as a run names it before anything is sent
 * ``step_as_lines``     one step of a run, as it is shown while the run goes on
 * ``outcome_as_lines``  how a run ended: its result and what it used
@@ -36,7 +38,7 @@ from typing import TYPE_CHECKING
 
 from semantic_agent.agents.catalog import AGENTS, is_built, missing_tools
 from semantic_agent.agents.context import instructions_for
-from semantic_agent.agents.loop import FINISH, GIVE_UP
+from semantic_agent.agents.loop import FINISH, GIVE_UP, Limits
 from semantic_agent.errors import SemanticAgentError
 
 # Imports under TYPE_CHECKING are only used by the type checker (mypy), not
@@ -44,7 +46,7 @@ from semantic_agent.errors import SemanticAgentError
 if TYPE_CHECKING:
     from semantic_agent.agents.catalog import Agent
     from semantic_agent.agents.record import Run, StepRecord
-    from semantic_agent.settings import ModelConfig
+    from semantic_agent.settings import AgentsConfig, ModelConfig
     from semantic_agent.switches import Switches
     from semantic_agent.tools import ToolRegistry
     from semantic_agent.workspace import Workspace
@@ -124,7 +126,7 @@ def agent_as_text(
         # An agent for chats hands in no result: the conversation is what it gives.
         instructions = instructions_for(agent.name, ending="chat")
     else:
-        instructions = instructions_for(agent.name)
+        instructions = instructions_for(agent.name, notes=agent.takes_notes)
         lines.append(f"  {FINISH}  (hands in the result)")
         lines.append(f"  {GIVE_UP}  (ends without a result)")
         lines.append("")
@@ -238,6 +240,59 @@ def model_in_words(name: str, config: ModelConfig, effort: str | None) -> str:
     return text
 
 
+def limits_of_the_run(
+    agent: Agent, settings: AgentsConfig, max_steps: int | None, max_seconds: float | None
+) -> Limits:
+    """Return how many steps and seconds a run of ``agent`` may take.
+
+    What this run was given comes first; then what is usual for the agent,
+    if it has limits of its own (``Agent.usual_limits``); then the settings.
+    """
+
+    steps, seconds = agent.usual_limits or (settings.max_steps, settings.max_seconds)
+    return Limits(max_steps=max_steps or steps, max_seconds=max_seconds or seconds)
+
+
+def time_in_words(seconds: float) -> str:
+    """Write a time as a person says it: ``6 hours``, ``90 minutes``, ``45 seconds``."""
+
+    for length, word in ((3600, "hour"), (60, "minute")):
+        # (Only where nothing is left over: 5400 seconds are 90 minutes.)
+        if seconds >= length and seconds % length == 0:
+            count = int(seconds // length)
+            return f"{count} {word}" if count == 1 else f"{count} {word}s"
+    return f"{seconds:g} seconds"
+
+
+def must_take_notes(agent: Agent, named: str) -> None:
+    """Refuse to switch off the notes of an agent that keeps none.
+
+    ``named`` is the option or argument that would do it.
+
+    Raises:
+        AgentError: if the agent takes no notes.
+    """
+
+    if not agent.takes_notes:
+        msg = f"{named} is for the large-matcher only: '{agent.name}' keeps no notes"
+        raise AgentError(msg)
+
+
+def what_it_may_ask(agent: Agent, settings: AgentsConfig) -> str:
+    """Say before a run that the agent asks a second model too, and how often; "" if it does not.
+
+    It is said where the user sees what the run may cost: its own steps are
+    not all of it.
+    """
+
+    if "match_ontologies" not in agent.tools:
+        return ""
+    return (
+        f"Beside its own steps it asks the model for judgments, at most "
+        f"{settings.max_judgments} new requests in each call of a matching tool."
+    )
+
+
 def agent_to_run(name: str, registry: ToolRegistry, switches: Switches | None = None) -> Agent:
     """Return the agent called ``name``, if it can be run on a goal.
 
@@ -316,6 +371,8 @@ def outcome_as_lines(run: Run, to_read_it_again: str) -> list[str]:
             lines.append(f"{key}: {value}")
     # What the program counted about the run, after what the agent said.
     lines += run.notes
+    if run.files:
+        lines.append("Its files: " + ", ".join(run.files))
 
     input_tokens, output_tokens, cached_tokens = run.tokens()
     lines.append("")

@@ -125,12 +125,19 @@ class RunAgentArguments(Arguments):
     max_steps: int | None = Field(
         default=None,
         ge=1,
-        description="At most this many steps. Leave out for the limit of the settings.",
+        description="At most this many steps. Leave out for the usual limit.",
     )
     max_seconds: float | None = Field(
         default=None,
         ge=1,
-        description="At most this many seconds. Leave out for the limit of the settings.",
+        description="At most this many seconds. Leave out for the usual limit.",
+    )
+    no_notes: bool = Field(
+        default=False,
+        description=(
+            "For the large-matcher: true to keep no notes in this run, and not to check at the "
+            "end what is missing."
+        ),
     )
 
 
@@ -189,6 +196,7 @@ def run_agent_tool(context: ToolContext, arguments: RunAgentArguments) -> str:
         limits=limits,
         on_step=show_step,
         switches=switches,
+        notes=not arguments.no_notes,
     )
     context.show_line("")
 
@@ -215,9 +223,10 @@ def _to_run(context: ToolContext, arguments: RunAgentArguments) -> Question:
             user is not asked, and the model reads the error.
     """
 
-    from semantic_agent.agents.describe import model_in_words
+    from semantic_agent.agents.describe import model_in_words, what_it_may_ask
 
     agent, model_name, config, limits, _switches = _what_would_run(context, arguments)
+    asks = what_it_may_ask(agent, context.workspace.settings.agents)
     not_run = f"the agent '{agent.name}' was not run."
     return Question(
         shown=arguments.goal,
@@ -225,6 +234,7 @@ def _to_run(context: ToolContext, arguments: RunAgentArguments) -> Question:
             f"The assistant asks to run the agent '{agent.name}' with the model "
             f"{model_in_words(model_name, config, arguments.effort)}: up to "
             f"{limits.max_steps} steps and {limits.max_seconds:g} seconds."
+            + (f" {asks}" if asks else "")
         ),
         not_done=not_run,
         undecided=not_run,
@@ -253,8 +263,12 @@ def _what_would_run(
         AgentError: also if the model does not take the effort that is asked for.
     """
 
-    from semantic_agent.agents.describe import agent_to_run, model_to_run
-    from semantic_agent.agents.loop import Limits
+    from semantic_agent.agents.describe import (
+        agent_to_run,
+        limits_of_the_run,
+        model_to_run,
+        must_take_notes,
+    )
     from semantic_agent.switches import switches_of
     from semantic_agent.tools import default_registry
 
@@ -264,10 +278,9 @@ def _what_would_run(
     # The model, with the effort this run was given, if it was given one.
     model_name, config = model_to_run(workspace, arguments.model, arguments.effort, word="effort")
     settings = workspace.settings.agents
-    limits = Limits(
-        max_steps=arguments.max_steps or settings.max_steps,
-        max_seconds=arguments.max_seconds or settings.max_seconds,
-    )
+    if arguments.no_notes:
+        must_take_notes(agent, "no_notes")
+    limits = limits_of_the_run(agent, settings, arguments.max_steps, arguments.max_seconds)
     return agent, model_name, config, limits, switches
 
 

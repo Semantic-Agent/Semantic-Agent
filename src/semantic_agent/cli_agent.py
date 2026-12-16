@@ -22,7 +22,6 @@ from typing import TYPE_CHECKING, Annotated
 import typer
 
 from semantic_agent.agents import (
-    Limits,
     briefing,
     provider_for,
     run_agent,
@@ -33,10 +32,14 @@ from semantic_agent.agents.describe import (
     agent_called,
     agent_to_run,
     agents_as_text,
+    limits_of_the_run,
     model_in_words,
     model_to_run,
+    must_take_notes,
     outcome_as_lines,
     step_as_lines,
+    time_in_words,
+    what_it_may_ask,
 )
 from semantic_agent.cli_common import (
     ProfileOfTheRun,
@@ -138,6 +141,14 @@ def agent_run(
     max_seconds: Annotated[
         float | None, typer.Option("--max-seconds", min=1, help="At most this many seconds.")
     ] = None,
+    no_notes: Annotated[
+        bool,
+        typer.Option(
+            "--no-notes",
+            help="For the large-matcher: keep no notes in this run, and do not check at the "
+            "end what is missing.",
+        ),
+    ] = False,
     profile: ProfileOfTheRun = None,
     workspace: ProjectDir = None,
 ) -> None:
@@ -161,11 +172,20 @@ def agent_run(
         # The model, with the effort this run was given, if it was given
         # one. A level the model does not take is refused here.
         model_name, config = model_to_run(ws, model, effort, word="--effort")
+        if no_notes:
+            must_take_notes(agent, "--no-notes")
     except SemanticAgentError as error:
         fail(str(error))
 
     # Say where the workspace's data is about to be sent, before anything is sent.
     typer.echo(f"Running {agent.name} with model {model_in_words(model_name, config, effort)}.")
+    limits = limits_of_the_run(agent, ws.settings.agents, max_steps, max_seconds)
+    # What it may cost beside its own steps, and how long it may go on.
+    asks = what_it_may_ask(agent, ws.settings.agents)
+    if asks:
+        typer.echo(
+            f"At most {limits.max_steps} steps and {time_in_words(limits.max_seconds)}. {asks}"
+        )
     # Which profile is in use, and which of the agent's tools are off:
     # a run with a profile must not look like a run without one.
     switched = switches_in_words(agent, default_registry(), switches)
@@ -173,10 +193,6 @@ def agent_run(
         typer.echo(f"Switches: {switched}")
     typer.echo("")
 
-    limits = Limits(
-        max_steps=max_steps or ws.settings.agents.max_steps,
-        max_seconds=max_seconds or ws.settings.agents.max_seconds,
-    )
     counter = {"steps": 0}  # a dictionary, so that the function below can change it
 
     def show_step(step: StepRecord) -> None:
@@ -192,6 +208,7 @@ def agent_run(
         limits=limits,
         on_step=show_step,
         switches=switches,
+        notes=not no_notes,
     )
 
     typer.echo("")

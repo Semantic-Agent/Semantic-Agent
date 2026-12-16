@@ -72,7 +72,9 @@ def test_every_tool_of_the_registry_is_offered_but_the_one_about_our_own_chat(
     # there, which a program that is not theirs gets no way to do.
     # `judge_new_concept` and `propose_subsumptions` ask one of the user's models, which costs their
     # money: a program that is not theirs does not start that.
+    # `add_note` is for the notes of a run of the large matcher.
     assert sorted(NOT_OFFERED) == [
+        "add_note",
         "edit_file",
         "judge_candidates",
         "judge_new_concept",

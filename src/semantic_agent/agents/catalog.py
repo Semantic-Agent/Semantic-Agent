@@ -31,7 +31,7 @@ asked (``second_opinions_on_a_concept``).
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -43,7 +43,7 @@ from semantic_agent.proposals import Proposal, ProposalError, ProposalStore
 # Imports under TYPE_CHECKING are only used by the type checker (mypy), not
 # when the program runs.
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Mapping
 
     from semantic_agent.agents.judge import Judgment
     from semantic_agent.agents.record import Run
@@ -90,6 +90,25 @@ class Agent:
     # for an agent about whose runs nothing is counted.
     notes: Callable[[ToolContext, Run], list[str]] | None = None
 
+    # The steps and seconds a run of this agent may take unless the run
+    # itself says otherwise. None: those of the settings (``[agents]``
+    # max_steps and max_seconds), as for most agents.
+    usual_limits: tuple[int, float] | None = None
+
+    # True for an agent that keeps notes while it works, in two files of its
+    # own (``notetaker.py``). ``tools_for_notes`` are the tools it has for
+    # that; a run without notes is not given them.
+    takes_notes: bool = False
+    tools_for_notes: tuple[str, ...] = ()
+
+    # True for an agent that can go on with an alignment that an earlier run
+    # of the same agent made, if its task names it.
+    goes_on: bool = False
+
+    # Arguments of its tools that are not the agent's to set, by tool: which
+    # model answers its questions, say, where the settings decide that.
+    not_its_own: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
+
 
 def missing_tools(agent: Agent, registry: ToolRegistry) -> list[str]:
     """Return the tools an agent names that are not built yet."""
@@ -108,12 +127,16 @@ def is_built(agent: Agent) -> bool:
     return agent.result is not NotBuilt
 
 
-def tools_given_to(agent: Agent, registry: ToolRegistry, switches: Switches) -> ToolRegistry:
+def tools_given_to(
+    agent: Agent, registry: ToolRegistry, switches: Switches, *, notes: bool = True
+) -> ToolRegistry:
     """Return the tools ``agent`` is given in a project, as a registry of its own.
 
     They are the tools it names that are built, and that the project's
     switches leave on. Any other tool does not exist for the agent: it is
-    not described to the model, and a call to it finds no tool.
+    not described to the model, and a call to it finds no tool. With
+    ``notes`` false, an agent that takes notes is given none of the tools
+    it has for them.
     """
 
     # Imported here, not at the top: the tools read this package for the
@@ -124,8 +147,12 @@ def tools_given_to(agent: Agent, registry: ToolRegistry, switches: Switches) -> 
     on = [tool for tool in built if switches.tool_is_on(tool.name)]
     # Each tool as it is beside the others: an argument that takes its value
     # from a tool the agent does not have is left out (``Tool.beside``).
+    if not notes:
+        on = [tool for tool in on if tool.name not in agent.tools_for_notes]
     names = [tool.name for tool in on]
-    given = ToolRegistry(tool.beside(names) for tool in on)
+    given = ToolRegistry(
+        tool.beside(names).without(agent.not_its_own.get(tool.name, ())) for tool in on
+    )
 
     # In debug mode: which tools were held back, and by which file.
     for file in switches.files:
@@ -450,6 +477,161 @@ MATCHER = Agent(
     result=Matching,
     check=check_matching,
     notes=second_opinions,
+)
+
+
+# ---------------------------------------------------------------------------
+# large-matcher: matches two large ontologies, a part at a time
+# ---------------------------------------------------------------------------
+
+
+class LargeMatching(Matching):
+    summary: str = Field(
+        description=(
+            "What you matched, what you left out and why, and what the user should look at "
+            "first. Of the doubtful pairs, say which you read with describe_entity and which "
+            "you judged by their names and the given reason only."
+        )
+    )
+    not_looked_at: str = Field(
+        default="",
+        description=(
+            "The parts or things you did not look at, and why. Empty if you looked at everything."
+        ),
+    )
+
+
+def check_large_matching(context: ToolContext, run: Run, result: Result) -> str | None:
+    """The alignment must be the run's, and what was not looked at must be named.
+
+    The second half holds for a run that takes notes: it has the tool
+    ``find_missing``, and must have used it on the alignment it hands in.
+    The program looks by itself whether something was not looked at.
+    """
+
+    if not isinstance(result, LargeMatching):  # the loop only hands us this agent's own result
+        return "the result is not a matching"
+    # An alignment of an earlier run counts as the run's own if its task named it.
+    if result.alignment not in context.goes_on_with:
+        problem = check_matching(context, run, result)
+        if problem is not None:
+            return problem
+    elif not result.summary.strip():
+        return "the summary is empty"
+    if "find_missing" not in run.tools:
+        return None
+
+    looked = any(
+        call.name == "find_missing"
+        and call.ok
+        and call.arguments.get("alignment") == result.alignment
+        for step in run.steps
+        for call in step.calls
+    )
+    if not looked:
+        return (
+            f"call find_missing with alignment {result.alignment} first, and go through what it "
+            "names"
+        )
+    # Imported here, not at the top: it reads this package in turn.
+    from semantic_agent.agents.judge import JudgmentStore
+    from semantic_agent.alignments.missing import what_became_of
+
+    workspace = context.workspace
+    alignment = AlignmentStore(workspace.alignments_dir).get(result.alignment)
+    became = what_became_of(
+        workspace.load_snapshot(alignment.source).ontology,
+        workspace.load_snapshot(alignment.target).ontology,
+        alignment.source,
+        alignment.target,
+        [alignment],
+        JudgmentStore(workspace.judgments_dir).all(),
+    )
+    count = len(became.not_looked_at)
+    if count and not result.not_looked_at.strip():
+        return (
+            f"{count} of the classes and properties of '{became.small_name}' were not looked at "
+            "yet (find_missing names them by their parts). Match them, or say in not_looked_at "
+            "which you left out and why"
+        )
+    return None
+
+
+def what_the_matching_took(context: ToolContext, run: Run) -> list[str]:
+    """Say how often a run asked the model that judges, and what it kept; then its second opinions.
+
+    One line, such as::
+
+        Asked the judging model 212 times; 18 answers were there already. 812 pairs in
+        a-3f9a1c0b72, 41 of them not sure.
+
+    Raises:
+        SemanticAgentError: if a record of the project cannot be read.
+    """
+
+    from semantic_agent.agents.judge import JudgmentStore
+    from semantic_agent.alignments.model import BY_A_JUDGMENT_NOT_SURE
+
+    judgments = JudgmentStore(context.workspace.judgments_dir).all()
+    asked = [one for one in judgments if one.asked_by == run.caller]
+    there = sum(1 for one in judgments if run.caller in one.also_given_to)
+    # (An answer of the wrong form is sent back, which is a request more.)
+    requests = sum(one.tries for one in asked)
+    times = "once" if requests == 1 else f"{requests} times"
+    if requests != len(asked):
+        times += " for 1 answer" if len(asked) == 1 else f" for {len(asked)} answers"
+    were = "1 answer was" if there == 1 else f"{there} answers were"
+    line = f"Asked the judging model {times}; {were} there already."
+
+    alignment = _the_alignment_of(context, run)
+    if alignment is None and context.goes_on_with:
+        # A run that only went on with an earlier one made none itself.
+        alignment = AlignmentStore(context.workspace.alignments_dir).get(min(context.goes_on_with))
+    if alignment is None:
+        line += " No pair was kept."
+    else:
+        not_sure = sum(1 for pair in alignment.pairs if pair.found_by == BY_A_JUDGMENT_NOT_SURE)
+        count = len(alignment.pairs)
+        pairs = "1 pair" if count == 1 else f"{count} pairs"
+        line += f" {pairs} in {alignment.id}, {not_sure} of them not sure."
+    log.debug("run %s: %s", run.id, line)
+    return [line, *second_opinions(context, run)]
+
+
+# What the settings decide, and not the agent: which model makes the
+# judgments, how hard it thinks, how many one call may ask for, and whether
+# a kept answer is asked for anew.
+_THE_SETTINGS_DECIDE = ("model", "effort", "max_judgments", "anew")
+
+# It has the tools of the matcher, and beside them those that work on a whole
+# part: the list of parts, the methods that ask a model in the program's own
+# order, and adding to and removing from one alignment that grows.
+LARGE_MATCHER = Agent(
+    name="large-matcher",
+    description="Matches two large ontologies, a part at a time, into one alignment.",
+    tools=(
+        # (Not write_block: what it learns goes into its notes, in one place.)
+        *(name for name in MATCHER.tools if name != "write_block"),
+        "find_parts",
+        "match_ontologies",
+        "judge_candidates",
+        "add_pairs",
+        "remove_pairs",
+        # For its notes, and for the check at the end (see ``takes_notes``).
+        "add_note",
+        "find_missing",
+    ),
+    result=LargeMatching,
+    check=check_large_matching,
+    notes=what_the_matching_took,
+    usual_limits=(300, 6 * 60 * 60),
+    takes_notes=True,
+    tools_for_notes=("add_note", "find_missing"),
+    goes_on=True,
+    not_its_own={
+        "match_ontologies": _THE_SETTINGS_DECIDE,
+        "judge_candidates": _THE_SETTINGS_DECIDE,
+    },
 )
 
 
@@ -832,5 +1014,15 @@ ASSISTANT = Agent(
 
 # Every agent, by name.
 AGENTS: dict[str, Agent] = {
-    agent.name: agent for agent in (ASSISTANT, EXPLORER, EDITOR, MATCHER, PLACER, BUILDER, QUERENT)
+    agent.name: agent
+    for agent in (
+        ASSISTANT,
+        EXPLORER,
+        EDITOR,
+        MATCHER,
+        LARGE_MATCHER,
+        PLACER,
+        BUILDER,
+        QUERENT,
+    )
 }

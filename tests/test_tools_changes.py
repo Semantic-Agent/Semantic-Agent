@@ -599,6 +599,8 @@ def arguments_for_every_tool(
         "show_alignment": {"alignment": "a-0000000000"},
         # And none that something could be missing from (test_missing.py).
         "find_missing": {"alignment": "a-0000000000"},
+        # Nobody but a run of the large matcher adds notes (test_large_matcher.py).
+        "add_note": {"text": "A note."},
         # The two that find pairs need a second ontology too: with one
         # they only say so. With two they are run in test_candidates.py.
         "find_candidates": {"source": "library", "target": "library"},
@@ -723,6 +725,8 @@ def test_no_tool_decides_without_the_users_yes(
             "match_ontologies",
             "judge_candidates",
             "judge_pairs",
+            # ... and the one for the notes of a run that keeps some.
+            "add_note",
             # ... and the one that is given no class to hold a new concept against.
             "judge_new_concept",
         }
