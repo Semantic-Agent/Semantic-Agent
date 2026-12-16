@@ -6,6 +6,7 @@ Asked again in the same way, the kept answer is given and nothing is sent.
 A scripted model stands in for a real one.
 """
 
+import json
 from pathlib import Path
 
 import pytest
@@ -250,6 +251,47 @@ def test_a_list_as_a_text_inside_another_is_read_too(tmp_path: Path) -> None:
     assert judgment.tries == 1
     # What the model sent stays as it was: the conversation goes on with it.
     assert sent == {"groups": inner}
+
+
+@pytest.mark.parametrize(
+    "wrapped",
+    [
+        pytest.param({"numbers": [1, 2]}, id="once more"),
+        pytest.param({"numbers": {"numbers": [1, 2]}}, id="twice more"),
+        pytest.param({"numbers": "[1, 2]"}, id="and a text inside"),
+        pytest.param('{"numbers": [1, 2]}', id="and the whole of it a text"),
+    ],
+)
+def test_a_list_that_was_wrapped_once_too_often_is_taken_out(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, wrapped: object
+) -> None:
+    sent = {"numbers": wrapped, "reason": "-"}
+    as_it_was = json.dumps(sent)
+    model = ScriptedProvider([calls((ANSWER, sent))])
+
+    with caplog.at_level("DEBUG", logger="semantic_agent"):
+        answer, judgment, _kept = ask_for_numbers(model, tmp_path)
+
+    assert answer.numbers == [1, 2]
+    assert judgment.tries == 1
+    assert "an answer had 'numbers' wrapped in an object once more" in caplog.text
+    assert json.dumps(sent) == as_it_was
+
+
+def test_an_object_with_anything_else_in_it_is_not_taken_apart(tmp_path: Path) -> None:
+    # What else it holds may be what the model meant: it is asked again.
+    two_things = {"numbers": [1, 2], "reason": "Only one of them."}
+    model = ScriptedProvider(
+        [
+            calls((ANSWER, {"numbers": two_things, "reason": "-"})),
+            calls((ANSWER, {"numbers": [1], "reason": "-"})),
+        ]
+    )
+
+    answer, judgment, _kept = ask_for_numbers(model, tmp_path)
+
+    assert answer.numbers == [1]
+    assert judgment.tries == 2
 
 
 def test_names_that_a_model_made_up_are_not_in_the_log(

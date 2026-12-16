@@ -21,9 +21,11 @@ it. That is what every kind of model the program can reach already does
 (``provider.py``), so a judgment needs no code of its own in any of them.
 The call is checked by the program: its form, and whatever else the caller
 wants checked (that a number names a candidate that was shown, say). An
-answer that fails is sent back with what is wrong, at most twice. One slip is
+answer that fails is sent back with what is wrong, at most twice. Two slips are
 put right here and not sent back, since asking again costs a request: a list
-that a model wrote as a text, ``"[1, 2]"`` in place of ``[1, 2]``.
+that a model wrote as a text, ``"[1, 2]"`` in place of ``[1, 2]``; and one that
+it wrapped once too often, ``{"things": {"things": [1, 2]}}``. In a long run with
+a real model the two together made up one answer in five.
 
 **An answer is kept, and given again.** A judgment's id is a fingerprint of
 the model, its effort, the instructions, the question and the form of the
@@ -94,9 +96,9 @@ ANSWER = "answer"
 # answer does not have the right form.
 TRIES = 3
 
-# How often texts are read as lists or objects in one answer, the one inside
-# the other: a list that is a text, with lists in it that are texts again.
-_TEXTS_IN_TEXTS = 3
+# How often one answer is put right and checked again: slips can stand one
+# inside the other, such as a list as a text with lists in it that are texts.
+_MOST_SLIPS = 5
 
 # The form of a judgment's id: "j-" and ten characters of a fingerprint.
 # An id becomes a file name, so the store looks up nothing of another form.
@@ -372,18 +374,18 @@ def _read[T: BaseModel](
         return None, f"Answer with one call of the tool `{ANSWER}`, and nothing else."
 
     arguments = reply.calls[0].arguments
-    for _ in range(_TEXTS_IN_TEXTS):
+    for _ in range(_MOST_SLIPS):
         try:
             # pydantic checks the arguments against the form of the answer.
             return _checked(form.model_validate(arguments), check)
         except ValidationError as error:
             wrong = error.errors()
-            # Was a list, or an object, written as a text? Then it is read as
-            # what it is, and checked once more: there can be another in it.
-            read = _with_texts_read(arguments, wrong)
-            if read is None:
+            # Is it one of the two slips that are put right here? Then it is
+            # checked once more: there can be another inside it.
+            put_right = _with_slips_put_right(arguments, wrong)
+            if put_right is None:
                 break
-            arguments = read
+            arguments = put_right
 
     # What came in place of what was wanted: its kind and its size, so that
     # the log says what to look for, and not what the model wrote.
@@ -408,41 +410,51 @@ def _checked[T: BaseModel](
     return answer, ""
 
 
-def _with_texts_read(
+def _with_slips_put_right(
     arguments: dict[str, Any], wrong: Sequence[ErrorDetails]
 ) -> dict[str, Any] | None:
-    """Return the arguments with every list or object that came as a text read as what it is.
+    """Return the arguments with two slips put right, or None if there is none of them.
+
+    * A list or an object that came as a text is read as what it is.
+    * A list that was wrapped once more, in an object with nothing in it but
+      a field of the same name, is taken out of that object.
 
     Only the places that pydantic complained about are looked at (``wrong``),
-    so a text that was asked for as a text stays one. None if there is nothing to put
-    right, or a text there cannot be read as JSON.
+    so a text that was asked for as a text stays one. None also if a text
+    there cannot be read as JSON.
     """
 
-    places = [
-        problem["loc"]
-        for problem in wrong
-        if problem["type"] in ("list_type", "model_type", "dict_type")
-        and isinstance(problem["input"], str)
-    ]
-    if not places:
-        return None
     # (A copy: the record of the conversation keeps what the model sent.)
-    read = deepcopy(arguments)
-    for place in places:
-        *way, last = place
-        holder: Any = read
+    put_right = deepcopy(arguments)
+    found = False
+    for problem in wrong:
+        if problem["type"] not in ("list_type", "model_type", "dict_type") or not problem["loc"]:
+            continue
+        *way, last = problem["loc"]
+        holder: Any = put_right
         for step in way:
             holder = holder[step]
-        try:
-            holder[last] = json.loads(holder[last])
-        except (ValueError, RecursionError):
-            # (The second: thousands of brackets, each inside the one before.)
-            return None
-        log.debug(
-            "an answer had '%s' as a text; it was read as the list or object it is",
-            ".".join(str(part) for part in place),
-        )
-    return read
+        value = holder[last]
+        if isinstance(value, str):
+            try:
+                holder[last] = json.loads(value)
+            except (ValueError, RecursionError):
+                # (The second: thousands of brackets, each inside the one before.)
+                return None
+            log.debug(
+                "an answer had '%s' as a text; it was read as the list or object it is",
+                _place_in_words(problem),
+            )
+        elif isinstance(value, dict) and list(value) == [last]:
+            holder[last] = value[last]
+            log.debug(
+                "an answer had '%s' wrapped in an object once more; it was taken out of it",
+                _place_in_words(problem),
+            )
+        else:
+            continue
+        found = True
+    return put_right if found else None
 
 
 def _place_in_words(wrong: ErrorDetails) -> str:
