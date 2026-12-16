@@ -106,6 +106,11 @@ class Agent:
     takes_notes: bool = False
     tools_for_notes: tuple[str, ...] = ()
 
+    # The name of the agent that this one can pass its job on to, if it sees
+    # that the job is made for the other (``handing_over.py``). Empty for an
+    # agent that does what it was given.
+    hands_over_to: str = ""
+
     # True for an agent that can go on with an alignment that an earlier run
     # of the same agent made, if its task names it.
     goes_on: bool = False
@@ -483,6 +488,8 @@ MATCHER = Agent(
     result=Matching,
     check=check_matching,
     notes=second_opinions,
+    # Ontologies that are too large for it are the other matcher's.
+    hands_over_to="large-matcher",
 )
 
 

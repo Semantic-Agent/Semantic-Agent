@@ -67,6 +67,7 @@ Outcome = Literal[
     "running",
     "finished",  # the agent handed in a result, and the result was accepted
     "gave up",  # the agent said the task cannot be done
+    "handed over",  # it passed the task on to another agent (see handing_over.py)
     "step limit",  # it used all the steps it was allowed
     "time limit",  # it used all the time it was allowed
     "refused",  # the model declined to go on
@@ -178,6 +179,11 @@ class Run(BaseModel):
     # The files this run made in the project folder: the notes of the large
     # matcher (``notetaker.py``). Counted from the project folder.
     files: list[str] = Field(default_factory=list)
+    # A job that was passed on (``handing_over.py``): the name of the agent it
+    # went to, in the record of the first run, where ``problem`` holds the
+    # note for the other; and in that of the second the id of the first.
+    handed_over_to: str = ""
+    handed_over_by: str = ""
 
     @property
     def caller(self) -> str:
@@ -348,6 +354,8 @@ def run_as_text(run: Run, *, full: bool = False) -> str:
         f"  model:   {run.model}",
         f"  goal:    {run.goal}",
     ]
+    if run.handed_over_by:
+        lines.append(f"  taken over from: run {run.handed_over_by}")
     # Which switches held, where some did (see ``Run.switches``).
     if run.switches:
         lines.append(f"  switches: {run.switches}")
@@ -363,7 +371,8 @@ def run_as_text(run: Run, *, full: bool = False) -> str:
         lines.append("")
         lines += _step_as_lines(number, step, full)
 
-    lines += ["", f"Outcome: {run.outcome}"]
+    to_whom = f" to the {run.handed_over_to}" if run.handed_over_to else ""
+    lines += ["", f"Outcome: {run.outcome}{to_whom}"]
     if run.problem:
         lines.append(f"  {run.problem}")
     if run.result is not None:

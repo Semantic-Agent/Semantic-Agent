@@ -1073,6 +1073,18 @@ uv run semantic-agent alignment show a-3f9a1c0b72 --full
 It does not have `match_ontologies`: the pairs with equal names are marked `easy` in the
 candidates it reads, and it keeps one alignment of its own.
 
+**If the job is too large for it,** the `matcher` can hand it over to the `large-matcher` (below). It decides that itself: where the ontologies are too large for what it can read,
+where there would be more pairs than it can write in one call, or where you ask for it in the goal.
+The large matcher then runs on the same goal, with the same model and a note on what the first one
+has seen, and its result is the result of the job.
+
+- You say yes once. Before the run a line says that it may be handed over, and what that may
+  take: 300 steps and 6 hours more. `--max-steps` and `--max-seconds` are for the first run only.
+- It can hand over until it has kept an alignment, so that a job never ends with two.
+- `--no-hand-over` forbids it for a run: the matcher then does not have the tool `hand_over`. So
+  does a project or a profile that switches the `large-matcher` off.
+- Each run has its own record, and `run show` names the other one.
+
 ### Matching large ontologies with an agent
 
 The `large-matcher` is for ontologies that are too large to read whole. It works a part at a

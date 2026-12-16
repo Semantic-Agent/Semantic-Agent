@@ -480,7 +480,10 @@ def test_a_run_with_a_profile_says_so_at_its_start_and_in_its_record(
     assert with_it[0].startswith("Running matcher with model ")
     assert with_it[1] == f"Switches: {said}"
     # ... and a run without a profile has no such line: nothing is switched.
-    assert without_it[1] == ""
+    # (That profile leaves the large matcher off too: there is nobody to hand over to.)
+    assert "It may hand the job over" not in "\n".join(with_it)
+    assert without_it[1].startswith("It may hand the job over to the large-matcher")
+    assert without_it[2] == ""
     assert not any(line.startswith("Switches:") for line in without_it)
     # The record keeps it, so that the run can be told apart later.
     first, second = sorted(RunStore(workspace.runs_dir).all(), key=lambda run: run.started_at)

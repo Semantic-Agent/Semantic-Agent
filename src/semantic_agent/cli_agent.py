@@ -24,7 +24,6 @@ import typer
 from semantic_agent.agents import (
     briefing,
     provider_for,
-    run_agent,
 )
 from semantic_agent.agents.catalog import switches_in_words
 from semantic_agent.agents.describe import (
@@ -40,6 +39,12 @@ from semantic_agent.agents.describe import (
     step_as_lines,
     time_in_words,
     what_it_may_ask,
+)
+from semantic_agent.agents.handing_over import (
+    must_hand_over,
+    run_the_job,
+    what_it_may_hand_over,
+    who_takes_over,
 )
 from semantic_agent.cli_common import (
     ProfileOfTheRun,
@@ -149,6 +154,14 @@ def agent_run(
             "end what is missing.",
         ),
     ] = False,
+    no_hand_over: Annotated[
+        bool,
+        typer.Option(
+            "--no-hand-over",
+            help="For the matcher: do not let it hand the job over to the large-matcher. "
+            "Without it, it does so where it finds the ontologies too large for itself.",
+        ),
+    ] = False,
     profile: ProfileOfTheRun = None,
     workspace: ProjectDir = None,
 ) -> None:
@@ -157,6 +170,10 @@ def agent_run(
     The run is kept in the workspace's runs/ folder; "run show ID" prints it
     again later. The exit code is 0 if the agent finished with a result
     that passed its check, and 1 otherwise.
+
+    The matcher can hand a job that is too large for it over to the
+    large-matcher, which then runs on the same goal with the same model; a
+    line says so before the run. --no-hand-over forbids it.
 
     The agent has the tools that the project's switches leave on (see
     'semantic-agent switches'); --profile names a profile for this run only.
@@ -174,6 +191,9 @@ def agent_run(
         model_name, config = model_to_run(ws, model, effort, word="--effort")
         if no_notes:
             must_take_notes(agent, "--no-notes")
+        if no_hand_over:
+            must_hand_over(agent, "--no-hand-over")
+        takes_over = None if no_hand_over else who_takes_over(agent, default_registry(), switches)
     except SemanticAgentError as error:
         fail(str(error))
 
@@ -186,6 +206,9 @@ def agent_run(
         typer.echo(
             f"At most {limits.max_steps} steps and {time_in_words(limits.max_seconds)}. {asks}"
         )
+    hands_over = what_it_may_hand_over(takes_over, ws.settings.agents)
+    if hands_over:
+        typer.echo(f"{hands_over} --no-hand-over forbids it.")
     # Which profile is in use, and which of the agent's tools are off:
     # a run with a profile must not look like a run without one.
     switched = switches_in_words(agent, default_registry(), switches)
@@ -199,16 +222,23 @@ def agent_run(
         counter["steps"] += 1
         _print_live_step(counter["steps"], step)
 
-    record = run_agent(
+    def show(line: str) -> None:
+        # The steps of the run that takes over are counted from 1 again.
+        counter["steps"] = 0
+        typer.echo(line)
+
+    record = run_the_job(
         agent,
         goal,
-        provider_for(config, report=typer.echo),
+        lambda: provider_for(config, report=typer.echo),
         default_registry(),
         ws,
         limits=limits,
-        on_step=show_step,
         switches=switches,
+        on_step=show_step,
+        show=show,
         notes=not no_notes,
+        takes_over=takes_over,
     )
 
     typer.echo("")

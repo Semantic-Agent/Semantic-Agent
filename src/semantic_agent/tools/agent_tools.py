@@ -139,6 +139,13 @@ class RunAgentArguments(Arguments):
             "end what is missing."
         ),
     )
+    no_hand_over: bool = Field(
+        default=False,
+        description=(
+            "For the matcher: true to forbid it to hand the job over to the large-matcher, as it "
+            "does where it finds the ontologies too large for itself."
+        ),
+    )
 
 
 def run_agent_tool(context: ToolContext, arguments: RunAgentArguments) -> str:
@@ -164,11 +171,11 @@ def run_agent_tool(context: ToolContext, arguments: RunAgentArguments) -> str:
     from semantic_agent.agents import providers
     from semantic_agent.agents.catalog import switches_in_words
     from semantic_agent.agents.describe import model_in_words, outcome_as_lines, step_as_lines
-    from semantic_agent.agents.loop import run_agent
+    from semantic_agent.agents.handing_over import run_the_job
     from semantic_agent.tools import default_registry
 
     workspace = context.workspace
-    agent, model_name, config, limits, switches = _what_would_run(context, arguments)
+    agent, model_name, config, limits, switches, takes_over = _what_would_run(context, arguments)
 
     # Say where the project's data is about to be sent, before anything is sent.
     context.show_line(
@@ -186,17 +193,24 @@ def run_agent_tool(context: ToolContext, arguments: RunAgentArguments) -> str:
         for line in step_as_lines(steps, step):
             context.show_line(line)
 
-    record = run_agent(
+    def show(line: str) -> None:
+        nonlocal steps
+        steps = 0  # the steps of the run that takes over are counted from 1 again
+        context.show_line(line)
+
+    record = run_the_job(
         agent,
         arguments.goal,
         # (Looked up on the module, so that a test can put a scripted model there.)
-        providers.provider_for(config, report=context.show_line),
+        lambda: providers.provider_for(config, report=context.show_line),
         default_registry(),
         workspace,
         limits=limits,
-        on_step=show_step,
         switches=switches,
+        on_step=show_step,
+        show=show,
         notes=not arguments.no_notes,
+        takes_over=takes_over,
     )
     context.show_line("")
 
@@ -224,9 +238,11 @@ def _to_run(context: ToolContext, arguments: RunAgentArguments) -> Question:
     """
 
     from semantic_agent.agents.describe import model_in_words, what_it_may_ask
+    from semantic_agent.agents.handing_over import what_it_may_hand_over
 
-    agent, model_name, config, limits, _switches = _what_would_run(context, arguments)
-    asks = what_it_may_ask(agent, context.workspace.settings.agents)
+    agent, model_name, config, limits, _, takes_over = _what_would_run(context, arguments)
+    settings = context.workspace.settings.agents
+    more = [what_it_may_ask(agent, settings), what_it_may_hand_over(takes_over, settings)]
     not_run = f"the agent '{agent.name}' was not run."
     return Question(
         shown=arguments.goal,
@@ -234,7 +250,7 @@ def _to_run(context: ToolContext, arguments: RunAgentArguments) -> Question:
             f"The assistant asks to run the agent '{agent.name}' with the model "
             f"{model_in_words(model_name, config, arguments.effort)}: up to "
             f"{limits.max_steps} steps and {limits.max_seconds:g} seconds."
-            + (f" {asks}" if asks else "")
+            + "".join(f" {one}" for one in more if one)
         ),
         not_done=not_run,
         undecided=not_run,
@@ -244,11 +260,12 @@ def _to_run(context: ToolContext, arguments: RunAgentArguments) -> Question:
 
 def _what_would_run(
     context: ToolContext, arguments: RunAgentArguments
-) -> tuple[Agent, str, ModelConfig, Limits, Switches]:
+) -> tuple[Agent, str, ModelConfig, Limits, Switches, Agent | None]:
     """Return the agent, the model with its name, and the limits of the run that is asked for.
 
-    The last of what is returned are the project's switches, as they were
-    read to find out whether the agent is on: the run takes its tools by them.
+    After them come the project's switches, as they were read to find out
+    whether the agent is on: the run takes its tools by them. The last is the
+    agent that the job may be handed over to; None if it may not.
 
     Everything that keeps a run from starting is found here, before the
     user is asked and before anything is sent.
@@ -269,6 +286,7 @@ def _what_would_run(
         model_to_run,
         must_take_notes,
     )
+    from semantic_agent.agents.handing_over import must_hand_over, who_takes_over
     from semantic_agent.switches import switches_of
     from semantic_agent.tools import default_registry
 
@@ -280,8 +298,13 @@ def _what_would_run(
     settings = workspace.settings.agents
     if arguments.no_notes:
         must_take_notes(agent, "no_notes")
+    takes_over = None
+    if arguments.no_hand_over:
+        must_hand_over(agent, "no_hand_over")
+    else:
+        takes_over = who_takes_over(agent, default_registry(), switches)
     limits = limits_of_the_run(agent, settings, arguments.max_steps, arguments.max_seconds)
-    return agent, model_name, config, limits, switches
+    return agent, model_name, config, limits, switches, takes_over
 
 
 # ---------------------------------------------------------------------------

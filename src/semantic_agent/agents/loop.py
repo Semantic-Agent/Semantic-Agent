@@ -13,7 +13,7 @@ Two functions:
 
 How a run ends
 --------------
-The model cannot be forced to call a tool, so a run has two special tools
+The model cannot be forced to call a tool, so a run has special tools
 that the tool registry does not know, and the loop watches for them:
 
 * ``finish``   its arguments are the agent's result. The result is checked;
@@ -21,8 +21,12 @@ that the tool registry does not know, and the loop watches for them:
 * ``give_up``  for a task that cannot be done, so that a model is never
                forced to make a result up. Its argument is the reason; if
                that is missing, the model is told and goes on.
+* ``hand_over``  only for an agent that can pass its job on to another one
+               (``Agent.hands_over_to``), and only where that is allowed. Its
+               argument is a note for the other. What happens then is in
+               ``handing_over.py``.
 
-If the model stops without calling either, it is reminded. Every step
+If the model stops without calling any of them, it is reminded. Every step
 counts against the limit, so a model that never finishes ends the run.
 """
 
@@ -85,9 +89,11 @@ _HOW_A_TURN_ENDS = {
     "error": "the model could not be asked",
 }
 
-# The two tools that end a run.
+# The tools that end a run: two that every agent has, and one for an agent
+# that may pass its job on.
 FINISH = "finish"
 GIVE_UP = "give_up"
+HAND_OVER = "hand_over"
 
 # What the model is told when it stops without ending the run properly.
 _REMINDER = (
@@ -102,6 +108,19 @@ class GiveUpArguments(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     reason: str = Field(description="Why the task cannot be done.")
+
+
+class HandOverArguments(BaseModel):
+    """The arguments of the ``hand_over`` tool."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    note: str = Field(
+        description=(
+            "Why you hand over, and what you saw that helps the other: a few sentences. The "
+            "user reads it too."
+        )
+    )
 
 
 # `frozen=True` makes the object read-only after it is created.
@@ -427,6 +446,8 @@ def run_agent(
     on_step: Callable[[StepRecord], None] | None = None,
     switches: Switches | None = None,
     notes: bool = True,
+    takes_over: Agent | None = None,
+    handed_over_by: Run | None = None,
 ) -> Run:
     """Run an agent on a goal, and return the record of the run.
 
@@ -440,6 +461,12 @@ def run_agent(
 
     ``notes`` says whether an agent that takes notes does so in this run
     (``notetaker.py``); for every other agent it changes nothing.
+
+    ``takes_over`` is the agent that this one may hand its job over to. The
+    run then has the tool ``hand_over``, and can end "handed over"; starting
+    the other is left to the caller (``handing_over.py``). ``handed_over_by``
+    is the run that this one takes the job over from: the agent is given
+    what it noted.
 
     A run never raises for something that went wrong during the run: the
     record says how it ended (see ``Outcome`` in ``record.py``).
@@ -464,12 +491,18 @@ def run_agent(
     specs = [ToolSpec(tool.name, tool.description, tool.schema()) for tool in own_tools.all()]
     specs.append(_finish_spec(agent))
     specs.append(_GIVE_UP_SPEC)
+    ending_tools = {FINISH, GIVE_UP}
+    if takes_over is not None:
+        specs.append(_hand_over_spec(takes_over))
+        ending_tools.add(HAND_OVER)
 
     instructions = instructions_for(agent.name, notes=takes_notes)
     run = new_run(agent.name, goal, provider.model, instructions, [spec.name for spec in specs])
     # Which profile was in use and which tools were off, for whoever reads
     # the record later.
     run.switches = switches_in_words(agent, registry, switches)
+    if handed_over_by is not None:
+        run.handed_over_by = handed_over_by.id
     store = RunStore(workspace.runs_dir)
     # Nobody can be asked during a run: its tools are run as in the -p
     # mode, in which a tool that decides, or reaches outside the project,
@@ -508,7 +541,9 @@ def run_agent(
             except SemanticAgentError as error:
                 log.debug("run %s has no notes: they could not be counted: %s", run.id, error)
         store.save(run)
-        if problem:
+        # (The note of a hand-over is the agent's own words: its length was
+        # written down where it was given.)
+        if problem and outcome != "handed over":
             log.debug(
                 "run %s ended after %d step(s): %s (%s)", run.id, len(run.steps), outcome, problem
             )
@@ -551,6 +586,11 @@ def run_agent(
             context = replace(context, notes=taker)
         # The first message: what there is to know about the workspace, then the goal.
         text = briefing(workspace) + earlier + "\n\nYour task:\n" + goal
+        if handed_over_by is not None:
+            text += (
+                f"\n\nThe {handed_over_by.agent} looked at this first, and handed it over to you. "
+                f"What it noted:\n{handed_over_by.problem}"
+            )
         conversation = provider.start(instructions, specs)
 
         while True:
@@ -566,7 +606,7 @@ def run_agent(
                 run,
                 text=text,
                 answers=answers,
-                ending_tools=frozenset({FINISH, GIVE_UP}),
+                ending_tools=frozenset(ending_tools),
                 max_steps=limits.max_steps,
                 deadline=deadline,
                 on_step=after_step,
@@ -600,7 +640,7 @@ def run_agent(
                 text, answers = _REMINDER, []
                 continue
 
-            # The model called finish or give_up.
+            # The model called finish or give_up, or hand_over if it has it.
             call = turn.ending_call
             if call is None:  # cannot happen: an "ending" turn always carries the call
                 return end("error", "the turn ended without a finish or give_up call")
@@ -625,15 +665,28 @@ def run_agent(
             if monotonic() > deadline:
                 return end("time limit", f"the run took more than {limits.max_seconds:g} seconds")
 
-            problem = _problem_with_result(agent, context, run, call)
-            if problem is None:
-                return end("finished")
-            # Not accepted: say why, as the answer to the finish call.
-            log.debug("the result the agent handed in was not accepted: %s", problem)
+            if call.name == HAND_OVER and takes_over is not None:
+                problem = _problem_with_handing_over(context, run, call)
+                if problem is None:
+                    note = call.arguments["note"].strip()
+                    log.debug(
+                        "run %s hands the job over to the %s, with a note of %d characters",
+                        run.id,
+                        takes_over.name,
+                        len(note),
+                    )
+                    run.handed_over_to = takes_over.name
+                    return end("handed over", note)
+                refused = f"You cannot hand over: {problem}"
+            else:
+                problem = _problem_with_result(agent, context, run, call)
+                if problem is None:
+                    return end("finished")
+                refused = f"Your result was not accepted: {problem}"
+            # Not accepted: say why, as the answer to the call.
+            log.debug("the call of %s was not accepted: %s", call.name, problem)
             text = ""
-            answers = [
-                ToolAnswer(call.id, ok=False, text=f"Your result was not accepted: {problem}")
-            ]
+            answers = [ToolAnswer(call.id, ok=False, text=refused)]
             run.steps[-1].calls[-1].ok = False
             run.steps[-1].calls[-1].answer = answers[0].text
 
@@ -689,11 +742,7 @@ def _problem_with_result(
         # pydantic checks the arguments against the agent's result model.
         result = agent.result.model_validate(call.arguments)
     except ValidationError as error:
-        problems = "; ".join(
-            f"{'.'.join(str(part) for part in problem['loc']) or 'result'}: {problem['msg']}"
-            for problem in error.errors()
-        )
-        return f"it does not have the right shape ({problems})"
+        return f"it does not have the right shape ({_problems_in_words(error, 'result')})"
 
     problem = agent.check(context, run, result)
     if problem is None:
@@ -701,6 +750,39 @@ def _problem_with_result(
         if agent.adds_to_result is not None:
             run.result |= agent.adds_to_result(context, result)
     return problem
+
+
+def _problem_with_handing_over(context: ToolContext, run: Run, call: ToolCall) -> str | None:
+    """Say why a run cannot hand its job over, or return None if it can.
+
+    It can until it has kept an alignment: the other agent adds to its own
+    only, so one job would end with two.
+    """
+
+    try:
+        # pydantic checks the arguments against the model the tool declares.
+        arguments = HandOverArguments.model_validate(call.arguments)
+    except ValidationError as error:
+        return f"the arguments are not right ({_problems_in_words(error, 'arguments')})"
+    if not arguments.note.strip():
+        return "the note is empty; say why you hand over, and what you saw that helps"
+    store = AlignmentStore(context.workspace.alignments_dir)
+    for alignment in store.all(skip_unreadable=True):
+        if alignment.created_by == run.caller:
+            return (
+                f"you have kept alignment {alignment.id} already. Finish with it, and say in your "
+                "summary what you did not look at"
+            )
+    return None
+
+
+def _problems_in_words(error: ValidationError, whole: str) -> str:
+    """Write what pydantic found wrong; ``whole`` names what was checked, where it is all of it."""
+
+    return "; ".join(
+        f"{'.'.join(str(part) for part in problem['loc']) or whole}: {problem['msg']}"
+        for problem in error.errors()
+    )
 
 
 def _problem_with_giving_up(call: ToolCall) -> str | None:
@@ -714,11 +796,7 @@ def _problem_with_giving_up(call: ToolCall) -> str | None:
         # pydantic checks the arguments against the model the tool declares.
         GiveUpArguments.model_validate(call.arguments)
     except ValidationError as error:
-        problems = "; ".join(
-            f"{'.'.join(str(part) for part in problem['loc']) or 'arguments'}: {problem['msg']}"
-            for problem in error.errors()
-        )
-        return f"its arguments are not right ({problems})"
+        return f"its arguments are not right ({_problems_in_words(error, 'arguments')})"
     return None
 
 
@@ -743,6 +821,24 @@ _GIVE_UP_SPEC = ToolSpec(
     ),
     schema=GiveUpArguments.model_json_schema(),
 )
+
+
+def _hand_over_spec(other: Agent) -> ToolSpec:
+    """Describe the ``hand_over`` tool of an agent that can pass its job on to ``other``."""
+
+    return ToolSpec(
+        name=HAND_OVER,
+        description=(
+            f"Pass the whole job on to the {other.name}, and end. It is made for ontologies that "
+            "are too large for you: it works a part at a time and keeps the pairs as it goes, "
+            "where you keep yours in one call at the end. Hand over if you see that the "
+            "ontologies are too large for what you can read, or that there would be more pairs "
+            "than you can write in one call; or if the user asks for it. Decide early: what you "
+            "have matched is not passed on, and once you have kept an alignment you can no longer "
+            "hand over. If you can do the job yourself, do it. Call this on its own."
+        ),
+        schema=HandOverArguments.model_json_schema(),
+    )
 
 
 def _ended(turn: Turn) -> Turn:

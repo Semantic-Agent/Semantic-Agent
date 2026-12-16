@@ -38,7 +38,7 @@ from typing import TYPE_CHECKING
 
 from semantic_agent.agents.catalog import AGENTS, is_built, missing_tools
 from semantic_agent.agents.context import instructions_for
-from semantic_agent.agents.loop import FINISH, GIVE_UP, Limits
+from semantic_agent.agents.loop import FINISH, GIVE_UP, HAND_OVER, Limits
 from semantic_agent.errors import SemanticAgentError
 
 # Imports under TYPE_CHECKING are only used by the type checker (mypy), not
@@ -129,6 +129,8 @@ def agent_as_text(
         instructions = instructions_for(agent.name, notes=agent.takes_notes)
         lines.append(f"  {FINISH}  (hands in the result)")
         lines.append(f"  {GIVE_UP}  (ends without a result)")
+        if agent.hands_over_to:
+            lines.append(f"  {HAND_OVER}  (passes the job on to the {agent.hands_over_to})")
         lines.append("")
         lines.append("Result (the arguments of finish):")
         lines.append(json.dumps(agent.result.model_json_schema(), indent=2, ensure_ascii=False))
@@ -359,6 +361,8 @@ def outcome_as_lines(run: Run, to_read_it_again: str) -> list[str]:
 
     if run.outcome == "finished":
         lines = ["Finished."]
+    elif run.outcome == "handed over":
+        lines = [f"Handed over to the {run.handed_over_to}. {run.problem}"]
     else:
         lines = [f"Ended: {run.outcome}. {run.problem}".rstrip()]
 
@@ -373,6 +377,8 @@ def outcome_as_lines(run: Run, to_read_it_again: str) -> list[str]:
     lines += run.notes
     if run.files:
         lines.append("Its files: " + ", ".join(run.files))
+    if run.handed_over_by:
+        lines.append(f"It took the job over from run {run.handed_over_by}.")
 
     input_tokens, output_tokens, cached_tokens = run.tokens()
     lines.append("")
