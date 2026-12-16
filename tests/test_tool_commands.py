@@ -132,8 +132,9 @@ def test_how_many_commands_are_in_each_place_today() -> None:
     # the same day it became "subsumption judge", beside "subsumption
     # candidates" and "subsumption propose", each with its tool; and then
     # "subsumption superclasses", with its. "alignment add" came on 16
-    # December, with its tool.)
-    assert len(commands_of_the_program()) == 63
-    assert len(of_a_tool) == 50
-    assert len(COMMANDS_WITHOUT_A_TOOL) == 13
-    assert len(of_a_tool) + len(COMMANDS_WITHOUT_A_TOOL) == 63
+    # December, with its tool; then "alignment remove", with its, and
+    # "alignment delete", a person's alone.)
+    assert len(commands_of_the_program()) == 65
+    assert len(of_a_tool) == 51
+    assert len(COMMANDS_WITHOUT_A_TOOL) == 14
+    assert len(of_a_tool) + len(COMMANDS_WITHOUT_A_TOOL) == 65

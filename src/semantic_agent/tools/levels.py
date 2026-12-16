@@ -164,6 +164,9 @@ COMMANDS_WITHOUT_A_TOOL = (
     # Taking an ontology out of a project is a person's alone too. (In a
     # chat they type "/remove NAME"; an assistant can only name the command.)
     "remove",
+    # So is deleting a whole alignment. An assistant takes single pairs out
+    # of its own with the tool remove_pairs.
+    "alignment delete",
     "chat",
     "-p",  # the mode in which the assistant is given one task and works by itself
     "mcp",

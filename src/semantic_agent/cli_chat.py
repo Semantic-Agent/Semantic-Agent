@@ -82,6 +82,8 @@ _NOT_IN_A_CHAT = {
     "init": "it could replace the manifest of the project this chat is working on",
     "models init": "it could replace the models file of the project this chat is working on",
     "-p": "it would start a run of the assistant beside this chat",
+    "alignment delete": "it asks you a question first, which a command in a chat cannot; "
+    "type it in a terminal",
 }
 
 # The commands that have no tool and only look. (Whether a command that has

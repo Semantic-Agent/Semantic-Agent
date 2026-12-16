@@ -779,6 +779,7 @@ ASSISTANT = Agent(
         # something that waits for the person's yes, as a proposal does.
         "save_alignment",
         "add_pairs",
+        "remove_pairs",
         "list_alignments",
         "show_alignment",
         # Finding pairs: the candidates of a thing in another ontology, by

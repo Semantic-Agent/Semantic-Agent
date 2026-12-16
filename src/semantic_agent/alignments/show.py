@@ -108,7 +108,7 @@ def _what_its_judgment_said(
     return f"{SIGN_OF[relation]} {name_in(second, partner)}"
 
 
-def _as_it_is_now(workspace: Workspace, name: str) -> tuple[Ontology | None, str]:
+def as_it_is_now(workspace: Workspace, name: str) -> tuple[Ontology | None, str]:
     """Return an ontology of the project as it is now, and its fingerprint.
 
     ``(None, "")`` if the project no longer has the ontology, or it cannot
@@ -152,8 +152,8 @@ def alignment_as_text(workspace: Workspace, alignment: Alignment, *, full: bool 
     # Which part of each ontology it was made for, if not for the whole.
     # The two ontologies as they are now: to name things by, and to say
     # what has changed since.
-    first, first_now = _as_it_is_now(workspace, alignment.source)
-    second, second_now = _as_it_is_now(workspace, alignment.target)
+    first, first_now = as_it_is_now(workspace, alignment.source)
+    second, second_now = as_it_is_now(workspace, alignment.target)
 
     for name, ontology, root, part in (
         (alignment.source, first, alignment.source_root, alignment.part_of("source")),

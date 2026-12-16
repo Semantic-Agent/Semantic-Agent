@@ -1,7 +1,7 @@
 """Tools about alignments: find candidates, judge them, match, keep, list, show, write as a file.
 
 An alignment is a record of pairs between two ontologies of the project
-(see the ``alignments/`` folder). Eight tools:
+(see the ``alignments/`` folder). Ten tools:
 
 * ``find_candidates``   for the things of one ontology, the things of another
                         that share words with them (``alignments/candidates.py``)
@@ -14,6 +14,8 @@ An alignment is a record of pairs between two ontologies of the project
                         alignment: by words alone, with no model, or by
                         asking a model about the candidates of every thing
 * ``save_alignment``    keep pairs between two ontologies as an alignment
+* ``add_pairs``         add further pairs to an alignment that is there
+* ``remove_pairs``      take pairs out of one again
 * ``list_alignments``   the alignments of the project, one line each
 * ``show_alignment``    one alignment with its pairs
 * ``export_alignment``  write one as a file for others: an SSSOM table, or
@@ -63,6 +65,12 @@ ontology changes. So its effect is "propose", and it is free in every mode
 built up a part at a time and not handed in whole, once, at the end. An
 agent adds only to an alignment that it made itself.
 
+``remove_pairs`` takes pairs out of an alignment again, so that a slip can
+be put right. An agent removes only from an alignment that it made itself,
+and whoever calls it, only pairs that nobody has decided about. It cannot
+empty an alignment, and no tool deletes one: that is a person's alone
+(``alignment delete``).
+
 ``save_alignment`` is the one way an alignment is made by hand, and the way
 a run or an agent hands in what it found. A pair names its two things as a person or a
 model would: by the last part of an IRI, a label, or the IRI itself. Every
@@ -75,9 +83,9 @@ at all where nobody can be asked. It has no argument for the licence that
 an SSSOM table must name: that is the user's to set, in the settings.
 
 The terminal commands ``semantic-agent alignment candidates``, ``alignment
-judge``, ``alignment match``, ``alignment save``, ``alignment add``, ``alignment list``,
-``alignment show`` and ``alignment export`` run these tools and print what they
-give. ``alignment judge`` stands for two: with ``--with`` it runs ``judge_pairs``,
+judge``, ``alignment match``, ``alignment save``, ``alignment add``, ``alignment remove``,
+``alignment list``, ``alignment show`` and ``alignment export`` run these tools and
+print what they give. ``alignment judge`` stands for two: with ``--with`` it runs ``judge_pairs``,
 and without it ``judge_candidates``.
 """
 
@@ -92,6 +100,7 @@ from pydantic import Field
 from semantic_agent.alignments import (
     BY_AN_AGENT,
     BY_HAND,
+    SIGN_OF,
     USUAL_LIMIT,
     AlignmentStore,
     NewPair,
@@ -104,6 +113,7 @@ from semantic_agent.alignments import (
     match_by_words,
     part_below,
     part_of_a_block,
+    remove_from_alignment,
     the_two_ontologies,
 )
 from semantic_agent.alignments.by_letters import (
@@ -118,6 +128,7 @@ from semantic_agent.alignments.export import (
     prepare_export,
     write_export,
 )
+from semantic_agent.alignments.show import as_it_is_now
 from semantic_agent.blocks import BlockStore
 from semantic_agent.debug import DETAIL
 from semantic_agent.ontology.index import Found, found_as_a_line
@@ -1542,6 +1553,58 @@ def add_pairs(context: ToolContext, arguments: AddPairsArguments) -> str:
 
 
 # ---------------------------------------------------------------------------
+# remove_pairs
+# ---------------------------------------------------------------------------
+
+
+class RemovePairsArguments(Arguments):
+    alignment: str = Field(description="The id of the alignment, such as a-3f9a1c0b72.")
+    pairs: list[int | str] = Field(
+        description=(
+            "The pairs to remove, each by its number in show_alignment, such as 2, or by its "
+            "two things, such as Paper=Contribution."
+        )
+    )
+
+
+def remove_pairs(context: ToolContext, arguments: RemovePairsArguments) -> str:
+    """Take pairs out of an alignment, and name what was taken out.
+
+    Raises:
+        AlignmentError: if there is no such alignment, it may not be removed
+            from, or a pair cannot be removed. Then nothing is removed.
+    """
+
+    result = remove_from_alignment(
+        context.workspace,
+        arguments.alignment,
+        arguments.pairs,
+        only_of="" if context.read_by_a_person else context.caller,
+    )
+
+    alignment = result.alignment
+    first, _ = as_it_is_now(context.workspace, alignment.source)
+    second, _ = as_it_is_now(context.workspace, alignment.target)
+    count, now = len(result.removed), len(alignment.pairs)
+    lines = [
+        f"Removed {count} {'pair' if count == 1 else 'pairs'} from alignment {alignment.id}. "
+        f"It has {'1 pair' if now == 1 else f'{now} pairs'} now. Taken out:"
+    ]
+    for number, pair in result.removed:
+        sign = SIGN_OF[pair.relation]
+        lines.append(
+            f"  {number}  {name_in(first, pair.source)} {sign} {name_in(second, pair.target)}"
+        )
+    if result.moved_up:
+        show = context.words(
+            for_a_person=f"'alignment show {alignment.id}' prints them",
+            for_a_model="show_alignment gives them",
+        )
+        lines.append(f"The pairs after that have moved up and have new numbers: {show}.")
+    return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------
 # list_alignments
 # ---------------------------------------------------------------------------
 
@@ -1875,6 +1938,23 @@ TOOLS = [
         ),
         parameters=AddPairsArguments,
         handler=add_pairs,
+    ),
+    Tool(
+        name="remove_pairs",
+        group="alignments",
+        effect="propose",
+        command="alignment remove",
+        description=(
+            "Take pairs out of an alignment that you made before in this run or chat, to put "
+            "a slip of your own right: a pair you should not have kept, or one to add again "
+            "with another relation. Name each pair by its number in show_alignment or by its "
+            "two things. Nothing of a removed pair stays in the alignment, and the pairs "
+            "after it move up, so their numbers change. Only a pair that is still proposed "
+            "can be removed, and the last pair of an alignment cannot. If one pair cannot be "
+            "removed, none of this call is and you are told why."
+        ),
+        parameters=RemovePairsArguments,
+        handler=remove_pairs,
     ),
     Tool(
         name="list_alignments",

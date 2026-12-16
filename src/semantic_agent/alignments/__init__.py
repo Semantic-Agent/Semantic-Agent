@@ -13,6 +13,7 @@ The files in this folder:
 * ``store.py``  keeps alignments on disk, one JSON file each
 * ``make.py``   checks the pairs that are handed in, keeps them as an alignment,
                 and adds further pairs to one that is there
+* ``remove.py`` takes pairs out of an alignment, and deletes a whole one
 * ``show.py``   writes an alignment as text for a person or a model to read
 * ``export.py`` writes an alignment as a file for others: an SSSOM table, or
                 the OAEI's RDF Alignment format
@@ -59,6 +60,11 @@ from semantic_agent.alignments.model import (
     Relation,
     confidence_of,
 )
+from semantic_agent.alignments.remove import (
+    Removed,
+    delete_alignment,
+    remove_from_alignment,
+)
 from semantic_agent.alignments.show import alignment_as_text, alignment_line
 from semantic_agent.alignments.store import AlignmentStore
 
@@ -79,17 +85,20 @@ __all__ = [
     "Pair",
     "Part",
     "Relation",
+    "Removed",
     "add_to_alignment",
     "alignment_as_text",
     "alignment_line",
     "candidates_as_text",
     "candidates_between",
     "confidence_of",
+    "delete_alignment",
     "keep_alignment",
     "match_by_words",
     "pair_in_short",
     "part_below",
     "part_of_a_block",
+    "remove_from_alignment",
     "sort_of",
     "the_two_ontologies",
 ]

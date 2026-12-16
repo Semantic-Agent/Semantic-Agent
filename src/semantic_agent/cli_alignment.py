@@ -11,6 +11,8 @@ the ``alignments/`` folder)::
     semantic-agent alignment match A B --method judgments   ask a model, keep the pairs it chooses
     semantic-agent alignment save A B PAIR...   keep pairs as an alignment
     semantic-agent alignment add ID PAIR...     add pairs to one that is there
+    semantic-agent alignment remove ID PAIR...  take pairs out of one again
+    semantic-agent alignment delete ID          delete a whole one, after a question
     semantic-agent alignment list               the alignments of the project
     semantic-agent alignment show ID            one alignment with its pairs
     semantic-agent alignment export ID --to FILE   write one as a file for others
@@ -29,7 +31,7 @@ thing's IRI, a label, or the IRI itself.
 ``.tsv``) or the OAEI's RDF Alignment format (``.rdf`` or ``.xml``); see
 ``alignments/export.py``.
 
-None of these commands does work of its own: each runs its tool
+All but one of these commands do no work of their own: each runs its tool
 (``tools/alignment_tools.py``) and prints what it gives (``run_tool`` in
 ``cli_common.py``), so a command and its tool cannot come to differ. What
 ``alignment save`` adds is to read the pairs as they are typed: the tool
@@ -37,17 +39,28 @@ takes each pair as its two names and its relation. What ``alignment
 export`` adds is the option ``--license``: the licence of your mappings is
 yours alone to give, so the tool has no argument for it, and the option
 stands in the place of the settings' line for that one export.
+
+The one without a tool is ``alignment delete``: deleting is a person's
+alone, so it stands on the list of commands without a tool
+(``tools/levels.py``) and does its work here.
 """
 
 from __future__ import annotations
 
+import logging
 from dataclasses import replace
 from typing import Annotated
 
 import typer
 from pydantic import ValidationError
 
-from semantic_agent.alignments import USUAL_LIMIT
+from semantic_agent.alignments import (
+    USUAL_LIMIT,
+    AlignmentError,
+    AlignmentStore,
+    alignment_line,
+    delete_alignment,
+)
 from semantic_agent.alignments.by_letters import USUAL_LIMIT_BY_LETTERS
 from semantic_agent.cli_common import (
     ByName,
@@ -60,10 +73,13 @@ from semantic_agent.cli_common import (
 )
 from semantic_agent.settings import AlignmentsConfig, describe_problems
 
+# What this file writes down in debug mode (see debug.py).
+log = logging.getLogger(__name__)
+
 # The group of sub-commands. `cli.py` attaches it to the main application.
 alignment_app = typer.Typer(
-    help="Find candidates, match, keep, list, show and export alignments: pairs between "
-    "two ontologies.",
+    help="Find candidates, match, keep, change, list, show and export alignments: pairs "
+    "between two ontologies.",
     no_args_is_help=True,
 )
 
@@ -560,6 +576,55 @@ def alignment_add(
 
     # The work is the tool's (see tools/alignment_tools.py).
     run_tool(ws, "add_pairs", alignment=alignment, pairs=read)
+
+
+@alignment_app.command("remove")
+def alignment_remove(
+    alignment: Annotated[
+        str, typer.Argument(metavar="ID", help="The id of the alignment, such as a-3f9a1c0b72.")
+    ],
+    pairs: Annotated[
+        list[str],
+        typer.Argument(
+            metavar="PAIR...",
+            help="A pair: its number in 'alignment show', or SOURCE=TARGET.",
+        ),
+    ],
+    workspace: ProjectDir = None,
+) -> None:
+    """Take pairs out of an alignment.
+
+    Only a pair that is still proposed can be removed, and nothing of it
+    stays in the alignment. If one pair cannot be removed, none is. The
+    pairs after a removed one move up, so their numbers change. The last
+    pair stays: 'alignment delete' takes the whole alignment away.
+    """
+
+    # The work is the tool's (see tools/alignment_tools.py).
+    run_tool(load_workspace(workspace), "remove_pairs", alignment=alignment, pairs=pairs)
+
+
+@alignment_app.command("delete")
+def alignment_delete(alignment_id: AlignmentId, workspace: ProjectDir = None) -> None:
+    """Delete a whole alignment, after asking you.
+
+    The alignment is shown in one line first, and is deleted only if you
+    answer y. It cannot be brought back. The two ontologies are not touched.
+    """
+
+    ws = load_workspace(workspace)
+    try:
+        alignment = AlignmentStore(ws.alignments_dir).get(alignment_id)
+        typer.echo(alignment_line(alignment))
+        # `confirm` prints the question and waits; Enter alone means no.
+        if not typer.confirm("Delete this alignment? It cannot be brought back."):
+            log.debug("the alignment %s was not deleted: the answer was no", alignment.id)
+            typer.echo("Not deleted.")
+            return
+        delete_alignment(ws, alignment.id)
+    except AlignmentError as error:
+        fail(str(error))
+    typer.echo(f"Deleted alignment {alignment.id}.")
 
 
 @alignment_app.command("list")

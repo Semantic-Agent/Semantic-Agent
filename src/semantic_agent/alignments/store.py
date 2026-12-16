@@ -7,7 +7,8 @@ the workspace::
         a-3f9a1c0b72.json      one alignment, with its pairs and what became of each
 
 An alignment file is written when the alignment is made, and again whenever
-one of its pairs is decided.
+pairs are added or removed, or one of its pairs is decided. It stays until a
+person deletes the alignment (``remove.py``).
 """
 
 import logging
@@ -118,6 +119,17 @@ class AlignmentStore:
             self.path_of(alignment.id),
             len(alignment.pairs),
         )
+
+    def delete(self, alignment_id: str) -> None:
+        """Delete the file of an alignment that was read before (``get`` checks the id)."""
+
+        path = self.path_of(alignment_id)
+        try:
+            path.unlink()
+        except OSError as error:
+            msg = f"cannot delete {path}: {error.strerror or error}"
+            raise AlignmentError(msg) from error
+        log.log(DETAIL, "deleted the file %s", path)
 
     def all(self) -> list[Alignment]:
         """Return every stored alignment, oldest first."""

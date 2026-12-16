@@ -593,6 +593,8 @@ def arguments_for_every_tool(
             "alignment": "a-0000000000",
             "pairs": [{"source": "Book", "target": "Book"}],
         },
+        # Nor to remove from (test_remove_pairs.py has one).
+        "remove_pairs": {"alignment": "a-0000000000", "pairs": [1]},
         "list_alignments": {},
         "show_alignment": {"alignment": "a-0000000000"},
         # The two that find pairs need a second ontology too: with one
@@ -706,9 +708,10 @@ def test_no_tool_decides_without_the_users_yes(
             "sync_memory",
             "endpoint_status",
             "show_cost",
-            # ... and the seven that need a second ontology, or an alignment.
+            # ... and the eight that need a second ontology, or an alignment.
             "save_alignment",
             "add_pairs",
+            "remove_pairs",
             "show_alignment",
             "find_candidates",
             "match_ontologies",

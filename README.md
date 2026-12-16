@@ -682,6 +682,28 @@ alignment was made, nothing can be added to it.
 
 The assistant has this as the tool `add_pairs`, for an alignment it made itself.
 
+**Taking pairs out.** `alignment remove` takes out pairs that were a slip, each named by its
+number in `alignment show` or by its two things:
+
+```bash
+uv run semantic-agent alignment remove a-3f9a1c0b72 2
+uv run semantic-agent alignment remove a-3f9a1c0b72 Review=Report Document=Paper
+```
+
+The answer names what was taken out; nothing of it stays in the alignment, and the pairs after
+it move up, so their numbers change. Only a pair that is still proposed can be removed. If one
+pair cannot be removed, none is. The assistant has this as the tool `remove_pairs`, for an
+alignment it made itself.
+
+An alignment keeps at least one pair. To take a whole one away, delete it:
+
+```bash
+uv run semantic-agent alignment delete a-3f9a1c0b72
+```
+
+You are asked first, since it cannot be brought back. The two ontologies are not touched. Only
+you can do this, in a terminal: no assistant can, and it is not run inside a chat.
+
 An assistant has the same three as tools: `save_alignment`, `list_alignments` and
 `show_alignment`. A pair it keeps is marked as found by an agent, and waits for you like
 any other.
