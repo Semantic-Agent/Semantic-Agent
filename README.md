@@ -801,24 +801,32 @@ uv run semantic-agent alignment parts cmt conference --alignment a-3f9a1c0b72
 ```
 
 ```
-'periods' (412 classes and properties) is cut into 3 parts; 'ages' has 980.
-Counted by letters, with no model.
+'periods' is the smaller of the two, with 412 classes and properties; 'ages' has 980.
+It is cut into 3 parts. Each row is one part of 'periods':
+  easy  has a partner with the same letters in a label, and no rival
+  open  has candidates, and someone has to judge them
 
-  part  things  easy  open  candidates mostly in      what it is
-     1     118    20    98  2 (61%), 5 (12%), 1 (9%)  Iron_Age and its descendants
-     2     198    31   167  1 (40%), 2 (22%), 3 (8%)  Period and 64 branches below it, Antiquity to Roman
-     3      96    12    84  4 (75%), 1 (10%)          96 properties, after to within
-   all     412    63   349
+  periods part  things  easy  open  mostly in these ages parts  what the periods part is
+             1     118    20    98  2 (61%), 5 (12%), 1 (9%)    Iron_Age and its descendants
+             2     198    31   167  1 (40%), 2 (22%), 3 (8%)    Period and 64 branches below it, Antiquity to Roman
+             3      96    12    84  4 (75%), 1 (10%)            96 properties, after to within
+           all     412    63   349
+
+Where the candidates of the open ones lie: 'ages' is cut into parts too, with numbers of their own. Those named above are:
+  ages part 1  Bronze_Age and its descendants
+  ages part 2  Iron_Age and its descendants
+  ...
 ```
 
 - Every class and property is in exactly one part, and a part has at most 200. A class with
   50 or more classes in its branch is a part of its own, unless it is too large; smaller
   branches below the same class are gathered. Properties come last, by themselves.
-- **easy** things have a partner with the same letters in a label and no rival; **open** ones
-  have candidates that someone has to judge. A column `none` (no candidate) or `in both` (the
-  same IRI in both ontologies) is there when it has something to say.
-- **candidates mostly in** names the parts of the other ontology that hold most of the
-  candidates of the open things; what those parts are stands below the list.
+- **Two kinds of numbers.** A row is a part of the ontology that was cut. The numbers under
+  "mostly in these ages parts" are parts of the other one: they say where most candidates of the
+  row's open things lie. Part 1 of the one and part 1 of the other have nothing to do with each
+  other. Only the parts that a row names are explained below the list.
+- A column `none` (no candidate) or `in both` (the same IRI in both ontologies) is there when it
+  has something to say.
 - With `--alignment ID` a column `pairs` says how many pairs that alignment has from each
   part, so you see what is done and what is not.
 

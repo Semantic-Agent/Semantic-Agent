@@ -395,14 +395,20 @@ def find_parts(context: ToolContext, arguments: FindPartsArguments) -> str:
         return text
     # What to do with a number. The ontology that was cut is named first,
     # whichever way round the two were given: then only its part is asked about.
+    cut, other = found.cut, found.other
     how = context.words(
         for_a_person=(
-            "To see the candidates of one part: semantic-agent alignment candidates "
-            f"{found.cut} {found.other} --method letters --source-part 1"
+            f"To see the candidates of one {cut} part, in the whole of '{other}':\n"
+            f"  semantic-agent alignment candidates {cut} {other} --method letters "
+            "--source-part 1\n"
+            f"With --target-part N it looks in that {other} part only, and misses partners that "
+            "lie elsewhere."
         ),
         for_a_model=(
-            f"To work on one part, call find_candidates with source '{found.cut}', target "
-            f"'{found.other}', method 'letters' and source_part set to its number."
+            f"To work on one {cut} part, call find_candidates with source '{cut}', target "
+            f"'{other}', method 'letters' and source_part set to its number. Give target_part, "
+            f"the number of a {other} part, only to look there alone: partners that lie elsewhere "
+            "are then missed."
         ),
     )
     return f"{text}\n\n{how}"

@@ -239,7 +239,8 @@ def test_the_smaller_ontology_is_cut_whichever_is_named_first(project: Workspace
     assert one_way == other_way
     assert one_way[0] == 0
     assert one_way[1].startswith(
-        "'finds' (12 classes and properties) is cut into 4 parts; 'objects' has 16."
+        "'finds' is the smaller of the two, with 12 classes and properties; 'objects' has 16.\n"
+        "It is cut into 4 parts. Each row is one part of 'finds':\n"
     )
 
 
@@ -247,9 +248,9 @@ def row_of(output: str, part: str) -> dict[str, str]:
     """Return the numbers of one line of the list, each under the heading of its column."""
 
     lines = output.splitlines()
-    heading = next(line for line in lines if line.split()[:2] == ["part", "things"])
+    heading = next(line for line in lines if line.split()[:3] == ["finds", "part", "things"])
     # Only the columns of numbers, which stand in front of the words.
-    names = heading.split("candidates mostly in")[0].replace("in both", "in_both").split()
+    names = heading.split("mostly in")[0].replace("finds part", "part").split()
     line = next(line for line in lines if part in line)
     return dict(zip(names, line.split(), strict=False))
 
@@ -264,9 +265,32 @@ def test_a_line_counts_the_work_in_a_part_and_the_last_one_adds_it_up(project: W
     # Axe, Bowl, Cup and foundAt are the easy ones.
     every_part = row_of(output, "  all  ")
     assert (every_part["part"], every_part["things"], every_part["easy"]) == ("all", "12", "4")
-    # The parts of the other ontology are named below the list.
-    assert "The parts of 'objects' named above:" in output
     assert "alignment candidates finds objects --method letters --source-part 1" in output
+
+
+def test_every_number_of_a_part_says_whose_it_is(project: Workspace) -> None:
+    # Both ontologies have a part 1 and a part 2, and they are different things.
+    _, output = typed(project, "alignment", "parts", "finds", "objects")
+
+    heading = next(line for line in output.splitlines() if "things" in line and "easy" in line)
+    assert "finds part" in heading
+    assert "mostly in these objects parts" in heading
+    assert heading.endswith("what the finds part is")
+    # The numbers of the other's parts are explained below the list, each with its name.
+    _, below = output.split("numbers of their own. Those named above are:\n")
+    number = number_of(project, "objects", "Container and its descendants")
+    assert f"  objects part {number}  Container and its descendants" in below
+
+
+def test_the_list_says_what_its_columns_count(project: Workspace) -> None:
+    _, output = typed(project, "alignment", "parts", "finds", "objects")
+
+    lines = output.splitlines()
+    assert "  easy  has a partner with the same letters in a label, and no rival" in lines
+    assert "  open  has candidates, and someone has to judge them" in lines
+    assert "  none  has no candidate at all" in lines
+    # A column that is not there is not explained.
+    assert not any(line.startswith("  in both") for line in lines)
 
 
 def test_the_list_says_how_many_pairs_an_alignment_has_from_each_part(project: Workspace) -> None:

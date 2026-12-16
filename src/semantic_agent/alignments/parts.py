@@ -351,19 +351,24 @@ def list_of_parts(
 def list_of_parts_as_text(found: ListOfParts) -> str:
     """Write a list of parts: what was cut, a line for each part, then the other's parts.
 
+    Both ontologies have parts with numbers of their own, so every number
+    stands under a heading that says whose it is.
+
     Example::
 
-        'periods' (412 classes and properties) is cut into 3 parts; 'ages' has 980.
-        Counted by letters, with no model.
+        'periods' is the smaller of the two, with 412 classes and properties; 'ages' has 980.
+        It is cut into 3 parts. Each row is one part of 'periods':
+          easy   has a partner with the same letters in a label, and no rival
+          open   has candidates, and someone has to judge them
 
-          part  things  easy  open  candidates mostly in      what it is
-             1     118    20    98  2 (61%), 5 (12%), 1 (9%)  Iron_Age and its descendants
-             2     198    31   167  1 (40%), 2 (22%), 3 (8%)  Period and 64 branches below it, ...
-             3      96    12    84  4 (75%), 1 (10%)          96 properties, after to within
-           all     412    63   349
+          periods part  things  easy  open  mostly in these ages parts  what the periods part is
+                     1     118    20    98  2 (61%), 5 (12%), 1 (9%)    Iron_Age and its descendants
+                     2     198    31   167  1 (40%), 2 (22%), 3 (8%)    Period and 64 branches ...
+                   all     412    63   349
 
-        The parts of 'ages' named above:
-          1  Bronze_Age and its descendants
+        Where the candidates of the open ones lie: 'ages' is cut into parts too, with numbers
+        of their own. Those named above are:
+          ages part 1  Bronze_Age and its descendants
           ...
 
     A column that would hold nothing but noughts is left out: the things
@@ -373,57 +378,82 @@ def list_of_parts_as_text(found: ListOfParts) -> str:
     if not found.parts:
         return f"'{found.cut}' has no class and no property: there is nothing to cut into parts."
 
-    count = len(found.parts)
-    head = (
-        f"'{found.cut}' ({found.cut_size} classes and properties) is cut into "
-        f"{'1 part' if count == 1 else f'{count} parts'}; '{found.other}' has {found.other_size}."
-    )
-
-    # The columns of numbers, each with its heading and its number for every part.
+    cut, other = found.cut, found.other
+    # The columns of numbers, each with its heading, what the heading means,
+    # and its number for every part.
+    part = f"{cut} part"
     columns = [
-        ("part", [one.part.number for one in found.parts]),
-        ("things", [len(one.part.things) for one in found.parts]),
-        ("easy", [one.easy for one in found.parts]),
-        ("open", [one.open for one in found.parts]),
+        (part, "", [one.part.number for one in found.parts]),
+        ("things", "", [len(one.part.things) for one in found.parts]),
+        (
+            "easy",
+            "has a partner with the same letters in a label, and no rival",
+            [one.easy for one in found.parts],
+        ),
+        (
+            "open",
+            "has candidates, and someone has to judge them",
+            [one.open for one in found.parts],
+        ),
     ]
-    for heading, numbers in (
-        ("none", [one.without for one in found.parts]),
-        ("in both", [one.in_both for one in found.parts]),
+    for heading, meaning, numbers in (
+        ("none", "has no candidate at all", [one.without for one in found.parts]),
+        (
+            "in both",
+            f"'{other}' has the very same thing, with the same IRI",
+            [one.in_both for one in found.parts],
+        ),
     ):
         if any(numbers):
-            columns.append((heading, numbers))
+            columns.append((heading, meaning, numbers))
     if found.alignment:
-        columns.append(("pairs", [one.pairs or 0 for one in found.parts]))
+        pairs = [one.pairs or 0 for one in found.parts]
+        columns.append(("pairs", f"pairs that alignment {found.alignment} has from it", pairs))
+
+    count = len(found.parts)
+    # (Of two that are equally large, the first is cut.)
+    equal = found.cut_size == found.other_size
+    size = "as large as the other" if equal else "the smaller of the two"
+    lines = [
+        f"'{cut}' is {size}, with {found.cut_size} classes and properties; '{other}' has "
+        f"{found.other_size}.",
+        f"It is cut into {'1 part' if count == 1 else f'{count} parts'}. Each row is one part of "
+        f"'{cut}':",
+    ]
+    explained = [(heading, meaning) for heading, meaning, _ in columns if meaning]
+    wide = max(len(heading) for heading, _ in explained)
+    lines += [f"  {heading:<{wide}}  {meaning}" for heading, meaning in explained]
+    lines.append("")
 
     # One row for each part, and one with the sums.
-    mostly = "candidates mostly in"
+    mostly = f"mostly in these {other} parts"
     lies_in = [
         ", ".join(f"{part.number} ({share:.0%})" for part, share in one.lies_in)
         for one in found.parts
     ]
     width = max(len(text) for text in [mostly, *lies_in])
-    widths = [max(len(heading), 4, len(str(sum(numbers)))) for heading, numbers in columns]
-    table = [
-        "  ".join(heading.rjust(wide) for (heading, _), wide in zip(columns, widths, strict=True))
-        + f"  {mostly:<{width}}  what it is"
-    ]
-    for row, one in enumerate(found.parts):
-        numbers_of_row = "  ".join(
-            str(numbers[row]).rjust(wide)
-            for (_, numbers), wide in zip(columns, widths, strict=True)
-        )
-        table.append(f"{numbers_of_row}  {lies_in[row]:<{width}}  {one.part.name}")
-    sums = ["all", *(str(sum(numbers)) for _, numbers in columns[1:])]
-    table.append("  ".join(text.rjust(wide) for text, wide in zip(sums, widths, strict=True)))
+    widths = [max(len(heading), 4, len(str(sum(numbers)))) for heading, _, numbers in columns]
+    headings = [heading for heading, _, _ in columns]
 
-    lines = [head, "Counted by letters, with no model.", "", *(f"  {line}" for line in table)]
-    if found.alignment:
-        lines.append(f"  (pairs: those that alignment {found.alignment} has from the part)")
+    def row_of(texts: Sequence[str]) -> str:
+        return "  " + "  ".join(text.rjust(w) for text, w in zip(texts, widths, strict=True))
 
-    # The parts of the other ontology that a line names, each once.
+    lines.append(f"{row_of(headings)}  {mostly:<{width}}  what the {part} is")
+    for place, one in enumerate(found.parts):
+        numbers_of_row = row_of([str(numbers[place]) for _, _, numbers in columns])
+        lines.append(f"{numbers_of_row}  {lies_in[place]:<{width}}  {one.part.name}")
+    lines.append(row_of(["all", *(str(sum(numbers)) for _, _, numbers in columns[1:])]))
+
+    # The parts of the other ontology that a row names, each once.
     named = {part.number: part for one in found.parts for part, _ in one.lies_in}
     if named:
-        lines += ["", f"The parts of '{found.other}' named above:"]
-        wide = len(str(max(named)))
-        lines += [f"  {number:>{wide}}  {named[number].name}" for number in sorted(named)]
+        lines += [
+            "",
+            f"Where the candidates of the open ones lie: '{other}' is cut into parts too, with "
+            "numbers of their own. Those named above are:",
+        ]
+        digits = len(str(max(named)))
+        lines += [
+            f"  {other} part {number:>{digits}}  {named[number].name}" for number in sorted(named)
+        ]
     return "\n".join(lines)
