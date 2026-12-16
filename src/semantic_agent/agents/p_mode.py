@@ -167,6 +167,9 @@ def run_p_mode(
     # Say where the task will be sent, before anything is sent.
     config = session.config or config
     io.show(f"Semantic Agent -p · model '{name}' ({config.model}, at {config.location})")
+    judges = session.who_else_judges()
+    if judges:
+        io.show(judges)
 
     # What is there before the run, to tell afterwards what the run made.
     proposals_before = {proposal.id for proposal in ProposalStore(workspace.proposals_dir).all()}

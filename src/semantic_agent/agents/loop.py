@@ -67,6 +67,7 @@ if TYPE_CHECKING:
 
     from semantic_agent.agents.catalog import Agent
     from semantic_agent.agents.provider import Conversation, Provider
+    from semantic_agent.settings import ModelConfig
     from semantic_agent.switches import Switches
     from semantic_agent.workspace import Workspace
 
@@ -448,6 +449,7 @@ def run_agent(
     notes: bool = True,
     takes_over: Agent | None = None,
     handed_over_by: Run | None = None,
+    model: tuple[str, ModelConfig] | None = None,
 ) -> Run:
     """Run an agent on a goal, and return the record of the run.
 
@@ -467,6 +469,10 @@ def run_agent(
     the other is left to the caller (``handing_over.py``). ``handed_over_by``
     is the run that this one takes the job over from: the agent is given
     what it noted.
+
+    ``model`` is the model that ``provider`` leads to: its name in the
+    project, and what it is. The tools that ask for a judgment ask the same
+    one, unless the settings name another; left out, the settings decide.
 
     A run never raises for something that went wrong during the run: the
     record says how it ended (see ``Outcome`` in ``record.py``).
@@ -507,7 +513,9 @@ def run_agent(
     # Nobody can be asked during a run: its tools are run as in the -p
     # mode, in which a tool that decides, or reaches outside the project,
     # is not run (see tools/levels.py).
-    context = ToolContext(workspace=workspace, caller=run.caller, mode="-p", treated_like_p=True)
+    context = ToolContext(
+        workspace=workspace, caller=run.caller, mode="-p", treated_like_p=True, model=model
+    )
     # The notes of this run, if it keeps any.
     taker: NoteTaker | None = None
 

@@ -416,11 +416,13 @@ class AgentsConfig(StrictModel):
 
     # The model that makes judgments (see agents/judge.py): the name of one
     # of the [models] tables, for instance a cheaper one, or NAME:MODEL-ID.
-    # Leave out for the model agents use.
+    # Leave out for the model of the run or the chat that asks, with the
+    # effort it has there.
     judge_model: ModelChoice | None = None
 
     # How hard the model that makes judgments thinks: one of the levels it
-    # takes. Leave out for the level of that model's own table. With it the
+    # takes. Leave out for the level of that model's own table, or of the run
+    # if the run's own model judges. With it the
     # same model can answer an agent's doubt at a higher level than the
     # agent itself works at. An effort named for one call (--effort) holds
     # in place of it.

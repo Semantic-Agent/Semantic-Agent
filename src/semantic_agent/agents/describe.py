@@ -24,7 +24,9 @@ project's switches says so in its text:
 * ``agent_must_be_on``  refuse an agent that the project's switches turn off
 * ``model_to_run``      the model a run uses, with the effort it was given for this run
 * ``limits_of_the_run`` how many steps and seconds a run may take
-* ``what_it_may_ask``   that a run asks a second model too, said before it begins
+* ``what_it_may_ask``   that a run asks a model for judgments too, said before it begins
+* ``model_that_judges`` the model a run or a chat asks for judgments
+* ``who_else_judges``   the line that names it, if it is another than the run's own
 * ``model_in_words``    that model as a run names it before anything is sent
 * ``step_as_lines``     one step of a run, as it is shown while the run goes on
 * ``outcome_as_lines``  how a run ended: its result and what it used
@@ -44,6 +46,8 @@ from semantic_agent.errors import SemanticAgentError
 # Imports under TYPE_CHECKING are only used by the type checker (mypy), not
 # when the program runs.
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
     from semantic_agent.agents.catalog import Agent
     from semantic_agent.agents.record import Run, StepRecord
     from semantic_agent.settings import AgentsConfig, ModelConfig
@@ -205,8 +209,22 @@ def model_to_run(
     """
 
     name, config = workspace.model(model)
+    return name, with_effort(name, config, effort, word=word)
+
+
+def with_effort(name: str, config: ModelConfig, effort: str | None, *, word: str) -> ModelConfig:
+    """Return the model ``config``, called ``name``, as it is with another effort.
+
+    ``effort`` and ``word`` are those of ``model_to_run``. Without an effort
+    the model is returned as it is.
+
+    Raises:
+        AgentError: if the model has no such setting, or does not take
+            that level.
+    """
+
     if effort is None:
-        return name, config
+        return config
 
     # The levels this model takes (see ``ModelConfig.efforts``).
     levels = config.efforts
@@ -226,7 +244,81 @@ def model_to_run(
         config.effort or "its own default",
     )
     # (`model_copy(update=...)` makes a copy with one value replaced.)
-    return name, config.model_copy(update={"effort": effort})
+    return config.model_copy(update={"effort": effort})
+
+
+def model_that_judges(
+    workspace: Workspace, in_use: tuple[str, ModelConfig] | None
+) -> tuple[str, ModelConfig]:
+    """Return the model that is asked for judgments, where the call itself names none.
+
+    It is the one the settings name for judgments (``judge_model``); else
+    ``in_use``, the model of the run or the chat that asks, with the effort
+    it was given there; else, where no run asks, the model of agents.
+
+    So what ``--model`` names for a run gets its judgments too. A person who
+    runs an agent on a server of their own does not send a question to
+    another service without having written that into the settings.
+
+    Raises:
+        ManifestError: if the project has no model of the name in the
+            settings, or has several and none is chosen.
+    """
+
+    named = workspace.settings.agents.judge_model
+    if named is None and in_use is not None:
+        return in_use
+    return workspace.model(named)
+
+
+# The tools that ask a model for judgments. An agent that has none of them
+# asks nobody but its own model.
+_ASK_FOR_JUDGMENTS = frozenset(
+    {
+        "judge_candidates",
+        "judge_pairs",
+        "judge_subsumption",
+        "judge_new_concept",
+        "propose_subsumptions",
+        "match_ontologies",
+    }
+)
+
+
+def who_else_judges(
+    workspace: Workspace, in_use: tuple[str, ModelConfig], tools: Iterable[str]
+) -> str:
+    """Name the model that is asked for judgments, if it is another than ``in_use``.
+
+    ``in_use`` is the model of the run or the chat, and ``tools`` are the
+    names of the tools it has. The line is shown before anything is sent: it
+    says where else the project's data goes. "" if none of the tools asks
+    for a judgment, or if the same model is asked.
+    """
+
+    from semantic_agent.workspace import ManifestError
+
+    if _ASK_FOR_JUDGMENTS.isdisjoint(tools):
+        return ""
+    try:
+        name, config = model_that_judges(workspace, in_use)
+    except ManifestError as error:
+        # The settings name a model that is not declared. Whoever asks for a
+        # judgment is told so; a run that asks for none goes on as before.
+        log.debug("the model that would judge cannot be named: %s", error)
+        return ""
+    _, its_own = in_use
+    # (The name alone does not tell: two tables can lead to one model, and
+    # "claude:MODEL-ID" is another model under the same name.)
+    if (config.provider, config.base_url, config.model) == (
+        its_own.provider,
+        its_own.base_url,
+        its_own.model,
+    ):
+        return ""
+    in_words = model_in_words(name, config, workspace.settings.agents.judge_effort)
+    log.debug("judgments go to another model than the run's own: %s", in_words)
+    return f"Second opinions: {in_words}."
 
 
 def model_in_words(name: str, config: ModelConfig, effort: str | None) -> str:

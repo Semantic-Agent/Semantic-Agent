@@ -779,10 +779,11 @@ def the_judge(context: ToolContext, model: str | None, effort: str | None) -> Ju
     """Find the model that makes judgments, and what a judgment needs of it.
 
     Which model: the one named for this call; else the one the settings name
-    for judgments (``judge_model``); else the model of agents. How hard it
+    for judgments (``judge_model``); else the model of the run or the chat
+    that asks; else, for a command, the model of agents. How hard it
     thinks: ``effort``, the level named for this call; else the one the
-    settings name for judgments (``judge_effort``); else the level of the
-    model's own table.
+    settings name for judgments (``judge_effort``); else as hard as in the
+    run, if it is the run's own model, or the level of the model's table.
 
     The tools of other files that ask for a judgment use it too
     (``subsumption_tools.py``), so that one rule says which model judges.
@@ -792,7 +793,12 @@ def the_judge(context: ToolContext, model: str | None, effort: str | None) -> Ju
         AgentError: if the model does not take the effort that is asked for.
     """
 
-    from semantic_agent.agents.describe import AgentError, model_in_words, model_to_run
+    from semantic_agent.agents.describe import (
+        AgentError,
+        model_in_words,
+        model_that_judges,
+        with_effort,
+    )
     from semantic_agent.agents.judge import JudgmentStore
     from semantic_agent.agents.providers import provider_for
 
@@ -806,7 +812,18 @@ def the_judge(context: ToolContext, model: str | None, effort: str | None) -> Ju
         effort = settings.judge_effort
         word = "judge_effort in the settings"
     try:
-        name, config = model_to_run(workspace, model or settings.judge_model, effort, word=word)
+        if model is not None:
+            name, config = workspace.model(model)
+            whose = "named for this call"
+        else:
+            name, config = model_that_judges(workspace, context.model)
+            if settings.judge_model is not None:
+                whose = "judge_model in the settings"
+            elif context.model is not None:
+                whose = "the model of the run that asks"
+            else:
+                whose = "the model of agents"
+        config = with_effort(name, config, effort, word=word)
     except AgentError as error:
         if not from_the_settings:
             raise
@@ -823,14 +840,14 @@ def the_judge(context: ToolContext, model: str | None, effort: str | None) -> Ju
                 "take; only the user can put that right. Go on without asking for a judgment"
             ),
         ) from error
-    # Which model judges, and where its effort comes from: a detail.
+    # Which model judges and why that one, and where its effort comes from: a detail.
     if from_the_settings:
         whose_effort = "the effort of judge_effort in the settings"
     elif effort is not None:
         whose_effort = "the effort named for this call"
     else:
         whose_effort = "its own effort"
-    log.log(DETAIL, "judgments are made by the model '%s', with %s", name, whose_effort)
+    log.log(DETAIL, "judgments are made by the model '%s' (%s), with %s", name, whose, whose_effort)
     return Judge(
         name=name,
         effort=config.effort,

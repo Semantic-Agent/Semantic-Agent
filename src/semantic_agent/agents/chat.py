@@ -60,7 +60,7 @@ from semantic_agent import debug
 from semantic_agent.agents.catalog import switches_in_words, tools_given_to
 from semantic_agent.agents.chatgpt_provider import plan_models
 from semantic_agent.agents.context import briefing, instructions_for
-from semantic_agent.agents.describe import agent_must_be_on
+from semantic_agent.agents.describe import agent_must_be_on, who_else_judges
 from semantic_agent.agents.history import answers_owed, history_of
 from semantic_agent.agents.loop import Limits, Turn, take_turn
 from semantic_agent.agents.owed import Owed
@@ -696,6 +696,9 @@ class ChatSession:
             auto_memory=self.auto_memory and self._is_a_chat(),
             # A limit for one message counts from when the message arrived.
             since=self.message_arrived,
+            # A judgment is asked of the model the chat uses now, after a
+            # /model or an /effort too, unless the settings name another.
+            model=self._model_in_use(),
             # What the person did not say yes to is theirs to be asked again.
             # (Read when a tool is called: an answer given a moment ago counts.)
             not_agreed_to=lambda subject: subject in self.record.not_agreed_to,
@@ -773,6 +776,26 @@ class ChatSession:
             f"No key for '{self.model_name}': {variable} is not set in this shell. "
             "Set it and start the chat again, or go on with another model: /model NAME."
         )
+
+    def _model_in_use(self) -> tuple[str, ModelConfig] | None:
+        """Return the model in use, its name and what it is; ``None`` if none is chosen yet."""
+
+        if self.model_name is None or self.config is None:
+            return None
+        return self.model_name, self.config
+
+    def who_else_judges(self) -> str:
+        """Return the line that names the model asked for judgments, if it is another one.
+
+        "" if it is the model in use, or none is chosen yet. Shown when a
+        chat starts and when it goes on with another model: it says where
+        else the project's data goes.
+        """
+
+        in_use = self._model_in_use()
+        if in_use is None:
+            return ""
+        return who_else_judges(self.workspace, in_use, [tool.name for tool in self.tools.all()])
 
     def left_out_lines(self) -> list[str]:
         """Return a line for each table of a model that is not used.
@@ -1615,6 +1638,9 @@ class ChatSession:
                 f"Now using '{name}': {describe_model(config)}. "
                 "It has been given the conversation so far."
             )
+        judges = self.who_else_judges()
+        if judges:
+            self.io.show(judges)
         # A model whose key is not in the shell: said here as at the start of a chat.
         no_key = self.no_key_line()
         if no_key is not None:

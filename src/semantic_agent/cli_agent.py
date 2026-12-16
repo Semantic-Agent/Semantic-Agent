@@ -44,6 +44,7 @@ from semantic_agent.agents.handing_over import (
     must_hand_over,
     run_the_job,
     what_it_may_hand_over,
+    who_else_judges_the_job,
     who_takes_over,
 )
 from semantic_agent.cli_common import (
@@ -199,6 +200,10 @@ def agent_run(
 
     # Say where the workspace's data is about to be sent, before anything is sent.
     typer.echo(f"Running {agent.name} with model {model_in_words(model_name, config, effort)}.")
+    in_use = (model_name, config)
+    judges = who_else_judges_the_job(agent, takes_over, default_registry(), switches, ws, in_use)
+    if judges:
+        typer.echo(judges)
     limits = limits_of_the_run(agent, ws.settings.agents, max_steps, max_seconds)
     # What it may cost beside its own steps, and how long it may go on.
     asks = what_it_may_ask(agent, ws.settings.agents)
@@ -239,6 +244,7 @@ def agent_run(
         show=show,
         notes=not no_notes,
         takes_over=takes_over,
+        model=in_use,
     )
 
     typer.echo("")

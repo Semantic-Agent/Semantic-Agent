@@ -328,6 +328,9 @@ def chat(
         if effort is not None:
             told += f", effort {effort}"
         io.show(told)
+        judges = session.who_else_judges()
+        if judges:
+            io.show(judges)
         # A model whose key is not in the shell: the chat starts all the
         # same, and says which variable is missing. (The first message
         # would fail with the provider's own words.)

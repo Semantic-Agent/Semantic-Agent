@@ -26,12 +26,13 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING
 
-from semantic_agent.agents.catalog import AGENTS, missing_tools
+from semantic_agent.agents.catalog import AGENTS, missing_tools, tools_given_to
 from semantic_agent.agents.describe import (
     AgentError,
     limits_of_the_run,
     time_in_words,
     what_it_may_ask,
+    who_else_judges,
 )
 from semantic_agent.agents.loop import run_agent
 
@@ -44,7 +45,7 @@ if TYPE_CHECKING:
     from semantic_agent.agents.loop import Limits
     from semantic_agent.agents.provider import Provider
     from semantic_agent.agents.record import Run, StepRecord
-    from semantic_agent.settings import AgentsConfig
+    from semantic_agent.settings import AgentsConfig, ModelConfig
     from semantic_agent.switches import Switches
     from semantic_agent.tools import ToolRegistry
     from semantic_agent.workspace import Workspace
@@ -96,6 +97,26 @@ def must_hand_over(agent: Agent, named: str) -> None:
         raise AgentError(msg)
 
 
+def who_else_judges_the_job(
+    agent: Agent,
+    takes_over: Agent | None,
+    registry: ToolRegistry,
+    switches: Switches,
+    workspace: Workspace,
+    model: tuple[str, ModelConfig],
+) -> str:
+    """Name the model that a job asks for judgments, if it is another than ``model``; else "".
+
+    The agent that may take the job over is counted in: it runs with the same
+    model, and nobody is asked again before it starts.
+    """
+
+    tools = [tool.name for tool in tools_given_to(agent, registry, switches).all()]
+    if takes_over is not None:
+        tools += [tool.name for tool in tools_given_to(takes_over, registry, switches).all()]
+    return who_else_judges(workspace, model, tools)
+
+
 def run_the_job(
     agent: Agent,
     goal: str,
@@ -109,6 +130,7 @@ def run_the_job(
     show: Callable[[str], None] | None = None,
     notes: bool = True,
     takes_over: Agent | None = None,
+    model: tuple[str, ModelConfig] | None = None,
 ) -> Run:
     """Run an agent on a goal, and the one that takes over if it hands the job over.
 
@@ -116,7 +138,9 @@ def run_the_job(
     ``takes_over`` is the agent it may hand over to (``who_takes_over``);
     None: it may not, and is not told of it. ``show`` is given the lines that
     say that the job was handed over. ``notes`` is for the first run; the
-    other keeps its notes as usual.
+    other keeps its notes as usual. ``model`` is the model of both runs, its
+    name and what it is: it makes their judgments too, unless the settings
+    name another for that.
 
     Returns:
         The record of the last run: the one whose result is that of the job.
@@ -133,6 +157,7 @@ def run_the_job(
         switches=switches,
         notes=notes,
         takes_over=takes_over,
+        model=model,
     )
     if first.outcome != "handed over" or takes_over is None:
         return first
@@ -156,4 +181,5 @@ def run_the_job(
         on_step=on_step,
         switches=switches,
         handed_over_by=first,
+        model=model,
     )

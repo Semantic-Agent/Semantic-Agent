@@ -171,7 +171,7 @@ def run_agent_tool(context: ToolContext, arguments: RunAgentArguments) -> str:
     from semantic_agent.agents import providers
     from semantic_agent.agents.catalog import switches_in_words
     from semantic_agent.agents.describe import model_in_words, outcome_as_lines, step_as_lines
-    from semantic_agent.agents.handing_over import run_the_job
+    from semantic_agent.agents.handing_over import run_the_job, who_else_judges_the_job
     from semantic_agent.tools import default_registry
 
     workspace = context.workspace
@@ -181,6 +181,12 @@ def run_agent_tool(context: ToolContext, arguments: RunAgentArguments) -> str:
     context.show_line(
         f"Running {agent.name} with model {model_in_words(model_name, config, arguments.effort)}."
     )
+    in_use = (model_name, config)
+    judges = who_else_judges_the_job(
+        agent, takes_over, default_registry(), switches, workspace, in_use
+    )
+    if judges:
+        context.show_line(judges)
     switched = switches_in_words(agent, default_registry(), switches)
     if switched:
         context.show_line(f"Switches: {switched}")
@@ -211,6 +217,7 @@ def run_agent_tool(context: ToolContext, arguments: RunAgentArguments) -> str:
         show=show,
         notes=not arguments.no_notes,
         takes_over=takes_over,
+        model=in_use,
     )
     context.show_line("")
 
@@ -238,11 +245,15 @@ def _to_run(context: ToolContext, arguments: RunAgentArguments) -> Question:
     """
 
     from semantic_agent.agents.describe import model_in_words, what_it_may_ask
-    from semantic_agent.agents.handing_over import what_it_may_hand_over
+    from semantic_agent.agents.handing_over import what_it_may_hand_over, who_else_judges_the_job
+    from semantic_agent.tools import default_registry
 
-    agent, model_name, config, limits, _, takes_over = _what_would_run(context, arguments)
+    agent, model_name, config, limits, switches, takes_over = _what_would_run(context, arguments)
     settings = context.workspace.settings.agents
-    more = [what_it_may_ask(agent, settings), what_it_may_hand_over(takes_over, settings)]
+    judges = who_else_judges_the_job(
+        agent, takes_over, default_registry(), switches, context.workspace, (model_name, config)
+    )
+    more = [judges, what_it_may_ask(agent, settings), what_it_may_hand_over(takes_over, settings)]
     not_run = f"the agent '{agent.name}' was not run."
     return Question(
         shown=arguments.goal,

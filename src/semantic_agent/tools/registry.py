@@ -97,6 +97,7 @@ if TYPE_CHECKING:
     from datetime import datetime
 
     from semantic_agent.agents.notetaker import NoteTaker
+    from semantic_agent.settings import ModelConfig
     from semantic_agent.tools.levels import Mode
     from semantic_agent.workspace import Workspace
 
@@ -272,6 +273,12 @@ class ToolContext:
     # through MCP. A tool does not spend the user's money for it (asking a
     # model of theirs), and says so.
     through_mcp: bool = False
+
+    # In a run or a chat: the model it uses, its name and what it is, with the
+    # effort it was given. A judgment is asked of the same model, unless the
+    # settings name one for judgments. None: nobody's run calls, as when a
+    # person types a command, and the settings say which model is asked.
+    model: tuple[str, ModelConfig] | None = None
 
     # In a chat: when the user's message that is being answered arrived.
     # A limit that holds "for one message" counts from then (the questions
