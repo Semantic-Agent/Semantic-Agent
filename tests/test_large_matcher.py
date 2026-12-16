@@ -28,6 +28,7 @@ from semantic_agent.agents.notetaker import MATCHING_FOLDER, RECORD_FILE, record
 from semantic_agent.agents.scripted import ScriptedProvider, calls
 from semantic_agent.alignments import Alignment, AlignmentStore
 from semantic_agent.cli import app
+from semantic_agent.debug import DETAIL
 from semantic_agent.mcp_server import NOT_OFFERED
 from semantic_agent.ontology.records import short_name
 from semantic_agent.settings import AgentsConfig
@@ -563,6 +564,23 @@ def test_which_model_judges_and_how_much_is_not_the_agents_to_set(project: Works
     )
 
 
+def test_a_run_finds_the_candidates_of_the_whole_once(
+    project: Workspace, caplog: pytest.LogCaptureFixture
+) -> None:
+    with caplog.at_level(DETAIL, logger="semantic_agent"):
+        run_it(
+            project,
+            ("find_parts", BOTH),
+            ("match_ontologies", {**BOTH, "method": "grouped", "source_root": "Hand"}),
+            on_the_alignment(project, "find_missing"),
+            finish(project, not_looked_at="The rest."),
+        )
+
+    # For the list of parts, the table and the check at the end together.
+    whole = "candidates by letters for 'body' in 'anatomy': 4 things"
+    assert sum(line.startswith(whole) for line in caplog.messages) == 1
+
+
 # ----- the debug log --------------------------------------------------------------------
 
 
@@ -626,6 +644,7 @@ def test_it_is_told_of_one_method_and_of_one_place_for_what_it_learns() -> None:
     assert 'the method "grouped", and only this method' in told
     assert "stays in the alignment, marked as not sure" in told
     assert "say that you read a pair only if you read both things with describe_entity" in told
+    assert "Only `finish` stands alone in its reply" in told
     assert "write_block" not in AGENTS["large-matcher"].tools
     assert "write_block" in AGENTS["matcher"].tools
 

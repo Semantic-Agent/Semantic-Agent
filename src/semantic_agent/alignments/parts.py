@@ -41,7 +41,7 @@ from collections import Counter
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from semantic_agent.alignments.by_letters import candidates_by_letters
+from semantic_agent.alignments.by_letters import candidates_of_the_whole
 from semantic_agent.alignments.candidates import Part
 from semantic_agent.alignments.model import AlignmentError
 from semantic_agent.ontology.hierarchy import hierarchy_of
@@ -276,7 +276,7 @@ def list_of_parts(
         cut, other, cut_ontology, other_ontology = target, source, second, first
 
     parts = parts_of(cut_ontology)
-    found = candidates_by_letters(cut_ontology, other_ontology, cut, other)
+    found = candidates_of_the_whole(cut_ontology, other_ontology, cut, other)
     things = {thing.iri: thing for thing in found.things}
 
     # The parts of the other ontology, and which of them each of its things is in.

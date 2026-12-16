@@ -1127,6 +1127,7 @@ uv run semantic-agent alignment missing a-3f9a1c0b72
 ```
 Of the 2754 classes and properties of 'mouse', the smaller of the two: 940 clear, 507 matched, 12 in both, 1171 no partner, 1 lost its partner, 28 nothing like it, 95 not looked at yet.
 
+Done, nothing left to look at: mouse parts 1, 2, 3, 5, 6 ... 19 and 20.
 Not looked at yet: 95.
   mouse part 4, 95 of its 200: skin, scalp, hair ...
 
@@ -1134,7 +1135,8 @@ Second look: 141 of 'mouse' have no partner, but their superclass or a subclass 
   hand digit: Finger, Wrist  (below hand = Hand)
 ```
 
-First it says which classes and properties of the smaller ontology nobody has looked at yet.
+First it says which parts of the smaller ontology are done, and which classes and properties
+nobody has looked at yet.
 Then comes a second look that does not go by names: where two classes are matched, the subclasses
 of the one that have no partner are listed with the subclasses of the other that have none, and
 the same for their superclasses. What you find there you add with `alignment add`. No model is

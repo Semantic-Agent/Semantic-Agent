@@ -5,7 +5,8 @@ Your notes
 - Write your plan as the first note, before you match anything. After each part, note in a few
   lines what matters: what you decided where it was doubtful and why, what you learned about
   how the two ontologies name and divide things, and any change of plan. Put the note into the
-  same reply as the call for the next part.
+  same reply as the call for the next part. Only `finish` stands alone in its reply: write your
+  last note in the reply before it.
 - Do not list pairs or things you have been through. The program keeps a table of what became
   of every class and property beside your notes.
 - If you go on with an earlier alignment, read the notes you are given, and call find_missing
@@ -17,4 +18,5 @@ Before you finish
   through that list by the names. Read both things only where a pair seems possible, and add
   with add_pairs what you find. Most things in the list have no partner, and that is fine.
 - Match what was not looked at, or say in `not_looked_at` why not. Your result is not accepted
-  while neither is done.
+  while neither is done. Name there only parts that find_missing does not call done: an earlier
+  run may have looked at some.

@@ -28,7 +28,7 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from semantic_agent.alignments.by_letters import candidates_by_letters
+from semantic_agent.alignments.by_letters import candidates_of_the_whole
 from semantic_agent.alignments.model import BY_A_JUDGMENT_NOT_SURE, BY_EQUAL_NAMES, SIGN_OF
 from semantic_agent.alignments.parts import parts_of
 from semantic_agent.ontology.hierarchy import hierarchy_of
@@ -265,22 +265,9 @@ def second_look(became: WhatBecame, found: FoundByLetters) -> list[Beside]:
 
 
 def candidates_for(became: WhatBecame) -> FoundByLetters:
-    """Find the candidates by letters of the smaller ontology in the larger one.
+    """Find the candidates by letters of the smaller ontology in the larger one."""
 
-    The last answer stays in memory: a run asks for the same one after
-    every part, and for large ontologies finding them takes a while.
-    """
-
-    key = (became.small.content_hash, became.large.content_hash)
-    if key not in _found:
-        _found.clear()
-        _found[key] = candidates_by_letters(
-            became.small, became.large, became.small_name, became.large_name
-        )
-    return _found[key]
-
-
-_found: dict[tuple[str, str], FoundByLetters] = {}
+    return candidates_of_the_whole(became.small, became.large, became.small_name, became.large_name)
 
 
 # ---------------------------------------------------------------------------
@@ -311,8 +298,13 @@ def missing_as_text(
     if not open_ones:
         lines.append("Not looked at yet: nothing. Every one of them was considered.")
     else:
+        by_part = _by_part(became.small, open_ones)
+        still_open = {part.number for part, _ in by_part}
+        done = [part.number for part in parts_of(became.small) if part.number not in still_open]
+        if done:
+            lines.append(f"Done, nothing left to look at: {small} {_numbers_in_words(done)}.")
         lines.append(f"Not looked at yet: {len(open_ones)}.")
-        for part, things in _by_part(became.small, open_ones):
+        for part, things in by_part:
             names = ", ".join(name_in(became.small, iri) for iri in things[:_NAMES_SHOWN])
             if len(things) > _NAMES_SHOWN:
                 names += f" and {len(things) - _NAMES_SHOWN} more"
@@ -343,6 +335,13 @@ def missing_as_text(
     if last < len(beside):
         lines.append(f"Shown: {offset} to {last} of {len(beside)}. {go_on}")
     return "\n".join(lines)
+
+
+def _numbers_in_words(numbers: Sequence[int]) -> str:
+    """Write the numbers of parts: ``part 2``, ``parts 2 and 5``, ``parts 1, 2 and 5``."""
+
+    *most, last = [str(number) for number in numbers]
+    return f"parts {', '.join(most)} and {last}" if most else f"part {last}"
 
 
 def _by_part(ontology: Ontology, things: set[str]) -> list[tuple[Part, list[str]]]:

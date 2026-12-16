@@ -13,7 +13,8 @@ import pytest
 from typer.testing import CliRunner
 
 from knowing import Knowing, the_model_is
-from semantic_agent.alignments import Alignment, AlignmentStore
+from semantic_agent.alignments import Alignment, AlignmentStore, parts
+from semantic_agent.alignments.parts import parts_of
 from semantic_agent.cli import app
 from semantic_agent.tools import ToolContext, default_registry
 from semantic_agent.workspace import Workspace, write_manifest
@@ -175,6 +176,23 @@ def test_a_pair_that_was_added_later_is_no_longer_without_a_partner(project: Wor
 
     assert "1 clear, 2 matched" in output
     assert "Digit" not in output
+
+
+def test_the_parts_that_are_done_are_named(
+    project: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Three parts of two classes each.
+    monkeypatch.setattr(parts, "LARGEST_PART", 2)
+    monkeypatch.setattr(parts, "OWN_PART", 2)
+    of_body = parts_of(project.load_snapshot("body").ontology)
+    with_zyx = next(p for p in of_body if any(iri.endswith("Zyx") for iri in p.things))
+
+    id_ = matched(project, "--source-root", "Limb")
+    output = typed(project, "missing", id_)
+
+    *most, last = [str(p.number) for p in of_body if p != with_zyx]
+    assert f"Done, nothing left to look at: body parts {', '.join(most)} and {last}." in output
+    assert f"  body part {with_zyx.number}, 2 of its 2: Elbows, Zyx" in output
 
 
 # ----- the second look -------------------------------------------------------------------------

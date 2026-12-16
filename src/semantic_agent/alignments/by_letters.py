@@ -226,6 +226,36 @@ def candidates_by_letters(
     return found_by_letters
 
 
+# The last answer of ``candidates_of_the_whole``, under what it was found for.
+_Asked = tuple[str, str, str, str]
+_last_found: dict[_Asked, FoundByLetters] = {}
+
+
+def candidates_of_the_whole(
+    first: Ontology, second: Ontology, source: str, target: str
+) -> FoundByLetters:
+    """Find the usual number of candidates for everything in ``first``, and keep them in memory.
+
+    The list of parts needs them, and so does every look at what an
+    alignment is missing. For large ontologies finding them takes a while,
+    and a run asks again and again, so the last answer is given once more.
+    The fingerprints of the two ontologies are part of what it was found
+    for: after a change to one of them the candidates are found anew.
+    """
+
+    asked = (first.content_hash, second.content_hash, source, target)
+    if asked not in _last_found:
+        _last_found.clear()
+        _last_found[asked] = candidates_by_letters(first, second, source, target)
+    return _last_found[asked]
+
+
+def forget_candidates() -> None:
+    """Let go of the candidates in memory, as if the program had just started."""
+
+    _last_found.clear()
+
+
 def easy_pairs_of(first: Ontology, second: Ontology) -> dict[str, str]:
     """Return the easy pairs of two whole ontologies: each thing of the first, with its partner.
 

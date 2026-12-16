@@ -24,6 +24,7 @@ import pytest
 
 from semantic_agent import debug
 from semantic_agent.agents import program_provider
+from semantic_agent.alignments.by_letters import forget_candidates
 from semantic_agent.endpoints import EndpointDriver, driver_for
 from semantic_agent.endpoints import oxigraph as oxigraph_module
 from semantic_agent.endpoints import process as process_module
@@ -131,6 +132,7 @@ def no_ontology_in_memory() -> None:
     """Let every test begin as a program does that was just started: with nothing loaded."""
 
     forget_snapshots()
+    forget_candidates()
 
 
 @pytest.fixture(autouse=True)
