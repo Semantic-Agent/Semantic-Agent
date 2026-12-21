@@ -20,7 +20,7 @@ semantic-agent.toml
 
 # Earlier scaffold and design documents, kept locally for reference only
 archive/
-docs/
+dev_docs/
 paper/
 # Design documents and the build plan, kept locally and not committed
 semantic-agent-*-design.md
