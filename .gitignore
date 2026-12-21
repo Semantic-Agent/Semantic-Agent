@@ -13,6 +13,10 @@ htmlcov/
 build/
 dist/
 
+# The documentation site as Zensical builds it, and what it keeps between builds
+site/
+.cache/
+
 # semantic-agent disposable state and local credentials
 .semantic-agent/
 semantic-agent.toml

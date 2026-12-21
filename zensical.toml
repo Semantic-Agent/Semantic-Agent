@@ -1,0 +1,82 @@
+# The settings of the documentation site, which Zensical builds
+# (https://zensical.org).
+#
+# How the parts fit together:
+#
+#   - The site has two pages, and neither is written twice. docs/README.md and
+#     docs/MANUAL.md are links to README.md and MANUAL.md beside this file, so
+#     GitHub, PyPI and the site all show the same text.
+#   - Zensical reads the pages from docs/ and writes the site into site/. Both
+#     are its own defaults, so neither folder is named below. site/ and
+#     Zensical's .cache/ are built, not committed.
+#   - .github/workflows/docs.yml builds the site and publishes it.
+#
+# To look at the site on your own machine, from the project's folder:
+#
+#   uv run --group docs zensical serve
+#
+# and open the address it prints. A page is built again when its file changes.
+# Before a change to the README or the manual is committed, this says whether
+# every link in them still leads somewhere:
+#
+#   uv run --group docs zensical build --clean --strict
+
+[project]
+
+# The name at the top of every page, and in the browser's tab.
+site_name = "Semantic-Agent"
+
+# Where the site is published. Zensical needs it for the links between pages
+# and for the page that is shown when an address is not found.
+site_url = "https://semantic-agent.github.io/Semantic-Agent/"
+
+# What a search engine shows below the site's name: the same sentence as
+# "description" in pyproject.toml.
+site_description = "Agents that work on OWL ontologies through a shared toolbox"
+
+# The link to the code, at the top right of every page.
+repo_url = "https://github.com/Semantic-Agent/Semantic-Agent"
+repo_name = "Semantic-Agent/Semantic-Agent"
+
+# The list at the side: what an entry says, and which file in docs/ it opens.
+# Zensical takes a README.md as the start page of its folder, so a link to
+# README.md in the manual leads to the start page.
+nav = [
+  { "Get started" = "README.md" },
+  { "Manual" = "MANUAL.md" },
+]
+
+[project.theme]
+
+# A button on every block of code that copies it.
+features = ["content.code.copy"]
+
+# The colours. There are three states, and the button at the top goes from
+# one to the next: as the reader's system says, then light, then dark.
+# "toggle.name" is what the button says it will do when it is pressed.
+
+[[project.theme.palette]]
+media = "(prefers-color-scheme)"
+toggle.icon = "lucide/sun-moon"
+toggle.name = "Switch to light mode"
+
+[[project.theme.palette]]
+media = "(prefers-color-scheme: light)"
+scheme = "default"
+toggle.icon = "lucide/sun"
+toggle.name = "Switch to dark mode"
+
+[[project.theme.palette]]
+media = "(prefers-color-scheme: dark)"
+scheme = "slate"
+toggle.icon = "lucide/moon"
+toggle.name = "Switch to system preference"
+
+[project.markdown_extensions]
+
+# A link to a heading, such as MANUAL.md#one-task-without-a-chat--p, names the
+# heading by an id that is made from its words. This makes the ids the way
+# GitHub makes them, so that one link works in both places. Zensical's own way
+# differs where a heading has signs in it: it would make "...-chat-p" of that
+# heading, and the link in the manual's contents would lead nowhere.
+toc.slugify = { object = "pymdownx.slugs.slugify", kwds = { case = "lower" } }

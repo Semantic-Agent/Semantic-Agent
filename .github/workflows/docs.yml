@@ -1,0 +1,100 @@
+# Builds the documentation site and publishes it on GitHub Pages:
+# https://semantic-agent.github.io/Semantic-Agent/
+#
+# How the parts fit together:
+#
+#   1. Somebody pushes a tag that starts with "v", such as v0.1.0-beta.2: the
+#      same tag that starts publish.yml. So the site shows the README and the
+#      manual of the last version that was released, not those of main.
+#   2. GitHub starts the job below. It fetches the files of the tagged commit
+#      and lets Zensical build the site from them, as zensical.toml says: the
+#      two pages in docs/, which are links to README.md and MANUAL.md.
+#   3. The built site is handed to GitHub Pages, which shows it.
+#
+# The build is strict: a link in the README or the manual that leads nowhere
+# stops the job, and the site stays as it was. To find such a link before a
+# tag is pushed, run the same build on your own machine:
+#
+#   uv run --group docs zensical build --clean --strict
+#
+# Two settings of the repository on GitHub must be right, or the job fails.
+# Both are set once, by a person:
+#
+#   - Settings, Pages, "Build and deployment": the source is "GitHub Actions".
+#   - Settings, Environments, "github-pages", "Deployment branches and tags":
+#     a rule for the tags "v*". GitHub makes this environment by itself and
+#     lets only the main branch publish to it; without the rule a run that a
+#     tag started is refused.
+#
+# No token and no password is kept anywhere. For each run GitHub gives the job
+# a short-lived proof of who it is, and GitHub Pages accepts the site on that
+# proof.
+
+name: Publish the documentation
+
+on:
+  push:
+    tags:
+      - "v*"
+
+jobs:
+  publish:
+    name: Build and publish
+    runs-on: ubuntu-latest
+
+    # The environment that GitHub Pages publishes from. The address of the
+    # published site is shown beside the run.
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+
+    # What the job may do with this repository and with GitHub:
+    #   contents: read    read the files, and nothing more;
+    #   pages: write      publish a site on GitHub Pages;
+    #   id-token: write   ask GitHub for the proof that GitHub Pages checks.
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+
+    steps:
+      # Each action is named by the full hash of one commit, with its version
+      # beside it, so that what runs here cannot be changed by moving a tag.
+      # To take a newer version, change the hash and the comment together.
+
+      # Ask GitHub Pages whether it is switched on for this repository. If it
+      # is not, the job stops here, before anything is built.
+      - name: Check that GitHub Pages is switched on
+        uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
+
+      # Fetch the files of the tagged commit. The job only reads them, so the
+      # access that GitHub gives for the fetch is not kept for later steps.
+      - name: Fetch the tagged commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Install uv. Nothing is taken from an earlier run's cache: the site is
+      # built from the committed files alone.
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
+
+      # Build the site into site/. "--only-group docs" installs Zensical, in
+      # the version that uv.lock names, and nothing else: the build reads two
+      # Markdown files and needs neither the tool itself nor what its tests
+      # need.
+      - name: Build the site
+        run: uv run --only-group docs zensical build --clean --strict
+
+      # Pack site/ in the form that GitHub Pages takes.
+      - name: Pack the site
+        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: site
+
+      # Hand the packed site to GitHub Pages, which shows it from then on.
+      - name: Publish on GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

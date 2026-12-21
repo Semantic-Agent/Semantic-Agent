@@ -1160,11 +1160,11 @@ and an SSSOM table gives it where there is one. The tool takes the first of thes
 
 1. the line `iri` of the ontology's table in the manifest, if you write one:
 
-   ```toml
-   [ontologies.periods]
-   source = "periods.ttl"
-   iri = "http://example.org/periods/"
-   ```
+    ```toml
+    [ontologies.periods]
+    source = "periods.ttl"
+    iri = "http://example.org/periods/"
+    ```
 
 2. what the file states: its `owl:Ontology`, or else its SKOS concept scheme, if it declares
    exactly one. A thesaurus written in SKOS is named so without your doing anything;
