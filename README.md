@@ -11,7 +11,7 @@ model is recorded, so you can read later what it looked at and why it decided as
 It works with Claude, with models at OpenAI, and with a model on a server of your own, such as
 vLLM. Much of it needs no model at all.
 
-This is a beta (0.1.0b1): commands and file formats may still change.
+This is a beta (0.1.0b2): commands and file formats may still change.
 
 ## What you can do with it
 
@@ -33,7 +33,7 @@ You need Linux and [uv](https://docs.astral.sh/uv/getting-started/installation/)
 the right Python (3.12 or newer) if you do not have it.
 
 ```bash
-uv tool install "semantic-agent[anthropic,openai,mcp] @ git+https://github.com/Semantic-Agent/Semantic-Agent"
+uv tool install "semantic-agent[anthropic,openai,mcp]"
 semantic-agent --version
 ```
 
@@ -153,8 +153,8 @@ agent, `--model local` is enough too: if the agent asks for a second opinion, it
 Only if your settings name another model for that (`judge_model`) does a question go there, and a
 line says so before the run starts.
 
-You can also use a [ChatGPT plan](MANUAL.md#use-your-chatgpt-plan-in-the-terminal), or the
-[`claude` or `codex` program](MANUAL.md#use-the-claude-or-the-codex-program-as-the-model) on your
+You can also use a [ChatGPT plan](https://github.com/Semantic-Agent/Semantic-Agent/blob/main/MANUAL.md#use-your-chatgpt-plan-in-the-terminal), or the
+[`claude` or `codex` program](https://github.com/Semantic-Agent/Semantic-Agent/blob/main/MANUAL.md#use-the-claude-or-the-codex-program-as-the-model) on your
 machine. Check first that the terms of your plan allow it.
 
 ## Work with a model
@@ -260,7 +260,7 @@ Imported ontologies (`owl:imports`) are listed and not loaded.
 
 ## More
 
-- **[MANUAL.md](MANUAL.md)** has every command with its options and examples.
+- **[MANUAL.md](https://github.com/Semantic-Agent/Semantic-Agent/blob/main/MANUAL.md)** has every command with its options and examples.
 - `semantic-agent --help`, and `--help` after any command, explain it in the terminal.
 - Something is wrong? `semantic-agent --debug COMMAND` shows what the command does and where it
   stopped. Tell us in the [issues](https://github.com/Semantic-Agent/Semantic-Agent/issues). Read
