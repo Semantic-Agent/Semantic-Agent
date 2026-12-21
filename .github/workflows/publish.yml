@@ -1,0 +1,69 @@
+# Publishes a version of semantic-agent to PyPI.
+#
+# How the parts fit together:
+#
+#   1. Somebody pushes a tag that starts with "v", such as v0.1.0-beta.2.
+#   2. GitHub starts the job below. It belongs to the environment "pypi": if
+#      that environment asks for a reviewer (repository settings, Environments),
+#      the job waits here until the reviewer approves it.
+#   3. The job fetches the files of the tagged commit, builds the wheel and the
+#      source archive from them, and uploads both to PyPI.
+#
+# No token and no password is kept anywhere. PyPI is told once, in the
+# project's settings there ("Publishing", a trusted publisher), that this file
+# in this repository, running in the environment "pypi", may upload. For each
+# run GitHub then gives the job a short-lived proof of who it is, and PyPI
+# accepts the upload on that proof. The file's name and the environment's name
+# are part of what PyPI checks: change either here, and change it there too.
+#
+# The version that is uploaded is the one in pyproject.toml at the tagged
+# commit, not the one in the tag's name. PyPI takes each version once only:
+# a second run for the same version is refused.
+
+name: Publish to PyPI
+
+on:
+  push:
+    tags:
+      - "v*"
+
+jobs:
+  publish:
+    name: Build and upload
+    runs-on: ubuntu-latest
+    environment: pypi
+
+    # What the job may do with this repository and with GitHub:
+    #   contents: read    read the files, and nothing more;
+    #   id-token: write   ask GitHub for the proof that PyPI checks.
+    permissions:
+      contents: read
+      id-token: write
+
+    steps:
+      # Each action is named by the full hash of one commit, with its version
+      # beside it, so that what runs here cannot be changed by moving a tag.
+      # To take a newer version, change the hash and the comment together.
+
+      # Fetch the files of the tagged commit. The job only reads them, so the
+      # access that GitHub gives for the fetch is not kept for later steps.
+      - name: Fetch the tagged commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Install uv. Nothing is taken from an earlier run's cache: a release is
+      # built from the committed files alone.
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
+
+      # Build the wheel and the source archive into dist/.
+      - name: Build
+        run: uv build
+
+      # Upload what is in dist/. uv sees that it runs on GitHub without a
+      # token and asks for the proof by itself.
+      - name: Upload to PyPI
+        run: uv publish
