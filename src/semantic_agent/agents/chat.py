@@ -722,22 +722,60 @@ class ChatSession:
         self.io.show("")
         if question.shown:
             self.io.show(question.shown)
-        typed = self.io.ask(f"{question.line} [y]es / [n]o, or type what you want instead: ")
-        if typed.strip().lower() not in _YES:
-            self._remember_what_was_not_agreed_to(question.subject)
+        return self._ask_about(
+            question.subject,
+            f"{question.line} [y]es / [n]o, or type what you want instead: ",
+        )
+
+    def _ask_about(self, subject: str, line: str) -> str:
+        """Ask the person about ``subject`` with ``line``, and return what they typed.
+
+        Until the person says yes, they have not agreed. So the subject is
+        written down as not agreed to before the question is put, and taken
+        out again only at a yes. Everything else leaves it written down: a
+        no, a later, other words, a question that is left with Ctrl-C, and
+        a chat that ends while the question is still on the screen.
+
+        Args:
+            subject: What the question is about, such as a proposal's id; ""
+                if it is about nothing that has a name.
+            line: The question with its choices, as the person reads it.
+        """
+
+        written_down_now = self._remember_what_was_not_agreed_to(subject)
+        if written_down_now and self.record.steps:
+            # The file has it before the person reads the question, so a
+            # chat that ends here (a closed terminal) is reopened with it.
+            self.store.save(self.record)
+        try:
+            typed = self.io.ask(line)
+        except KeyboardInterrupt:
+            if subject:
+                _log_a_question_left(subject)
+            raise
+        # Only what was written down for this question is taken out. A no to
+        # an earlier question about the same thing holds on after this yes.
+        if written_down_now and typed.strip().lower() in _YES:
+            self.record.not_agreed_to.remove(subject)
         return typed
 
-    def _remember_what_was_not_agreed_to(self, subject: str) -> None:
+    def _remember_what_was_not_agreed_to(self, subject: str) -> bool:
         """Keep that the person was asked about ``subject`` and did not say yes.
 
         In auto mode the assistant does not decide on it by itself after
         that: the person is asked again, whatever it judges (see
         ``ToolContext.not_agreed_to``). It is kept in the chat's record, so
         that it holds when the chat is reopened.
+
+        Returns:
+            True if it was written down now; False if it was there already,
+            or if there is no subject to write down.
         """
 
-        if subject and subject not in self.record.not_agreed_to:
-            self.record.not_agreed_to.append(subject)
+        if not subject or subject in self.record.not_agreed_to:
+            return False
+        self.record.not_agreed_to.append(subject)
+        return True
 
     def _show_while_a_tool_works(self, line: str) -> None:
         """Show a line of a tool that is still at work, such as a step of a specialist's run."""
@@ -1111,21 +1149,31 @@ class ChatSession:
 
             self.io.show("")
             self.io.show(proposal_as_text(self.workspace, proposal))
-            answer = self.io.ask(f"Accept {proposal.id}? [y]es / [n]o / [l]ater: ").strip()
+            # Whatever is not a yes leaves the proposal written down as not
+            # agreed to (see ``_ask_about``). That covers every way below in
+            # which it can stay open: later, other words, a "Why not?" that
+            # is left with Ctrl-C, a rejection that fails.
+            answer = self._ask_about(
+                proposal.id, f"Accept {proposal.id}? [y]es / [n]o / [l]ater: "
+            ).strip()
             choice = answer.lower()  # "Yes" and "yes" are the same answer
             log.debug("asked whether to accept %s; the person answered '%s'", proposal.id, answer)
             if choice in _YES:
                 self._accept(proposal.id)
             elif choice in _NO:
-                reason = self.io.ask("Why not? (optional, Enter to skip): ").strip()
+                try:
+                    reason = self.io.ask("Why not? (optional, Enter to skip): ").strip()
+                except KeyboardInterrupt:
+                    # The question was left, so the proposal is not rejected:
+                    # it stays open, and written down as not agreed to.
+                    _log_a_question_left(proposal.id)
+                    raise
                 self._reject(proposal.id, reason)
             elif choice in _LATER:
-                self._remember_what_was_not_agreed_to(proposal.id)
                 self.io.show(f"Left for later. Decide with /accept {proposal.id} or /reject.")
             else:
                 # A sentence, or a command. The proposal stays open; the
                 # proposals after it are asked about after the next turn.
-                self._remember_what_was_not_agreed_to(proposal.id)
                 self.io.show(f"Left open. Decide with /accept {proposal.id} or /reject.")
                 if not answer.startswith("/"):
                     # The words go to the assistant, which should know that
@@ -2233,6 +2281,16 @@ def _last_used(chat: Run) -> datetime:
     """
 
     return chat.ended_at or chat.started_at
+
+
+def _log_a_question_left(subject: str) -> None:
+    """Write into the debug log that the person left a question about ``subject`` with Ctrl-C."""
+
+    log.debug(
+        "the question about %s was left with Ctrl-C: no yes was given, "
+        "so it stays written down as not agreed to",
+        subject,
+    )
 
 
 def _words_of_the_person(step: StepRecord) -> str:

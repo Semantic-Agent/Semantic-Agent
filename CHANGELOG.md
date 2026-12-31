@@ -21,6 +21,8 @@ than before, and **Fixed** for a fault that was put right.
   `cannot convert FILE to RDF: 'pyhornedowl.model.DisjointClasses' object has no attribute 'first'`.
   It happened in every install of 0.1.0b1 and 0.1.0b2. Such a file is read again. Files in
   RDF/XML, Turtle, N-Triples and JSON-LD were not affected.
+- In a chat in auto mode, the assistant could accept a proposal by itself after you left its
+  question with Ctrl-C. You are asked again now, as after a no.
 
 ## 0.1.0b2 (21 December 2026)
 

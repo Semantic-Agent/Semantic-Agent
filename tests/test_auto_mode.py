@@ -82,6 +82,10 @@ def workspace(tmp_path: Path) -> Workspace:
     return Workspace.load(tmp_path)
 
 
+# In a list of answers: at that question the person presses Ctrl-C, and types nothing.
+CTRL_C = "(Ctrl-C)"
+
+
 class Person:
     """Stands in for the terminal: keeps what is shown, answers questions from a list."""
 
@@ -95,7 +99,10 @@ class Person:
 
     def ask(self, question: str) -> str:
         self.questions.append(question)
-        return self.answers.pop(0) if self.answers else ""
+        answer = self.answers.pop(0) if self.answers else ""
+        if answer == CTRL_C:
+            raise KeyboardInterrupt
+        return answer
 
 
 def start_chat(
@@ -567,6 +574,120 @@ def test_a_proposal_left_for_later_in_manual_mode_is_not_accepted_by_judgement_a
     assert proposal.status == "proposed"
 
 
+def test_a_question_left_with_ctrl_c_is_no_yes(workspace: Workspace) -> None:
+    # The assistant asks, and the person presses Ctrl-C at the question.
+    # Then the assistant judges the same call safe: the person is asked again.
+    model = ScriptedProvider(
+        [
+            calls(ADD_ESSAY),
+            then("accept_proposal", workspace, **UNSURE),
+            then("accept_proposal", workspace, **SAFE),
+            says("Then it stays open."),
+        ]
+    )
+    person = Person(answers=[CTRL_C, "no"])
+    chat = start_chat(workspace, model, person)
+
+    chat.handle("Add a class Essay.")
+    chat.handle("Carry it out.")
+
+    proposal = the_proposal(workspace)
+    assert len(person.questions) == 2
+    (shown,) = [text for text in person.shown if "You are asked all the same" in text]
+    assert f"you were asked about {proposal.id} before in this chat, and did not say yes" in shown
+    assert proposal.status == "proposed"
+    assert chat.record.not_agreed_to == [proposal.id]
+
+
+@pytest.mark.parametrize(
+    "answers",
+    [
+        pytest.param([CTRL_C], id="Ctrl-C at the question"),
+        pytest.param(["n", CTRL_C], id="no, then Ctrl-C at the question why"),
+    ],
+)
+def test_ctrl_c_at_the_question_after_a_turn_leaves_the_proposal_open_and_not_agreed_to(
+    workspace: Workspace, caplog: pytest.LogCaptureFixture, answers: list[str]
+) -> None:
+    caplog.set_level(logging.DEBUG, logger="semantic_agent")
+    model = ScriptedProvider(
+        [
+            calls(ADD_ESSAY),
+            says("It is proposed."),
+            then("accept_proposal", workspace, **SAFE),
+            says("Then it stays open."),
+        ]
+    )
+    # Asked when the turn is over: Ctrl-C. Then, in auto mode, asked again: no.
+    person = Person(answers=[*answers, "no"])
+    chat = start_chat(workspace, model, person, auto=False)
+
+    # The Ctrl-C leaves the chat's own code: the terminal's loop takes it (cli_chat.py).
+    with pytest.raises(KeyboardInterrupt):
+        chat.handle("Add a class Essay.")
+    chat.handle("/mode auto")
+    chat.handle("Carry it out.")
+
+    proposal = the_proposal(workspace)
+    assert person.questions[-1] == (
+        f"The assistant asks to accept {proposal.id}. [y]es / [n]o, or type what you want instead: "
+    )
+    assert len(person.questions) == len(answers) + 1
+    # Not accepted, and not rejected either: the question was left.
+    assert proposal.status == "proposed"
+    assert chat.record.not_agreed_to == [proposal.id]
+    # The debug log says once why it is held back from then on.
+    lines = [record.getMessage() for record in caplog.records if record.levelno == logging.DEBUG]
+    assert lines.count(the_line_about_ctrl_c(proposal.id)) == 1
+
+
+def the_line_about_ctrl_c(subject: str) -> str:
+    """Return the line of the debug log for a question about ``subject`` left with Ctrl-C."""
+
+    return (
+        f"the question about {subject} was left with Ctrl-C: no yes was given, "
+        "so it stays written down as not agreed to"
+    )
+
+
+def test_the_file_of_the_record_has_it_before_the_question_is_read(workspace: Workspace) -> None:
+    # A chat that ends while a question is on the screen (a closed terminal)
+    # is reopened from its file: the file must know of the question by then.
+    in_the_file: list[list[str]] = []
+
+    class PersonWhoLooksAtTheFile(Person):
+        def ask(self, question: str) -> str:
+            in_the_file.append(chat.store.get(chat.record.id).not_agreed_to)
+            return super().ask(question)
+
+    model = ScriptedProvider(
+        [calls(ADD_ESSAY), then("accept_proposal", workspace, **UNSURE), says("Accepted.")]
+    )
+    chat = start_chat(workspace, model, PersonWhoLooksAtTheFile(answers=["yes"]))
+
+    chat.handle("Add a class Essay.")
+
+    proposal = the_proposal(workspace)
+    assert in_the_file == [[proposal.id]]
+    # The yes took it out again, in the file too.
+    assert proposal.status == "accepted"
+    assert chat.store.get(chat.record.id).not_agreed_to == []
+
+
+def test_a_proposal_rejected_at_a_no_stays_written_down_as_not_agreed_to(
+    workspace: Workspace,
+) -> None:
+    model = ScriptedProvider([calls(ADD_ESSAY), says("It is proposed.")])
+    person = Person(answers=["n", "It is no class of ours."])
+    chat = start_chat(workspace, model, person, auto=False)
+
+    chat.handle("Add a class Essay.")
+
+    proposal = the_proposal(workspace)
+    assert proposal.status == "rejected"
+    assert chat.record.not_agreed_to == [proposal.id]
+
+
 def test_what_the_user_said_yes_to_before_is_not_held_back(workspace: Workspace) -> None:
     # A file the person agreed to change once: the next change is the assistant's to judge.
     notes = workspace.root / "notes.md"
@@ -584,6 +705,32 @@ def test_what_the_user_said_yes_to_before_is_not_held_back(workspace: Workspace)
     assert len(person.questions) == 1
     assert notes.read_text(encoding="utf-8") == "Friday, at nine.\n"
     assert chat.record.not_agreed_to == []
+
+
+def test_a_no_to_an_earlier_question_holds_on_after_a_later_yes(workspace: Workspace) -> None:
+    # A file the person would not have changed at first: after that every
+    # change of it is put to them, also once they have said yes to one.
+    notes = workspace.root / "notes.md"
+    notes.write_text("Monday, at ten.\n", encoding="utf-8")
+    to_tuesday = {"file": "notes.md", "edits": [{"old": "Monday", "new": "Tuesday"}], **UNSURE}
+    to_friday = {"file": "notes.md", "edits": [{"old": "Monday", "new": "Friday"}], **SAFE}
+    to_nine = {"file": "notes.md", "edits": [{"old": "ten", "new": "nine"}], **SAFE}
+    model = ScriptedProvider(
+        [
+            calls(("edit_file", to_tuesday)),
+            calls(("edit_file", to_friday)),
+            calls(("edit_file", to_nine)),
+            says("Changed."),
+        ]
+    )
+    person = Person(answers=["no", "yes", "yes"])
+    chat = start_chat(workspace, model, person)
+
+    chat.handle("The meeting is on Friday at nine now.")
+
+    assert len(person.questions) == 3
+    assert notes.read_text(encoding="utf-8") == "Friday, at nine.\n"
+    assert len(chat.record.not_agreed_to) == 1
 
 
 def test_a_judged_action_shows_what_it_is_about_before_the_line_with_the_reason(
