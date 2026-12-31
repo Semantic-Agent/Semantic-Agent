@@ -1,5 +1,12 @@
 # Semantic-Agent
 
+[![Test](https://github.com/Semantic-Agent/Semantic-Agent/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/Semantic-Agent/Semantic-Agent/actions/workflows/test.yml)
+[![PyPI version](https://img.shields.io/pypi/v/semantic-agent)](https://pypi.org/project/semantic-agent/)
+[![Python versions](https://img.shields.io/pypi/pyversions/semantic-agent)](https://pypi.org/project/semantic-agent/)
+[![Licence](https://img.shields.io/pypi/l/semantic-agent)](https://github.com/Semantic-Agent/Semantic-Agent/blob/main/LICENSE)
+[![arXiv 2612.47277](https://img.shields.io/badge/arXiv-2612.47277-b31b1b)](https://arxiv.org/abs/2612.47277)
+[![Documentation](https://img.shields.io/badge/docs-online-blue)](https://semantic-agent.github.io/Semantic-Agent/)
+
 [Paper](https://arxiv.org/abs/2612.47277) ·
 [Source code](https://github.com/Semantic-Agent/Semantic-Agent) ·
 [Evaluation datasets](https://github.com/Semantic-Agent/semantic-agent-eval) ·
