@@ -1,0 +1,95 @@
+# Runs the four checks on every push and on every pull request.
+#
+# How the parts fit together:
+#
+#   1. Somebody pushes commits to a branch, or opens or updates a pull request.
+#   2. GitHub starts the job below three times, once for each Python version
+#      that pyproject.toml names: 3.12, 3.13 and 3.14. The three runs do not
+#      wait for one another, and one that fails does not stop the others, so
+#      the result says which versions are affected.
+#   3. Each run fetches the commit, installs exactly what uv.lock names, and
+#      runs the four checks that the README asks for before a change is sent:
+#      the tests, the two checks of ruff, and mypy.
+#
+# The badge "Test" at the top of the README shows what the last run on the
+# main branch came to.
+#
+# A tag alone starts no run here: it names a commit that was checked when it
+# was pushed. publish.yml and docs.yml are the two workflows that a tag starts.
+#
+# The tests ask no real model and need no key, so no secret is used here.
+#
+# To run the same checks on your own machine, from the project's folder:
+#
+#   uv run pytest
+#   uv run ruff check .
+#   uv run ruff format --check .
+#   uv run mypy
+
+name: Test
+
+on:
+  push:
+    branches:
+      - "**"
+  pull_request:
+
+jobs:
+  checks:
+    name: The four checks, Python ${{ matrix.python }}
+    runs-on: ubuntu-latest
+
+    # What the job may do with this repository: read the files, and nothing
+    # more.
+    permissions:
+      contents: read
+
+    strategy:
+      # Let every Python version finish, also when one of them has failed.
+      fail-fast: false
+      matrix:
+        python: ["3.12", "3.13", "3.14"]
+
+    # UV_PYTHON tells uv which Python to use for everything in this run. It
+    # counts for more than the file .python-version, which names the one
+    # version that is used on a person's machine.
+    env:
+      UV_PYTHON: ${{ matrix.python }}
+
+    steps:
+      # Each action is named by the full hash of one commit, with its version
+      # beside it, so that what runs here cannot be changed by moving a tag.
+      # To take a newer version, change the hash and the comment together.
+
+      # Fetch the files of the commit. The job only reads them, so the access
+      # that GitHub gives for the fetch is not kept for later steps.
+      - name: Fetch the commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Install uv. Nothing is taken from an earlier run's cache: a pull
+      # request from anybody is checked with freshly fetched packages.
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
+
+      # Install the tool and what its checks need, in the versions that
+      # uv.lock names. "--locked" stops the run if uv.lock no longer agrees
+      # with pyproject.toml, so a forgotten "uv lock" shows here. uv fetches
+      # the Python of this run by itself if the machine does not have it.
+      - name: Install what uv.lock names
+        run: uv sync --locked
+
+      - name: Run the tests
+        run: uv run pytest
+
+      - name: Check the code with ruff
+        run: uv run ruff check .
+
+      - name: Check the formatting with ruff
+        run: uv run ruff format --check .
+
+      - name: Check the types with mypy
+        run: uv run mypy
