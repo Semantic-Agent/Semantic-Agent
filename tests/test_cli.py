@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 import typer
+import typer.rich_utils
 from typer.testing import CliRunner
 
 from semantic_agent import __version__
@@ -21,6 +22,9 @@ from semantic_agent.cli_common import project_option
 from semantic_agent.workspace import manifest_path, write_manifest
 
 runner = CliRunner()
+
+# The character that every code of a terminal (bold, a colour) starts with.
+ESCAPE = "\x1b"
 
 
 def test_package_version_matches_installed_metadata() -> None:
@@ -66,6 +70,32 @@ def test_help_describes_the_program() -> None:
     assert result.exit_code == 0
     assert "Usage" in result.output
     assert "--version" in result.output
+
+
+def test_help_and_errors_of_typer_are_plain_text_in_the_tests() -> None:
+    # The fixture `help_without_terminal_codes` (conftest.py) keeps the codes of a
+    # terminal out of what typer prints, so that a test can read the words. Each
+    # such code starts with the escape character.
+    help_text = runner.invoke(app, ["--help"])
+    refusal = runner.invoke(app, ["status", "-p", "x"])
+
+    assert ESCAPE not in help_text.output
+    assert ESCAPE not in refusal.output
+    assert "No such option: -p" in refusal.output
+
+
+def test_the_switch_the_fixture_sets_is_the_one_typer_goes_by(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # On GitHub typer's switch is on (GitHub sets GITHUB_ACTIONS), and the help
+    # then holds the codes. Here the switch is turned on by hand. Should a later
+    # typer go by something else, this test fails, and says that the fixture
+    # no longer does its work.
+    monkeypatch.setattr(typer.rich_utils, "FORCE_TERMINAL", True)
+
+    help_text = runner.invoke(app, ["--help"])
+
+    assert ESCAPE in help_text.output
 
 
 def test_init_creates_a_manifest_that_status_accepts(tmp_path: Path) -> None:

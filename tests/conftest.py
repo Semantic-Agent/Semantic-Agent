@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import typer.rich_utils
 
 from semantic_agent import debug
 from semantic_agent.agents import program_provider
@@ -206,6 +207,27 @@ def no_model_keys(
     for name in MODEL_VARIABLES:
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("HOME", str(tmp_path_factory.mktemp("home")))
+
+
+@pytest.fixture(autouse=True)
+def help_without_terminal_codes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Let typer print its help and its errors as plain text, whatever the environment says.
+
+    Typer adds the codes of a terminal (bold, colours) to what it prints when
+    one of the variables ``GITHUB_ACTIONS``, ``FORCE_COLOR`` and ``PY_COLORS``
+    is set, also where nothing is a terminal. GitHub sets the first in every
+    run of a workflow, and a person may have set the second. A test that
+    reads help text, such as ``"No such option: -p" in result.output``, would
+    then find the codes between the words and fail.
+
+    Typer reads the three variables once, when it is loaded, and keeps the
+    answer in ``FORCE_TERMINAL``. Taking the variables away for a test would
+    come too late, so the answer itself is set: ``False`` means "never a
+    terminal". Only commands that a test runs in this program are covered. A
+    program a test starts decides for itself.
+    """
+
+    monkeypatch.setattr(typer.rich_utils, "FORCE_TERMINAL", False)
 
 
 @pytest.fixture(autouse=True)
