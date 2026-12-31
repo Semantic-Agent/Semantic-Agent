@@ -4,14 +4,16 @@
 # How the parts fit together:
 #
 #   1. Somebody pushes a tag that starts with "v", such as v0.1.0-beta.2: the
-#      same tag that starts publish.yml. So the site shows the README and the
-#      manual of the last version that was released, not those of main.
+#      same tag that starts publish.yml. So the site shows the README, the
+#      manual and the changelog of the last version that was released, not
+#      those of main.
 #   2. GitHub starts the job below. It fetches the files of the tagged commit
 #      and lets Zensical build the site from them, as zensical.toml says: the
-#      two pages in docs/, which are links to README.md and MANUAL.md.
+#      three pages in docs/, which are links to README.md, MANUAL.md and
+#      CHANGELOG.md.
 #   3. The built site is handed to GitHub Pages, which shows it.
 #
-# The build is strict: a link in the README or the manual that leads nowhere
+# The build is strict: a link in one of the three pages that leads nowhere
 # stops the job, and the site stays as it was. To find such a link before a
 # tag is pushed, run the same build on your own machine:
 #
@@ -82,7 +84,7 @@ jobs:
           enable-cache: false
 
       # Build the site into site/. "--only-group docs" installs Zensical, in
-      # the version that uv.lock names, and nothing else: the build reads two
+      # the version that uv.lock names, and nothing else: the build reads three
       # Markdown files and needs neither the tool itself nor what its tests
       # need.
       - name: Build the site

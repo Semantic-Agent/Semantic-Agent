@@ -1,0 +1,34 @@
+# Changelog
+
+What changed in each version of `semantic-agent`, for people who use it. The newest version comes
+first. "Unreleased" holds what the next version will bring: it is in the code on GitHub, and not
+yet in a version that is installed from PyPI.
+
+A version has up to three parts: **Added** for what is new, **Changed** for what works differently
+than before, and **Fixed** for a fault that was put right.
+
+## Unreleased
+
+### Fixed
+
+- `semantic-agent add` refused every ontology file in OWL/XML, functional syntax, Manchester
+  syntax or OBO that says that classes are disjoint. The error was
+  `cannot convert FILE to RDF: 'pyhornedowl.model.DisjointClasses' object has no attribute 'first'`.
+  It happened in every install of 0.1.0b1 and 0.1.0b2. Such a file is read again. Files in
+  RDF/XML, Turtle, N-Triples and JSON-LD were not affected.
+
+## 0.1.0b2 (21 December 2026)
+
+The tool itself is the same as in 0.1.0b1.
+
+### Added
+
+- The tool is on PyPI: `uv tool install "semantic-agent[anthropic,openai,mcp]"` installs it.
+- A documentation site that shows the README and the manual:
+  <https://semantic-agent.github.io/Semantic-Agent/>.
+- A licence: Apache-2.0. Its text is in `LICENSE-2.0.txt`.
+
+## 0.1.0b1 (16 December 2026)
+
+The first public version. What it can do is in the [README](README.md), and every command with
+its options is in the [manual](MANUAL.md).

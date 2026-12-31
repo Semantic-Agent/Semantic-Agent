@@ -261,6 +261,7 @@ Imported ontologies (`owl:imports`) are listed and not loaded.
 ## More
 
 - **[MANUAL.md](https://github.com/Semantic-Agent/Semantic-Agent/blob/main/MANUAL.md)** has every command with its options and examples.
+- **[CHANGELOG.md](https://github.com/Semantic-Agent/Semantic-Agent/blob/main/CHANGELOG.md)** says what changed in each version.
 - `semantic-agent --help`, and `--help` after any command, explain it in the terminal.
 - Something is wrong? `semantic-agent --debug COMMAND` shows what the command does and where it
   stopped. Tell us in the [issues](https://github.com/Semantic-Agent/Semantic-Agent/issues). Read

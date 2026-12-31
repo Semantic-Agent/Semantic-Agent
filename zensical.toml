@@ -3,9 +3,10 @@
 #
 # How the parts fit together:
 #
-#   - The site has two pages, and neither is written twice. docs/README.md and
-#     docs/MANUAL.md are links to README.md and MANUAL.md beside this file, so
-#     GitHub, PyPI and the site all show the same text.
+#   - The site has three pages, and none is written twice. docs/README.md,
+#     docs/MANUAL.md and docs/CHANGELOG.md are links to the files of the same
+#     names beside this file, so GitHub and the site show the same text, and
+#     PyPI shows the same README.
 #   - Zensical reads the pages from docs/ and writes the site into site/. Both
 #     are its own defaults, so neither folder is named below. site/ and
 #     Zensical's .cache/ are built, not committed.
@@ -16,7 +17,7 @@
 #   uv run --group docs zensical serve
 #
 # and open the address it prints. A page is built again when its file changes.
-# Before a change to the README or the manual is committed, this says whether
+# Before a change to one of the three files is committed, this says whether
 # every link in them still leads somewhere:
 #
 #   uv run --group docs zensical build --clean --strict
@@ -44,6 +45,7 @@ repo_name = "Semantic-Agent/Semantic-Agent"
 nav = [
   { "Get started" = "README.md" },
   { "Manual" = "MANUAL.md" },
+  { "Changelog" = "CHANGELOG.md" },
 ]
 
 [project.theme]
