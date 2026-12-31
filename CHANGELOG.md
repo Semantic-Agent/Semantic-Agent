@@ -9,6 +9,11 @@ than before, and **Fixed** for a fault that was put right.
 
 ## Unreleased
 
+### Changed
+
+- The licence file is called `LICENSE`, so that GitHub recognises the licence. It was
+  `LICENSE-2.0.txt`; its text is the same.
+
 ### Fixed
 
 - `semantic-agent add` refused every ontology file in OWL/XML, functional syntax, Manchester
