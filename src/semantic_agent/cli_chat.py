@@ -14,6 +14,9 @@ the terminal:
   turns while nothing is being written (``_TurnDisplay``). The assistant
   writes Markdown, and the ``rich`` library renders it: headings, bold,
   lists, tables, code. With ``--plain`` everything is printed as plain text.
+  Control characters of the terminal in what is printed are written out as
+  codes, such as ``\\x1b``, so that a model cannot hide text with them
+  (``with_control_characters_as_codes``).
 * **The other commands.** In a chat, any terminal command can be typed
   after "/": ``/block list`` is ``semantic-agent block list``. The chat
   itself does not know the commands; this file hands it the function that
@@ -30,6 +33,8 @@ the terminal:
 from __future__ import annotations
 
 import contextlib
+import logging
+import re
 import sys
 from typing import TYPE_CHECKING, Annotated, Any
 
@@ -69,6 +74,8 @@ if TYPE_CHECKING:
 
     from semantic_agent.agents import Run
     from semantic_agent.workspace import Workspace
+
+log = logging.getLogger(__name__)
 
 
 # ---------------------------------------------------------------------------
@@ -415,28 +422,85 @@ def chat_to_reopen(workspace: Workspace, continue_: bool, resume: str | None) ->
 # ---------------------------------------------------------------------------
 
 
+# Unicode's control characters (its category "Cc"), without line break and
+# tab, which every text has. A carriage return counts only where no line
+# break follows it: right before one, it is how a file from Windows ends a line.
+_CONTROL_CHARACTER = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]|\r(?!\n)")
+
+
+def with_control_characters_as_codes(text: str) -> tuple[str, int]:
+    r"""Return ``text`` with each control character written out as a code, and how many there were.
+
+    A model can write the codes with which a terminal hides text, moves the
+    cursor or clears the screen. Printed as they are, they could make a
+    person read something else than the text says: a proposal without part
+    of what it adds, at the moment they are asked to accept it. Written out,
+    such a character is plain to see and does nothing: ESC becomes the four
+    characters ``\x1b``, and a carriage return the two characters ``\r``.
+
+    Everything the chat prints goes through this (``terminal_io``): the
+    program's lines, the assistant's words, the questions.
+    """
+
+    return _CONTROL_CHARACTER.subn(_as_a_code, text)
+
+
+def _as_a_code(found: re.Match[str]) -> str:
+    """Return the code that stands for the control character that was found."""
+
+    character = found.group()
+    return "\\r" if character == "\r" else f"\\x{ord(character):02x}"
+
+
+def _safe_to_show(text: str) -> str:
+    """Return ``text`` as the chat may print it, and say in the debug log if it was changed."""
+
+    shown, changed = with_control_characters_as_codes(text)
+    if changed:
+        # The count only: the text is a file's or a conversation's.
+        log.debug("made %d control character(s) visible in a text shown in the chat", changed)
+    return shown
+
+
 def terminal_io(plain: bool, read_line: Callable[[str], str]) -> ChatIO:
     """Return the functions with which the session writes to the terminal.
 
     ``read_line`` reads the answer to a question (see ``_line_reader``).
+    Whatever is printed has its control characters written out as codes
+    first (``with_control_characters_as_codes``).
     """
 
     def ask_plainly(question: str) -> str:
         try:
-            return read_line(question)
+            return read_line(_safe_to_show(question))
         except EOFError:
             return ""  # Ctrl-D at a question: no answer
 
     if plain:
+        # A carriage return at the end of a piece is kept back until the next
+        # piece shows whether a line break follows it.
+        kept_back = ""
+
+        def show_plainly(text: str) -> None:
+            typer.echo(_safe_to_show(text))
+
         # Plain text: each piece of the assistant's words is printed as it
         # arrives, without a line break; a line break ends the words.
         def write_plainly(piece: str) -> None:
-            typer.echo(piece, nl=False)
+            nonlocal kept_back
+            piece = kept_back + piece
+            kept_back = "\r" if piece.endswith("\r") else ""
+            typer.echo(_safe_to_show(piece.removesuffix(kept_back)), nl=False)
 
         def end_the_line() -> None:
-            typer.echo("")
+            nonlocal kept_back
+            # No line break of the words followed it: it is shown as a code.
+            typer.echo(_safe_to_show(kept_back))
+            kept_back = ""
 
-        return ChatIO(show=typer.echo, ask=ask_plainly, writing=write_plainly, written=end_the_line)
+        return ChatIO(
+            show=show_plainly, ask=ask_plainly, writing=write_plainly, written=end_the_line
+        )
 
     # `highlight=False`: rich would otherwise colour every number and quote.
     console = Console(highlight=False)
@@ -445,14 +509,14 @@ def terminal_io(plain: bool, read_line: Callable[[str], str]) -> ChatIO:
     def show(text: str) -> None:
         # `markup=False`: square brackets in the text are printed as they are.
         # `soft_wrap=True`: long lines are left to the terminal, not cut up.
-        console.print(text, markup=False, soft_wrap=True)
+        console.print(_safe_to_show(text), markup=False, soft_wrap=True)
 
     def quiet(text: str) -> None:
-        console.print(text, markup=False, soft_wrap=True, style="dim")
+        console.print(_safe_to_show(text), markup=False, soft_wrap=True, style="dim")
 
     def reply(text: str) -> None:
         # The assistant writes Markdown; `Markdown` lays it out for the terminal.
-        console.print(Markdown(text))
+        console.print(Markdown(_safe_to_show(text)))
 
     def ask(question: str) -> str:
         # A question may come in the middle of a turn, when the assistant
@@ -556,7 +620,10 @@ class _TurnDisplay:
             self._stop_spinner()
             self.live = Live(console=self.console, transient=True, refresh_per_second=8)
             self.live.start()
-        self.live.update(_Tail(self.words))
+        # Drawn again with every piece, so the debug log is told only once,
+        # when the words are complete (``written``).
+        shown, _changed = with_control_characters_as_codes(self.words)
+        self.live.update(_Tail(shown))
 
     def written(self) -> None:
         """The words are complete: print them once, laid out, to stay."""
@@ -565,7 +632,7 @@ class _TurnDisplay:
             self.live.stop()
             self.live = None
         if self.words:
-            self.console.print(Markdown(self.words))
+            self.console.print(Markdown(_safe_to_show(self.words)))
             self.words = ""
         if self.in_a_turn:
             self._start_spinner()  # until the next words, or the end of the turn

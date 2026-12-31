@@ -26,6 +26,9 @@ than before, and **Fixed** for a fault that was put right.
 - In a chat in auto mode, a no to starting or stopping several endpoints at once did not hold
   for one of them alone: the assistant could then start or stop it by itself. You are asked
   again now.
+- A proposal, a note or a reply written by a model could hold control codes of the terminal,
+  and so hide part of what you were asked to accept. The chat now shows such characters in a
+  visible form, such as `\x1b`.
 
 ## 0.1.0b2 (21 December 2026)
 

@@ -10,13 +10,18 @@ They check the two things that went wrong in the first live chats: a paste
 with line breaks was sent as several messages, and Markdown was shown raw.
 And they check the history: the up arrow recalls a message of an earlier
 chat.
+
+The last tests are about control characters, with which a model could hide
+text on the screen: whatever the chat prints has them written out as codes.
 """
 
 import io
+import logging
 import os
 import select
 import sys
 import time
+import unicodedata
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -24,8 +29,17 @@ import pytest
 from prompt_toolkit.history import FileHistory, InMemoryHistory
 
 from conftest import write_models_file
-from semantic_agent.cli_chat import _history, _line_reader
-from semantic_agent.workspace import write_manifest
+from semantic_agent.agents import AGENTS
+from semantic_agent.agents.chat import ChatSession
+from semantic_agent.agents.scripted import ScriptedProvider, calls, says
+from semantic_agent.cli_chat import (
+    _history,
+    _line_reader,
+    terminal_io,
+    with_control_characters_as_codes,
+)
+from semantic_agent.tools import default_registry
+from semantic_agent.workspace import Workspace, write_manifest
 from standin import StandIn, openai_answer
 
 # A pseudo-terminal exists on Linux and macOS only.
@@ -226,3 +240,150 @@ def test_a_run_in_p_mode_is_shown_at_a_terminal_as_a_chat_shows_a_turn(
     assert "coin" in screen
     assert "**coin**" not in screen  # rendered, not raw Markdown
     assert "Kept as r-" in screen
+
+
+# ----- control characters in what the chat prints ----------------------------------------------
+
+# The terminal's code for hidden text, and the one that ends it: ESC [ 8 m, ESC [ 0 m.
+HIDDEN_FROM_HERE = "\x1b[8m"
+
+
+def test_a_control_character_is_written_out_as_a_code() -> None:
+    assert with_control_characters_as_codes("a" + HIDDEN_FROM_HERE + "b") == ("a\\x1b[8mb", 1)
+    # A carriage return lets later text write over the start of its line.
+    assert with_control_characters_as_codes("Accept this\rReject ") == ("Accept this\\rReject ", 1)
+    # Bell, backspace, DEL, and one of the second set of control characters.
+    assert with_control_characters_as_codes("\x07\x08\x7f\x9b") == ("\\x07\\x08\\x7f\\x9b", 4)
+
+
+def test_line_breaks_tabs_and_ordinary_text_stay_as_they_are() -> None:
+    for text in (
+        "one\n\ttwo\n",
+        "a file from Windows\r\nends its lines so\r\n",
+        "Néolithique, दिन, 石器",
+        "",
+    ):
+        assert with_control_characters_as_codes(text) == (text, 0)
+
+
+def test_the_characters_written_out_are_unicodes_control_characters() -> None:
+    every_character = [chr(number) for number in range(sys.maxunicode + 1)]
+    control = {one for one in every_character if unicodedata.category(one) == "Cc"}
+
+    written_out = {one for one in every_character if with_control_characters_as_codes(one)[1]}
+
+    # All 65 of them but line break and tab. (A carriage return alone is one
+    # of them; before a line break it is not: see the test above.)
+    assert written_out == control - {"\n", "\t"}
+    assert len(written_out) == 63
+
+
+def lines_about_control_characters(caplog: pytest.LogCaptureFixture) -> list[str]:
+    """Return the lines of the less detailed debug log that speak of control characters."""
+
+    return [
+        record.getMessage()
+        for record in caplog.records
+        if record.levelno == logging.DEBUG and "control character" in record.getMessage()
+    ]
+
+
+def test_everything_the_plain_chat_prints_has_its_control_characters_written_out(
+    capsys: pytest.CaptureFixture[str], caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG, logger="semantic_agent")
+    questions: list[str] = []
+
+    def answer(question: str) -> str:
+        questions.append(question)
+        return "no"
+
+    chat_io = terminal_io(plain=True, read_line=answer)
+    assert chat_io.writing is not None
+    assert chat_io.written is not None
+
+    chat_io.show("A line of the program" + HIDDEN_FROM_HERE)
+    chat_io.ask("Accept it?" + HIDDEN_FROM_HERE + " ")
+    # The assistant's words, as they arrive piece by piece. The second and
+    # the third piece end between a carriage return and what follows it.
+    for piece in ("It adds" + HIDDEN_FROM_HERE, " one\r", "\nclass\r", "now."):
+        chat_io.writing(piece)
+    chat_io.written()
+
+    assert capsys.readouterr().out == (
+        "A line of the program\\x1b[8m\n"
+        # A carriage return before a line break is a line's end, and stays;
+        # one before anything else is written out.
+        "It adds\\x1b[8m one\r\nclass\\rnow.\n"
+    )
+    assert questions == ["Accept it?\\x1b[8m "]
+    # The debug log says how many, and never the text.
+    assert lines_about_control_characters(caplog) == [
+        "made 1 control character(s) visible in a text shown in the chat",  # the line
+        "made 1 control character(s) visible in a text shown in the chat",  # the question
+        "made 1 control character(s) visible in a text shown in the chat",  # the first piece
+        "made 1 control character(s) visible in a text shown in the chat",  # the last piece
+    ]
+
+
+def test_everything_the_rendered_chat_prints_has_its_control_characters_written_out(
+    capsys: pytest.CaptureFixture[str], caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG, logger="semantic_agent")
+    chat_io = terminal_io(plain=False, read_line=lambda _question: "no")
+    assert chat_io.reply is not None
+    assert chat_io.quiet is not None
+    assert chat_io.writing is not None
+    assert chat_io.written is not None
+
+    chat_io.show("a line" + HIDDEN_FROM_HERE)
+    chat_io.quiet("a minor line" + HIDDEN_FROM_HERE)
+    chat_io.reply("words in **Markdown**" + HIDDEN_FROM_HERE)
+    # Words that arrive piece by piece are drawn again and again while they
+    # grow, and printed once when they are complete.
+    chat_io.writing("words that")
+    chat_io.writing(" grow" + HIDDEN_FROM_HERE)
+    chat_io.written()
+
+    screen = capsys.readouterr().out
+    assert HIDDEN_FROM_HERE not in screen
+    for text in ("a line", "a minor line", "words in Markdown", "words that grow"):
+        assert text + "\\x1b[8m" in screen
+    # One line in the log for each of the four texts, not one for each drawing.
+    assert len(lines_about_control_characters(caplog)) == 4
+
+
+def test_a_note_cannot_hide_what_its_proposal_adds(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (tmp_path / "library.ttl").write_text(
+        "@prefix : <http://example.org/lib#> .\n"
+        "@prefix owl: <http://www.w3.org/2002/07/owl#> .\n"
+        ":Book a owl:Class .\n",
+        encoding="utf-8",
+    )
+    write_manifest(tmp_path, '[ontologies.library]\nsource = "library.ttl"\n')
+    # The note looks like the list of what is put in, and ends by switching
+    # hidden text on: the true list below it would be on the screen, unseen.
+    note = "adds the class Essay\n\nPuts in 1 statements:\n\n:Essay a owl:Class .\n"
+    proposal = {
+        "ontology": "library",
+        "turtle": ":Essay a owl:Class . :Book rdfs:subClassOf :Essay .",
+        "note": note + HIDDEN_FROM_HERE,
+    }
+    model = ScriptedProvider([calls(("propose_add", proposal)), says("It is proposed.")])
+    chat = ChatSession(
+        Workspace.load(tmp_path),
+        AGENTS["assistant"],
+        default_registry(),
+        terminal_io(plain=True, read_line=lambda _question: "later"),
+        person="ann",
+        make_provider=lambda _config: model,  # every model is the scripted one
+    )
+
+    chat.handle("Add a class Essay.")
+
+    screen = capsys.readouterr().out
+    assert "\x1b" not in screen
+    assert ":Essay a owl:Class .\n\\x1b[8m" in screen
+    assert ":Book rdfs:subClassOf :Essay ." in screen
