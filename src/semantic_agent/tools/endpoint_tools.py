@@ -199,6 +199,8 @@ def _to_start(context: ToolContext, arguments: StartEndpointArguments) -> Questi
         not_done=not_started,
         undecided=not_started,
         subject=", ".join(stopped),
+        # A no to several endpoints is a no to each of them.
+        subjects=tuple(stopped),
     )
 
 
@@ -228,6 +230,7 @@ def _to_stop(context: ToolContext, arguments: StopEndpointArguments) -> Question
         not_done=still_running,
         undecided=still_running,
         subject=", ".join(running),
+        subjects=tuple(running),
     )
 
 

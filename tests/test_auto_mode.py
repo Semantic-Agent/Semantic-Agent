@@ -39,7 +39,14 @@ from semantic_agent.proposals import (
     propose_add,
     read_change_log,
 )
-from semantic_agent.tools import Arguments, Tool, ToolContext, ToolRegistry, default_registry
+from semantic_agent.tools import (
+    Arguments,
+    Question,
+    Tool,
+    ToolContext,
+    ToolRegistry,
+    default_registry,
+)
 from semantic_agent.tools.levels import MODES, is_judged, level_of
 from semantic_agent.workspace import Workspace, write_manifest
 
@@ -731,6 +738,107 @@ def test_a_no_to_an_earlier_question_holds_on_after_a_later_yes(workspace: Works
     assert len(person.questions) == 3
     assert notes.read_text(encoding="utf-8") == "Friday, at nine.\n"
     assert len(chat.record.not_agreed_to) == 1
+
+
+@pytest.fixture
+def two_endpoints(tmp_path: Path) -> Workspace:
+    """A workspace with two endpoints, neither started: their ports are only written down."""
+
+    (tmp_path / "library.ttl").write_text(LIBRARY_TTL, encoding="utf-8")
+    write_manifest(
+        tmp_path,
+        '[ontologies.library]\nsource = "library.ttl"\n'
+        '[endpoints.zeta]\nkind = "managed"\nport = 9001\n'
+        '[endpoints.alpha]\nkind = "managed"\nport = 9002\n',
+    )
+    return Workspace.load(tmp_path)
+
+
+def test_a_no_to_two_endpoints_at_once_holds_for_each_of_them(two_endpoints: Workspace) -> None:
+    # Asked about both, the person says no. Then the assistant judges it safe
+    # to start one of them alone: the person is asked again.
+    # (No server is started in this test: every answer is no.)
+    model = ScriptedProvider(
+        [
+            calls(("start_endpoint", UNSURE)),
+            calls(("start_endpoint", {"endpoint": "alpha", **SAFE})),
+            says("Then they stay stopped."),
+        ]
+    )
+    person = Person(answers=["no", "no"])
+    chat = start_chat(two_endpoints, model, person)
+
+    chat.handle("What does the memory hold?")
+
+    choices = " [y]es / [n]o, or type what you want instead: "
+    assert person.questions == [
+        "The assistant asks to start the endpoints 'alpha' and 'zeta', "
+        "SPARQL servers on this machine." + choices,
+        "The assistant asks to start the endpoint 'alpha', a SPARQL server on this machine."
+        + choices,
+    ]
+    (shown,) = [text for text in person.shown if "You are asked all the same" in text]
+    assert "you were asked about alpha before in this chat, and did not say yes." in shown
+    # Each endpoint is written down by its own name.
+    assert chat.record.not_agreed_to == ["alpha", "zeta"]
+
+
+def test_a_call_for_two_endpoints_is_put_to_the_user_if_one_of_them_was_refused(
+    two_endpoints: Workspace, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG, logger="semantic_agent")
+    # A no to one endpoint. Then the assistant judges it safe to start both.
+    model = ScriptedProvider(
+        [
+            calls(("start_endpoint", {"endpoint": "zeta", **UNSURE})),
+            calls(("start_endpoint", SAFE)),
+            says("Then they stay stopped."),
+        ]
+    )
+    person = Person(answers=["no", "no"])
+    chat = start_chat(two_endpoints, model, person)
+
+    chat.handle("What does the memory hold?")
+
+    # The whole call is put to the person, in one question.
+    assert len(person.questions) == 2
+    assert person.questions[1].startswith(
+        "The assistant asks to start the endpoints 'alpha' and 'zeta', "
+    )
+    # What they read above it names the endpoint they said no to, and not the other.
+    held = "you were asked about zeta before in this chat, and did not say yes"
+    (shown,) = [text for text in person.shown if "You are asked all the same" in text]
+    assert f"You are asked all the same: {held}.\n" in shown
+    assert chat.record.not_agreed_to == ["zeta", "alpha"]
+    # The debug log names the rule that held the call back, in the same words.
+    lines = [record.getMessage() for record in caplog.records if record.levelno == logging.DEBUG]
+    assert f"start_endpoint is put to the user whatever the judgement: {held}" in lines
+
+
+def test_a_yes_to_a_question_about_two_things_takes_out_only_what_it_wrote_down(
+    workspace: Workspace,
+) -> None:
+    # The two questions are put as a tool would put them, but without a
+    # tool: a yes to two endpoints would start two servers.
+    person = Person(answers=["no", "yes"])
+    chat = start_chat(workspace, ScriptedProvider([]), person)
+    ask = chat.context.ask
+    assert ask is not None
+    about_one = Question(shown="", line="Start a?", not_done="", undecided="", subject="a")
+    about_both = Question(
+        shown="",
+        line="Start a and b?",
+        not_done="",
+        undecided="",
+        subject="a, b",
+        subjects=("a", "b"),
+    )
+
+    ask(about_one)
+    ask(about_both)
+
+    # The yes takes out b, which its question wrote down. The no to a holds on.
+    assert chat.record.not_agreed_to == ["a"]
 
 
 def test_a_judged_action_shows_what_it_is_about_before_the_line_with_the_reason(

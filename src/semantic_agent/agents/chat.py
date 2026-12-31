@@ -723,26 +723,29 @@ class ChatSession:
         if question.shown:
             self.io.show(question.shown)
         return self._ask_about(
-            question.subject,
+            question.each_subject(),
             f"{question.line} [y]es / [n]o, or type what you want instead: ",
         )
 
-    def _ask_about(self, subject: str, line: str) -> str:
-        """Ask the person about ``subject`` with ``line``, and return what they typed.
+    def _ask_about(self, subjects: tuple[str, ...], line: str) -> str:
+        """Ask the person about ``subjects`` with ``line``, and return what they typed.
 
-        Until the person says yes, they have not agreed. So the subject is
+        Until the person says yes, they have not agreed. So each subject is
         written down as not agreed to before the question is put, and taken
         out again only at a yes. Everything else leaves it written down: a
         no, a later, other words, a question that is left with Ctrl-C, and
         a chat that ends while the question is still on the screen.
 
         Args:
-            subject: What the question is about, such as a proposal's id; ""
-                if it is about nothing that has a name.
+            subjects: What the question is about, thing by thing: the id of
+                a proposal, or the names of two endpoints that one question
+                asks about. Empty if it is about nothing that has a name.
             line: The question with its choices, as the person reads it.
         """
 
-        written_down_now = self._remember_what_was_not_agreed_to(subject)
+        written_down_now = [
+            subject for subject in subjects if self._remember_what_was_not_agreed_to(subject)
+        ]
         if written_down_now and self.record.steps:
             # The file has it before the person reads the question, so a
             # chat that ends here (a closed terminal) is reopened with it.
@@ -750,13 +753,14 @@ class ChatSession:
         try:
             typed = self.io.ask(line)
         except KeyboardInterrupt:
-            if subject:
-                _log_a_question_left(subject)
+            if subjects:
+                _log_a_question_left(", ".join(subjects))
             raise
         # Only what was written down for this question is taken out. A no to
         # an earlier question about the same thing holds on after this yes.
-        if written_down_now and typed.strip().lower() in _YES:
-            self.record.not_agreed_to.remove(subject)
+        if typed.strip().lower() in _YES:
+            for subject in written_down_now:
+                self.record.not_agreed_to.remove(subject)
         return typed
 
     def _remember_what_was_not_agreed_to(self, subject: str) -> bool:
@@ -1154,7 +1158,7 @@ class ChatSession:
             # which it can stay open: later, other words, a "Why not?" that
             # is left with Ctrl-C, a rejection that fails.
             answer = self._ask_about(
-                proposal.id, f"Accept {proposal.id}? [y]es / [n]o / [l]ater: "
+                (proposal.id,), f"Accept {proposal.id}? [y]es / [n]o / [l]ater: "
             ).strip()
             choice = answer.lower()  # "Yes" and "yes" are the same answer
             log.debug("asked whether to accept %s; the person answered '%s'", proposal.id, answer)

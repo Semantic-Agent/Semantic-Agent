@@ -293,8 +293,8 @@ class ToolContext:
 
     # In a chat: a function that says whether the user was asked about
     # something before in this chat and did not say yes. It is given what a
-    # question is about (``Question.subject``): a proposal, a block, a file,
-    # an endpoint, an agent, by its id or name. In auto mode such a thing is
+    # question is about (``Question.each_subject``): a proposal, a block, a
+    # file, an endpoint, an agent, by its id or name. In auto mode such a thing is
     # put to the user again, whatever the assistant judges. None: nothing
     # of the kind is remembered here.
     not_agreed_to: Callable[[str], bool] | None = None
@@ -399,6 +399,19 @@ class Question:
     # is that one their yes holds for, also if the block has a newer one by
     # the time they answer. ``None``: the arguments as they were asked.
     said_yes_to: Any = None
+    # Where one question is about several things, such as two endpoints:
+    # each of them by its name. ``subject`` then names them all in one text,
+    # "a, b". The user's answer holds for each of them alone, so a no to
+    # "a, b" is a no to "a" as well. Empty: the question is about
+    # ``subject`` and nothing else.
+    subjects: tuple[str, ...] = ()
+
+    def each_subject(self) -> tuple[str, ...]:
+        """Return what the question is about, thing by thing; nothing if it names none."""
+
+        if self.subjects:
+            return self.subjects
+        return (self.subject,) if self.subject else ()
 
 
 @dataclass(frozen=True)
@@ -1002,8 +1015,16 @@ def _by_judgement(
         except SemanticAgentError as error:
             return error.for_a_model or str(error), arguments, context
     asked_before = context.not_agreed_to
-    if held is None and asked_before is not None and asked_before(question.subject):
-        held = f"you were asked about {question.subject} before in this chat, and did not say yes"
+    if held is None and asked_before is not None:
+        # A question about several things is held back if the user was
+        # asked about one of them before and did not say yes. The sentence
+        # names those they were asked about, and not the rest.
+        refused = [subject for subject in question.each_subject() if asked_before(subject)]
+        if refused:
+            held = (
+                f"you were asked about {', '.join(refused)} before in this chat, "
+                "and did not say yes"
+            )
 
     # What the user reads under the question, if they are asked; None if
     # the call is run without one.

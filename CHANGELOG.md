@@ -23,6 +23,9 @@ than before, and **Fixed** for a fault that was put right.
   RDF/XML, Turtle, N-Triples and JSON-LD were not affected.
 - In a chat in auto mode, the assistant could accept a proposal by itself after you left its
   question with Ctrl-C. You are asked again now, as after a no.
+- In a chat in auto mode, a no to starting or stopping several endpoints at once did not hold
+  for one of them alone: the assistant could then start or stop it by itself. You are asked
+  again now.
 
 ## 0.1.0b2 (21 December 2026)
 
