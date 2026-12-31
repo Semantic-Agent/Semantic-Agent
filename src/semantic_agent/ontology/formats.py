@@ -19,8 +19,9 @@ the program cannot read these, so we first convert them to N-Triples:
 * OBO                 ``.obo``
 
 The conversion is done by the ``py-horned-owl`` library, which understands
-all of the formats above. Its RDF output has one gap (groups of disjoint
-classes), which ``_restore_disjoint_groups`` repairs.
+all of the formats above. Version 3 or newer is needed: the RDF that version 2
+wrote had a gap (groups of disjoint classes), which this file repaired. The
+repair is kept below as a comment (``_restore_disjoint_groups``).
 
 A file ending is not always enough: a file called ``something.owl`` may be
 RDF/XML, OWL/XML, or even Turtle. So for unclear endings we look at the file
@@ -43,8 +44,7 @@ from typing import Literal
 from xml.etree import ElementTree
 
 import pyhornedowl
-import pyhornedowl.model as model
-from rdflib import OWL, Graph, URIRef
+from rdflib import Graph
 
 from semantic_agent.debug import DETAIL, level_for
 from semantic_agent.errors import SemanticAgentError
@@ -326,40 +326,52 @@ def _convert_to_graph(source: Path, file_format: FileFormat) -> Graph:
         # without our made-up address it would get the temporary folder's.
         graph.parse(rdf_xml_file, format="xml", publicID=RELATIVE_BASE)
 
-    _restore_disjoint_groups(ontology, graph)
+    # _restore_disjoint_groups(ontology, graph)    # not needed since version 3: see below
     return graph
 
 
-def _restore_disjoint_groups(ontology: pyhornedowl.PyIndexedOntology, graph: Graph) -> None:
-    """Repair a gap in py-horned-owl's RDF output: groups of disjoint classes.
-
-    An OWL file can say "A, B, C and D are all disjoint" in one statement.
-    When py-horned-owl writes RDF, it only writes "A is disjoint with B",
-    "A with C" and "A with D". The pairs that do not involve the first class
-    (B with C, B with D, C with D) are lost.
-
-    We put them back: for every such statement we add a "disjoint with"
-    triple for every pair to ``graph``. (For a statement about two classes
-    that is the one pair it already has.) Only named classes are handled;
-    nameless formulas in such a group are rare.
-    """
-
-    for statement in ontology.get_axioms():
-        component = statement.component
-        if not isinstance(component, model.DisjointClasses):
-            continue
-
-        # `component.first` is the list of classes in the statement, and for a
-        # named class `member.first` is its IRI.
-        iris = []
-        for member in component.first:
-            if isinstance(member, model.Class):
-                iris.append(str(member.first))
-
-        # Pair each class with every class after it in the list.
-        for position, first in enumerate(iris):
-            for second in iris[position + 1 :]:
-                graph.add((URIRef(first), OWL.disjointWith, URIRef(second)))
+# Switched off on 22 December 2026, with the move to py-horned-owl 3. Version 2
+# lost most pairs of a group of disjoint classes when it wrote RDF, and this
+# function put them back. Version 3 writes the whole group as one statement
+# (owl:AllDisjointClasses), which ``loader.py`` reads.
+#
+# It would not run with version 3 as it stands: there, ``component.first`` is
+# called ``component.class_expressions``, and ``member.first`` ``member.iri``. It
+# also needs these two imports:
+#
+#     import pyhornedowl.model as model
+#     from rdflib import OWL, URIRef
+#
+# def _restore_disjoint_groups(ontology: pyhornedowl.PyIndexedOntology, graph: Graph) -> None:
+#     """Repair a gap in py-horned-owl's RDF output: groups of disjoint classes.
+#
+#     An OWL file can say "A, B, C and D are all disjoint" in one statement.
+#     When py-horned-owl writes RDF, it only writes "A is disjoint with B",
+#     "A with C" and "A with D". The pairs that do not involve the first class
+#     (B with C, B with D, C with D) are lost.
+#
+#     We put them back: for every such statement we add a "disjoint with"
+#     triple for every pair to ``graph``. (For a statement about two classes
+#     that is the one pair it already has.) Only named classes are handled;
+#     nameless formulas in such a group are rare.
+#     """
+#
+#     for statement in ontology.get_axioms():
+#         component = statement.component
+#         if not isinstance(component, model.DisjointClasses):
+#             continue
+#
+#         # `component.first` is the list of classes in the statement, and for a
+#         # named class `member.first` is its IRI.
+#         iris = []
+#         for member in component.first:
+#             if isinstance(member, model.Class):
+#                 iris.append(str(member.first))
+#
+#         # Pair each class with every class after it in the list.
+#         for position, first in enumerate(iris):
+#             for second in iris[position + 1 :]:
+#                 graph.add((URIRef(first), OWL.disjointWith, URIRef(second)))
 
 
 def write_safely(target: Path, content: bytes) -> None:

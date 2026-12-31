@@ -378,8 +378,9 @@ def test_functional_syntax_version_gives_exactly_the_same_records(
 
 
 def test_group_of_disjoint_classes_survives_conversion(tmp_path: Path) -> None:
-    # One statement makes four classes disjoint. The converter library would
-    # keep only the pairs that involve the first class (A); we restore the rest.
+    # One statement makes four classes disjoint, and every pair must be known
+    # afterwards. (py-horned-owl 2 kept only the pairs with the first class, A;
+    # version 3 keeps the whole group.)
     path = tmp_path / "groups.ofn"
     path.write_text(
         "Prefix(:=<http://example.org/conf#>)\n"
