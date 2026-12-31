@@ -1,5 +1,11 @@
 # Semantic-Agent
 
+[Paper](https://arxiv.org/abs/2612.47277) ·
+[Source code](https://github.com/Semantic-Agent/Semantic-Agent) ·
+[Evaluation datasets](https://github.com/Semantic-Agent/semantic-agent-eval) ·
+[Supplementary figures](https://semantic-agent.github.io) ·
+[Raw evaluation results](https://github.com/Semantic-Agent/semantic-agent-benchmark-result)
+
 `semantic-agent` is a command-line tool in which language models work on OWL, RDFS and SKOS
 ontologies. With it you can ask questions about an ontology, change it, match it with another
 one, and find out where a new concept belongs.
@@ -266,6 +272,25 @@ Imported ontologies (`owl:imports`) are listed and not loaded.
 - Something is wrong? `semantic-agent --debug COMMAND` shows what the command does and where it
   stopped. Tell us in the [issues](https://github.com/Semantic-Agent/Semantic-Agent/issues). Read
   the log before you share it: it can hold names from your project.
+
+## Cite
+
+If you use Semantic-Agent in your work, please cite the paper:
+
+```bibtex
+@misc{wang_semantic-agent_2026,
+  title = {Semantic-{Agent}: {A} {Framework} for {Ontology} {Engineering} with {LLM}-based {Agents}},
+  shorttitle = {Semantic-{Agent}},
+  url = {https://arxiv.org/abs/2612.47277},
+  doi = {10.48550/arXiv.2612.47277},
+  publisher = {arXiv},
+  author = {Wang, Puyu and Lu, Yishun and Dong, Hang and Kurtz, Donna and De Roure, David},
+  month = dec,
+  year = {2026},
+  note = {arXiv:2612.47277 [cs.AI]},
+  keywords = {Computer Science - Artificial Intelligence, Computer Science - Computation and Language, Computer Science - Digital Libraries},
+}
+```
 
 ## Work on the code
 
