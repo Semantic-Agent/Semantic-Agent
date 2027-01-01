@@ -7,6 +7,7 @@ the shapes the real API sends. The fake client also keeps every request,
 so the tests can check what would have been sent.
 """
 
+import logging
 from pathlib import Path
 from typing import Any
 
@@ -30,7 +31,7 @@ from semantic_agent.agents import (
 )
 from semantic_agent.agents.anthropic_provider import AnthropicProvider
 from semantic_agent.agents.openai_provider import OpenAIConversation, OpenAIProvider
-from semantic_agent.agents.provider import UNREADABLE_CALL
+from semantic_agent.agents.provider import UNREADABLE_CALL, holds_a_key, key_in
 from semantic_agent.blocks import BlockStore
 from semantic_agent.settings import ModelConfig
 from semantic_agent.tools import default_registry
@@ -1145,3 +1146,118 @@ def test_ctrl_c_while_the_words_are_shown_leaves_the_conversation_as_it_was() ->
     # A send that did not end well is taken back whole. Whoever goes on
     # sends the same message again, and it must not be there twice.
     assert len(conversation._messages) == messages_before
+
+
+# ----- a key, as it can be sent ---------------------------------------------------------------
+
+# A made-up key. No message and no line of a log may ever hold it.
+SECRET = "sk-SECRET-0123456789"
+
+
+def test_white_space_at_the_ends_of_a_key_is_left_out(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The line break at its end is what a .env file made on Windows leaves behind.
+    monkeypatch.setenv("MY_KEY", f"  {SECRET}\r\n")
+
+    assert key_in("MY_KEY") == SECRET
+    assert holds_a_key("MY_KEY")
+
+
+@pytest.mark.parametrize("value", ["", "  ", "\r\n"])
+def test_a_variable_of_white_space_alone_holds_no_key(
+    monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    monkeypatch.setenv("MY_KEY", value)
+
+    assert key_in("MY_KEY") is None
+    assert not holds_a_key("MY_KEY")
+
+
+@pytest.mark.parametrize(
+    ("value", "what_is_wrong"),
+    [
+        pytest.param(
+            "sk-SECRET\n0123456789",
+            "holds a line break or another control character",
+            id="a line break in its middle",
+        ),
+        pytest.param(
+            "sk-SECRET-0123456789\x1b",
+            "holds a line break or another control character",
+            id="ESC at its end, which is no white space",
+        ),
+        pytest.param(
+            "\u201csk-SECRET-0123456789\u201d",
+            "holds a character that is not plain ASCII, such as a curly quote",
+            id="pasted with its curly quotes",
+        ),
+    ],
+)
+def test_a_key_that_cannot_be_sent_is_refused_by_the_name_of_its_variable(
+    monkeypatch: pytest.MonkeyPatch, value: str, what_is_wrong: str
+) -> None:
+    monkeypatch.setenv("MY_KEY", value)
+
+    with pytest.raises(ProviderError) as told:
+        key_in("MY_KEY")
+
+    assert str(told.value) == (
+        f"the key in MY_KEY {what_is_wrong}; set MY_KEY again, to the key alone"
+    )
+    assert "SECRET" not in str(told.value)  # the message never shows the key
+
+
+def test_both_libraries_are_handed_a_key_without_the_white_space_at_its_ends(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG, logger="semantic_agent")
+    # Claude's usual variable, which the settings do not name, and a
+    # variable that the settings of a server name.
+    monkeypatch.setenv("ANTHROPIC_API_KEY", SECRET + "\r")
+    monkeypatch.setenv("MY_SERVER_KEY", SECRET + "\n")
+    claude = AnthropicProvider(ModelConfig(provider="anthropic", model="claude-opus-5-5"))
+    server = OpenAIProvider(
+        ModelConfig(
+            provider="openai-compatible",
+            model="qwen",
+            base_url="http://localhost:8000/v1",
+            api_key_env="MY_SERVER_KEY",
+        )
+    )
+
+    assert claude._get_client().api_key == SECRET
+    assert server._get_client().api_key == SECRET
+    # The debug log names each variable, and never the key.
+    about_keys = [
+        record.getMessage() for record in caplog.records if "the key in" in record.getMessage()
+    ]
+    assert about_keys == [
+        "the key in ANTHROPIC_API_KEY had white space at its start or its end; "
+        "it is used without it",
+        "the key in MY_SERVER_KEY had white space at its start or its end; it is used without it",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("provider_class", "provider", "model"),
+    [
+        pytest.param(AnthropicProvider, "anthropic", "claude-opus-5-5", id="Claude"),
+        pytest.param(OpenAIProvider, "openai", "gpt-thinker", id="a model at OpenAI"),
+    ],
+)
+def test_no_client_is_made_with_a_key_that_cannot_be_sent(
+    monkeypatch: pytest.MonkeyPatch,
+    provider_class: type[AnthropicProvider] | type[OpenAIProvider],
+    provider: str,
+    model: str,
+) -> None:
+    monkeypatch.setenv("MY_KEY", "\u201csk-SECRET-0123456789\u201d")
+    config = ModelConfig.model_validate(
+        {"provider": provider, "model": model, "api_key_env": "MY_KEY"}
+    )
+    with_that_key = provider_class(config)
+
+    # The HTTP library is never handed the key, so no error of its own can quote it.
+    with pytest.raises(ProviderError, match="the key in MY_KEY holds a character that is not"):
+        with_that_key._get_client()
+    # The variable is set: what is wrong with it is not that a key is missing.
+    assert with_that_key.missing_key() is None

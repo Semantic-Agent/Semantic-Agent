@@ -29,6 +29,10 @@ than before, and **Fixed** for a fault that was put right.
 - A proposal, a note or a reply written by a model could hold control codes of the terminal,
   and so hide part of what you were asked to accept. The chat now shows such characters in a
   visible form, such as `\x1b`.
+- An API key that ended in a stray character, such as the line break of a `.env` file from
+  Windows, was written whole to the screen and the log by `--debug`, and without `--debug` the
+  message was "is the server running?". Such a key now works. A key that cannot be sent at all
+  is refused with a message that names its variable and never shows the key.
 
 ## 0.1.0b2 (21 December 2026)
 

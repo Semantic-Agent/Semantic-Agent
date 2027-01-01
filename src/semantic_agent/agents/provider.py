@@ -19,12 +19,17 @@ interface: a tool the model may use (``ToolSpec``), a call the model makes
 cost (``Usage``), and one step of a past conversation (``Exchange``).
 
 Beside the interface, two small things that the providers share for asking
-a service which models it offers: ``SECONDS_FOR_A_LIST`` and ``ids_in``.
+a service which models it offers: ``SECONDS_FOR_A_LIST`` and ``ids_in``. And
+the reading of an API key from its environment variable, which is the same
+for every provider that is sent one: ``key_in``, ``key_to_send`` and
+``holds_a_key``.
 """
 
 from __future__ import annotations
 
 import logging
+import os
+import unicodedata
 from dataclasses import dataclass
 from time import monotonic
 from typing import TYPE_CHECKING, Any, Literal, Protocol
@@ -36,6 +41,8 @@ from semantic_agent.errors import SemanticAgentError
 # when the program runs.
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
+
+log = logging.getLogger(__name__)
 
 # Why a model stopped writing:
 #   "tools"    it asked for one or more tools and waits for the answers
@@ -124,6 +131,65 @@ class ProviderError(SemanticAgentError):
     The message is written for the user: a missing key, an unknown model
     name, a server that is not running.
     """
+
+
+def holds_a_key(variable: str) -> bool:
+    """True if the environment variable ``variable`` holds more than white space."""
+
+    return bool(os.environ.get(variable, "").strip())
+
+
+def key_in(variable: str) -> str | None:
+    """Return the API key that the environment variable ``variable`` holds, as it can be sent.
+
+    ``None`` if the variable is not set, or holds nothing but white space.
+
+    A key travels in a line of the request's head, and such a line takes
+    plain ASCII without line breaks. White space at the two ends of the
+    value is never part of a key (a space, or the line break of a ``.env``
+    file made on Windows), so it is left out. A key that cannot be sent even
+    then is refused here, by the name of its variable. Handed on as it is,
+    the HTTP library would refuse it with an error that quotes the key whole.
+
+    Raises:
+        ProviderError: if the key holds a control character, or a
+            character that is not plain ASCII. The message names the
+            variable and never shows the key.
+    """
+
+    key = os.environ.get(variable, "").strip()
+    if not key:
+        return None
+    # (Unicode's category "Cc": a line break, a tab, ESC and the like.)
+    if any(unicodedata.category(character) == "Cc" for character in key):
+        msg = (
+            f"the key in {variable} holds a line break or another control character; "
+            f"set {variable} again, to the key alone"
+        )
+        raise ProviderError(msg)
+    if not key.isascii():
+        msg = (
+            f"the key in {variable} holds a character that is not plain ASCII, such as a "
+            f"curly quote; set {variable} again, to the key alone"
+        )
+        raise ProviderError(msg)
+    return key
+
+
+def key_to_send(variable: str) -> str | None:
+    """Return the key in ``variable`` for a client that is being made (see ``key_in``).
+
+    If white space was left out, the debug log says so, by the variable's
+    name: that explains why a key that looks wrong in the shell works.
+    """
+
+    key = key_in(variable)
+    if key is not None and key != os.environ.get(variable):
+        log.debug(
+            "the key in %s had white space at its start or its end; it is used without it",
+            variable,
+        )
+    return key
 
 
 # `frozen=True` makes the objects read-only after they are created.

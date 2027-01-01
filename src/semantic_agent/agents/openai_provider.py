@@ -51,7 +51,6 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 from time import monotonic
 from typing import TYPE_CHECKING, Any
 
@@ -63,7 +62,9 @@ from semantic_agent.agents.provider import (
     Stop,
     ToolCall,
     Usage,
+    holds_a_key,
     ids_in,
+    key_to_send,
     log_reply,
     log_request,
 )
@@ -117,7 +118,8 @@ class OpenAIProvider:
         # The client of the library is made when the first message is sent,
         # not here: so a chat starts though the model's key is not in the
         # shell, and says so, as it does for Claude. Everything else that
-        # can be wrong is found at once: the library not being installed.
+        # can be wrong is found at once: the library not being installed,
+        # or a key that cannot be sent.
         if self.missing_key() is None:
             self._get_client()
         if self.config.provider == "openai-compatible":
@@ -147,7 +149,7 @@ class OpenAIProvider:
         try:
             client = self._get_client()
         except ProviderError:
-            return []  # no key, or the library is not installed
+            return []  # no key, a key that cannot be sent, or the library is not installed
 
         import openai
 
@@ -172,14 +174,15 @@ class OpenAIProvider:
         if self.config.api_key_env is None and self.config.base_url is not None:
             return None  # a server that is sent no key
         variable = self.config.api_key_env or "OPENAI_API_KEY"
-        return None if os.environ.get(variable) else variable
+        return None if holds_a_key(variable) else variable
 
     def _get_client(self) -> Any:
         """Return the library's client, making it on first use.
 
         Raises:
-            ProviderError: if the library is not installed, or the model
-                needs a key and there is none (see ``missing_key``).
+            ProviderError: if the library is not installed, the model needs
+                a key and there is none (see ``missing_key``), or the key
+                cannot be sent (see ``key_in``).
         """
 
         if self._client is None:
@@ -198,7 +201,9 @@ class OpenAIProvider:
                 # only when the settings name the variable that holds it.
                 key = None
             else:
-                key = os.environ.get(variable)
+                # Without white space at its ends; refused, by the variable's
+                # name, if it cannot be sent (see ``key_in``).
+                key = key_to_send(variable)
             if not key:
                 if self.config.base_url is None:
                     # OpenAI's own API always needs a key.

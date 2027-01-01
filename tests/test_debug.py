@@ -27,8 +27,9 @@ from typer.testing import CliRunner
 
 from conftest import write_models_file
 from semantic_agent import __version__, debug, lock
-from semantic_agent.agents import FINISH, ToolAnswer, ToolSpec
+from semantic_agent.agents import AGENTS, FINISH, ProviderError, Reply, ToolAnswer, ToolSpec
 from semantic_agent.agents.anthropic_provider import AnthropicProvider
+from semantic_agent.agents.chat import ChatIO, ChatSession
 from semantic_agent.agents.scripted import ScriptedProvider, calls
 from semantic_agent.cli import app
 from semantic_agent.endpoints import EndpointDriver, EndpointError, driver_for
@@ -36,6 +37,7 @@ from semantic_agent.endpoints.process import ManagedProcess
 from semantic_agent.lock import LockError, project_lock
 from semantic_agent.ontology.snapshot import forget_snapshots
 from semantic_agent.settings import ModelConfig
+from semantic_agent.tools import default_registry
 from semantic_agent.workspace import Workspace, space_dir, write_manifest
 from standin import StandIn, claude_stream, openai_answer, responses_answer
 
@@ -1494,6 +1496,57 @@ def test_the_log_says_when_the_model_cannot_be_asked(
             "agent      the turn ended: the model could not be asked",
         ],
     )
+
+
+# What the HTTP library says of a key that ends in a line break: it quotes
+# the whole line of the request's head, and so the key. (A made-up key.)
+QUOTED_BY_THE_HTTP_LIBRARY = "Illegal header value b'Bearer sk-SECRET-0123456789\\r'"
+
+
+def refused_by_the_http_library() -> Reply:
+    """Stand in for a model's reply: the request could not even be sent."""
+
+    cause = ValueError(QUOTED_BY_THE_HTTP_LIBRARY)
+    raise ProviderError("cannot reach the server; is the server running?") from cause
+
+
+def test_a_traceback_is_written_without_a_head_line_that_the_http_library_quotes() -> None:
+    with pytest.raises(ProviderError) as raised:
+        refused_by_the_http_library()
+
+    text = debug.traceback_of(raised.value)
+
+    assert "SECRET" not in text
+    assert "ValueError: Illegal header value (not written)\n" in text
+    assert "ProviderError: cannot reach the server; is the server running?" in text
+
+
+def test_the_detailed_log_of_a_model_that_cannot_be_asked_holds_no_head_line(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(debug.DETAIL, logger="semantic_agent")
+    (tmp_path / "library.ttl").write_text(LIBRARY, encoding="utf-8")
+    write_manifest(tmp_path, '[ontologies.library]\nsource = "library.ttl"\n')
+    shown: list[str] = []
+    chat = ChatSession(
+        Workspace.load(tmp_path),
+        AGENTS["assistant"],
+        default_registry(),
+        ChatIO(show=shown.append, ask=lambda _question: ""),
+        person="ann",
+        make_provider=lambda _config: ScriptedProvider([refused_by_the_http_library]),
+    )
+
+    chat.handle("Hello.")
+
+    assert shown[-1] == "Error: cannot reach the server; is the server running?"
+    (where,) = [
+        record.getMessage()
+        for record in caplog.records
+        if record.getMessage().startswith("where that came from:")
+    ]
+    assert "SECRET" not in where
+    assert "Illegal header value (not written)" in where
 
 
 def test_a_request_is_written_as_json_whatever_it_holds() -> None:

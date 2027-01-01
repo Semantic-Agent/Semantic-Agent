@@ -733,6 +733,34 @@ def test_a_chat_starts_though_its_model_has_no_key_and_says_which_variable_is_mi
     assert server.requests == []
 
 
+def test_a_chat_does_not_start_with_a_key_that_cannot_be_sent(
+    server: StandIn, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The key was pasted with the curly quotes around it. (A made-up key.)
+    monkeypatch.setenv("MY_KEY", "\u201csk-SECRET-0123456789\u201d")
+    (tmp_path / "library.ttl").write_text(LIBRARY_TTL, encoding="utf-8")
+    write_manifest(tmp_path, '[ontologies.library]\nsource = "library.ttl"\n\n')
+    write_models_file(
+        tmp_path,
+        '[models.local]\nprovider = "openai-compatible"\nmodel = "qwen"\n'
+        f'base_url = "{server.url}/v1"\napi_key_env = "MY_KEY"\n',
+    )
+
+    result = runner.invoke(
+        app, ["chat", "--plain", "--project", str(tmp_path)], input="Which classes?\n/quit\n"
+    )
+
+    # It ends at once, with what is wrong and what to do; the key is not shown.
+    assert result.exit_code == 1
+    said = " ".join(result.output.split())  # the terminal may break a long line
+    assert (
+        "Error: the key in MY_KEY holds a character that is not plain ASCII, such as a curly "
+        "quote; set MY_KEY again, to the key alone"
+    ) in said
+    assert "SECRET" not in result.output
+    assert server.requests == []
+
+
 def test_going_on_with_a_model_that_has_no_key_says_which_variable_is_missing(
     server: StandIn, tmp_path: Path
 ) -> None:

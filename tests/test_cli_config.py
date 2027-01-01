@@ -76,6 +76,28 @@ def test_each_setting_says_which_file_it_comes_from(tmp_path: Path, system_home:
     assert line_about(output, "max_seconds") == ["max_seconds", "600", "built", "in"]
 
 
+def test_config_says_what_is_wrong_with_a_key_that_cannot_be_sent(
+    tmp_path: Path, system_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A key that was pasted with the curly quotes around it.
+    monkeypatch.setenv("MY_GATEWAY_KEY", "\u201csk-SECRET-0123456789\u201d")
+    write_manifest(tmp_path, '[agents]\nmodel = "gateway"\n')
+    write_models_file(
+        tmp_path,
+        '[models.gateway]\nprovider = "openai-compatible"\nmodel = "qwen"\n'
+        'base_url = "http://gateway.example.org/v1"\napi_key_env = "MY_GATEWAY_KEY"\n',
+    )
+
+    output = config_of(tmp_path)
+
+    assert (
+        "key: the key in MY_GATEWAY_KEY holds a character that is not plain ASCII, such as a "
+        "curly quote; set MY_GATEWAY_KEY again, to the key alone\n"
+    ) in output
+    # The variable is named, and never what it holds.
+    assert "SECRET" not in output
+
+
 def test_config_says_under_each_model_whether_what_it_needs_is_there(
     tmp_path: Path, system_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

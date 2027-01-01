@@ -41,7 +41,6 @@ Choices made here, following Anthropic's current guidance for Claude Opus 5.5
 from __future__ import annotations
 
 import logging
-import os
 import re
 from time import monotonic
 from typing import TYPE_CHECKING, Any
@@ -53,7 +52,9 @@ from semantic_agent.agents.provider import (
     Stop,
     ToolCall,
     Usage,
+    holds_a_key,
     ids_in,
+    key_to_send,
     log_reply,
     log_request,
 )
@@ -118,7 +119,7 @@ class AnthropicProvider:
         # not here, if the variable that the settings name for the key is
         # not set: so a chat starts all the same, and says so. Everything
         # else that can be wrong is found at once: the library not being
-        # installed.
+        # installed, or a key that cannot be sent.
         named_and_not_set = self.config.api_key_env is not None and self.missing_key() is not None
         if not named_and_not_set:
             self._get_client()
@@ -136,19 +137,21 @@ class AnthropicProvider:
             return None  # a client was handed over, with whatever key it has
         if self.config.api_key_env is not None:
             variable = self.config.api_key_env
-            return None if os.environ.get(variable) else variable
+            return None if holds_a_key(variable) else variable
         if self.config.base_url is not None:
             return None  # a gateway or a proxy that is sent no key
-        # Anthropic itself, the usual way. The library looks for a key
-        # (ANTHROPIC_API_KEY), a token, or a sign-in made with Anthropic's
-        # `ant auth login`, and says on its client which of them it found.
+        # Anthropic itself, the usual way: a key in ANTHROPIC_API_KEY is enough.
+        if holds_a_key("ANTHROPIC_API_KEY"):
+            return None
+        # Without one, the library looks for a token, or a sign-in made with
+        # Anthropic's `ant auth login`, and says on its client what it found.
         try:
             client = self._get_client()
         except ProviderError:
-            # The library is not installed, so only the variable can be looked at.
-            return None if os.environ.get("ANTHROPIC_API_KEY") else "ANTHROPIC_API_KEY"
+            return "ANTHROPIC_API_KEY"  # the library is not installed: nothing else to look at
         found = (
-            getattr(client, "api_key", None)
+            # (A key the library found by itself. White space alone is none.)
+            str(getattr(client, "api_key", None) or "").strip()
             or getattr(client, "auth_token", None)
             or getattr(client, "credentials", None)
         )
@@ -168,12 +171,12 @@ class AnthropicProvider:
         # Anthropic's own API needs a key. Without one in the shell nothing
         # is asked. (A gateway is asked: whether it wants a key is its affair.)
         variable = self.config.api_key_env or "ANTHROPIC_API_KEY"
-        if self.config.base_url is None and not os.environ.get(variable):
+        if self.config.base_url is None and not holds_a_key(variable):
             return []
         try:
             client = self._get_client()
         except ProviderError:
-            return []  # the library is not installed
+            return []  # the library is not installed, or the key cannot be sent
 
         import anthropic
 
@@ -186,7 +189,13 @@ class AnthropicProvider:
         return ids_in(listed)
 
     def _get_client(self) -> Any:
-        """Return the library's client, making it on first use."""
+        """Return the library's client, making it on first use.
+
+        Raises:
+            ProviderError: if the library is not installed, a variable that
+                the settings name for the key is not set, or the key cannot
+                be sent (see ``key_in``).
+        """
 
         if self._client is None:
             try:
@@ -206,8 +215,9 @@ class AnthropicProvider:
                 # given a key, so it gets a placeholder.
                 key: str | None = "not-needed"
             else:
-                # With no key given, the library looks for ANTHROPIC_API_KEY or
-                # a sign-in made with Anthropic's `ant auth login`.
+                # The key of the variable the settings name, or else the one
+                # in ANTHROPIC_API_KEY. With no key given, the library looks
+                # for a token, or a sign-in made with Anthropic's `ant auth login`.
                 key = _key_from(self.config.api_key_env)
             self._client = anthropic.Anthropic(api_key=key, base_url=self.config.base_url)
         return self._client
@@ -573,15 +583,22 @@ def _explained(ask: Any, config: ModelConfig) -> Any:
 
 
 def _key_from(variable: str | None) -> str | None:
-    """Return the key in the environment variable ``variable``; None if no variable is named.
+    """Return the key for the library's client, as it can be sent (see ``key_in``).
+
+    With a variable named in the settings, it is the key that variable
+    holds. With none named, it is the key in ANTHROPIC_API_KEY, or None if
+    that is not set: the library then looks for a token or a sign-in itself.
+    The key is read here and not left to the library, so that white space
+    at its ends is left out and a key that cannot be sent is refused.
 
     Raises:
-        ProviderError: if a variable is named but not set.
+        ProviderError: if a variable is named but not set, or if the key
+            cannot be sent.
     """
 
     if variable is None:
-        return None
-    key = os.environ.get(variable)
+        return key_to_send("ANTHROPIC_API_KEY")
+    key = key_to_send(variable)
     if not key:
         msg = f"the environment variable {variable} is not set; it should hold the key"
         raise ProviderError(msg)

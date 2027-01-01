@@ -519,12 +519,23 @@ def set_detailed(detailed: bool) -> None:
 # past the end of a line.
 _QUOTED_VALUE = re.compile(r"input_value=.*, input_type=")
 
+# The HTTP library refuses a line of a request's head that it cannot send,
+# and its error quotes the line whole: "Illegal header value b'Bearer
+# sk-...'". That can be the line that carries a key or a token, so whatever
+# follows the three words is left out, to the end of the line.
+_HEADER_VALUE = re.compile(r"Illegal header value .*")
+
 
 def traceback_of(error: BaseException) -> str:
-    """Return the traceback of ``error``, with every value that pydantic quotes in it left out."""
+    """Return the traceback of ``error``, without the values in it that may hold a secret.
+
+    Two kinds are left out: a value that pydantic quotes, and a line of a
+    request's head that the HTTP library quotes.
+    """
 
     text = "".join(traceback.format_exception(error))
-    return _QUOTED_VALUE.sub("input_value=(not written), input_type=", text)
+    text = _QUOTED_VALUE.sub("input_value=(not written), input_type=", text)
+    return _HEADER_VALUE.sub("Illegal header value (not written)", text)
 
 
 def where_an_error_came_from(message: str) -> None:

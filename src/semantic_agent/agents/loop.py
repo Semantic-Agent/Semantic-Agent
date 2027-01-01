@@ -34,7 +34,6 @@ from __future__ import annotations
 
 import logging
 import re
-import traceback
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from time import monotonic
@@ -249,7 +248,7 @@ def take_turn(
         except ProviderError as error:
             model_log.debug("step %d: the model could not be asked: %s", number, error)
             # At the detailed level: where in the code the error came from.
-            model_log.log(DETAIL, "where that came from:\n%s", traceback.format_exc().rstrip())
+            model_log.log(DETAIL, "where that came from:\n%s", traceback_of(error).rstrip())
             return _ended(
                 Turn(ended="error", unsent_text=text, unsent=tuple(answers), problem=str(error))
             )
