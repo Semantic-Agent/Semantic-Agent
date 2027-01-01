@@ -489,8 +489,11 @@ def terminal_io(plain: bool, read_line: Callable[[str], str]) -> ChatIO:
         def write_plainly(piece: str) -> None:
             nonlocal kept_back
             piece = kept_back + piece
-            kept_back = "\r" if piece.endswith("\r") else ""
-            typer.echo(_safe_to_show(piece.removesuffix(kept_back)), nl=False)
+            kept_back = ""
+            if piece.endswith("\r"):
+                piece = piece.removesuffix("\r")
+                kept_back = "\r"
+            typer.echo(_safe_to_show(piece), nl=False)
 
         def end_the_line() -> None:
             nonlocal kept_back
