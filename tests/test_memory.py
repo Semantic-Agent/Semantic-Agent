@@ -7,6 +7,7 @@ server on a free port, and are skipped if Oxigraph is not installed.
 """
 
 import json
+import logging
 import subprocess
 import sys
 import time
@@ -238,6 +239,9 @@ def test_a_query_that_changes_things_is_refused(workspace: Workspace) -> None:
         pytest.param("?s ex:service ?o", id="in-the-name-of-a-property"),
         pytest.param('?s rdfs:label "customer service"', id="in-a-text"),
         pytest.param('?s rdfs:label ?l FILTER(CONTAINS(?l, "customer service"))', id="in-a-filter"),
+        pytest.param("?service rdfs:label ?l", id="in-the-name-of-a-variable"),
+        pytest.param("?s ?p ?o # which service ?s offers this\n", id="in-a-comment"),
+        pytest.param('?s rdfs:label "the service <b>desk</b>"', id="before-angle-brackets"),
     ],
 )
 def test_a_query_may_hold_the_word_service(workspace: Workspace, pattern: str) -> None:
@@ -247,6 +251,123 @@ def test_a_query_may_hold_the_word_service(workspace: Workspace, pattern: str) -
     # the query is let through: it gets as far as the endpoint, which is not running.
     with pytest.raises(EndpointError, match="is not running"):
         ask_memory(driver, f"PREFIX ex: <http://example.org/> SELECT ?s WHERE {{ {pattern} }}")
+
+
+def test_a_prefix_named_service_is_fine_unless_a_brace_follows_the_name(
+    workspace: Workspace,
+) -> None:
+    driver = driver_for(workspace, "main")  # not started
+    prefix = "PREFIX service: <http://example.org/> "
+
+    with pytest.raises(EndpointError, match="is not running"):
+        ask_memory(driver, prefix + "SELECT ?s WHERE { ?s a service:Desk }")
+    # Oxigraph takes "SERVICEo:there{" for the word SERVICE and a name
+    # (tried on 1 January 2027), so nothing can be asked of what follows the
+    # word directly: "service:there {" has the form of a SERVICE pattern.
+    with pytest.raises(MemoryQueryError) as refused:
+        ask_memory(driver, prefix + "SELECT ?s WHERE { GRAPH service:there { ?s ?p ?o } }")
+    assert 'This query holds "service:there {", which is how SERVICE is written' in str(
+        refused.value
+    )
+
+
+# Three queries in which rdflib, which checks a query, sees no SERVICE
+# pattern, and Oxigraph, which answers it, carries one out. (Tried on
+# 1 January 2027 with a server and a stand-in for the other one.)
+HIDDEN_SERVICES = [
+    # rdflib turns \u0022 into a quotation mark before it reads the query, so
+    # for it the SERVICE pattern is inside a text. Oxigraph leaves it as it is.
+    pytest.param(
+        'SELECT * { BIND("a\\u0022 AS ?x) BIND(" AS ?y) '
+        'SERVICE <http://example.org/sparql> { ?s ?p ?o } # " AS ?k)\n}',
+        "SERVICE <http://example.org/sparql> {",
+        id="a-quotation-mark-written-as-its-number",
+    ),
+    pytest.param(
+        "SELECT * { BIND('a\\u0027 AS ?x) BIND(' AS ?y) "
+        "service silent ?there { ?s ?p ?o } # ' AS ?k)\n}",
+        "service silent ?there {",
+        id="an-apostrophe-written-as-its-number",
+    ),
+    # rdflib ends a comment at a line feed only, Oxigraph at a carriage
+    # return as well: for rdflib the SERVICE pattern is part of the comment.
+    pytest.param(
+        "SELECT * { BIND(1 AS ?c) # a note\r SERVICE ex:there { ?s ?p ?o }\n}",
+        "SERVICE ex:there {",
+        id="a-comment-ended-by-a-carriage-return",
+    ),
+]
+
+
+@pytest.mark.parametrize(("query", "piece"), HIDDEN_SERVICES)
+def test_a_service_that_the_parser_does_not_see_is_refused_by_its_form(
+    workspace: Workspace, caplog: pytest.LogCaptureFixture, query: str, piece: str
+) -> None:
+    driver = driver_for(workspace, "main")  # not started: the query never gets that far
+    caplog.set_level(logging.DEBUG, logger="semantic_agent")
+
+    with pytest.raises(MemoryQueryError) as refused:
+        ask_memory(driver, "PREFIX ex: <http://example.org/> " + query)
+
+    # The message says why, shows the piece that was found, and what to do.
+    assert str(refused.value) == (
+        "a query on the memory may not use SERVICE: it would send part of the query to "
+        f'another server. This query holds "{piece}", which is how SERVICE is written. '
+        "Take that out. If it is only part of a text or a comment, write those words "
+        "differently."
+    )
+    # The debug log says which of the two rules refused.
+    assert [record.getMessage() for record in caplog.records] == [
+        "refused a query on the memory: its text has the form of a SERVICE pattern, "
+        "though the parser saw none"
+    ]
+
+
+def test_a_service_that_the_parser_sees_is_refused_as_before(
+    workspace: Workspace, caplog: pytest.LogCaptureFixture
+) -> None:
+    driver = driver_for(workspace, "main")  # not started
+    caplog.set_level(logging.DEBUG, logger="semantic_agent")
+
+    with pytest.raises(MemoryQueryError) as refused:
+        ask_memory(driver, "SELECT * WHERE { SERVICE <http://example.org/sparql> { ?s ?p ?o } }")
+
+    assert str(refused.value) == (
+        "a query on the memory may not use SERVICE: the data stays on this endpoint"
+    )
+    assert [record.getMessage() for record in caplog.records] == [
+        "refused a query on the memory: it uses SERVICE"
+    ]
+
+
+def test_a_harmless_query_with_the_form_of_service_in_a_text_is_refused_too(
+    workspace: Workspace,
+) -> None:
+    # The price of looking at the text without a parser: nobody can say for
+    # both programs whether these words are a text or a pattern.
+    driver = driver_for(workspace, "main")  # not started
+
+    with pytest.raises(MemoryQueryError) as refused:
+        ask_memory(driver, 'SELECT * { BIND("SERVICE <http://example.org/> { }" AS ?text) }')
+    assert 'This query holds "SERVICE <http://example.org/> {"' in str(refused.value)
+
+
+def test_the_piece_that_is_shown_is_short_and_in_one_line(workspace: Workspace) -> None:
+    driver = driver_for(workspace, "main")  # not started
+    address = "http://example.org/" + "a" * 100
+
+    # White space and comments between the words are shown as one space, and
+    # of a very long name only the beginning. (After "# a note" all is a
+    # comment for rdflib, up to the line feed; Oxigraph ends it at the first
+    # carriage return.)
+    with pytest.raises(MemoryQueryError) as refused:
+        ask_memory(
+            driver,
+            "SELECT * { BIND(1 AS ?c) # a note\r "
+            f"service  #to another server\r   silent\r<{address}>\r{{ ?s ?p ?o }}\n}}",
+        )
+
+    assert f'This query holds "service silent <{address[:59]}... {{", which' in str(refused.value)
 
 
 def test_asking_needs_a_running_endpoint(workspace: Workspace) -> None:

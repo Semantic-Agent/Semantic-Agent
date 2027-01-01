@@ -10,6 +10,27 @@ text. It only lets *reading* queries through:
 
 The server would refuse an update at its query address as well. We check
 first so that the person, or the model, gets a clear explanation.
+
+**SERVICE is looked for twice**, since the server has no switch that turns
+it off, and our check is all that stands before it:
+
+1. in the query as rdflib parses it (``uses_service``), which finds a real
+   SERVICE pattern however deep inside the query it is;
+2. in the text of the query as it is written, without a parser
+   (``_form_of_service_in``).
+
+The second look is there because the check and the server are two programs,
+and they do not read a query alike. Two differences are known:
+
+* rdflib turns ``\u0022`` into a quotation mark before it reads the query;
+  Oxigraph leaves it, inside a text, as it is;
+* rdflib ends a comment at a line feed only; Oxigraph ends it at a carriage
+  return as well.
+
+With either, a SERVICE pattern can be part of a text or a comment for the
+check, and a pattern for the server. But whatever the server carries out
+stands in the text it is sent. So that text is looked at as it is, wherever
+a parser would say the words stand.
 """
 
 from __future__ import annotations
@@ -52,6 +73,33 @@ _KIND_OF = {
     "ConstructQuery": "CONSTRUCT",
     "DescribeQuery": "DESCRIBE",
 }
+
+# The form of a SERVICE pattern in the text of a query:
+#
+#     SERVICE <http://other.example/sparql> {
+#     service silent ?endpoint {
+#     SERVICE ex:there {
+#
+# the word, then perhaps the word SILENT, then an address, a variable or a
+# prefixed name, then "{". White space and comments may stand between them.
+# `_form_of_service_in` looks for it with the four expressions below.
+# (`re.IGNORECASE` takes capitals and small letters alike.)
+_SERVICE_WORD = re.compile("SERVICE", re.IGNORECASE)
+_SILENT_WORD = re.compile("SILENT", re.IGNORECASE)
+# White space and comments, as many as there are. A comment runs from "#" to
+# the end of its line, and a line ends at a line feed or a carriage return.
+_SPACE_AND_COMMENTS = re.compile(r"(?:\s|#[^\r\n]*)*")
+# What a SERVICE pattern names the other server by:
+#
+#     <http://other.example/sparql>    an address in angle brackets
+#     ?endpoint  or  $endpoint         a variable
+#     ex:there                         a prefixed name: it has a colon
+#
+# Each is taken as widely as it can be written: a name goes on to the next
+# white space, "{" or "#", and a "#" after a backslash belongs to it.
+_NAME_OF_A_SERVER = re.compile(r"<[^<>\s]*>|[?$][^\s{#]+|[^\s{:#]*:(?:\\.|[^\s{#\\])*")
+# How much of such a name is shown in a message, in characters.
+_MOST_OF_A_NAME = 60
 
 # How Oxigraph names the place of a mistake in a query: "error at 7:26", which
 # is line 7, column 26. The two pairs of round brackets catch the two numbers.
@@ -127,6 +175,21 @@ def _kind_of(query: str) -> str:
         log.debug("refused a query on the memory: it uses SERVICE")
         msg = "a query on the memory may not use SERVICE: the data stays on this endpoint"
         raise MemoryQueryError(msg)
+    # The parser saw none. The server may read the query otherwise (see the
+    # top of this file), so the text itself is looked at as well.
+    piece = _form_of_service_in(query)
+    if piece:
+        log.debug(
+            "refused a query on the memory: its text has the form of a SERVICE pattern, "
+            "though the parser saw none"
+        )
+        msg = (
+            "a query on the memory may not use SERVICE: it would send part of the query to "
+            f'another server. This query holds "{piece}", which is how SERVICE is written. '
+            "Take that out. If it is only part of a text or a comment, write those words "
+            "differently."
+        )
+        raise MemoryQueryError(msg)
 
     try:
         # rdflib's parser only knows reading queries. An update, or text
@@ -142,6 +205,72 @@ def _kind_of(query: str) -> str:
         raise MemoryQueryError(msg) from error
 
     return _KIND_OF[algebra_name]
+
+
+def _form_of_service_in(query: str) -> str:
+    """Return the first piece of a query's text that has the form of a SERVICE pattern.
+
+    The answer is "" if no piece has it.
+
+    The text is looked at as it is written, without a parser: the word
+    SERVICE, perhaps the word SILENT, then an address in angle brackets, a
+    variable or a prefixed name, then ``{``. Whether a parser would take
+    those words for a pattern, for part of a text or for a comment makes no
+    difference here, and that is the point: see the top of this file.
+
+    Nothing is asked of what stands directly before or after the word:
+    Oxigraph takes ``SERVICEex:there{`` and ``SERVICESILENT<...>{`` for a
+    SERVICE pattern too (tried on 1 January 2027).
+
+    So a harmless query that has this form is refused as well: inside a
+    text, ``"SERVICE <http://other.example/> {"``, or with a prefix named
+    "service" before a brace, ``GRAPH service:there {``. The word alone is
+    free: ``ex:Service``, "customer service" and ``?service`` have not the
+    form.
+
+    The piece is returned as whoever wrote the query is shown it: as it is
+    written, but with one space for the white space and the comments that
+    stand between its words, and a very long name cut short.
+
+    Example::
+
+        _form_of_service_in("SELECT * { service #note\n silent ?there\n{ ?s ?p ?o } }")
+        # 'service silent ?there {'
+    """
+
+    # Every place where the word stands is tried, step by step. `shown`
+    # grows with each part that is found.
+    for word in _SERVICE_WORD.finditer(query):
+        shown = word.group()
+        position, gap = _past_space_and_comments(query, word.end())
+        silent = _SILENT_WORD.match(query, position)
+        if silent:
+            shown += gap + silent.group()
+            position, gap = _past_space_and_comments(query, silent.end())
+        name = _NAME_OF_A_SERVER.match(query, position)
+        if name is None:
+            continue
+        if len(name.group()) > _MOST_OF_A_NAME:
+            shown += gap + name.group()[:_MOST_OF_A_NAME] + "..."
+        else:
+            shown += gap + name.group()
+        position, gap = _past_space_and_comments(query, name.end())
+        if query.startswith("{", position):
+            return shown + gap + "{"
+    return ""
+
+
+def _past_space_and_comments(text: str, position: int) -> tuple[int, str]:
+    """Go past the white space and the comments that stand in ``text`` at ``position``.
+
+    Two things are returned: where the text goes on after them, and what
+    stands for them when the piece is shown: one space, or nothing if
+    there were none.
+    """
+
+    found = _SPACE_AND_COMMENTS.match(text, position)
+    end = found.end() if found else position
+    return end, " " if end > position else ""
 
 
 def _as_table(answer: dict[str, object], limit: int) -> str:

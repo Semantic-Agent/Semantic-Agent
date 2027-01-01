@@ -376,6 +376,13 @@ ex:helpdesk a ex:Service ; ex:service ex:repair ; rdfs:label "customer service" 
         pytest.param("?s ex:service ?o", id="in-the-name-of-a-property"),
         pytest.param('?s rdfs:label "customer service"', id="in-a-text"),
         pytest.param('?s rdfs:label ?l FILTER(CONTAINS(?l, "customer service"))', id="in-a-filter"),
+        # The form of a SERVICE pattern inside a text. A query on the memory
+        # is refused for it (memory/query.py); a block query is not, since
+        # rdflib alone both checks and runs it.
+        pytest.param(
+            '?s a ex:Service BIND("SERVICE <http://example.org/> { }" AS ?text)',
+            id="its-form-in-a-text",
+        ),
     ],
 )
 def test_query_may_hold_the_word_service(tmp_path: Path, pattern: str) -> None:

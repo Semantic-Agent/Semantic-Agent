@@ -44,6 +44,11 @@ than before, and **Fixed** for a fault that was put right.
 - The assistant could read a private key that stands in the middle of a line, such as the
   `private_key` of a Google service-account file in JSON, or a key indented in a YAML file. A
   private key is not shown to a model now, wherever in a file it stands.
+- A query on the memory could get a `SERVICE` past the check, so that the endpoint's server
+  sent a request to another address: the check and the server read a `\u` escape, and a
+  carriage return after a comment, differently. The text of the query is now looked at as
+  well: the word SERVICE before an address or a variable, followed by `{`, is refused
+  wherever it stands, also inside a text or a comment.
 
 ## 0.1.0b2 (21 December 2026)
 
