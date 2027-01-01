@@ -3,7 +3,9 @@
 For somebody who has a Claude plan and uses it through Claude Code. They
 install Claude Code and sign in to it themselves (start ``claude``, type
 ``/login``); ``semantic-agent`` starts the program for each message and
-never sees a key or a token. How a program is used as a model at all is
+never sees a key or a token. A key in ``ANTHROPIC_API_KEY`` is not handed
+to the program either, which would use it in place of the plan
+(``not_handed_on``). How a program is used as a model at all is
 explained in ``program_provider.py``; this file holds only what is
 particular to ``claude``:
 
@@ -79,6 +81,11 @@ class ClaudeCode:
 
     name = "claude"
     sign_in = "If it says that you are not signed in: start 'claude', type /login, and try again."
+    # With this variable in its environment, `claude --print` uses the key
+    # and not the plan the person is signed in to: "In non-interactive mode
+    # (-p), the key is always used when present" (Claude Code's
+    # documentation, its page on environment variables, read on 1 January 2027).
+    not_handed_on: tuple[str, ...] = ("ANTHROPIC_API_KEY",)
 
     def command(
         self,

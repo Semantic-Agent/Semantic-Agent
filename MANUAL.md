@@ -1474,7 +1474,9 @@ then starts as a first one.
 Some plans may be used only through the company's own program: Claude Code (`claude`) for a
 Claude plan, Codex (`codex`) for a ChatGPT plan. If you have such a program installed and
 signed in, Semantic-Agent can use it as the model. It starts the program for each message
-you send. It has no sign-in of its own for this, and never sees a key or a token.
+you send. It has no sign-in of its own for this, and never sees a key or a token. If
+`ANTHROPIC_API_KEY` is set in your shell, it is not handed to the `claude` program: Claude Code
+would use the key in place of your plan. A line says so when a chat or a run starts.
 
 Sign in to the program itself first: start `claude` and type `/login`, or run `codex login`.
 Then name the program's model when you start a chat or a run. Nothing has to be written in

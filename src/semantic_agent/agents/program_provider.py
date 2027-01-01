@@ -24,7 +24,9 @@ it wants to carry out tools itself. We let it do neither more than needed:
 
 What differs between the two programs is small and lives in two files,
 ``claude_code_provider.py`` and ``codex_provider.py``: the command line,
-and what each event means. The classes here:
+what each event means, and which variables of the shell the program is not
+handed (for ``claude``, a key that it would use in place of the plan). The
+classes here:
 
 * ``Program``              what such a file must provide
 * ``Heard``                what one event of a program tells us
@@ -72,6 +74,7 @@ from semantic_agent.agents.provider import (
     ToolCall,
     ToolSpec,
     Usage,
+    holds_a_key,
 )
 from semantic_agent.debug import DETAIL, as_json, in_one_line
 from semantic_agent.errors import how_to_add_a_part
@@ -124,6 +127,9 @@ class Program(Protocol):
     name: str
     # What to do when the program says that nobody is signed in.
     sign_in: str
+    # The variables of the shell that the program is not handed: with one of
+    # them it would use something else than its own sign-in (``ProgramProvider.start``).
+    not_handed_on: tuple[str, ...]
 
     def command(
         self,
@@ -176,18 +182,26 @@ def find_program(name: str) -> str | None:
 class ProgramProvider:
     """Reaches a model through a program on this machine."""
 
-    def __init__(self, program: Program, model: str, effort: str | None = None) -> None:
+    def __init__(
+        self,
+        program: Program,
+        model: str,
+        effort: str | None = None,
+        report: Callable[[str], None] | None = None,
+    ) -> None:
         """Remember the program, the model and the effort. Nothing is started yet.
 
         ``model`` is the model as the settings name it. If they name none
         (``USUAL_MODEL``), the program is asked for none and uses its own.
         ``effort`` is the level the settings set for the model; without
         one the program is handed none, and its own setting holds.
+        ``report`` shows the person a line of text (see ``start``).
         """
 
         self.program = program
         self.model = model
         self.effort = effort
+        self.report = report
 
     def start(
         self,
@@ -195,8 +209,29 @@ class ProgramProvider:
         tools: Sequence[ToolSpec],
         history: Sequence[Exchange] = (),
     ) -> ProgramConversation:
-        """Begin a conversation. The program is first started when a message is sent."""
+        """Begin a conversation. The program is first started when a message is sent.
 
+        A key in the shell that the program is not handed is said here, once
+        for the conversation: to the person, if there is a way to show them
+        a line, and to the debug log. The program is started for every
+        message, and is not handed the key at any of those starts.
+        """
+
+        for variable in self.program.not_handed_on:
+            if not holds_a_key(variable):
+                continue
+            log.debug(
+                "%s is not handed to the %s program: with it the program would use the key "
+                "and not its own sign-in",
+                variable,
+                self.program.name,
+            )
+            if self.report is not None:
+                self.report(
+                    f"{variable} is set in this shell. It is not handed to the "
+                    f"{self.program.name} program, which uses its own sign-in: your plan is "
+                    "used, not the key."
+                )
         return ProgramConversation(
             self.program, self.model, instructions, tools, history, effort=self.effort
         )
@@ -373,7 +408,12 @@ class ProgramConversation:
         log.log(DETAIL, "the command in full:\n%s", as_json(command))
         log.log(DETAIL, "the message in full:\n%s", message)
 
-        self._run = _Run(name, command, message, door, arrivals)
+        # The shell's variables, without those this program is not handed.
+        left_out = self._program.not_handed_on
+        environment = {
+            variable: value for variable, value in os.environ.items() if variable not in left_out
+        }
+        self._run = _Run(name, command, message, door, arrivals, environment)
         # `weakref.finalize` calls the function when this conversation is
         # thrown away, or when the whole program ends, whichever is first.
         self._at_the_end = weakref.finalize(self, self._run.stop)
@@ -538,9 +578,17 @@ class _Run:
     """One run of a program: from a message of ours to the end of the model's turn."""
 
     def __init__(
-        self, name: str, command: list[str], message: str, door: _Door, arrivals: _Arrivals
+        self,
+        name: str,
+        command: list[str],
+        message: str,
+        door: _Door,
+        arrivals: _Arrivals,
+        environment: dict[str, str],
     ) -> None:
         """Start the program, give it the message, and begin to read what it prints.
+
+        ``environment`` holds the variables the program is started with.
 
         Raises:
             ProviderError: if the program cannot be started.
@@ -564,6 +612,7 @@ class _Run:
                 text=True,
                 encoding="utf-8",
                 errors="replace",  # a byte that is not UTF-8 must not end the reading
+                env=environment,
             )
         except OSError as error:
             door.close()

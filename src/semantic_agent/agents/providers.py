@@ -40,8 +40,10 @@ log = logging.getLogger(__name__)
 def provider_for(config: ModelConfig, *, report: Callable[[str], None] | None = None) -> Provider:
     """Return the provider that reaches the model described by ``config``.
 
-    ``report`` shows the person a line of text. Only the ChatGPT plan
-    provider uses it: to say which account's plan a conversation will use.
+    ``report`` shows the person a line of text. Two providers use it: the
+    ChatGPT plan's, to say which account's plan a conversation will use;
+    and a program's, to say that a key in the shell is not handed to the
+    program.
 
     Nothing is sent, no key is looked up and no program is started until a
     message is sent in a conversation.
@@ -53,9 +55,9 @@ def provider_for(config: ModelConfig, *, report: Callable[[str], None] | None = 
     if config.provider == "chatgpt":
         return ChatGPTProvider(config.model, report)
     if config.provider == "claude-code":
-        return ProgramProvider(ClaudeCode(), config.model, config.effort)
+        return ProgramProvider(ClaudeCode(), config.model, config.effort, report)
     if config.provider == "codex":
-        return ProgramProvider(Codex(), config.model, config.effort)
+        return ProgramProvider(Codex(), config.model, config.effort, report)
     # "openai" and "openai-compatible": one class reaches both, each in its
     # own protocol (see openai_provider.py).
     return OpenAIProvider(config)

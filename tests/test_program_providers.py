@@ -13,6 +13,8 @@ words that say what to do.
 """
 
 import json
+import logging
+import os
 import tomllib
 from pathlib import Path
 from typing import Any
@@ -358,6 +360,86 @@ def test_a_run_of_an_agent_ends_with_its_result(
 
 
 # ----- when the program fails ----------------------------------------------------------
+
+
+# A made-up key. What matters here is its variable; its value is never looked at.
+MADE_UP_KEY = "sk-made-up-0123456789"
+
+# What the person reads at the start of a chat, and what the debug log says.
+NOT_HANDED_ON = (
+    "ANTHROPIC_API_KEY is set in this shell. It is not handed to the claude program, which "
+    "uses its own sign-in: your plan is used, not the key."
+)
+NOT_HANDED_ON_IN_THE_LOG = (
+    "ANTHROPIC_API_KEY is not handed to the claude program: with it the program would use "
+    "the key and not its own sign-in"
+)
+
+
+def test_the_claude_program_is_not_handed_the_key_in_the_shell(
+    workspace: Workspace,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.DEBUG, logger="semantic_agent")
+    # With the key, Claude Code would use it, and not the plan it is signed in to.
+    monkeypatch.setenv("ANTHROPIC_API_KEY", MADE_UP_KEY)
+    # A variable that somebody sets on purpose for Claude Code is passed on.
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", "http://gateway.example.org")
+    claude = a_program(tmp_path, monkeypatch, "claude", [[ANSWER], [ANSWER]])
+    person = Person()
+    chat = start_chat(workspace, person)
+
+    chat.handle("Is there a class for novels?")
+    chat.handle("And one for books?")
+
+    # The program is started for each message: neither start had the key.
+    first, second = claude.seen("start")
+    for start in (first, second):
+        assert "ANTHROPIC_API_KEY" not in start["variables"]
+        assert {"ANTHROPIC_BASE_URL", "PATH"} <= set(start["variables"])
+    # The person is told once, and so is the debug log.
+    assert person.shown.count(NOT_HANDED_ON) == 1
+    lines = [record.getMessage() for record in caplog.records]
+    assert lines.count(NOT_HANDED_ON_IN_THE_LOG) == 1
+    assert MADE_UP_KEY not in "\n".join(lines)
+    # This program itself still has the key, for a model that is reached with it.
+    assert os.environ["ANTHROPIC_API_KEY"] == MADE_UP_KEY
+
+
+def test_nothing_is_said_of_a_key_that_is_not_in_the_shell(
+    workspace: Workspace,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.DEBUG, logger="semantic_agent")
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    a_program(tmp_path, monkeypatch, "claude", [[ANSWER]])
+    person = Person()
+    chat = start_chat(workspace, person)
+
+    chat.handle("Is there a class for novels?")
+
+    assert NOT_HANDED_ON not in person.shown
+    assert NOT_HANDED_ON_IN_THE_LOG not in [record.getMessage() for record in caplog.records]
+
+
+def test_the_codex_program_is_handed_the_shell_whole(
+    codex_workspace: Workspace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("ANTHROPIC_API_KEY", MADE_UP_KEY)
+    monkeypatch.setenv("OPENAI_API_KEY", MADE_UP_KEY)
+    codex = a_program(tmp_path, monkeypatch, "codex", [[ANSWER]])
+    person = Person()
+    chat = start_chat(codex_workspace, person)
+
+    chat.handle("Is there a class for novels?")
+
+    (start,) = codex.seen("start")
+    assert {"ANTHROPIC_API_KEY", "OPENAI_API_KEY"} <= set(start["variables"])
+    assert not any("is not handed to" in line for line in person.shown)
 
 
 def test_a_program_that_is_not_installed_is_reported(

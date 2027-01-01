@@ -89,7 +89,8 @@ class Standin:
     def seen(self, what: str) -> list[dict[str, Any]]:
         """Return what the stand-in wrote down, of one kind, in order.
 
-        The kinds: "start" (a run began: ``argv`` and ``stdin``), "tools"
+        The kinds: "start" (a run began: ``argv``, ``stdin``, and the names
+        of the ``variables`` of its environment), "tools"
         (the ``names`` its MCP server offered), "answer" (what a tool call
         gave back: ``failed`` and ``text``), "catalogue" (codex was asked
         for its models).
@@ -146,7 +147,11 @@ def main(name: str, folder_text: str) -> None:
         return
 
     message = sys.stdin.read()
-    _note(folder, {"what": "start", "argv": sys.argv[1:], "stdin": message})
+    # Of the environment only the names of its variables are written down, never a value.
+    _note(
+        folder,
+        {"what": "start", "argv": sys.argv[1:], "stdin": message, "variables": sorted(os.environ)},
+    )
 
     # Which run is this? A small file counts them.
     counter = folder / "runs"

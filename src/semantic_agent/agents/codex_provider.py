@@ -95,6 +95,8 @@ class Codex:
 
     name = "codex"
     sign_in = "If it says that you are not signed in: run 'codex login', and try again."
+    # The program is handed the shell's variables whole.
+    not_handed_on: tuple[str, ...] = ()
 
     def command(
         self,
