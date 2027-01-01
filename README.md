@@ -8,6 +8,7 @@
 [![Documentation](https://img.shields.io/badge/docs-online-blue)](https://semantic-agent.github.io/Semantic-Agent/)
 
 [Paper](https://arxiv.org/abs/2612.47277) ·
+[Results](https://semantic-agent.github.io/results/) ·
 [Source code](https://github.com/Semantic-Agent/Semantic-Agent) ·
 [Evaluation datasets](https://github.com/Semantic-Agent/semantic-agent-eval) ·
 [Supplementary figures](https://semantic-agent.github.io) ·
@@ -295,7 +296,6 @@ If you use Semantic-Agent in your work, please cite the paper:
   month = dec,
   year = {2026},
   note = {arXiv:2612.47277 [cs.AI]},
-  keywords = {Computer Science - Artificial Intelligence, Computer Science - Computation and Language, Computer Science - Digital Libraries},
 }
 ```
 
