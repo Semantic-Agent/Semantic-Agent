@@ -25,6 +25,10 @@ looked at). They are refused before any question is put. This does not
 rely on the model: it may ask for any path, and the check is made on the
 real one.
 
+**A private key is never shown**, in whatever file it stands. The file is
+read all the same, with a mark in place of the key
+(``without_private_keys`` in ``files.py``).
+
 **A file is read a page at a time**, in the way of the pi agent's reader
 (``page_of`` in ``files.py``). A page is whole lines, up to 2,000 lines or
 50 KB, whichever comes first, and it is the text as it stands in the file:
@@ -64,6 +68,7 @@ from pydantic import Field
 
 from semantic_agent.debug import level_for
 from semantic_agent.files import (
+    KEY_NOT_SHOWN,
     MOST_BYTES,
     MOST_LINES,
     is_an_ordinary_file,
@@ -153,20 +158,19 @@ def _find(context: ToolContext, written: str) -> _Found:
 
 
 def _page(found: _Found, offset: int | None, limit: int | None) -> Page:
-    """Read a page of a file that was found, and look at what the file holds.
+    """Read a page of a file that was found.
+
+    A private key is no part of the page: a mark stands in its place (see
+    ``files.py``).
 
     Raises:
         FileError: if the file is not text in UTF-8.
-        ToolError: if it holds a private key, or has no line ``offset``.
+        ToolError: if it has no line ``offset``.
     """
 
     began = monotonic()
     page = page_of(found.real, offset=offset or 1, limit=limit, called=found.written)
     seconds = monotonic() - began
-    # A private key anywhere in the file makes the whole file one that is
-    # never read, whichever page was asked for.
-    if page.holds_a_private_key:
-        raise _never_read(found.written, found.real, "it holds a private key")
     # A step that only reads is a detail of the log, unless it was slow.
     log.log(
         level_for(seconds),
@@ -185,6 +189,21 @@ def _page(found: _Found, offset: int | None, limit: int | None) -> Page:
         msg = f"Offset {page.first} is beyond end of file ({page.lines} lines total)"
         raise ToolError(msg)
     return page
+
+
+def _note_keys_not_shown(found: _Found, page: Page) -> None:
+    """Write into the debug log where a private key of a page is not shown.
+
+    Holding a key back is out of the ordinary, so it is a line of the less
+    detailed log: at which line the mark stands, and nothing of the key.
+
+    It is written when a page is given, not when it is read: a page of a
+    file outside the project is read once before the user is asked, and
+    they may say no.
+    """
+
+    for line in page.key_lines:
+        log.debug("not shown to a model: a private key at line %d of %s", line, found.real)
 
 
 def _size(number_of_bytes: int) -> str:
@@ -271,7 +290,9 @@ def read_file(context: ToolContext, arguments: ReadFileArguments) -> str:
         else:
             msg = f"{arguments.file} is outside the project; ask the user with read_outside_file"
         raise ToolError(msg)
-    return _answer(_page(found, arguments.offset, arguments.limit))
+    page = _page(found, arguments.offset, arguments.limit)
+    _note_keys_not_shown(found, page)
+    return _answer(page)
 
 
 # ---------------------------------------------------------------------------
@@ -324,6 +345,7 @@ def read_outside_file(context: ToolContext, arguments: ReadOutsideFileArguments)
         page.last,
         page.lines,
     )
+    _note_keys_not_shown(found, page)
     return _answer(page)
 
 
@@ -361,11 +383,20 @@ def _to_read(context: ToolContext, arguments: ReadOutsideFileArguments) -> Quest
 # ---------------------------------------------------------------------------
 
 # What both descriptions say about the files that can be read, and how.
+#
+# Its last three sentences tell the model to try, and what it will meet. A
+# model is not to judge which files hold a secret: the tools do that. (The
+# sentence that stood here, "Files that may hold a key or a password are
+# never read", was taken by a model for a rule of its own: it would not
+# read a file named project-key.json.)
 _WHAT_IS_READ = (
     f"Only text is read. An answer holds up to {MOST_LINES:,} lines or {MOST_BYTES // 1024} KB, "
     "whichever comes first, and says so when the file goes on. Use offset and limit for a "
-    "large file; when you need the whole file, continue with offset until it ends. Files "
-    "that may hold a key or a password are never read."
+    "large file; when you need the whole file, continue with offset until it ends. Ask for "
+    "the file the user means, whatever its name: do not decide yourself that a file cannot "
+    "be read. The tool refuses the few files it never reads, and says so. A private key "
+    f"inside a file is not shown: {KEY_NOT_SHOWN} stands in its place, and the rest of the "
+    "file is given."
 )
 
 TOOLS = [
@@ -376,8 +407,8 @@ TOOLS = [
         description=(
             "Read a text file that lies in the project folder, such as notes or a "
             "document beside the ontologies, and get its text as it stands in the file. "
-            f"Give its path, counted from the project folder. {_WHAT_IS_READ} Neither are "
-            "the tool's own records in .semantic-space: you have other tools for what they "
+            f"Give its path, counted from the project folder. {_WHAT_IS_READ} The tool's own "
+            "records in .semantic-space are never read: you have other tools for what they "
             "hold. Do not "
             "read an ontology this way: inspect_ontology, search_entities and "
             "describe_entity know what its statements mean. For a file outside the "

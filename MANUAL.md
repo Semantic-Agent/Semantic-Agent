@@ -2012,7 +2012,6 @@ you are asked, in every mode and through the MCP server, whatever you would answ
 | Places in your home folder | `.ssh/`, `.gnupg/`, `.aws/`, `.azure/`, `.kube/`, `.docker/`, `.config/gcloud/`, `.config/gh/`, `.config/syncthing/`, `.password-store/`, `.local/share/keyrings/`, `.mozilla/`, `.config/google-chrome/`, `.config/chromium/`, `.claude/`, `.claude.json`, `.codex/`, `.netrc`, `.pgpass`, `.git-credentials`, `.npmrc`, `.pypirc`, `.bash_history`, `.zsh_history`, `.python_history` |
 | Places of the system | `/proc/`, `/sys/`, `/dev/`, `/run/`, `/etc/shadow`, `/etc/gshadow`, `/etc/sudoers`, `/etc/sudoers.d/`, `/etc/ssh/`, and anything that is not an ordinary file |
 | By name, wherever the file is | a file inside a folder named `.git`, `.ssh`, `.gnupg` or `.aws`; `.env` and any name that begins with `.env.`; `.netrc`, `.pgpass`, `.git-credentials`, `.npmrc`, `.pypirc`, `.htpasswd`; `id_rsa`, `id_dsa`, `id_ecdsa`, `id_ed25519`; a name that ends in `.pem`, `.key`, `.p12`, `.pfx`, `.jks`, `.keystore` or `.kdbx`; `credentials`, `credentials.json`, `secrets.json`, `secrets.yaml`, `secrets.yml`, `secrets.toml`, `token.json`, `accounts.json` |
-| By what the file holds | a private key, under whatever name |
 
 A path is looked at as it is written and as it really is, with every link followed: a link in
 the project folder that points to such a file does not open it. A link to any other file
@@ -2021,6 +2020,13 @@ outside the project counts as a file outside the project, and is asked about.
 The list cannot know a password that stands in ordinary notes. And a file that is on it by
 mistake, such as a public certificate that ends in `.pem`, is refused too: attach it yourself
 with `/file`. The list holds the assistant back, never you.
+
+A private key is never shown to a model, in whatever file it stands. Where a file holds the
+words `-----BEGIN ... PRIVATE KEY`, the assistant reads `[private key: not shown]` in place of
+the key, up to its `-----END` line, and the rest of the file as it is. The further lines of a
+key are given as empty lines, so that line numbers stay right. If a key has no `-----END`
+line, the rest of the file is not shown either: attach such a file yourself with `/file`. A
+key in a form without these words is not recognised.
 
 ### Files the assistant writes and changes
 

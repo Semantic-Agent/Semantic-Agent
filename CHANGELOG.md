@@ -13,6 +13,11 @@ than before, and **Fixed** for a fault that was put right.
 
 - The licence file is called `LICENSE`, so that GitHub recognises the licence. It was
   `LICENSE-2.0.txt`; its text is the same.
+- A file that holds a private key is no longer refused whole by `read_file` and
+  `read_outside_file`. The assistant reads it with `[private key: not shown]` in place of the
+  key; the further lines of the key are empty, so line numbers stay right. If a key has no
+  `-----END` line, the rest of the file is not shown either. Files known by their name or
+  place, such as `id_rsa` or a name ending in `.pem`, are refused as before.
 
 ### Fixed
 
@@ -36,6 +41,9 @@ than before, and **Fixed** for a fault that was put right.
 - With `ANTHROPIC_API_KEY` set in the shell, the model `claude-code` used that key, and its
   account was billed, instead of the plan you are signed in to in Claude Code. The key is no
   longer handed to the `claude` program, and a line says so when a chat or a run starts.
+- The assistant could read a private key that stands in the middle of a line, such as the
+  `private_key` of a Google service-account file in JSON, or a key indented in a YAML file. A
+  private key is not shown to a model now, wherever in a file it stands.
 
 ## 0.1.0b2 (21 December 2026)
 

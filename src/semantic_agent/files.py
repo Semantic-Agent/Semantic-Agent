@@ -1,6 +1,6 @@
-"""Reading a text file of the user's, and the files that are never read for a model.
+"""Reading a text file of the user's, and what of a file is never given to a model.
 
-Three things are here, and they are kept apart on purpose.
+Four things are here, and they are kept apart on purpose.
 
 **Reading a text file whole** (``text_of``). The user attaches a file in a
 chat (``/file PATH``) or to a ``-p`` run (``--file``), and its text goes
@@ -15,15 +15,15 @@ file of any length can be read so, a page at a time. The file is read
 through a piece at a time and only the page is kept, so a very large file
 costs time and no memory. This is the way of the pi agent's reader.
 
-**The files that are never read for a model** (``never_read_for_a_model``,
-``holds_a_private_key``). An assistant that may read files could be led,
-by what it reads or by a mistake, to ask for a file that holds a key or a
-password; and a user who is asked may say yes in a hurry. So the program
-itself holds such files back: the two tools refuse them before any
-question is put, in every mode, whatever the user would answer. Nothing
-here relies on the model not trying.
+**The files that are never read for a model** (``never_read_for_a_model``).
+An assistant that may read files could be led, by what it reads or by a
+mistake, to ask for a file that holds a key or a password; and a user who
+is asked may say yes in a hurry. So the program itself holds such files
+back: the two tools refuse them before any question is put, in every mode,
+whatever the user would answer. Nothing here relies on the model not
+trying.
 
-The list has five groups:
+The list has four groups:
 
 1. this program's own files: the saved ChatGPT sign-in, the system
    workspace, and the hidden workspace of any project;
@@ -32,8 +32,7 @@ The list has five groups:
 3. places of the system (``/proc/``, ``/etc/shadow``, ...), and anything
    that is not an ordinary file;
 4. files by their name, wherever they are (``.env``, ``id_rsa``, a name
-   that ends in ``.pem``, anything inside a folder named ``.git``, ...);
-5. files by what they hold: a private key, under whatever name.
+   that ends in ``.pem``, anything inside a folder named ``.git``, ...).
 
 A path is looked at twice: as it was written (made absolute, with ``..``
 taken out), and as it really is, with every link followed. A link named
@@ -49,6 +48,23 @@ What the list cannot do: it does not know a password that stands in
 ordinary notes. And a file that is on it by mistake (a public certificate
 that ends in ``.pem``) is refused too; the user can attach such a file
 themselves, because the list holds the assistant back and never them.
+
+**A private key is never shown to a model** (``without_private_keys``),
+in whatever file it stands. A file that holds one is read all the same:
+the key is replaced by a mark, ``[private key: not shown]``, and the rest
+of the file is given as it is. A key is known by the words it begins and
+ends with, such as ``-----BEGIN RSA PRIVATE KEY-----``, wherever they
+stand: a key may be a file of its own, a value in a JSON file, or stand
+indented in a YAML file.
+
+- A key that runs over several lines: its first line carries the mark,
+  and its further lines are given as empty lines, so that the lines of a
+  page keep the numbers they have in the file.
+- A key without the words that end it (a file that was cut off, notes
+  that only name the first line of a key): nobody can tell where it
+  stops, so nothing after its first words is shown, to the end of the
+  file.
+- A key in another form, without these words, is not known and is shown.
 """
 
 from __future__ import annotations
@@ -75,10 +91,6 @@ MOST_BYTES = 50 * 1024
 
 # How much of a file is read from the disk at a time, in bytes.
 _CHUNK = 1 << 20
-
-# How much of the beginning of every line is kept while a file is read
-# through, in characters: enough to know the first line of a private key.
-_BEGINNING = 64
 
 
 class FileError(SemanticAgentError):
@@ -150,7 +162,9 @@ class Page:
     lines as an editor shows, not one more.
     """
 
-    text: str  # the lines of the page as they are in the file, joined by line breaks
+    # The lines of the page, joined by line breaks: as they are in the file,
+    # but for a private key, which is replaced by a mark.
+    text: str
     first: int  # the number of the first line that was asked for
     last: int  # the number of the last line given; ``first - 1`` if none was
     lines: int  # how many lines the whole file has
@@ -162,7 +176,9 @@ class Page:
     # If the first line asked for is by itself longer than a page, so that
     # no text is given: how many bytes that line has. Otherwise 0.
     line_too_long: int
-    holds_a_private_key: bool  # whether any line of the whole file begins a private key
+    # The numbers of the lines of the page on which the mark stands in
+    # place of a private key.
+    key_lines: tuple[int, ...]
     size: int  # how many bytes the whole file has
 
 
@@ -173,9 +189,15 @@ def page_of(path: Path, *, offset: int, limit: int | None, called: str | None = 
     ``called`` is how the file is named in a message, if not by ``path``.
 
     The whole file is read through, a piece at a time, whichever page is
-    asked for: its lines are counted, and each line is looked at for the
-    beginning of a private key. Only the lines of the page are kept, and of
-    a line that cannot be part of the page only its beginning.
+    asked for: its lines are counted, and the lines before the page are
+    looked through for a private key that begins there and is still open
+    where the page begins. Only the lines of the page are kept, and of a
+    line before it only its last few characters.
+
+    A private key is never part of a page (``without_private_keys``): the
+    mark stands in its place. A page that begins in the middle of a key
+    carries the mark on its first line, so that a reader knows why the
+    lines below it are empty.
 
     A line is never cut. A page ends before a line that would not fit; if
     that is the very first line asked for, the page has no text and says
@@ -191,13 +213,14 @@ def page_of(path: Path, *, offset: int, limit: int | None, called: str | None = 
     kept_bytes = 0
     ended_by = ""
     line_too_long = 0
-    private_key = False
+    in_a_key = False  # whether a private key began on an earlier line and is still open
+    key_lines: list[int] = []  # the lines of the page on which the mark stands
     size = 0
 
     number = 0  # the number of the line being read; 0 before the first
     parts: list[str] = []  # the pieces of that line, as far as they are kept
     line_bytes = 0  # how many bytes of it have been read
-    beginning = ""  # its first characters
+    line_end = ""  # the last characters of what has been read of it, if it is before the page
     open_line = False  # whether a line has been begun and not yet ended
 
     def keeping() -> bool:
@@ -208,10 +231,17 @@ def page_of(path: Path, *, offset: int, limit: int | None, called: str | None = 
     def add(piece: str) -> None:
         """Take a piece of the line being read."""
 
-        nonlocal line_bytes, beginning
+        nonlocal line_bytes, line_end, in_a_key
         line_bytes += len(piece.encode("utf-8"))
-        if len(beginning) < _BEGINNING:
-            beginning += piece[: _BEGINNING - len(beginning)]
+        if number < offset:
+            # A line before the page. Nothing of it is given, but a private
+            # key may begin or end in it. A piece may end in the middle of
+            # the words that say so, so the end of what was read of the
+            # line before is looked at together with the piece. No more of
+            # the line is kept for this than those words can have.
+            to_look_at = line_end + piece
+            in_a_key = _in_a_key_after(to_look_at, in_a_key=in_a_key)
+            line_end = to_look_at[-_LONGEST_KEY_WORDS:]
         # A line that has grown beyond a page cannot be part of one: its
         # text is dropped, and only its length goes on being counted.
         if keeping() and line_bytes <= MOST_BYTES:
@@ -222,9 +252,7 @@ def page_of(path: Path, *, offset: int, limit: int | None, called: str | None = 
     def end_of_line() -> None:
         """The line being read is complete: decide whether it belongs to the page."""
 
-        nonlocal kept_bytes, ended_by, line_too_long, private_key
-        if _PRIVATE_KEY.match(beginning):
-            private_key = True
+        nonlocal kept_bytes, ended_by, line_too_long, in_a_key
         if not keeping():
             return
         if len(kept) >= most_lines:
@@ -239,7 +267,16 @@ def page_of(path: Path, *, offset: int, limit: int | None, called: str | None = 
             else:
                 line_too_long = line_bytes
             return
-        kept.append("".join(parts))
+        # The line belongs to the page: as it is, but for a private key.
+        shown, still_in_a_key, marks = without_private_keys("".join(parts), in_a_key=in_a_key)
+        if in_a_key and not kept:
+            # The page begins in the middle of a key.
+            shown = KEY_NOT_SHOWN + shown
+            marks += 1
+        if marks:
+            key_lines.append(number)
+        in_a_key = still_in_a_key
+        kept.append(shown)
         kept_bytes += needed
 
     # An "incremental decoder" turns bytes into text piece by piece (see
@@ -256,7 +293,7 @@ def page_of(path: Path, *, offset: int, limit: int | None, called: str | None = 
                     if piece or index < len(pieces) - 1:
                         if not open_line:
                             number += 1
-                            parts, line_bytes, beginning = [], 0, ""
+                            parts, line_bytes, line_end = [], 0, ""
                             open_line = True
                         add(piece)
                     if index < len(pieces) - 1:
@@ -279,7 +316,7 @@ def page_of(path: Path, *, offset: int, limit: int | None, called: str | None = 
         lines=number,
         ended_by=ended_by,
         line_too_long=line_too_long,
-        holds_a_private_key=private_key,
+        key_lines=tuple(key_lines),
         size=size,
     )
 
@@ -382,11 +419,6 @@ _NAME_BEGINNINGS = (".env.",)
 # A file whose name ends like this:
 _NAME_ENDINGS = (".pem", ".key", ".p12", ".pfx", ".jks", ".keystore", ".kdbx")
 
-# Group 5: the first line of a private key, in the form that OpenSSH,
-# OpenSSL and PGP all write: "-----BEGIN OPENSSH PRIVATE KEY-----".
-# (`re.MULTILINE` lets "^" match at the beginning of every line.)
-_PRIVATE_KEY = re.compile(r"^-----BEGIN [A-Z0-9 ]*PRIVATE KEY", re.MULTILINE)
-
 
 def never_read_for_a_model(path: Path) -> bool:
     """Say whether the file ``path`` is on the list of files that are never read for a model.
@@ -409,7 +441,8 @@ def why_never_read(path: Path) -> str:
     home folder's .ssh" or "its name is .env". It names the rule, and
     nothing of what the file holds.
 
-    What a file holds is looked at apart, while it is read (``page_of``).
+    What a file holds is no reason to refuse it: a private key in it is
+    replaced by a mark while the file is read (``page_of``).
     """
 
     # The path as written, made absolute, with "." and ".." taken out but
@@ -454,7 +487,7 @@ def _why_its_own(path: Path) -> str:
 
 
 def _why_on_the_list(path: Path) -> str:
-    """Say why one full path is on the list (groups 1 to 4); empty if it is not."""
+    """Say why one full path is on the list; empty if it is not."""
 
     # Group 1: this program's own files.
     its_own = _why_its_own(path)
@@ -509,12 +542,98 @@ def _is_in(path: Path, place: Path) -> bool:
     return path == place or place in path.parents
 
 
-def holds_a_private_key(text: str) -> bool:
-    """Say whether a file's text holds a private key: group 5 of the list.
+# ---------------------------------------------------------------------------
+# A private key is never shown to a model
+# ---------------------------------------------------------------------------
 
-    A key is recognised by the line it begins with, such as
-    ``-----BEGIN OPENSSH PRIVATE KEY-----``. So a key that was saved under
-    a name of no meaning is held back as well.
+# What a model reads in place of a private key.
+KEY_NOT_SHOWN = "[private key: not shown]"
+
+# The words a private key begins and ends with, in the form that OpenSSH,
+# OpenSSL and PGP all write:
+#
+#     -----BEGIN OPENSSH PRIVATE KEY-----
+#     -----END OPENSSH PRIVATE KEY-----
+#
+# They count wherever they stand, also in the middle of a line.
+#
+# Between "BEGIN" or "END" and "PRIVATE KEY" stands the kind of key ("RSA ",
+# "ENCRYPTED ", or nothing). It may have up to this many characters; the
+# longest kind that is written today has ten. With a limit the words have a
+# longest length, and `page_of` can look through a line of any length a piece
+# at a time, keeping only that many characters of it.
+_MOST_OF_THE_KIND = 40
+# (In an f-string a doubled brace is one brace: this reads `{0,40}`, which
+# means "from 0 to 40 of these characters". The brackets around BEGIN|END
+# make that word "group 1" of what was found.)
+_KEY_WORDS = re.compile(rf"-----(BEGIN|END) [A-Z0-9 ]{{0,{_MOST_OF_THE_KIND}}}PRIVATE KEY")
+_LONGEST_KEY_WORDS = len("-----BEGIN ") + _MOST_OF_THE_KIND + len("PRIVATE KEY")
+# What may stand directly after the words that end a key, and belongs to
+# them. (PGP writes "-----END PGP PRIVATE KEY BLOCK-----".)
+_CLOSINGS = (" BLOCK-----", "-----")
+
+
+def without_private_keys(line: str, *, in_a_key: bool) -> tuple[str, bool, int]:
+    """Return one line of a file as a model may read it: without the private keys in it.
+
+    ``in_a_key`` says whether a key that began on an earlier line is still
+    open where this line begins. Three things are returned: the line as it
+    is shown, whether a key is open where the line ends, and how many marks
+    were put into the line.
+
+    Each key is replaced by one mark, which stands where the key begins.
+    Of a key that began on an earlier line nothing is shown here, and no
+    mark either: its first line has it.
+
+    Example::
+
+        line = '"key": "-----BEGIN PRIVATE KEY-----\\nMIIabc\\n-----END PRIVATE KEY-----"'
+        without_private_keys(line, in_a_key=False)
+        # ('"key": "[private key: not shown]"', False, 1)
+
+        without_private_keys("MIIabc", in_a_key=True)  # a line inside a key
+        # ('', True, 0)
     """
 
-    return _PRIVATE_KEY.search(text) is not None
+    shown: list[str] = []
+    marks = 0
+    position = 0  # how far the line has been dealt with
+    for words in _KEY_WORDS.finditer(line):
+        begins = words.group(1) == "BEGIN"
+        if begins and not in_a_key:
+            # A key begins: what stands before it is shown, then the mark.
+            shown.extend([line[position : words.start()], KEY_NOT_SHOWN])
+            marks += 1
+            in_a_key = True
+        elif not begins and in_a_key:
+            # The key ends: the line goes on after its last words.
+            position = _after_the_closing(line, words.end())
+            in_a_key = False
+        # Words that begin a key inside a key, or end one where none is
+        # open, change nothing.
+    if not in_a_key:
+        shown.append(line[position:])
+    return "".join(shown), in_a_key, marks
+
+
+def _after_the_closing(line: str, position: int) -> int:
+    """Return where a line goes on after the words that end a key, which end at ``position``."""
+
+    for closing in _CLOSINGS:
+        if line.startswith(closing, position):
+            return position + len(closing)
+    return position
+
+
+def _in_a_key_after(text: str, *, in_a_key: bool) -> bool:
+    """Say whether a private key is open where ``text`` ends.
+
+    ``in_a_key`` says whether one was open where it begins. The last words
+    in the text that begin or end a key decide, as in
+    ``without_private_keys``: after "BEGIN" a key is open, after "END" none
+    is. So a text may be looked at again, in part or whole, without harm.
+    """
+
+    for words in _KEY_WORDS.finditer(text):
+        in_a_key = words.group(1) == "BEGIN"
+    return in_a_key

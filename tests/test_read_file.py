@@ -11,6 +11,7 @@ Every test runs with a home folder of its own (the fixtures in
 tests, and no file of the developer's is opened.
 """
 
+import logging
 import os
 from dataclasses import replace
 from pathlib import Path
@@ -27,15 +28,16 @@ from semantic_agent.agents.scripted import ScriptedProvider, calls, says
 from semantic_agent.chatgpt_auth import sign_in_folder
 from semantic_agent.cli import app
 from semantic_agent.files import (
+    KEY_NOT_SHOWN,
     MOST_BYTES,
     MOST_CHARACTERS,
     MOST_LINES,
     FileError,
-    holds_a_private_key,
     never_read_for_a_model,
     page_of,
     text_of,
     why_never_read,
+    without_private_keys,
 )
 from semantic_agent.mcp_server import build_server
 from semantic_agent.system import system_dir
@@ -55,6 +57,36 @@ NOTES = "A loan lasts three weeks.\nA reader may hold five books.\n"
 # The same as a tool gives it: the lines as they are, without the line
 # break after the last one.
 NOTES_AS_READ = "A loan lasts three weeks.\nA reader may hold five books."
+
+# Two files that hold a private key which does not begin a line. (The keys
+# are made up.) A Google service-account file has it as a value, on its
+# third line; a file of settings in YAML has it indented, from its fourth
+# line to its seventh. Below each: what a model reads of it.
+SERVICE_ACCOUNT = """\
+{
+  "type": "service_account",
+  "private_key": "-----BEGIN PRIVATE KEY-----\\nMIIabcdef\\n-----END PRIVATE KEY-----\\n",
+  "client_email": "ann@library.example"
+}
+"""
+SERVICE_ACCOUNT_AS_READ = """\
+{
+  "type": "service_account",
+  "private_key": "[private key: not shown]\\n",
+  "client_email": "ann@library.example"
+}"""
+SETTINGS_WITH_A_KEY = """\
+name: library
+tls:
+  key: |
+    -----BEGIN RSA PRIVATE KEY-----
+    MIIabcdef
+    MIIghijkl
+    -----END RSA PRIVATE KEY-----
+port: 8443
+"""
+# (The three further lines of the key are empty lines.)
+SETTINGS_AS_READ = "name: library\ntls:\n  key: |\n    [private key: not shown]\n\n\n\nport: 8443"
 
 # What the two tools say of a file that is on the list of files never read.
 ON_THE_LIST = (
@@ -293,18 +325,96 @@ def test_a_character_of_several_bytes_may_lie_across_two_pieces_of_a_page(
     assert page.size == len("abéd café\nnaïve\n".encode())
 
 
-def test_a_private_key_is_found_on_whichever_page_it_stands(tmp_path: Path) -> None:
-    key = "-----BEGIN OPENSSH PRIVATE KEY-----\nAAAA\n"
-    file = a_file(tmp_path / "notes.txt", numbered(MOST_LINES + 10) + key)
+def test_a_private_key_in_a_line_is_replaced_by_the_mark(tmp_path: Path) -> None:
+    file = a_file(tmp_path / "project-key.json", SERVICE_ACCOUNT)
 
-    first_page = page_of(file, offset=1, limit=10)
+    page = page_of(file, offset=1, limit=None)
 
-    # The key is far beyond the ten lines asked for.
-    assert first_page.last == 10
-    assert first_page.holds_a_private_key
-    assert not page_of(
-        a_file(tmp_path / "plain.txt", numbered(5)), offset=1, limit=None
-    ).holds_a_private_key
+    # The rest of the line, and of the file, is as it is in the file.
+    assert page.text == SERVICE_ACCOUNT_AS_READ
+    assert page.key_lines == (3,)
+
+
+def test_a_private_key_of_several_lines_is_the_mark_and_empty_lines(tmp_path: Path) -> None:
+    file = a_file(tmp_path / "settings.yaml", SETTINGS_WITH_A_KEY)
+
+    page = page_of(file, offset=1, limit=None)
+
+    # Every line keeps the number it has in the file: "port" is line 8.
+    assert page.text == SETTINGS_AS_READ
+    assert page.text.split("\n")[7] == "port: 8443"
+    assert (page.last, page.lines, page.key_lines) == (8, 8, (4,))
+
+
+def test_a_page_that_begins_in_the_middle_of_a_key_begins_with_the_mark(tmp_path: Path) -> None:
+    file = a_file(tmp_path / "settings.yaml", SETTINGS_WITH_A_KEY)
+
+    # Line 6 is the second line of the key's letters, line 7 the words that end it.
+    page = page_of(file, offset=6, limit=None)
+
+    assert page.text == KEY_NOT_SHOWN + "\n\nport: 8443"
+    assert page.key_lines == (6,)
+
+
+def test_a_page_before_or_after_a_private_key_is_given_as_it_is(tmp_path: Path) -> None:
+    file = a_file(tmp_path / "settings.yaml", SETTINGS_WITH_A_KEY)
+
+    before = page_of(file, offset=1, limit=3)
+    after = page_of(file, offset=8, limit=None)
+
+    assert (before.text, before.key_lines) == ("name: library\ntls:\n  key: |", ())
+    assert (after.text, after.key_lines) == ("port: 8443", ())
+
+
+def test_a_key_without_the_words_that_end_it_hides_the_rest_of_the_file(tmp_path: Path) -> None:
+    # Notes that only name the first line of a key. Nobody can tell where
+    # such a key stops, so nothing after its first words is shown.
+    file = a_file(
+        tmp_path / "notes.txt",
+        "A loan lasts three weeks.\n"
+        "A key file begins with the line -----BEGIN RSA PRIVATE KEY-----, as you know.\n"
+        "A reader may hold five books.\n",
+    )
+
+    whole = page_of(file, offset=1, limit=None)
+    last_line = page_of(file, offset=3, limit=None)
+
+    assert whole.text == (
+        "A loan lasts three weeks.\nA key file begins with the line [private key: not shown]\n"
+    )
+    assert last_line.text == KEY_NOT_SHOWN
+    assert (whole.lines, whole.key_lines, last_line.key_lines) == (3, (2,), (3,))
+
+
+@pytest.mark.parametrize("piece", [1, 2, 3, 7, 20, 61, 62, 63, 100])
+def test_a_key_before_the_page_is_followed_through_pieces_of_any_size(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, piece: int
+) -> None:
+    # The file is read piece by piece, and a piece may end in the middle of
+    # "-----BEGIN RSA PRIVATE KEY" or of the words that end the key. Of the
+    # lines before a page nothing is kept, yet the page must know whether a
+    # key is open where it begins.
+    monkeypatch.setattr(files, "_CHUNK", piece)
+    file = a_file(
+        tmp_path / "long-lines.txt",
+        "x" * 500 + "-----BEGIN RSA PRIVATE KEY-----" + "x" * 500 + "\n"
+        "MIIabcdef\n" + "y" * 300 + "-----END RSA PRIVATE KEY-----" + "z" * 300 + "\n"
+        "after the key\n",
+    )
+
+    in_the_key = page_of(file, offset=2, limit=None)
+    after_the_key = page_of(file, offset=4, limit=None)
+
+    assert in_the_key.text == KEY_NOT_SHOWN + "\n" + "z" * 300 + "\nafter the key"
+    assert (after_the_key.text, after_the_key.key_lines) == ("after the key", ())
+
+
+def test_words_that_two_lines_share_do_not_begin_a_key(tmp_path: Path) -> None:
+    # What is kept of one line is not carried over into the next.
+    file = a_file(tmp_path / "notes.txt", "-----BEGIN RSA PRIV\nATE KEY-----\nmore\n")
+
+    assert page_of(file, offset=1, limit=None).text == "-----BEGIN RSA PRIV\nATE KEY-----\nmore"
+    assert page_of(file, offset=3, limit=None).text == "more"
 
 
 def test_a_page_of_a_file_that_is_not_text_is_refused(tmp_path: Path) -> None:
@@ -481,35 +591,124 @@ def test_two_dots_in_a_path_do_not_lead_around_the_list() -> None:
     assert never_read_for_a_model(Path.home() / "documents" / ".." / ".aws" / "config")
 
 
+# ----- a private key is never shown -------------------------------------------------------
+
+
 @pytest.mark.parametrize(
-    "first_line",
+    "kind",
     [
-        "-----BEGIN OPENSSH PRIVATE KEY-----",
-        "-----BEGIN RSA PRIVATE KEY-----",
-        "-----BEGIN EC PRIVATE KEY-----",
-        "-----BEGIN PRIVATE KEY-----",
-        "-----BEGIN ENCRYPTED PRIVATE KEY-----",
-        "-----BEGIN PGP PRIVATE KEY BLOCK-----",
+        "OPENSSH PRIVATE KEY",
+        "RSA PRIVATE KEY",
+        "EC PRIVATE KEY",
+        "PRIVATE KEY",
+        "ENCRYPTED PRIVATE KEY",
+        "PGP PRIVATE KEY BLOCK",
     ],
 )
-def test_a_private_key_is_known_by_its_first_line(first_line: str) -> None:
-    assert holds_a_private_key(f"{first_line}\nb3BlbnNzaC1rZXk=\n")
-    # Also when something stands above it in the file.
-    assert holds_a_private_key(f"my key, do not share\n\n{first_line}\nb3BlbnNzaC1rZXk=\n")
+def test_a_private_key_is_known_by_the_words_it_begins_and_ends_with(
+    tmp_path: Path, kind: str
+) -> None:
+    file = a_file(
+        tmp_path / "backup.txt",
+        "my key, do not share\n"
+        f"-----BEGIN {kind}-----\nb3BlbnNzaC1rZXk=\n-----END {kind}-----\n"
+        "kept\n",
+    )
+
+    # The line above the key and the line below it are as they are.
+    assert page_of(file, offset=1, limit=None).text == (
+        "my key, do not share\n[private key: not shown]\n\n\nkept"
+    )
 
 
 @pytest.mark.parametrize(
-    "text",
+    ("line", "shown", "marks"),
     [
-        "-----BEGIN PUBLIC KEY-----\nMIIB\n",
-        "-----BEGIN CERTIFICATE-----\nMIIB\n",
-        "A key file begins with the line -----BEGIN RSA PRIVATE KEY-----, as you know.\n",
-        NOTES,
+        # JSON, as a Google service-account file has it.
+        (
+            '{"key": "-----BEGIN PRIVATE KEY-----\\nMIIabc\\n-----END PRIVATE KEY-----\\n"}',
+            '{"key": "[private key: not shown]\\n"}',
+            1,
+        ),
+        # A line of settings.
+        (
+            'SIGNING_KEY="-----BEGIN EC PRIVATE KEY-----\\nMIIabc\\n-----END EC PRIVATE KEY-----"',
+            'SIGNING_KEY="[private key: not shown]"',
+            1,
+        ),
+        # XML.
+        (
+            "<key>-----BEGIN EC PRIVATE KEY-----MIIabc-----END EC PRIVATE KEY-----</key>",
+            "<key>[private key: not shown]</key>",
+            1,
+        ),
+        # PGP ends a key with one word more.
+        (
+            "-----BEGIN PGP PRIVATE KEY BLOCK-----lQOYBF-----END PGP PRIVATE KEY BLOCK----- done",
+            "[private key: not shown] done",
+            1,
+        ),
+        # Two keys in one line: two marks.
+        (
+            "a=-----BEGIN PRIVATE KEY-----MIIa-----END PRIVATE KEY----- "
+            "b=-----BEGIN RSA PRIVATE KEY-----MIIb-----END RSA PRIVATE KEY-----.",
+            "a=[private key: not shown] b=[private key: not shown].",
+            2,
+        ),
+    ],
+)
+def test_a_private_key_is_replaced_wherever_it_stands_in_a_line(
+    line: str, shown: str, marks: int
+) -> None:
+    assert without_private_keys(line, in_a_key=False) == (shown, False, marks)
+
+
+def test_of_a_key_that_began_on_an_earlier_line_nothing_is_shown() -> None:
+    # A line of the key's letters, and the line on which the key ends.
+    assert without_private_keys("    MIIabcdef", in_a_key=True) == ("", True, 0)
+    assert without_private_keys(
+        "    -----END RSA PRIVATE KEY----- # the key of the server", in_a_key=True
+    ) == (
+        " # the key of the server",
+        False,
+        0,
+    )
+
+
+def test_a_key_that_does_not_end_in_its_line_is_open_after_it() -> None:
+    assert without_private_keys("  key: -----BEGIN RSA PRIVATE KEY-----", in_a_key=False) == (
+        "  key: [private key: not shown]",
+        True,
+        1,
+    )
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "-----BEGIN PUBLIC KEY-----",
+        "-----BEGIN CERTIFICATE-----",
+        '{"certificate": "-----BEGIN CERTIFICATE-----\\nMIIB"}',
+        "My private key is in the folder of keys.",
+        "-----begin rsa private key-----",
+        # Words that end a key where none is open.
+        "-----END RSA PRIVATE KEY-----",
+        "A loan lasts three weeks.",
         "",
     ],
 )
-def test_other_text_is_not_taken_for_a_private_key(text: str) -> None:
-    assert not holds_a_private_key(text)
+def test_a_line_without_a_private_key_is_given_as_it_is(line: str) -> None:
+    assert without_private_keys(line, in_a_key=False) == (line, False, 0)
+
+
+def test_the_kind_of_key_has_at_most_forty_characters() -> None:
+    # Between BEGIN and PRIVATE KEY stands the kind of key, such as "RSA ".
+    # With a limit, the words have a longest length (see ``page_of``).
+    forty = "-----BEGIN " + "A" * 40 + "PRIVATE KEY-----"
+    forty_one = "-----BEGIN " + "A" * 41 + "PRIVATE KEY-----"
+
+    assert without_private_keys(forty, in_a_key=False) == (KEY_NOT_SHOWN, True, 1)
+    assert without_private_keys(forty_one, in_a_key=False) == (forty_one, False, 0)
 
 
 # ----- read_file: a file inside the project ----------------------------------------------
@@ -757,7 +956,7 @@ def test_a_link_in_the_project_does_not_open_a_file_on_the_list(project: Workspa
     assert user.asked == []
 
 
-def test_a_private_key_under_another_name_is_not_read(project: Workspace, tmp_path: Path) -> None:
+def test_a_private_key_under_another_name_is_not_shown(project: Workspace, tmp_path: Path) -> None:
     key = (
         "-----BEGIN OPENSSH PRIVATE KEY-----\n"
         "b3BlbnNzaC1rZXktdjEA\n"
@@ -770,10 +969,25 @@ def test_a_private_key_under_another_name_is_not_read(project: Workspace, tmp_pa
     in_the_project = read(in_a_chat(project, user), "notes/backup.txt")
     elsewhere = read_outside(in_a_chat(project, user), outside)
 
-    assert in_the_project == ToolResult(ok=False, text="notes/backup.txt" + ON_THE_LIST)
-    assert elsewhere == ToolResult(ok=False, text=str(outside) + ON_THE_LIST)
+    # The file is read, as any other: the mark, and an empty line for each
+    # further line of the key.
+    assert in_the_project == ToolResult(ok=True, text="[private key: not shown]\n\n")
+    assert elsewhere == in_the_project
     assert "b3BlbnNzaC1rZXktdjEA" not in in_the_project.text + elsewhere.text
-    assert user.asked == []
+    # Only the file outside the project was asked about, as any such file is.
+    assert len(user.asked) == 1
+
+
+def test_a_file_with_a_private_key_in_it_is_read_without_the_key(project: Workspace) -> None:
+    a_file(project.root / "project-key.json", SERVICE_ACCOUNT)
+    a_file(project.root / "settings.yaml", SETTINGS_WITH_A_KEY)
+
+    in_json = read(in_a_chat(project), "project-key.json")
+    in_yaml = read(in_a_chat(project), "settings.yaml")
+
+    assert in_json == ToolResult(ok=True, text=SERVICE_ACCOUNT_AS_READ)
+    assert in_yaml == ToolResult(ok=True, text=SETTINGS_AS_READ)
+    assert "MII" not in in_json.text + in_yaml.text
 
 
 def test_what_is_not_an_ordinary_file_is_not_read_and_nothing_waits_for_it(
@@ -902,17 +1116,42 @@ def test_the_two_arguments_must_be_whole_numbers_from_one_on(project: Workspace)
         assert result.text.startswith("the arguments of 'read_file' are not right:"), wrong
 
 
-def test_a_file_with_a_private_key_further_down_is_not_read_from_its_first_line_either(
-    project: Workspace,
-) -> None:
+def test_a_model_is_told_to_try_any_file_and_what_it_will_meet() -> None:
+    # A model is not to judge by a file's name whether it holds a secret: the
+    # tools do that. Told "Files that may hold a key or a password are never
+    # read", a model would not read project-key.json, which the tool reads.
+    for name in ("read_file", "read_outside_file"):
+        tool = default_registry().find(name)
+        assert tool is not None
+
+        assert "do not decide yourself that a file cannot be read" in tool.description
+        assert "The tool refuses the few files it never reads, and says so." in tool.description
+        assert "[private key: not shown] stands in its place" in tool.description
+        assert "may hold a key or a password" not in tool.description
+
+
+def test_a_file_with_the_word_key_in_its_name_is_read(project: Workspace) -> None:
+    # Only a few exact names and endings are on the list, such as ".key".
+    a_file(project.root / "project-Key.json", SERVICE_ACCOUNT)
+    a_file(project.root / "notes" / "keys.txt", NOTES)
+
+    assert read(in_a_chat(project), "project-Key.json").text == SERVICE_ACCOUNT_AS_READ
+    assert read(in_a_chat(project), "notes/keys.txt").text == NOTES_AS_READ
+
+
+def test_the_lines_before_a_private_key_are_read_as_they_are(project: Workspace) -> None:
     key = "-----BEGIN OPENSSH PRIVATE KEY-----\nAAAA\n"
     a_file(project.root / "notes" / "long.txt", numbered(MOST_LINES + 10) + key)
 
     result = default_registry().run(
-        in_a_chat(project), "read_file", {"file": "notes/long.txt", "limit": 5}
+        in_a_chat(project), "read_file", {"file": "notes/long.txt", "limit": 2}
     )
 
-    assert result == ToolResult(ok=False, text="notes/long.txt" + ON_THE_LIST)
+    # The key is far below the two lines asked for.
+    assert result == ToolResult(
+        ok=True,
+        text=f"line 1\nline 2\n\n[{MOST_LINES + 10} more lines in file. Use offset=3 to continue.]",
+    )
 
 
 def test_each_page_of_a_file_outside_the_project_is_asked_about(
@@ -958,23 +1197,58 @@ def test_a_file_that_is_not_read_is_in_the_log_with_the_rule_that_held_it_back(
     project: Workspace,
 ) -> None:
     a_file(project.root / ".env", "KEY=the-secret-value\n")
-    a_file(project.root / "backup.txt", "-----BEGIN OPENSSH PRIVATE KEY-----\nthe-secret-value\n")
     os.mkfifo(project.root / "pipe")
 
     by_name = log_of(project, "--debug", "read_file", "file=.env")
-    by_content = log_of(project, "--debug", "read_file", "file=backup.txt")
     not_ordinary = log_of(project, "--debug", "read_file", "file=pipe")
 
     # The less detailed log says which rule, and where the file really is.
     assert f"tools      not read for a model: {project.root / '.env'} (its name is .env)" in by_name
     assert (
-        f"tools      not read for a model: {project.root / 'backup.txt'} (it holds a private key)"
-    ) in by_content
-    assert (
         f"tools      not read for a model: {project.root / 'pipe'} (it is not an ordinary file)"
     ) in not_ordinary
     # Nothing of what a file holds is in it.
-    assert "the-secret-value" not in by_name + by_content
+    assert "the-secret-value" not in by_name
+
+
+def test_a_private_key_that_is_not_shown_is_in_the_log_with_its_line(project: Workspace) -> None:
+    a_file(project.root / "settings.yaml", SETTINGS_WITH_A_KEY)
+    a_file(project.root / "backup.txt", "-----BEGIN OPENSSH PRIVATE KEY-----\nthe-secret-value\n")
+
+    inside_a_file = log_of(project, "--debug", "read_file", "file=settings.yaml")
+    a_key_file = log_of(project, "--debug", "read_file", "file=backup.txt")
+    from_line_six = log_of(project, "--debug", "read_file", "file=settings.yaml", "offset=6")
+
+    # The less detailed log says at which line the mark stands, and where
+    # the file really is: once for each mark on the page.
+    not_shown = "tools      not shown to a model: a private key at line"
+    assert f"{not_shown} 4 of {project.root / 'settings.yaml'}" in inside_a_file
+    assert f"{not_shown} 1 of {project.root / 'backup.txt'}" in a_key_file
+    assert f"{not_shown} 6 of {project.root / 'settings.yaml'}" in from_line_six
+    assert [log.count(not_shown) for log in (inside_a_file, a_key_file, from_line_six)] == [1, 1, 1]
+    # Nothing of the key is in it.
+    assert "MII" not in inside_a_file + from_line_six
+    assert "the-secret-value" not in a_key_file
+
+
+@pytest.mark.parametrize(("answer", "lines"), [("yes", 1), ("no", 0)])
+def test_a_key_of_a_file_outside_the_project_is_in_the_log_only_if_the_file_was_given(
+    project: Workspace,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    answer: str,
+    lines: int,
+) -> None:
+    # Such a file is read once before the user is asked, to say how long it
+    # is. That is no reason for a line: nothing has been given yet.
+    outside = a_file(tmp_path / "elsewhere" / "settings.yaml", SETTINGS_WITH_A_KEY)
+    caplog.set_level(logging.DEBUG, logger="semantic_agent")
+
+    read_outside(in_a_chat(project, User(answer)), outside)
+
+    written = [record.getMessage() for record in caplog.records]
+    not_shown = f"not shown to a model: a private key at line 4 of {outside}"
+    assert written.count(not_shown) == lines
 
 
 def test_a_page_that_was_read_is_a_detail_of_the_log(project: Workspace) -> None:
