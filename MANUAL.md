@@ -1426,6 +1426,9 @@ in a file called `AGENTS.md`, in `~/.semantic-agent/` for all your work and in a
 for that project (see [Agents](#agents)). The folder `~/.semantic-agent/` can be put elsewhere
 with the environment variable `SEMANTIC_AGENT_HOME`.
 
+When the tool saves one of these files, the file keeps its permissions, and a file that is a
+link stays a link: the file it leads to gets the new text.
+
 ### Use your ChatGPT plan in the terminal
 
 This needs the optional part `chatgpt` (see "Optional parts" under [Agents](#agents)). Check first
@@ -2080,6 +2083,8 @@ lines, 79 bytes. The earlier content is kept as
   before you are asked.
 - **Nothing is lost by a yes.** Before a file is changed, its earlier content is kept in
   `.semantic-space/replaced/`, under the file's path and the moment.
+- **A file that is changed keeps its permissions.** If its name is a link, the file the link
+  leads to is changed, and that is the file you are asked about.
 - **Never written or changed,** whatever you would answer:
 
   | | |

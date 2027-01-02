@@ -36,7 +36,7 @@ from rdflib import Graph
 
 from semantic_agent.debug import DETAIL
 from semantic_agent.ontology.classes import build_class_core
-from semantic_agent.ontology.formats import OntologyError, write_safely
+from semantic_agent.ontology.formats import OntologyError, file_behind, write_safely
 from semantic_agent.ontology.formulas import NOT_KEPT_AS_TURTLE, kept_as_turtle
 from semantic_agent.ontology.graph import load_graph, relative_iris
 from semantic_agent.ontology.loader import read_records
@@ -307,9 +307,14 @@ def contents_of(path: Path) -> bytes | None:
 
 
 def put_back(path: Path, contents: bytes | None) -> None:
-    """Make a file what it was: ``contents``, or not there at all for ``None``."""
+    """Make a file what it was: ``contents``, or not there at all for ``None``.
+
+    If ``path`` is a link, it is the file the link leads to that is put
+    back or taken away, as ``write_safely`` wrote it: the link itself was
+    there before, and stays.
+    """
 
     if contents is None:
-        path.unlink(missing_ok=True)
+        file_behind(path).unlink(missing_ok=True)
     else:
         write_safely(path, contents)

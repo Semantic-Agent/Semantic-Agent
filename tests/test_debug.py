@@ -601,6 +601,29 @@ def test_the_log_follows_an_ontology_into_the_project(tmp_path: Path) -> None:
     assert any("took the lock" in line and line.endswith("at once") for line in lines)
 
 
+def test_the_log_says_when_a_file_was_written_through_a_link(tmp_path: Path) -> None:
+    project = _project_with_the_library(tmp_path / "project")
+    shared = tmp_path / "shared" / "library.ttl"  # a file in another folder
+    shared.parent.mkdir()
+    shared.write_text("# an earlier export\n", encoding="utf-8")
+    link = project / "latest.ttl"
+    link.symlink_to(shared)
+
+    through_the_link = _debug(
+        project, "export", "library", "--to", str(link), "--force", level="--debug"
+    )
+    to_a_plain_file = _debug(
+        project, "export", "library", "--to", str(project / "plain.ttl"), level="--debug"
+    )
+
+    # The name that was given, and the file that was written. Once.
+    line = f"ontology   {link} is a link: the file it leads to was written, {shared}"
+    assert through_the_link.count(line) == 1
+    assert ":Book" in shared.read_text(encoding="utf-8")
+    # A file that is no link gets no such line.
+    assert "is a link" not in to_a_plain_file
+
+
 def test_the_log_compares_each_ontology_with_what_was_recorded(tmp_path: Path) -> None:
     project = _new_project(tmp_path)
     (project / "library.ttl").write_text(LIBRARY, encoding="utf-8")

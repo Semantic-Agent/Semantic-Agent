@@ -8,6 +8,7 @@ without a real model.
 
 import io
 import logging
+import stat
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -1662,6 +1663,62 @@ def test_save_project_writes_a_table_for_the_built_in_model(workspace: Workspace
     assert Workspace.load(workspace.root).settings.origins["models.claude"] == "project"
 
 
+def test_save_keeps_the_permissions_of_the_systems_two_files(
+    workspace: Workspace, system_home: Path
+) -> None:
+    # Two files that only their owner may read and write, as somebody sets
+    # them who has written a password into a base_url.
+    settings_file, models = system_home / "config.toml", system_home / "models.toml"
+    settings_file.write_text("[agents]\nmax_steps = 30\n", encoding="utf-8")
+    models.write_text(
+        '[models.other]\nprovider = "anthropic"\nmodel = "claude-opus-5-5"\n', encoding="utf-8"
+    )
+    settings_file.chmod(0o600)
+    models.chmod(0o600)
+    person = Person()
+    chat = start_chat(Workspace.load(workspace.root), ScriptedProvider([]), person)
+
+    chat.handle("/effort low")  # so that /save has something to write into the models file
+    chat.handle("/steps 40")
+    chat.handle("/save")
+
+    # Both were written anew ...
+    assert person.shown[-1].startswith(f"Saved to {settings_file}: ")
+    assert "max_steps = 40" in settings_file.read_text(encoding="utf-8")
+    assert 'effort = "low"' in models.read_text(encoding="utf-8")
+    # ... and nobody else can read either of them now.
+    assert stat.S_IMODE(settings_file.stat().st_mode) == 0o600
+    assert stat.S_IMODE(models.stat().st_mode) == 0o600
+
+
+def test_save_writes_the_files_that_the_systems_two_links_lead_to(
+    workspace: Workspace, system_home: Path, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    # As somebody has it who keeps the settings of all programs in one
+    # folder, with a link where each program looks for its own.
+    dotfiles = tmp_path_factory.mktemp("dotfiles")
+    (dotfiles / "config.toml").write_text("[agents]\nmax_steps = 30\n", encoding="utf-8")
+    settings_file, models = system_home / "config.toml", system_home / "models.toml"
+    settings_file.symlink_to(dotfiles / "config.toml")
+    models.symlink_to(dotfiles / "models.toml")  # a models file is not there yet
+    person = Person()
+    chat = start_chat(Workspace.load(workspace.root), ScriptedProvider([]), person)
+
+    chat.handle("/effort low")  # so that /save has a table to write into the models file
+    chat.handle("/steps 40")
+    chat.handle("/save")
+
+    assert person.shown[-1].startswith(f"Saved to {settings_file}: ")
+    # The links are links as before, and the files in the folder hold the
+    # new settings. (Before, each link became an ordinary file, and the
+    # folder kept the old text.)
+    assert settings_file.is_symlink()
+    assert models.is_symlink()
+    assert "max_steps = 40" in (dotfiles / "config.toml").read_text(encoding="utf-8")
+    assert "[models.claude]" in (dotfiles / "models.toml").read_text(encoding="utf-8")
+    assert sorted(path.name for path in dotfiles.iterdir()) == ["config.toml", "models.toml"]
+
+
 def refuse_to_write(monkeypatch: pytest.MonkeyPatch, settings_file: Path) -> None:
     """Make the write of ``settings_file`` fail, as a full disk would; every other write works.
 
@@ -1725,6 +1782,39 @@ def test_a_save_that_fails_half_way_takes_a_new_models_file_away_again(
     assert person.shown[-1].startswith(f"Error: cannot edit {settings_file}: ")
     assert not models.exists()
     assert not settings_file.exists()
+
+
+@pytest.mark.parametrize("the_models_file", ["is there already", "is not there yet"])
+def test_a_save_that_fails_half_way_leaves_a_link_and_what_it_leads_to_as_they_were(
+    two_models: Workspace,
+    system_home: Path,
+    tmp_path_factory: pytest.TempPathFactory,
+    monkeypatch: pytest.MonkeyPatch,
+    the_models_file: str,
+) -> None:
+    # The system's models file is a link into another folder.
+    dotfiles = tmp_path_factory.mktemp("dotfiles")
+    kept = dotfiles / "models.toml"
+    earlier = '# my models\n[models.other]\nprovider = "anthropic"\nmodel = "claude-opus-5-5"\n'
+    if the_models_file == "is there already":
+        kept.write_text(earlier, encoding="utf-8")
+    settings_file, models = system_home / "config.toml", system_home / "models.toml"
+    models.symlink_to(kept)
+    person = Person()
+    chat = chat_with(Workspace.load(two_models.root), Models(claude=ScriptedProvider([])), person)
+    refuse_to_write(monkeypatch, settings_file)
+
+    chat.handle("/save")
+
+    assert person.shown[-1].startswith(f"Error: cannot edit {settings_file}: ")
+    # The models file was written first, through the link. It is put back
+    # as it was, and the link is a link as before.
+    assert models.is_symlink()
+    if the_models_file == "is there already":
+        assert kept.read_text(encoding="utf-8") == earlier
+    else:
+        assert not kept.exists()
+    assert [path.name for path in dotfiles.iterdir() if path.name.endswith(".part")] == []
 
 
 def test_a_save_project_that_fails_half_way_leaves_both_of_the_projects_files_as_they_were(

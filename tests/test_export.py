@@ -268,6 +268,40 @@ def test_export_command_reports_problems_without_a_traceback(tmp_path: Path) -> 
     assert "Traceback" not in over_original.output
 
 
+def test_an_export_to_a_link_writes_the_file_the_link_leads_to(tmp_path: Path) -> None:
+    make_workspace(tmp_path)
+    shared = tmp_path / "shared" / "library-full.ttl"  # a file in a folder for others
+    shared.parent.mkdir()
+    write(shared, "# an earlier export\n")
+    link = tmp_path / "latest.ttl"
+    link.symlink_to(shared)
+
+    result = runner.invoke(
+        app, ["export", "library", "--to", str(link), "--force", "--project", str(tmp_path)]
+    )
+
+    assert result.exit_code == 0
+    assert link.is_symlink()
+    assert NS + "Novel" in load_ontology(shared).classes
+
+
+def test_a_link_to_your_own_file_of_an_ontology_is_not_exported_over(tmp_path: Path) -> None:
+    # The file a link leads to is the one that is written. So a link to your
+    # own file is refused as that file is, also with --force.
+    make_workspace(tmp_path)
+    link = tmp_path / "latest.ttl"
+    link.symlink_to(tmp_path / "library.ttl")
+
+    result = runner.invoke(
+        app, ["export", "library", "--to", str(link), "--force", "--project", str(tmp_path)]
+    )
+
+    assert result.exit_code == 1
+    assert "is your own file of 'library'" in result.output
+    assert (tmp_path / "library.ttl").read_text(encoding="utf-8") == LIBRARY_TTL
+    assert link.is_symlink()
+
+
 PAPERS_TTL = """\
 @prefix : <http://example.org/papers#> .
 @prefix owl: <http://www.w3.org/2002/07/owl#> .

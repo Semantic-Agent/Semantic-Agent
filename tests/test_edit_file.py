@@ -11,6 +11,7 @@ only after the user's yes in a chat, where they are shown what would
 change; and where nobody can be asked it is not run at all.
 """
 
+import stat
 from pathlib import Path
 
 import pytest
@@ -496,6 +497,44 @@ def test_a_link_does_not_lead_out_of_the_project(project: Workspace, tmp_path: P
     assert not result.ok
     assert "it is not inside the project folder" in result.text
     assert outside.read_text(encoding="utf-8") == "a file of the user's, elsewhere\n"
+
+
+def test_a_change_through_a_link_changes_the_file_the_user_is_asked_about(
+    project: Workspace,
+) -> None:
+    # A second name for the report, in the project folder itself.
+    link = project.root / "report.md"
+    link.symlink_to(Path("notes") / "report.md")
+    user = User("yes")
+
+    result = edit_in_a_chat(project, user, ("one class", "two classes"), file="report.md")
+
+    # The user is asked about the file the link leads to, and is told that
+    # it was changed ...
+    (question,) = user.asked
+    assert question.line == (
+        "The assistant asks to change 1 piece of the file "
+        f"{(project.root / 'notes' / 'report.md').resolve()}."
+    )
+    assert result.ok
+    assert result.text.startswith("Changed 1 piece of notes/report.md: ")
+    # ... and so it was. (Before, the link was replaced by a changed copy,
+    # and the report itself stayed as it was.)
+    assert the_report(project) == REPORT.replace("one class", "two classes")
+    assert link.is_symlink()
+    assert what_is_kept(project) == [REPORT]
+
+
+def test_a_script_that_is_changed_may_still_be_run(project: Workspace) -> None:
+    script = project.root / "notes" / "count.sh"
+    script.write_text("#!/bin/sh\necho one class\n", encoding="utf-8")
+    script.chmod(0o700)  # its owner may read, write and run it; nobody else anything
+
+    result = edit(project, ("one class", "two classes"), file="notes/count.sh")
+
+    assert result.ok
+    assert script.read_text(encoding="utf-8") == "#!/bin/sh\necho two classes\n"
+    assert stat.S_IMODE(script.stat().st_mode) == 0o700
 
 
 def test_a_file_that_is_not_there_or_is_no_text_cannot_be_changed(project: Workspace) -> None:

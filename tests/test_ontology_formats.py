@@ -4,9 +4,13 @@ The same tiny ontology is written out below in four formats. Whatever the
 format, loading it must give the same result: two classes, Paper and Review,
 where every Review reviews some Paper.
 
-The last tests are about a file that is saved anew while it is being read.
+The last tests are about a file that is saved anew while it is being read,
+and about how a file is saved (``write_safely``): two writers at once, the
+permissions of the file, and a name that is a link.
 """
 
+import os
+import stat
 from pathlib import Path
 
 import pytest
@@ -24,7 +28,7 @@ from semantic_agent.ontology import (
     rdf_version_of,
     write_removals,
 )
-from semantic_agent.ontology.formats import detect_format, write_safely
+from semantic_agent.ontology.formats import detect_format, file_behind, write_safely
 from semantic_agent.workspace import Workspace, manifest_path
 
 runner = CliRunner()
@@ -571,3 +575,189 @@ def test_two_writers_of_one_file_do_not_share_a_temporary_file(
     assert writers[0] != writers[1]  # each had a temporary file of its own
     assert target.read_bytes() == b"from the first writer"  # it renamed last
     assert [path.name for path in tmp_path.iterdir()] == ["block.json"]  # nothing is left over
+
+
+# A rename puts a new file in the place of the old one. Two things of the old
+# file are kept all the same: its permissions, and that its name was a link.
+
+
+def permissions_of(path: Path) -> int:
+    """The permissions of a file as ``chmod`` sets them, such as 0o600."""
+
+    return stat.S_IMODE(path.stat().st_mode)
+
+
+def left_over(folder: Path) -> list[Path]:
+    """The temporary files of ``write_safely`` that are still in ``folder`` or below it."""
+
+    return [path for path in folder.rglob("*") if path.name.endswith(".part")]
+
+
+# 0o666 and 0o777 are more open than the usual permissions of a new file on
+# any machine, and 0o444 and 0o400 more closed: none of them is kept by chance.
+@pytest.mark.parametrize("permissions", [0o600, 0o700, 0o640, 0o666, 0o777, 0o444, 0o400], ids=oct)
+def test_a_file_that_is_written_again_keeps_its_permissions(
+    tmp_path: Path, permissions: int
+) -> None:
+    target = tmp_path / "config.toml"
+    target.write_bytes(b"old")
+    target.chmod(permissions)
+
+    write_safely(target, b"new")
+
+    # Also a file that its owner may only read is replaced: a rename asks
+    # the folder, not the file. It stays one that may only be read.
+    assert target.read_bytes() == b"new"
+    assert permissions_of(target) == permissions
+
+
+def test_a_new_file_gets_the_usual_permissions(tmp_path: Path) -> None:
+    # The usual ones: those of a file that is made in the plain way.
+    plain = tmp_path / "plain.txt"
+    plain.write_bytes(b"made in the plain way")
+
+    write_safely(tmp_path / "new.txt", b"new")
+
+    assert permissions_of(tmp_path / "new.txt") == permissions_of(plain)
+
+
+@pytest.mark.parametrize("permissions", [0o600, 0o640, 0o666], ids=oct)
+def test_the_new_text_is_at_no_moment_open_to_more_people_than_the_old_file_was(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, permissions: int
+) -> None:
+    target = tmp_path / "models.toml"
+    target.write_bytes(b"old")
+    target.chmod(permissions)
+    set_permissions = os.fchmod
+    seen = []
+
+    def look_at_the_temporary_file(descriptor: int, wanted: int) -> None:
+        # What the temporary file is like at the moment its permissions
+        # are set: how much it holds, and who else than its owner may
+        # read or write it (0o077 are the bits of everybody else).
+        file = os.fstat(descriptor)
+        seen.append((file.st_size, stat.S_IMODE(file.st_mode) & 0o077, wanted))
+        set_permissions(descriptor, wanted)
+
+    monkeypatch.setattr(os, "fchmod", look_at_the_temporary_file)
+
+    write_safely(target, b"a text that is not for everybody")
+
+    # The permissions are set once: on a file that was still empty, and
+    # that nobody but its owner could open until then.
+    assert seen == [(0, 0, permissions)]
+    assert permissions_of(target) == permissions
+
+
+LINKS = pytest.mark.parametrize(
+    "how", ["by its full path", "counted from the link's own folder", "through a second link"]
+)
+
+
+def a_settings_file_behind_a_link(folder: Path, how: str) -> tuple[Path, Path]:
+    """Make a file in the folder ``dotfiles`` and a link to it in the folder ``home``.
+
+    That is how somebody has it who keeps the settings of all programs in
+    one folder. Returns the link and the file.
+    """
+
+    kept = folder / "dotfiles" / "semantic-agent.toml"
+    kept.parent.mkdir()
+    kept.write_bytes(b"old")
+    kept.chmod(0o600)
+    (folder / "home").mkdir()
+    link = folder / "home" / "config.toml"
+    if how == "by its full path":
+        link.symlink_to(kept)
+    elif how == "counted from the link's own folder":
+        link.symlink_to(Path("..") / "dotfiles" / "semantic-agent.toml")
+    else:
+        second = folder / "home" / "second.toml"
+        second.symlink_to(kept)
+        link.symlink_to(second)
+    return link, kept
+
+
+@LINKS
+def test_a_link_stays_a_link_and_the_file_it_leads_to_is_written(tmp_path: Path, how: str) -> None:
+    link, kept = a_settings_file_behind_a_link(tmp_path, how)
+
+    write_safely(link, b"new")
+
+    # Renamed over the link, the new file would have taken its place, and
+    # the file in `dotfiles` would still hold the old text.
+    assert link.is_symlink()
+    assert kept.read_bytes() == b"new"
+    assert link.read_bytes() == b"new"
+    assert permissions_of(kept) == 0o600
+    assert not kept.is_symlink()
+    assert left_over(tmp_path) == []
+
+
+@LINKS
+def test_the_file_behind_a_link_is_where_the_link_leads(tmp_path: Path, how: str) -> None:
+    link, kept = a_settings_file_behind_a_link(tmp_path, how)
+
+    assert file_behind(link) == kept
+    # A name that is no link is the file itself, as it was given.
+    assert file_behind(kept) is kept
+
+
+def test_a_link_to_a_file_that_is_not_there_yet_gets_that_file(tmp_path: Path) -> None:
+    # Neither the folder nor the file is there.
+    meant = tmp_path / "dotfiles" / "semantic-agent.toml"
+    link = tmp_path / "config.toml"
+    link.symlink_to(meant)
+
+    write_safely(link, b"new")
+
+    assert link.is_symlink()
+    assert meant.read_bytes() == b"new"
+    assert left_over(tmp_path) == []
+
+
+def test_links_that_lead_in_a_circle_cannot_be_written(tmp_path: Path) -> None:
+    one, other = tmp_path / "one.toml", tmp_path / "other.toml"
+    one.symlink_to(other)
+    other.symlink_to(one)
+
+    with pytest.raises(OSError, match="Too many levels of symbolic links"):
+        write_safely(one, b"new")
+
+    # Both are as they were, and nothing is left over.
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["one.toml", "other.toml"]
+    assert one.is_symlink()
+    assert other.is_symlink()
+
+
+def test_a_link_to_a_folder_is_no_file_to_write(tmp_path: Path) -> None:
+    folder = tmp_path / "notes"
+    folder.mkdir()
+    link = tmp_path / "notes.md"
+    link.symlink_to(folder, target_is_directory=True)
+
+    with pytest.raises(OSError, match="Is a directory"):
+        write_safely(link, b"new")
+
+    assert link.is_symlink()
+    assert folder.is_dir()
+    assert left_over(tmp_path) == []
+
+
+def test_a_write_that_fails_leaves_the_file_its_permissions_and_the_link_as_they_were(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    link, kept = a_settings_file_behind_a_link(tmp_path, "by its full path")
+
+    def no_room(_unfinished: Path, _final: Path) -> Path:
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(Path, "replace", no_room)
+
+    with pytest.raises(OSError, match="No space left on device"):
+        write_safely(link, b"new")
+
+    assert link.is_symlink()
+    assert kept.read_bytes() == b"old"
+    assert permissions_of(kept) == 0o600
+    assert left_over(tmp_path) == []

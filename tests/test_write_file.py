@@ -240,6 +240,50 @@ def test_a_place_is_judged_by_where_the_file_would_really_be(
     assert list((tmp_path / "elsewhere").iterdir()) == []
 
 
+def test_a_link_to_a_file_that_is_not_there_yet_gets_that_file(project: Workspace) -> None:
+    # A second name in the project folder for a report that is not written yet.
+    link = project.root / "latest.md"
+    link.symlink_to(Path("reports") / "december.md")
+
+    result = write(project, "latest.md")
+
+    # The file the link leads to is written, and named in the answer. The
+    # link stays a link.
+    assert result == ToolResult(ok=True, text="Wrote reports/december.md: 3 lines, 37 bytes.")
+    assert (project.root / "reports" / "december.md").read_text(encoding="utf-8") == REPORT
+    assert link.is_symlink()
+
+
+@pytest.mark.parametrize(
+    ("leads_to", "rule"),
+    [
+        ("../elsewhere/report.md", "it is not inside the project folder"),
+        (".semantic-space/blocks/x.json", "it is in a project's .semantic-space"),
+        (".env", "it could not be read back, since its name is .env"),
+        ("keys/server.pem", "it could not be read back, since its name ends in .pem"),
+        ("CLAUDE.md", "a file named CLAUDE.md gives instructions to models"),
+    ],
+)
+def test_a_link_does_not_lead_to_a_place_that_may_not_be_written(
+    project: Workspace, tmp_path: Path, leads_to: str, rule: str
+) -> None:
+    # The file a link leads to is the one that is written, so the rules
+    # hold for that file. Nothing is there yet where these links lead.
+    (tmp_path / "elsewhere").mkdir()
+    link = project.root / "notes-of-mine.md"
+    link.symlink_to(leads_to)
+    before = everything_there_was(project)
+
+    result = write(project, "notes-of-mine.md")
+
+    assert not result.ok
+    assert rule in result.text
+    assert link.is_symlink()
+    assert not (project.root / leads_to).exists()
+    assert everything_there_was(project) == before
+    assert list((tmp_path / "elsewhere").iterdir()) == []
+
+
 @pytest.mark.parametrize(
     ("file", "rule"),
     [

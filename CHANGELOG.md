@@ -58,6 +58,14 @@ than before, and **Fixed** for a fault that was put right.
   the proxy. A model whose address is on this machine (`localhost`, `127.x.x.x`, `::1`,
   `0.0.0.0`, `::`) is now reached straight. A model at another address uses the proxy as
   before.
+- When the tool saved a file that was there already, the file lost its permissions: a
+  settings file set to `600` could be read by others after `/save`. A file whose name was a
+  link was replaced by an ordinary file, and the file the link led to kept its old text. A
+  saved file now keeps its permissions, and a link stays a link: the file it leads to gets
+  the new text.
+- `edit_file` on a name that is a link asked you about the file the link leads to, and then
+  replaced the link and left that file as it was. It now changes the file you were asked
+  about. A script that `edit_file` changes can still be run afterwards.
 
 ## 0.1.0b2 (21 December 2026)
 

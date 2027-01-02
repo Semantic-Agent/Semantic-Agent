@@ -30,13 +30,21 @@ itself: at its outermost element if it is XML, and otherwise at how it begins.
 The one function the rest of the program needs is ``rdf_version_of``. It
 returns a file that is in an RDF format AND whose ending says truthfully
 which one. Everything after it can then simply go by the file ending.
+
+Three small things for files of any kind are here as well, and are used all
+over the program: ``write_safely`` saves a file so that no half-written one
+is ever seen, ``file_behind`` follows a name that is a link to the file it
+leads to, and ``read_text_file`` reads a text file and explains what is
+wrong with one that cannot be read.
 """
 
 import hashlib
 import io
 import logging
+import os
 import re
 import secrets
+import stat
 import tempfile
 from pathlib import Path
 from time import monotonic
@@ -385,17 +393,97 @@ def write_safely(target: Path, content: bytes) -> None:
     write the same file at the same moment then each have a file of their
     own. With one name for both, the first to finish would rename the
     other's file away, and the other's rename would fail.
+
+    A rename puts a new file in the place of the old one. Two things of the
+    old file would be lost by that, and are kept:
+
+    * **A link stays a link.** If ``target`` is a link, the file it leads
+      to is the one that is written (``file_behind``), as an editor or a
+      shell does it. Renamed over the link itself, the new file would take
+      the link's place, and the file the link led to would keep its old
+      text. The temporary file is put beside the file that is written: a
+      rename works within one disk only.
+    * **Its permissions.** The new file gets those of the file it replaces:
+      a settings file that only its owner may read stays so, and a script
+      can still be run. The temporary file is made for its owner alone and
+      gets those permissions before anything is written into it, so the
+      new text is at no moment open to more people than the old file was.
+      A file that is new gets the usual permissions.
+
+    Not kept, since a new file cannot have them: a second name of the old
+    file (a hard link), which goes on naming the old text; and who owns
+    the file, where that was somebody else.
+
+    Raises:
+        OSError: if the file cannot be written. It is then as it was, a
+            link too, and no temporary file is left over.
     """
 
-    target.parent.mkdir(parents=True, exist_ok=True)
+    real = file_behind(target)
+    real.parent.mkdir(parents=True, exist_ok=True)
+    permissions = _permissions_of(real)
     # `secrets.token_hex(4)` gives eight random characters.
-    unfinished = target.with_name(f"{target.name}.{secrets.token_hex(4)}.part")
+    unfinished = real.with_name(f"{real.name}.{secrets.token_hex(4)}.part")
+    # The temporary file is made here, and only if no file has that name yet
+    # ("O_EXCL"). With what permissions it is made:
+    #   0o600  its owner alone may read and write it: where a file is
+    #          replaced, until the permissions of that file are set below;
+    #   0o666  everybody may: for a new file. The system takes away from
+    #          this what the account's settings say, as for any new file,
+    #          which usually leaves 0o644 or 0o664.
+    made_with = 0o600 if permissions is not None else 0o666
+    descriptor = os.open(unfinished, os.O_WRONLY | os.O_CREAT | os.O_EXCL, made_with)
     try:
-        unfinished.write_bytes(content)
-        unfinished.replace(target)  # rename
+        with open(descriptor, "wb") as file:  # `with` closes it, also after an error
+            if permissions is not None:
+                os.fchmod(descriptor, permissions)
+            file.write(content)
+        unfinished.replace(real)  # rename
     finally:
         # If something went wrong before the rename, remove the leftover.
         unfinished.unlink(missing_ok=True)
+    if real != target:
+        log.debug("%s is a link: the file it leads to was written, %s", target, real)
+
+
+def file_behind(path: Path) -> Path:
+    """Return the file that ``path`` names: what it leads to if it is a link, else ``path``.
+
+    A link (a "symbolic link") is a name that leads to another file, which
+    may lie in another folder: people keep a settings file in one folder
+    for all their programs and put a link where each program looks.
+    Whoever writes a file by its name, or takes it away again, means the
+    file and not the link.
+
+    The link is followed to its end, through further links too. What a
+    link leads to need not be there yet: its place is returned all the
+    same. Links that lead in a circle have no end: such a link is returned
+    as it is, and whatever is then done with it fails in the system's own
+    words ("Too many levels of symbolic links").
+    """
+
+    if not path.is_symlink():
+        return path
+    return Path(os.path.realpath(path))
+
+
+def _permissions_of(file: Path) -> int | None:
+    """Return the permissions of ``file``, or ``None`` if no such file is there.
+
+    They are the part of a file's mode that ``chmod`` sets: who may read
+    it, write it and run it. For example 0o600: its owner may read and
+    write it, and nobody else may do anything.
+
+    ``None`` as well for what is there but is no ordinary file, such as a
+    folder: nothing can be written in the place of one, and the writing
+    fails further on.
+    """
+
+    try:
+        mode = file.stat().st_mode
+    except FileNotFoundError:
+        return None
+    return stat.S_IMODE(mode) if stat.S_ISREG(mode) else None
 
 
 # What is said of a file that holds bytes which are not UTF-8. It follows
