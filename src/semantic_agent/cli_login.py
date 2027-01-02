@@ -30,6 +30,7 @@ from semantic_agent.chatgpt_oauth import USAGE_URL
 from semantic_agent.cli_common import fail
 from semantic_agent.errors import SemanticAgentError
 from semantic_agent.system import save_chatgpt_model, system_models_path
+from semantic_agent.terminal import echo
 
 # A group of sub-commands: "semantic-agent chatgpt login", "... chatgpt logout".
 chatgpt_app = typer.Typer(
@@ -42,12 +43,12 @@ def _choice(prompt: str, options: list[str], default: int) -> int:
     """Print numbered options and ask for one. Returns the number chosen, from 0."""
 
     for number, option in enumerate(options):
-        typer.echo(f"  {number}  {option}")
+        echo(f"  {number}  {option}")
     while True:
         chosen: int = typer.prompt(prompt, type=int, default=default)
         if 0 <= chosen < len(options):
             return chosen
-        typer.echo(f"Enter a number between 0 and {len(options) - 1}.")
+        echo(f"Enter a number between 0 and {len(options) - 1}.")
 
 
 def _choose_account(labels: dict[str, str], active: str | None) -> str | None:
@@ -100,19 +101,19 @@ def _show_sign_in_link(url: str, port: int) -> None:
 
     over_ssh = any(os.environ.get(name) for name in ("SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"))
     if over_ssh:
-        typer.echo("In a second terminal on your own computer, forward the sign-in port first.")
-        typer.echo("Replace YOUR_SSH_HOST with your usual SSH destination.")
-        typer.echo(
+        echo("In a second terminal on your own computer, forward the sign-in port first.")
+        echo("Replace YOUR_SSH_HOST with your usual SSH destination.")
+        echo(
             f"ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:{port}:127.0.0.1:{port} YOUR_SSH_HOST"
         )
-        typer.echo("Keep the tunnel open until sign-in finishes.")
+        echo("Keep the tunnel open until sign-in finishes.")
     if not over_ssh and _open_desktop_browser(url):
-        typer.echo("Opening ChatGPT sign-in in your desktop browser.")
-        typer.echo("If a window doesn't appear, copy this link into your browser.")
+        echo("Opening ChatGPT sign-in in your desktop browser.")
+        echo("If a window doesn't appear, copy this link into your browser.")
     else:
-        typer.echo("Open this link in your usual web browser to continue with ChatGPT.")
-    typer.echo(url)
-    typer.echo("Waiting for approval. Press Ctrl-C to cancel.")
+        echo("Open this link in your usual web browser to continue with ChatGPT.")
+    echo(url)
+    echo("Waiting for approval. Press Ctrl-C to cancel.")
 
 
 @chatgpt_app.command("login")
@@ -125,20 +126,20 @@ def login() -> None:
     try:
         # Step 1: sign in. This waits until the browser has come back.
         client_id = chatgpt_auth.sign_in(_choose_account, _show_sign_in_link)
-        typer.echo(f"ChatGPT plan connected. Manage usage at {USAGE_URL}")
+        echo(f"ChatGPT plan connected. Manage usage at {USAGE_URL}")
 
         # Step 2: choose a model of the account, and save it for the commands
         # that use a model. Number 0 leaves the settings as they are.
         models = chatgpt_auth.available_models(client_id)
-        typer.echo(f"Choose a model to save as [models.chatgpt] in {system_models_path()}.")
-        typer.echo("If this is the only configured model, commands use it by default.")
+        echo(f"Choose a model to save as [models.chatgpt] in {system_models_path()}.")
+        echo("If this is the only configured model, commands use it by default.")
         options = ["Keep current model settings"]
         options.extend(f"{label} ({slug})" for slug, label in models)
         choice = _choice("Model", options, 0)
         if choice:
             slug = models[choice - 1][0]
             save_chatgpt_model(slug)
-            typer.echo(f"Saved {slug}. In your project run 'semantic-agent chat --model chatgpt'.")
+            echo(f"Saved {slug}. In your project run 'semantic-agent chat --model chatgpt'.")
     except SemanticAgentError as error:
         fail(str(error))
 
@@ -168,4 +169,4 @@ def logout(
     if forgotten:
         accounts = "account" if forgotten == 1 else "accounts"
         message += f" Removed {forgotten} saved {accounts}: the next login starts anew."
-    typer.echo(message)
+    echo(message)

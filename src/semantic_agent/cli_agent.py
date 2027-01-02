@@ -57,6 +57,7 @@ from semantic_agent.cli_common import (
 )
 from semantic_agent.errors import SemanticAgentError
 from semantic_agent.switches import switches_of
+from semantic_agent.terminal import echo
 from semantic_agent.tools import default_registry
 
 # Imports under TYPE_CHECKING are only used by the type checker (mypy), not
@@ -84,7 +85,7 @@ def agent_list() -> None:
 
     # The text is written once, for this command and for the tool
     # list_agents (see agents/describe.py).
-    typer.echo(agents_as_text(default_registry()))
+    echo(agents_as_text(default_registry()))
 
 
 @agent_app.command("show")
@@ -117,7 +118,7 @@ def agent_show(
 
     # The text is written once, for this command and for the tool
     # show_agent (see agents/describe.py).
-    typer.echo(agent_as_text(agent, default_registry(), text))
+    echo(agent_as_text(agent, default_registry(), text))
 
 
 @agent_app.command("run")
@@ -199,27 +200,25 @@ def agent_run(
         fail(str(error))
 
     # Say where the workspace's data is about to be sent, before anything is sent.
-    typer.echo(f"Running {agent.name} with model {model_in_words(model_name, config, effort)}.")
+    echo(f"Running {agent.name} with model {model_in_words(model_name, config, effort)}.")
     in_use = (model_name, config)
     judges = who_else_judges_the_job(agent, takes_over, default_registry(), switches, ws, in_use)
     if judges:
-        typer.echo(judges)
+        echo(judges)
     limits = limits_of_the_run(agent, ws.settings.agents, max_steps, max_seconds)
     # What it may cost beside its own steps, and how long it may go on.
     asks = what_it_may_ask(agent, ws.settings.agents)
     if asks:
-        typer.echo(
-            f"At most {limits.max_steps} steps and {time_in_words(limits.max_seconds)}. {asks}"
-        )
+        echo(f"At most {limits.max_steps} steps and {time_in_words(limits.max_seconds)}. {asks}")
     hands_over = what_it_may_hand_over(takes_over, ws.settings.agents)
     if hands_over:
-        typer.echo(f"{hands_over} --no-hand-over forbids it.")
+        echo(f"{hands_over} --no-hand-over forbids it.")
     # Which profile is in use, and which of the agent's tools are off:
     # a run with a profile must not look like a run without one.
     switched = switches_in_words(agent, default_registry(), switches)
     if switched:
-        typer.echo(f"Switches: {switched}")
-    typer.echo("")
+        echo(f"Switches: {switched}")
+    echo("")
 
     counter = {"steps": 0}  # a dictionary, so that the function below can change it
 
@@ -230,12 +229,12 @@ def agent_run(
     def show(line: str) -> None:
         # The steps of the run that takes over are counted from 1 again.
         counter["steps"] = 0
-        typer.echo(line)
+        echo(line)
 
     record = run_the_job(
         agent,
         goal,
-        lambda: provider_for(config, report=typer.echo),
+        lambda: provider_for(config, report=echo),
         default_registry(),
         ws,
         limits=limits,
@@ -247,7 +246,7 @@ def agent_run(
         model=in_use,
     )
 
-    typer.echo("")
+    echo("")
     _print_outcome(record, workspace)
     if record.outcome != "finished":
         raise typer.Exit(code=1)
@@ -300,7 +299,7 @@ def _print_live_step(number: int, step: StepRecord) -> None:
     """Print one step of a run as it happens, in a line or two."""
 
     for line in step_as_lines(number, step):
-        typer.echo(line)
+        echo(line)
 
 
 def _print_outcome(run: Run, project: Path | None) -> None:
@@ -309,4 +308,4 @@ def _print_outcome(run: Run, project: Path | None) -> None:
     # `project` is what --project named, if anything; the hint names it again.
     again = f"semantic-agent run show {run.id}{project_option(project)}"
     for line in outcome_as_lines(run, again):
-        typer.echo(line)
+        echo(line)

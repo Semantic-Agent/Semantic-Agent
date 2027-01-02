@@ -54,6 +54,7 @@ from semantic_agent.switches import (
     write_switches_file,
 )
 from semantic_agent.system import system_dir
+from semantic_agent.terminal import echo
 from semantic_agent.tools import default_registry
 from semantic_agent.workspace import find_project, manifest_path
 
@@ -152,9 +153,7 @@ def _show(folder: Path | None, profile: str | None) -> None:
 
     if project is not None and manifest_path(project).exists():
         ws = load_workspace(project, profile=profile)
-        typer.echo(
-            switches_as_listing(switches_of(ws), tools, agents, workspace=ws, folder=project)
-        )
+        echo(switches_as_listing(switches_of(ws), tools, agents, workspace=ws, folder=project))
         return
 
     # Anywhere else there is no project: the system's file alone.
@@ -164,7 +163,7 @@ def _show(folder: Path | None, profile: str | None) -> None:
             f"{(folder or here).resolve()} is not in a project. Run the command in one, "
             "or name one with --project FOLDER"
         )
-    typer.echo(
+    echo(
         switches_as_listing(system_switches(), tools, agents, workspace=None, folder=folder or here)
     )
 
@@ -202,19 +201,19 @@ def _create(folder: Path | None, profile: str | None, *, in_system: bool, force:
 
     tools_off = now.count_off("tools", tools)
     agents_off = now.count_off("agents", agents)
-    typer.echo(f"Created {target}")
-    typer.echo(
+    echo(f"Created {target}")
+    echo(
         f"Every tool and agent is in it, switched as it is {as_it_is} now: "
         f"{len(tools)} tools ({tools_off} off) and {len(agents)} agents ({agents_off} off)."
     )
-    typer.echo('Open it in an editor and turn a line to "off" to switch a tool or an agent off.')
+    echo('Open it in an editor and turn a line to "off" to switch a tool or an agent off.')
     if profile is not None:
-        typer.echo(
+        echo(
             f"To use it in a project: semantic-agent switches --use {profile}. "
             f"For one run: --profile {profile} on chat, -p, 'agent run' and mcp."
         )
     elif not in_system and now.profile is not None:
-        typer.echo(
+        echo(
             f"This project uses the profile '{now.profile}', which stands in this file's "
             "place: the file is read again after 'semantic-agent switches --use-none'."
         )
@@ -227,7 +226,7 @@ def _use(folder: Path | None, name: str | None) -> None:
     ws = load_workspace(folder)
     before = ws.config.switches.profile
     if name is None and before is None:
-        typer.echo("This project uses no profile: nothing to change.")
+        echo("This project uses no profile: nothing to change.")
         return
 
     use_profile(ws, name)
@@ -238,13 +237,13 @@ def _use(folder: Path | None, name: str | None) -> None:
     off = f"{tools_off} tool(s) and {agents_off} agent(s) are off"
 
     if name is not None:
-        typer.echo(f"This project now uses the profile '{name}': {off}.")
-        typer.echo(
+        echo(f"This project now uses the profile '{name}': {off}.")
+        echo(
             "It holds from the next chat or run on; a chat that is open keeps its tools. "
             "'semantic-agent switches --use-none' goes back to the project's own switches.toml."
         )
     else:
-        typer.echo(
+        echo(
             f"This project uses no profile now (it was '{before}'). "
             f"Its own switches.toml holds again, if there is one: {off}."
         )

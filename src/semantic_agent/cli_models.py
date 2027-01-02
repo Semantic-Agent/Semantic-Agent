@@ -37,6 +37,7 @@ from semantic_agent.lock import LockError
 from semantic_agent.models_file import models_file_beside
 from semantic_agent.settings import SettingsTables, layer_settings
 from semantic_agent.system import SystemConfigError, load_system_config
+from semantic_agent.terminal import echo
 from semantic_agent.workspace import (
     SPACE_DIR_NAME,
     ManifestError,
@@ -85,7 +86,7 @@ def models(context: typer.Context, workspace: ProjectDir = None) -> None:
         settings = layer_settings(system, SettingsTables())
         manifest, uses_system, folder = None, True, workspace or here
 
-    typer.echo(
+    echo(
         config_as_text(
             settings,
             manifest=manifest,
@@ -96,8 +97,8 @@ def models(context: typer.Context, workspace: ProjectDir = None) -> None:
             only_models=True,
         )
     )
-    typer.echo("")
-    typer.echo(HOW_TO_CHANGE)
+    echo("")
+    echo(HOW_TO_CHANGE)
 
 
 @models_app.command("init")
@@ -159,9 +160,7 @@ def models_init(
             "or pass --force to replace it"
         )
 
-    typer.echo(f"Replaced {path}" if was_there else f"Created {path}")
-    typer.echo("Open it in an editor to change a model.")
-    typer.echo(
-        "A key is never written there: set ANTHROPIC_API_KEY or OPENAI_API_KEY in your shell."
-    )
-    typer.echo("'semantic-agent models' shows whether each model can be reached.")
+    echo(f"Replaced {path}" if was_there else f"Created {path}")
+    echo("Open it in an editor to change a model.")
+    echo("A key is never written there: set ANTHROPIC_API_KEY or OPENAI_API_KEY in your shell.")
+    echo("'semantic-agent models' shows whether each model can be reached.")

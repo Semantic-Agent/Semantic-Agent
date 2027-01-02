@@ -92,6 +92,7 @@ from semantic_agent.proposals import ProposalStore
 from semantic_agent.state import remove_ontology, shown_path
 from semantic_agent.switches import SwitchesError
 from semantic_agent.system import SystemConfigError, create_system_files
+from semantic_agent.terminal import echo
 from semantic_agent.workspace import (
     ManifestError,
     Workspace,
@@ -233,7 +234,7 @@ def _print_version(requested: bool) -> None:
     """Called by Typer for the --version option (see `main` below)."""
 
     if requested:
-        typer.echo(f"semantic-agent {__version__}")
+        echo(f"semantic-agent {__version__}")
         raise typer.Exit  # stop here, successfully, without running a command
 
 
@@ -355,16 +356,16 @@ def init(
     root = workspace or Path(".")
     try:
         manifest = create_manifest(root, force=force)
-        typer.echo(f"Created {manifest}")
+        echo(f"Created {manifest}")
         # The models of the project.
         if create_models_file(root):
-            typer.echo(f"Created {models_file_beside(manifest)}")
+            echo(f"Created {models_file_beside(manifest)}")
         # The system's two files.
         for path in create_system_files():
-            typer.echo(f"Created {path}")
+            echo(f"Created {path}")
     except (ManifestError, SystemConfigError, LockError) as error:
         fail(str(error))
-    typer.echo("Take an ontology file of yours into the project with: semantic-agent add FILE")
+    echo("Take an ontology file of yours into the project with: semantic-agent add FILE")
 
 
 @app.command()
@@ -430,19 +431,19 @@ def remove(
     except SemanticAgentError as error:
         fail(str(error))
 
-    typer.echo(f"Removed ontology '{name}' from the project.")
+    echo(f"Removed ontology '{name}' from the project.")
     if removed.kept is not None:
         accepted = f"{removed.changes} accepted change(s)"
         holds = f"the tool's copy, and {accepted}" if removed.has_copy else accepted
-        typer.echo(f"  kept:      {shown_path(removed.kept, ws)}  ({holds})")
-    typer.echo(f"  your file: {shown_path(removed.your_file, ws)}  (not touched)")
+        echo(f"  kept:      {shown_path(removed.kept, ws)}  ({holds})")
+    echo(f"  your file: {shown_path(removed.your_file, ws)}  (not touched)")
     if alignments:
-        typer.echo(
+        echo(
             f"  {len(blocks)} block(s), {len(proposals)} proposal(s) and "
             f"{len(alignments)} alignment(s) that name '{name}' stay in the project, as records."
         )
     elif blocks or proposals:
-        typer.echo(
+        echo(
             f"  {len(blocks)} block(s) and {len(proposals)} proposal(s) that name "
             f"'{name}' stay in the project, as records."
         )

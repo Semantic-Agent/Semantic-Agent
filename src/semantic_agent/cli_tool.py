@@ -51,6 +51,7 @@ from semantic_agent.cli_common import (
     without_what_was_shown,
 )
 from semantic_agent.switches import Switches, SwitchesError, switches_of
+from semantic_agent.terminal import echo
 from semantic_agent.tools import ToolContext, default_registry
 from semantic_agent.tools.levels import MODES, changed_by_project, level_of
 from semantic_agent.workspace import find_project
@@ -148,14 +149,14 @@ def tool_list(workspace: ProjectDir = None) -> None:
     for row in rows:
         # (`row[:-1]` is the row without its last entry, the description.)
         cells = [f"{cell:<{width}}" for cell, width in zip(row[:-1], widths, strict=True)]
-        typer.echo("  ".join([*cells, row[-1]]))
+        echo("  ".join([*cells, row[-1]]))
 
     if any_changed or any_off:
-        typer.echo("")
+        echo("")
     if any_changed:
-        typer.echo(f"* {_MADE_STRICTER}")
+        echo(f"* {_MADE_STRICTER}")
     if any_off:
-        typer.echo(_SWITCHED_OFF)
+        echo(_SWITCHED_OFF)
 
 
 @tool_app.command("show")
@@ -174,31 +175,31 @@ def tool_show(name: ToolName, workspace: ProjectDir = None) -> None:
         fail(f"there is no tool called '{name}'; see 'semantic-agent tool list'")
     set_by_project, switches = _what_the_project_says(workspace)
 
-    typer.echo(f"{tool.name}  (group: {tool.group}, effect: {tool.effect})")
+    echo(f"{tool.name}  (group: {tool.group}, effect: {tool.effect})")
     command = f"semantic-agent {tool.command}" if tool.command else "none"
-    typer.echo(f"Command: {command}")
+    echo(f"Command: {command}")
     levels = ", ".join(f"{mode} {level_of(tool, mode, set_by_project)}" for mode in MODES)
     if any(changed_by_project(tool, mode, set_by_project) for mode in MODES):
         built_in = ", ".join(level_of(tool, mode) for mode in MODES)
         levels += f"  ({_MADE_STRICTER}; built in: {built_in})"
-    typer.echo(f"Levels: {levels}")
+    echo(f"Levels: {levels}")
     if not switches.tool_is_on(tool.name):
         where = switches.where_off("tools", tool.name)
-        typer.echo(
+        echo(
             f"Switched off in this project, by {where}: no agent is given it. "
             "Your own command and 'tool run' still work."
         )
-    typer.echo("")
-    typer.echo(tool.description)
-    typer.echo("")
-    typer.echo("Arguments:")
+    echo("")
+    echo(tool.description)
+    echo("")
+    echo("Arguments:")
     # As a model is given them. What only a person sets is named apart,
     # with the command that takes it.
-    typer.echo(json.dumps(tool.schema(), indent=2, ensure_ascii=False))
+    echo(json.dumps(tool.schema(), indent=2, ensure_ascii=False))
     for_a_person = tool.only_for_a_person()
     if for_a_person:
-        typer.echo("")
-        typer.echo(
+        echo("")
+        echo(
             f"For a person only: {', '.join(for_a_person)}. A model is not shown them. "
             f"{_how_a_person_sets_them(tool)}"
         )
@@ -300,7 +301,7 @@ def tool_run(
     # (A tool that showed nothing has its text printed as it is, even if
     # it is empty.)
     if text or not shown:
-        typer.echo(text)
+        echo(text)
 
 
 def _arguments_from_words(tool: Tool, words: list[str]) -> dict[str, Any]:

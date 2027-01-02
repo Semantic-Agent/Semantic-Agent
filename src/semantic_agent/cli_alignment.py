@@ -76,6 +76,7 @@ from semantic_agent.cli_common import (
     run_tool_as,
 )
 from semantic_agent.settings import AlignmentsConfig, describe_problems
+from semantic_agent.terminal import echo
 
 # What this file writes down in debug mode (see debug.py).
 log = logging.getLogger(__name__)
@@ -729,16 +730,16 @@ def alignment_delete(alignment_id: AlignmentId, workspace: ProjectDir = None) ->
     ws = load_workspace(workspace)
     try:
         alignment = AlignmentStore(ws.alignments_dir).get(alignment_id)
-        typer.echo(alignment_line(alignment))
+        echo(alignment_line(alignment))
         # `confirm` prints the question and waits; Enter alone means no.
         if not typer.confirm("Delete this alignment? It cannot be brought back."):
             log.debug("the alignment %s was not deleted: the answer was no", alignment.id)
-            typer.echo("Not deleted.")
+            echo("Not deleted.")
             return
         delete_alignment(ws, alignment.id)
     except AlignmentError as error:
         fail(str(error))
-    typer.echo(f"Deleted alignment {alignment.id}.")
+    echo(f"Deleted alignment {alignment.id}.")
 
 
 @alignment_app.command("list")

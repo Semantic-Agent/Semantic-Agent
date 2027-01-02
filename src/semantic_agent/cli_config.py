@@ -41,6 +41,7 @@ from semantic_agent.system import (
     system_config_path,
     system_models_path,
 )
+from semantic_agent.terminal import echo
 from semantic_agent.workspace import config_as_text, find_project, manifest_path
 
 
@@ -69,11 +70,9 @@ def config(
                 "open them in an editor to change your settings"
             )
         for path in written:
-            typer.echo(f"Created {path}")
-        typer.echo("Open a file in an editor to change what it sets.")
-        typer.echo(
-            "A key is never written there: set ANTHROPIC_API_KEY or OPENAI_API_KEY in your shell."
-        )
+            echo(f"Created {path}")
+        echo("Open a file in an editor to change what it sets.")
+        echo("A key is never written there: set ANTHROPIC_API_KEY or OPENAI_API_KEY in your shell.")
         return
 
     # Which project? The one --project names; without it, the one the
@@ -108,4 +107,4 @@ def config(
         # Under each model: whether its key, sign-in or program is there.
         needs=what_models_need(settings.models),
     )
-    typer.echo(text)
+    echo(text)

@@ -26,6 +26,7 @@ from semantic_agent.debug import DETAIL
 from semantic_agent.settings import NO_NAME_SET, describe_model, settings_in_force, table_of
 from semantic_agent.state import StateError, state_problems
 from semantic_agent.system import SystemConfigError, system_config_path
+from semantic_agent.terminal import echo
 from semantic_agent.tools import ToolContext, default_registry
 from semantic_agent.workspace import (
     SPACE_DIR_NAME,
@@ -92,7 +93,7 @@ def fail(message: str) -> NoReturn:
     returns normally: it always raises.
     """
 
-    typer.echo(f"Error: {message}", err=True)  # err=True prints to the error stream
+    echo(f"Error: {message}", err=True)  # err=True prints to the error stream
     # In debug mode, the place in the code the error came from follows.
     debug.where_an_error_came_from(message)
     raise typer.Exit(code=1)
@@ -159,9 +160,9 @@ def load_workspace(
     # Say so before anything else is done. The command still runs: reading
     # is harmless, and 'check' is the command that looks closer.
     for problem in problems:
-        typer.echo(f"Warning: {problem}.", err=True)  # err=True: to the error stream
+        echo(f"Warning: {problem}.", err=True)  # err=True: to the error stream
     if problems:
-        typer.echo("  'semantic-agent check' says what differs.", err=True)
+        echo("  'semantic-agent check' says what differs.", err=True)
     return workspace
 
 
@@ -219,7 +220,7 @@ def _run_and_print(context: ToolContext, name: str, arguments: dict[str, object]
 
     text = without_what_was_shown(result.text, shown)
     if text:
-        typer.echo(text)
+        echo(text)
     # A problem is reported at the very end, so the user still sees the full text.
     if result.problem:
         fail(result.problem)
@@ -237,7 +238,7 @@ def printing_as_it_works(context: ToolContext) -> tuple[ToolContext, list[str]]:
     shown: list[str] = []
 
     def print_now(line: str) -> None:
-        typer.echo(line)
+        echo(line)
         shown.append(line)
 
     return replace(context, show=print_now), shown

@@ -53,6 +53,7 @@ from semantic_agent.cli_common import (
     project_option,
 )
 from semantic_agent.errors import SemanticAgentError
+from semantic_agent.terminal import echo
 
 # Imports under TYPE_CHECKING are only used by the type checker (mypy), not
 # when the program runs.
@@ -241,7 +242,7 @@ def _to_nobody() -> ChatIO:
     """
 
     def say(text: str) -> None:
-        typer.echo(text, err=True)
+        echo(text, err=True)
 
     def nothing(_text: str) -> None:
         pass
@@ -257,18 +258,18 @@ def _print(
     if as_json:
         # indent=2 makes the JSON readable; ensure_ascii=False keeps
         # non-English text as it is instead of \\u codes.
-        typer.echo(json.dumps(result.as_json(), indent=2, ensure_ascii=False))
+        echo(json.dumps(result.as_json(), indent=2, ensure_ascii=False))
         return
 
     # Whoever watched has read the answer while it was written. A pipe gets
     # it now, alone on standard output.
     if not watching and result.answer:
-        typer.echo(result.answer)
+        echo(result.answer)
 
     # The lines about the run: on the screen for whoever watches, else on
     # standard error.
     for proposal in result.proposals:
-        typer.echo(
+        echo(
             f"Proposal {proposal} waits for you: "
             f"semantic-agent proposal show {proposal}{project_words}",
             err=not watching,
@@ -281,4 +282,4 @@ def _print(
             kept += f"; the answer alone is in {result.output}"
         elif result.answer_file is not None:
             kept += f"; the answer alone is in {result.answer_file.relative_to(workspace.root)}"
-        typer.echo(kept, err=not watching)
+        echo(kept, err=not watching)
