@@ -66,6 +66,12 @@ than before, and **Fixed** for a fault that was put right.
 - `edit_file` on a name that is a link asked you about the file the link leads to, and then
   replaced the link and left that file as it was. It now changes the file you were asked
   about. A script that `edit_file` changes can still be run afterwards.
+- The commands outside a chat, such as `proposal show`, `block show` and `describe`, printed
+  control codes of the terminal as they are, so a note written by a model, or a label of an
+  ontology file, could hide part of what you read. At a terminal every command now shows
+  such characters in a visible form, such as `\x1b`, as the chat does; so does a command
+  typed after `/` in a chat. What is sent into a file or to another program is left as it
+  is.
 
 ## 0.1.0b2 (21 December 2026)
 

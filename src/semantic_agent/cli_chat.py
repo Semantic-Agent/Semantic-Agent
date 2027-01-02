@@ -16,7 +16,7 @@ the terminal:
   lists, tables, code. With ``--plain`` everything is printed as plain text.
   Control characters of the terminal in what is printed are written out as
   codes, such as ``\\x1b``, so that a model cannot hide text with them
-  (``with_control_characters_as_codes``).
+  (``with_control_characters_as_codes`` in ``terminal.py``).
 * **The other commands.** In a chat, any terminal command can be typed
   after "/": ``/block list`` is ``semantic-agent block list``. The chat
   itself does not know the commands; this file hands it the function that
@@ -34,7 +34,6 @@ from __future__ import annotations
 
 import contextlib
 import logging
-import re
 import sys
 from typing import TYPE_CHECKING, Annotated, Any
 
@@ -60,6 +59,7 @@ from semantic_agent.cli_common import (
     project_option,
 )
 from semantic_agent.errors import SemanticAgentError
+from semantic_agent.terminal import with_control_characters_as_codes
 from semantic_agent.tools import default_registry
 
 # Imports under TYPE_CHECKING are only used by the type checker (mypy), not
@@ -191,6 +191,12 @@ class _LinesAsTheyComplete:
     soon as it is complete, so that a command that takes a while is seen
     working.
     """
+
+    # What is written here is read by a person, as at a terminal: so the
+    # command writes control characters out as codes (``read_by_a_person``
+    # in ``terminal.py`` asks for this). Without it, the library would take
+    # a code such as ESC [8m out on the way, and no sign of it would be left.
+    shown_in_a_chat = True
 
     def __init__(self, show: Callable[[str], None]) -> None:
         self._show = show
@@ -420,36 +426,6 @@ def chat_to_reopen(workspace: Workspace, continue_: bool, resume: str | None) ->
 # ---------------------------------------------------------------------------
 # What you see
 # ---------------------------------------------------------------------------
-
-
-# Unicode's control characters (its category "Cc"), without line break and
-# tab, which every text has. A carriage return counts only where no line
-# break follows it: right before one, it is how a file from Windows ends a line.
-_CONTROL_CHARACTER = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]|\r(?!\n)")
-
-
-def with_control_characters_as_codes(text: str) -> tuple[str, int]:
-    r"""Return ``text`` with each control character written out as a code, and how many there were.
-
-    A model can write the codes with which a terminal hides text, moves the
-    cursor or clears the screen. Printed as they are, they could make a
-    person read something else than the text says: a proposal without part
-    of what it adds, at the moment they are asked to accept it. Written out,
-    such a character is plain to see and does nothing: ESC becomes the four
-    characters ``\x1b``, and a carriage return the two characters ``\r``.
-
-    Everything the chat prints goes through this (``terminal_io``): the
-    program's lines, the assistant's words, the questions.
-    """
-
-    return _CONTROL_CHARACTER.subn(_as_a_code, text)
-
-
-def _as_a_code(found: re.Match[str]) -> str:
-    """Return the code that stands for the control character that was found."""
-
-    character = found.group()
-    return "\\r" if character == "\r" else f"\\x{ord(character):02x}"
 
 
 def _safe_to_show(text: str) -> str:

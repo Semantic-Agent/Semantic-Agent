@@ -342,6 +342,12 @@ semantic-agent proposal reject p-3f9a1c0b72 --reason "not needed"
 semantic-agent proposal history
 ```
 
+A note, or a label of an ontology file, can hold a control character of the terminal, such as
+the code after which a terminal shows nothing. At a terminal and in a chat the tool writes
+such a character out as a code, such as `\x1b[8m`: it is plain to see and does nothing, so
+what you read of a proposal is what the proposal says. What you send into a file or to
+another program is left as it is.
+
 `accept` writes the change to the overlay and the removed list, loads the ontology again, and
 checks that it reads back as intended; the original file is not modified. A proposal can only be
 accepted while the ontology still says what the proposal was made from. If something else changed

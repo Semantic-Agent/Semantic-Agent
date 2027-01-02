@@ -100,6 +100,7 @@ from typing import TYPE_CHECKING
 import typer
 
 from semantic_agent import __version__
+from semantic_agent.terminal import read_by_a_person, with_control_characters_as_codes
 
 # Imports under TYPE_CHECKING are only used by the type checker (mypy), not
 # when the program runs.
@@ -203,6 +204,7 @@ class _Line(logging.Formatter):
 # (The folder ``agents`` speaks as two parts; see ``_part_of``.)
 _PART_OF_FILE = {
     "debug": "command",
+    "terminal": "command",  # what the commands print with
     "system": "settings",
     "workspace": "project",
     "endpoints": "endpoint",
@@ -283,11 +285,9 @@ class _LogFile(logging.Handler):
             # be, at any time). The command itself must not fail because of
             # its log: the log is switched off, and the person told once.
             self.given_up = True
-            typer.secho(
+            _on_the_screen(
                 f"The debug log {self.path} could not be written to: check that its folder "
-                "still exists and that you may write there. The command goes on without it.",
-                err=True,
-                dim=True,
+                "still exists and that you may write there. The command goes on without it."
             )
 
     def open_in(self, folder: Path) -> Path | None:
@@ -323,10 +323,27 @@ class _Screen(logging.Handler):
         self.setFormatter(_Line())
 
     def emit(self, record: logging.LogRecord) -> None:
-        # err=True writes to the error stream, so that what a command prints
-        # as its result stays clean and can still be piped into a file.
-        # `secho` leaves the dimming out when the stream is not a terminal.
-        typer.secho(self.format(record), err=True, dim=True)
+        _on_the_screen(self.format(record))
+
+
+def _on_the_screen(text: str) -> None:
+    """Show a line of the debug mode on the screen, dimmed.
+
+    It goes to the error output, so that what a command prints as its
+    result stays clean and can still be sent into a file.
+
+    A line may quote what a model wrote or what a file holds: the detailed
+    level has the answer of every tool in full. At a terminal, a control
+    character in it is written out as a code, as in every line a command
+    prints (see ``terminal.py``). The log is not told of that: a line
+    about a line would call for the next one.
+    """
+
+    if read_by_a_person(sys.stderr):
+        text, _how_many = with_control_characters_as_codes(text)
+    # err=True: to the error output. `secho` leaves the dimming out when
+    # that output is not a terminal.
+    typer.secho(text, err=True, dim=True)
 
 
 def _owner_only(path: str, flags: int) -> int:
@@ -640,11 +657,9 @@ def _open_the_file(file: _LogFile, folder: Path, *, announce: bool = True) -> No
     # This one line is shown in a chat as well: it is how the person learns
     # which file to follow from a second terminal.
     if path is None:
-        typer.secho(
+        _on_the_screen(
             f"The debug log could not be written into {folder}: check that you may "
-            "write there. The command goes on without a log file.",
-            err=True,
-            dim=True,
+            "write there. The command goes on without a log file."
         )
     else:
-        typer.secho(f"debug log: {path}", err=True, dim=True)
+        _on_the_screen(f"debug log: {path}")

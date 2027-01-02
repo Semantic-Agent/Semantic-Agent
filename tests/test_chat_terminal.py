@@ -36,8 +36,8 @@ from semantic_agent.cli_chat import (
     _history,
     _line_reader,
     terminal_io,
-    with_control_characters_as_codes,
 )
+from semantic_agent.terminal import with_control_characters_as_codes
 from semantic_agent.tools import default_registry
 from semantic_agent.workspace import Workspace, write_manifest
 from standin import StandIn, openai_answer
