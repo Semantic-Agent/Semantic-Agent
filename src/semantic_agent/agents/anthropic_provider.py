@@ -52,6 +52,7 @@ from semantic_agent.agents.provider import (
     Stop,
     ToolCall,
     Usage,
+    client_of,
     holds_a_key,
     ids_in,
     key_to_send,
@@ -219,7 +220,12 @@ class AnthropicProvider:
                 # in ANTHROPIC_API_KEY. With no key given, the library looks
                 # for a token, or a sign-in made with Anthropic's `ant auth login`.
                 key = _key_from(self.config.api_key_env)
-            self._client = anthropic.Anthropic(api_key=key, base_url=self.config.base_url)
+            # A gateway on this machine is reached straight, never through
+            # a proxy; Anthropic itself, and a gateway elsewhere, as the
+            # library does it (see ``client_of``).
+            self._client = client_of(
+                anthropic.Anthropic, anthropic.DefaultHttpxClient, self.config, key
+            )
         return self._client
 
 

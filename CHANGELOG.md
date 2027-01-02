@@ -53,6 +53,11 @@ than before, and **Fixed** for a fault that was put right.
   proxy, although that server is on this machine: the ontology, the memory and every query.
   Where the proxy could not reach it, `endpoint up` ended with "did not answer within 15s
   during start-up". These requests now go straight to this machine, whatever proxy is set.
+- With a proxy set in the shell (`http_proxy` or `all_proxy`), the conversation with a model
+  that is served on this machine, such as `base_url = "http://localhost:8000/v1"`, was sent to
+  the proxy. A model whose address is on this machine (`localhost`, `127.x.x.x`, `::1`,
+  `0.0.0.0`, `::`) is now reached straight. A model at another address uses the proxy as
+  before.
 
 ## 0.1.0b2 (21 December 2026)
 

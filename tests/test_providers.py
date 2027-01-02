@@ -31,7 +31,7 @@ from semantic_agent.agents import (
 )
 from semantic_agent.agents.anthropic_provider import AnthropicProvider
 from semantic_agent.agents.openai_provider import OpenAIConversation, OpenAIProvider
-from semantic_agent.agents.provider import UNREADABLE_CALL, holds_a_key, key_in
+from semantic_agent.agents.provider import UNREADABLE_CALL, client_of, holds_a_key, key_in
 from semantic_agent.blocks import BlockStore
 from semantic_agent.settings import ModelConfig
 from semantic_agent.tools import default_registry
@@ -1261,3 +1261,75 @@ def test_no_client_is_made_with_a_key_that_cannot_be_sent(
         with_that_key._get_client()
     # The variable is set: what is wrong with it is not that a key is missing.
     assert with_that_key.missing_key() is None
+
+
+# ---------------------------------------------------------------------------
+# The client of a library, for a model on this machine and for any other
+# ---------------------------------------------------------------------------
+#
+# ``client_of`` makes it. The two classes below stand in for a library's
+# client and for the HTTP connection below it. What really goes over the
+# wire, with a proxy set in the shell, is tested in test_providers_wire.py.
+
+
+# The routes of each stand-in connection that was closed.
+closed_connections: list[dict[str, None]] = []
+
+
+class ConnectionOfOurs:
+    """Stands in for a library's HTTP connection; says when it is closed."""
+
+    def __init__(self, mounts: dict[str, None]) -> None:
+        self.mounts = mounts
+
+    def close(self) -> None:
+        closed_connections.append(self.mounts)
+
+
+class LibraryClient:
+    """Stands in for a library's client; keeps what it was made with."""
+
+    def __init__(self, **made_with: Any) -> None:
+        self.made_with = made_with
+
+
+def test_a_model_on_this_machine_gets_a_connection_of_ours_that_closes_itself() -> None:
+    closed_connections.clear()
+    config = ModelConfig(
+        provider="openai-compatible", model="qwen", base_url="http://localhost:8000/v1"
+    )
+
+    client = client_of(LibraryClient, ConnectionOfOurs, config, "a-key")
+
+    # The library is handed the key, the address, and a connection with the
+    # one route that leads straight to this machine.
+    connection = client.made_with["http_client"]
+    assert client.made_with == {
+        "api_key": "a-key",
+        "base_url": "http://localhost:8000/v1",
+        "http_client": connection,
+    }
+    assert connection.mounts == {"all://localhost": None}
+    # A library's client can be copied, and the copies share the
+    # connection. It stays open while one of them is used, and closes
+    # itself when the last is thrown away.
+    a_copy = LibraryClient(http_client=connection)
+    del connection, client
+    assert closed_connections == []
+    del a_copy
+    assert closed_connections == [{"all://localhost": None}]
+
+
+@pytest.mark.parametrize("base_url", [None, "https://gateway.example/claude"])
+def test_a_model_elsewhere_gets_the_client_the_library_makes_by_itself(
+    base_url: str | None,
+) -> None:
+    config = ModelConfig(provider="anthropic", model="claude-opus-5-5", base_url=base_url)
+
+    def no_connection_is_made(**_: Any) -> None:
+        pytest.fail("a connection of ours was made for a model that is not on this machine")
+
+    client = client_of(LibraryClient, no_connection_is_made, config, "a-key")
+
+    # Exactly what the library was given before: a key and the address.
+    assert client.made_with == {"api_key": "a-key", "base_url": base_url}

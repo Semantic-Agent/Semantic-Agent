@@ -62,6 +62,7 @@ from semantic_agent.agents.provider import (
     Stop,
     ToolCall,
     Usage,
+    client_of,
     holds_a_key,
     ids_in,
     key_to_send,
@@ -215,7 +216,9 @@ class OpenAIProvider:
                 # A local server usually needs no key, but the library wants
                 # some text there, so it gets a placeholder.
                 key = "not-needed"
-            self._client = openai.OpenAI(api_key=key, base_url=self.config.base_url)
+            # A server on this machine is reached straight, never through a
+            # proxy; any other as the library does it (see ``client_of``).
+            self._client = client_of(openai.OpenAI, openai.DefaultHttpxClient, self.config, key)
         return self._client
 
 

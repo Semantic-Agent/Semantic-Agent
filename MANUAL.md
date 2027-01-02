@@ -1919,6 +1919,11 @@ A Claude model declared with a `base_url`, a gateway or a proxy, is likewise sen
 if its table names one: `ANTHROPIC_API_KEY` goes to Anthropic only. Select among configured
 models with `--model NAME`.
 
+A model whose `base_url` names this machine is reached directly: a proxy that is set in the
+shell (`http_proxy`, `https_proxy`, `all_proxy`) is never used for it. This machine is the
+name `localhost` and the addresses `127.x.x.x`, `::1`, `0.0.0.0` and `::`. A model at any
+other address is reached through the proxy, where one is set.
+
 For Claude, `effort` (`low` to `max`) sets how hard it thinks, and is `medium` by default.
 For a model at OpenAI itself, `effort` takes the same levels and also `none` and `minimal`.
 Left out, OpenAI's own default holds. OpenAI refuses a level that a model does not take.

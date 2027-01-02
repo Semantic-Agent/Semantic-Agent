@@ -1233,6 +1233,41 @@ def _a_chat_with_one_tool_call(
     return _newest_log(project / ".semantic-space" / "cache" / "logs")
 
 
+def test_the_log_says_that_a_proxy_is_left_aside_for_a_model_on_this_machine(
+    tmp_path: Path, server: StandIn, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project = _project_with_a_model(tmp_path, server)
+    monkeypatch.setenv("TEST_KEY", MADE_UP_KEY)
+    # Nobody listens at port 9. The address of a proxy can hold a password.
+    monkeypatch.setenv("all_proxy", "http://proxy-user:the-password@127.0.0.1:9")
+    server.answer_json(openai_answer("There is one class, Book."))
+
+    text = _debug(project, "-p", QUESTION, level="--debug")
+
+    # The stand-in, on this machine, was asked: the proxy was left aside.
+    assert len(server.requests) == 1
+    line = (
+        f"the model at {server.url}/v1 is on this machine: it is reached straight, "
+        "and the proxy set in the shell is not used for it"
+    )
+    assert text.count(line) == 1
+    # Nothing of the proxy's address is in the log.
+    assert "proxy-user" not in text
+    assert "the-password" not in text
+
+
+def test_without_a_proxy_the_log_has_no_word_about_one(
+    tmp_path: Path, server: StandIn, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project = _project_with_a_model(tmp_path, server)
+    monkeypatch.setenv("TEST_KEY", MADE_UP_KEY)
+    server.answer_json(openai_answer("There is one class, Book."))
+
+    text = _debug(project, "-p", QUESTION)  # the detailed level
+
+    assert "is on this machine" not in text
+
+
 def test_the_log_of_a_tool_run_by_hand_has_two_levels(tmp_path: Path) -> None:
     project = _project_with_the_library(tmp_path)
     arguments = '{"ontology": "library", "text": "book"}'

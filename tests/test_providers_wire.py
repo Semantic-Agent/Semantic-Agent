@@ -6,9 +6,14 @@ at the other end is a stand-in: a small HTTP server on this machine that
 answers the way Anthropic's API and an OpenAI-style server do. So these
 tests check what is really sent over the wire, and that real replies and
 real errors are read correctly. No request leaves this machine.
+
+The last tests are about a proxy that is set in the shell: a model that is
+served on this machine is reached straight, and a model elsewhere through
+the proxy as before.
 """
 
 import json
+import logging
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -30,7 +35,11 @@ from semantic_agent.agents import (
 from semantic_agent.agents.anthropic_provider import AnthropicProvider
 from semantic_agent.agents.chat import ChatIO, ChatSession
 from semantic_agent.agents.openai_provider import OpenAIProvider
-from semantic_agent.agents.provider import UNREADABLE_CALL
+from semantic_agent.agents.provider import (
+    UNREADABLE_CALL,
+    on_this_machine,
+    straight_to_this_machine,
+)
 from semantic_agent.agents.providers import names_offered
 from semantic_agent.cli import app
 from semantic_agent.settings import ModelConfig
@@ -1301,3 +1310,222 @@ def test_model_lists_what_a_server_offers_and_takes_one_of_it(
 
     assert server.requests[0]["body"]["model"] == "model-2"
     assert person.shown[-1] == "Hello."
+
+
+# ---------------------------------------------------------------------------
+# A proxy that is set in the shell
+# ---------------------------------------------------------------------------
+#
+# The libraries obey the shell's proxy variables for every address. A model
+# that is served on this machine is reached straight all the same (see
+# ``straight_to_this_machine`` in agents/provider.py): its conversation is
+# not a proxy's to read.
+
+
+@pytest.fixture
+def proxy() -> Iterator[StandIn]:
+    """A second stand-in, in the part of a proxy: it keeps what it is sent.
+
+    No variable names it yet: a test does that. It answers as a model's
+    server does, with what the test prepared, so that a test can tell by
+    the answer who was asked.
+    """
+
+    stand_in = StandIn()
+    yield stand_in
+    stand_in.stop()
+
+
+@pytest.mark.parametrize(
+    "address",
+    [
+        "http://localhost:8000/v1",
+        "http://LOCALHOST:8000/v1",
+        "https://localhost/v1",
+        "http://ann:a-password@localhost:8000/v1",
+        "http://127.0.0.1:11434/v1",
+        "http://127.8.9.10:8000",
+        "http://[::1]:8000/v1",
+        # What a server prints when it listens at every address of its machine.
+        "http://0.0.0.0:8000/v1",
+        "http://[::]:8000/v1",
+    ],
+)
+def test_these_addresses_are_on_this_machine(address: str) -> None:
+    assert on_this_machine(address)
+
+
+@pytest.mark.parametrize(
+    "address",
+    [
+        "http://gpu-box.example:8000/v1",
+        "https://api.anthropic.com",
+        "http://192.168.1.20:8000/v1",
+        "http://10.0.0.5:8000/v1",
+        "http://[2001:db8::1]:8000/v1",
+        # Names that only look alike.
+        "http://localhost.example:8000/v1",
+        "http://notlocalhost:8000/v1",
+        "http://127.example:8000/v1",
+        # Not an address that can be read.
+        "http://[::1",
+        "localhost:8000",
+        "",
+    ],
+)
+def test_these_addresses_are_not_on_this_machine(address: str) -> None:
+    assert not on_this_machine(address)
+
+
+# The stand-in listens at 127.0.0.1, and "localhost" is another way to
+# write that. `no_proxy` with the other spelling did not help before.
+PROXY_IN_THE_SHELL = pytest.mark.parametrize(
+    ("written", "shell"),
+    [
+        ("127.0.0.1", {"http_proxy": "PROXY"}),
+        ("127.0.0.1", {"HTTP_PROXY": "PROXY"}),
+        ("127.0.0.1", {"all_proxy": "PROXY"}),
+        ("127.0.0.1", {"http_proxy": "PROXY", "no_proxy": "localhost"}),
+        ("localhost", {"http_proxy": "PROXY"}),
+        ("localhost", {"all_proxy": "PROXY"}),
+        ("localhost", {"http_proxy": "PROXY", "no_proxy": "127.0.0.1"}),
+    ],
+    ids=[
+        "http_proxy",
+        "in-capitals",
+        "all_proxy",
+        "no_proxy-names-localhost",
+        "localhost-http_proxy",
+        "localhost-all_proxy",
+        "localhost-no_proxy-names-127.0.0.1",
+    ],
+)
+
+
+def set_in_the_shell(
+    monkeypatch: pytest.MonkeyPatch, shell: dict[str, str], proxy: StandIn
+) -> None:
+    """Set the variables of ``shell``; the value "PROXY" stands for the stand-in's address."""
+
+    for variable, value in shell.items():
+        monkeypatch.setenv(variable, proxy.url if value == "PROXY" else value)
+
+
+@PROXY_IN_THE_SHELL
+def test_a_conversation_with_a_server_on_this_machine_does_not_go_to_a_proxy(
+    server: StandIn,
+    proxy: StandIn,
+    monkeypatch: pytest.MonkeyPatch,
+    written: str,
+    shell: dict[str, str],
+) -> None:
+    set_in_the_shell(monkeypatch, shell, proxy)
+    server.answer_json(openai_answer("The server answered."))
+    proxy.answer_json(openai_answer("The proxy answered."))
+    address = server.url.replace("127.0.0.1", written)
+    config = ModelConfig(provider="openai-compatible", model="qwen", base_url=f"{address}/v1")
+
+    reply = OpenAIProvider(config).start("Be useful.", TOOLS).send("Find x.")
+
+    assert reply.text == "The server answered."
+    assert len(server.requests) == 1
+    assert proxy.requests == []
+
+
+@PROXY_IN_THE_SHELL
+def test_a_conversation_with_a_gateway_for_claude_on_this_machine_does_not_go_to_a_proxy(
+    server: StandIn,
+    proxy: StandIn,
+    monkeypatch: pytest.MonkeyPatch,
+    written: str,
+    shell: dict[str, str],
+) -> None:
+    set_in_the_shell(monkeypatch, shell, proxy)
+    server.answer_stream(claude_stream({"type": "text", "text": "The gateway answered."}))
+    proxy.answer_stream(claude_stream({"type": "text", "text": "The proxy answered."}))
+    config = ModelConfig(
+        provider="anthropic",
+        model="claude-opus-5-5",
+        base_url=server.url.replace("127.0.0.1", written),
+    )
+
+    reply = AnthropicProvider(config).start("Be useful.", TOOLS).send("Find x.")
+
+    assert reply.text == "The gateway answered."
+    assert len(server.requests) == 1
+    assert proxy.requests == []
+
+
+def test_a_server_on_this_machine_is_asked_for_its_models_without_the_proxy(
+    server: StandIn, proxy: StandIn, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("http_proxy", proxy.url)
+    server.models = ["qwen", "llama"]
+    proxy.models = ["from-the-proxy"]
+    config = ModelConfig(provider="openai-compatible", model="qwen", base_url=f"{server.url}/v1")
+
+    assert names_offered(config) == ["qwen", "llama"]
+    assert proxy.questions == []
+
+
+def test_a_server_elsewhere_is_reached_through_the_proxy_as_before(
+    proxy: StandIn, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Nothing leaves this machine: the proxy is the stand-in, and it is
+    # handed the server's name as it is written. Nobody looks the name up.
+    monkeypatch.setenv("http_proxy", proxy.url)
+    proxy.answer_json(openai_answer("Answered by way of the proxy."))
+    config = ModelConfig(
+        provider="openai-compatible", model="qwen", base_url="http://model.example:8000/v1"
+    )
+
+    reply = OpenAIProvider(config).start("Be useful.", TOOLS).send("Find x.")
+
+    assert reply.text == "Answered by way of the proxy."
+    # A proxy is sent the whole address of the server it is to ask.
+    assert proxy.requests[0]["path"] == "http://model.example:8000/v1/chat/completions"
+
+
+def test_the_debug_log_is_told_once_for_each_address_and_without_a_password(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    # `caplog` keeps what is written for the debug log during the test.
+    caplog.set_level(logging.DEBUG, logger="semantic_agent.agents.provider")
+    monkeypatch.setenv("http_proxy", "http://127.0.0.1:9")  # nobody listens there
+
+    def on_a_server(model: str, base_url: str) -> ModelConfig:
+        return ModelConfig(provider="openai-compatible", model=model, base_url=base_url)
+
+    # Two models at one server, one of them used twice; a second server,
+    # whose address holds a password; and a server elsewhere.
+    for config in (
+        on_a_server("qwen", "http://localhost:8000/v1"),
+        on_a_server("qwen", "http://localhost:8000/v1"),
+        on_a_server("llama", "http://localhost:8000/v1"),
+        on_a_server("qwen", "http://ann:a-password@127.0.0.1:11434/v1"),
+        on_a_server("qwen", "http://model.example:8000/v1"),
+    ):
+        straight_to_this_machine(config)
+
+    rest = (
+        " is on this machine: it is reached straight, "
+        "and the proxy set in the shell is not used for it"
+    )
+    assert [record.getMessage() for record in caplog.records] == [
+        "the model at http://localhost:8000/v1" + rest,
+        "the model at http://ann:***@127.0.0.1:11434/v1" + rest,
+    ]
+
+
+def test_the_route_names_the_machine_of_the_address_and_nothing_else() -> None:
+    def route_for(base_url: str | None) -> dict[str, None]:
+        config = ModelConfig(provider="anthropic", model="claude-opus-5-5", base_url=base_url)
+        return straight_to_this_machine(config)
+
+    assert route_for("http://localhost:8000/v1") == {"all://localhost": None}
+    assert route_for("http://ann:a-password@127.0.0.1:4000") == {"all://127.0.0.1": None}
+    # In an address, an IPv6 number stands in square brackets.
+    assert route_for("http://[::1]:4000") == {"all://[::1]": None}
+    # No route for Anthropic itself, nor for a gateway elsewhere.
+    assert route_for(None) == {}
+    assert route_for("https://gateway.example/claude") == {}

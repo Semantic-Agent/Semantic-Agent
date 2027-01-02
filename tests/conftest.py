@@ -25,6 +25,7 @@ import typer.rich_utils
 
 from semantic_agent import debug
 from semantic_agent.agents import program_provider
+from semantic_agent.agents import provider as provider_module
 from semantic_agent.alignments.by_letters import forget_candidates
 from semantic_agent.endpoints import EndpointDriver, driver_for
 from semantic_agent.endpoints import oxigraph as oxigraph_module
@@ -225,15 +226,18 @@ def no_proxy_in_the_shell(monkeypatch: pytest.MonkeyPatch) -> None:
     variables are taken away for each test. A test about a proxy sets one
     itself.
 
-    The tool says once in a run that a proxy is left aside for the endpoint
-    (``_straight`` in ``endpoints/oxigraph.py``). A test is a run of its
-    own, so what an earlier test made it say is forgotten here.
+    The tool says once in a run that a proxy is left aside: for the
+    endpoint (``_straight`` in ``endpoints/oxigraph.py``), and for each
+    model on this machine (``straight_to_this_machine`` in
+    ``agents/provider.py``). A test is a run of its own, so what an earlier
+    test made it say is forgotten here.
     """
 
     for name in list(os.environ):
         if name.lower() in PROXY_VARIABLES:
             monkeypatch.delenv(name)
     oxigraph_module._straight.cache_clear()
+    provider_module._said_to_go_straight.clear()
 
 
 @pytest.fixture(autouse=True)
