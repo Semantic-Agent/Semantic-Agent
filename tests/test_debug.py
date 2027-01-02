@@ -1020,6 +1020,35 @@ def test_the_log_follows_the_server_being_started_asked_and_stopped(
             "endpoint   the endpoint 'main' is not running",
         ],
     )
+    # No proxy is set in the shell, so the log has no word about one.
+    assert "go straight to this machine" not in up
+
+
+@pytest.mark.usefixtures("oxigraph_installed", "driver")  # `driver` stops the server afterwards
+@pytest.mark.parametrize("variable", ["http_proxy", "HTTP_PROXY"])
+def test_the_log_says_once_that_a_proxy_is_left_aside_for_the_endpoint(
+    endpoint_workspace: Workspace, monkeypatch: pytest.MonkeyPatch, variable: str
+) -> None:
+    # Nobody listens at port 9. The address of a proxy can hold a password.
+    monkeypatch.setenv(variable, "http://proxy-user:the-password@127.0.0.1:9")
+    project = endpoint_workspace.root
+
+    up = _debug(project, "endpoint", "up", level="--debug")
+    down = _debug(project, "endpoint", "down")  # the detailed level
+
+    # Once, though `endpoint up` sends several requests. The line names the
+    # variable as it is written in the shell.
+    line = (
+        "endpoint   requests to the endpoint go straight to this machine: "
+        f"the proxy set with {variable} is not used for them"
+    )
+    assert up.count(line) == 1
+    # Nothing of the proxy's address is in either log. (The endpoint's own
+    # address is there, and begins with the same numbers: so the user's name
+    # and the password are looked for.)
+    for log_text in (up, down):
+        assert "proxy-user" not in log_text
+        assert "the-password" not in log_text
 
 
 @pytest.mark.usefixtures("oxigraph_installed")

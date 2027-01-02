@@ -2,8 +2,9 @@
 
 The fixtures ``driver`` and ``endpoint_workspace`` come from ``conftest.py``.
 Tests marked ``@needs_oxigraph`` start a real Oxigraph server on a free port;
-the others never start one. The last tests are about a connection that
-fails; they send a query and an empty file to a stand-in server.
+the others never start one. The tests about a connection that fails send
+a query and an empty file to a stand-in server. The last tests are about a
+proxy that is set in the shell: nothing for the endpoint may go to it.
 """
 
 import json
@@ -11,8 +12,12 @@ import os
 import socket
 import subprocess
 import sys
+import threading
 import time
 import urllib.request
+from collections.abc import Iterator
+from dataclasses import dataclass, field
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
@@ -469,3 +474,108 @@ def test_an_upload_on_a_failed_connection_is_a_problem_of_the_endpoint(
     )
     with refused:
         driver.load("urn:example:people", people)
+
+
+# ---------------------------------------------------------------------------
+# A proxy that is set in the shell
+# ---------------------------------------------------------------------------
+#
+# The endpoint's server is on this machine, so no request for it may go to a
+# proxy (see ``_straight`` in oxigraph.py). Python's usual way to send a
+# request obeys the variable http_proxy for every address, 127.0.0.1 too.
+
+
+@dataclass
+class StandInProxy:
+    """A stand-in for a proxy: its address, and what it has received."""
+
+    url: str
+    # The first line of each request, such as "PUT http://127.0.0.1:4321/store?graph=...".
+    received: list[str] = field(default_factory=list)
+
+
+@pytest.fixture
+def proxy() -> Iterator[StandInProxy]:
+    """A small HTTP server on this machine that keeps what it is sent, as a proxy would get it.
+
+    It answers every request with the status 502: "the proxy could not
+    reach the server". No variable names it yet: a test does that.
+    """
+
+    class KeepsWhatItGets(BaseHTTPRequestHandler):
+        def keep(self) -> None:
+            self.rfile.read(int(self.headers.get("Content-Length", "0")))  # the body, if any
+            stand_in.received.append(f"{self.command} {self.path}")
+            self.send_response(502)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        do_GET = do_POST = do_PUT = do_DELETE = keep
+
+        def log_message(self, *arguments: object) -> None:
+            pass  # print nothing
+
+    # Port 0 lets the operating system pick a free port.
+    server = ThreadingHTTPServer((MANAGED_HOST, 0), KeepsWhatItGets)
+    stand_in = StandInProxy(url=f"http://{MANAGED_HOST}:{server.server_address[1]}")
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield stand_in
+    server.shutdown()
+    server.server_close()
+
+
+@needs_oxigraph
+@pytest.mark.parametrize(
+    "shell",
+    [
+        {"http_proxy": "PROXY"},
+        {"HTTP_PROXY": "PROXY"},
+        # "localhost" is not how the endpoint's address is written: 127.0.0.1.
+        {"http_proxy": "PROXY", "no_proxy": "localhost"},
+    ],
+    ids=["http_proxy", "in-capitals", "no_proxy-names-localhost-only"],
+)
+def test_nothing_for_the_endpoint_goes_to_a_proxy(
+    driver: EndpointDriver,
+    proxy: StandInProxy,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    shell: dict[str, str],
+) -> None:
+    for variable, value in shell.items():
+        monkeypatch.setenv(variable, proxy.url if value == "PROXY" else value)
+    people = tmp_path / "people.ttl"
+    people.write_text(
+        "<http://example.org/ann> a <http://example.org/Person> .\n"
+        "<http://example.org/bob> a <http://example.org/Person> .\n",
+        encoding="utf-8",
+    )
+
+    # Everything the driver sends: the question whether the server is ready,
+    # a file, a query, and the removal of a graph.
+    assert driver.start().running
+    loaded = driver.load("urn:example:people", people)
+    answer = driver.query(
+        "ASK { GRAPH <urn:example:people> { ?who a <http://example.org/Person> } }",
+        "application/sparql-results+json",
+    )
+    driver.drop_graph("urn:example:people")
+
+    # The server itself answered, and the proxy was sent nothing.
+    assert loaded == 2
+    assert json.loads(answer)["boolean"] is True
+    assert proxy.received == []
+
+
+@needs_oxigraph
+def test_the_endpoint_starts_though_nobody_answers_at_the_proxy(
+    driver: EndpointDriver, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Before, every request went to the proxy, and the server seemed not to
+    # answer: "did not answer within 15s during start-up".
+    monkeypatch.setenv("http_proxy", f"http://{MANAGED_HOST}:{another_free_port()}")
+
+    assert driver.start().running
+
+    answer = driver.query("ASK {}", "application/sparql-results+json")
+    assert json.loads(answer)["boolean"] is True

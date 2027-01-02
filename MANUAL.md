@@ -2234,7 +2234,8 @@ something that is not a legal XML name (for example `.../property/123`).
 The endpoint is an [Oxigraph](https://github.com/oxigraph/oxigraph) server, installed with the
 tool. It keeps running after `endpoint up` returns. Its store, pid file and log live in
 `.semantic-space/cache/endpoints/<name>/`, and the store is kept when the endpoint stops.
-It is written for Linux and macOS, and has been tried on Linux only.
+It is written for Linux and macOS, and has been tried on Linux only. The tool talks to this
+server directly: a proxy that is set in the shell, with `http_proxy`, is never used for it.
 
 Start the project's SPARQL endpoint, query it, and stop it:
 

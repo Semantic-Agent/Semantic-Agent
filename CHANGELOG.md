@@ -49,6 +49,10 @@ than before, and **Fixed** for a fault that was put right.
   carriage return after a comment, differently. The text of the query is now looked at as
   well: the word SERVICE before an address or a variable, followed by `{`, is refused
   wherever it stands, also inside a text or a comment.
+- With `http_proxy` set in the shell, the tool sent its requests for its own endpoint to the
+  proxy, although that server is on this machine: the ontology, the memory and every query.
+  Where the proxy could not reach it, `endpoint up` ended with "did not answer within 15s
+  during start-up". These requests now go straight to this machine, whatever proxy is set.
 
 ## 0.1.0b2 (21 December 2026)
 

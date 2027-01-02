@@ -209,6 +209,33 @@ def no_model_keys(
     monkeypatch.setenv("HOME", str(tmp_path_factory.mktemp("home")))
 
 
+# The variables in which a shell may name a proxy, and the one that lists
+# the addresses a proxy is not used for. Each counts in capitals as well.
+PROXY_VARIABLES = ("http_proxy", "https_proxy", "all_proxy", "no_proxy")
+
+
+@pytest.fixture(autouse=True)
+def no_proxy_in_the_shell(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every test begins without a proxy, and as a run that has said nothing of one yet.
+
+    The developer's shell may name a proxy, as many do on the network of a
+    university or a company. A test's own requests for a stand-in on this
+    machine would then go to that proxy, and the tool would write a line
+    about the proxy into a debug log whose lines a test counts. So the
+    variables are taken away for each test. A test about a proxy sets one
+    itself.
+
+    The tool says once in a run that a proxy is left aside for the endpoint
+    (``_straight`` in ``endpoints/oxigraph.py``). A test is a run of its
+    own, so what an earlier test made it say is forgotten here.
+    """
+
+    for name in list(os.environ):
+        if name.lower() in PROXY_VARIABLES:
+            monkeypatch.delenv(name)
+    oxigraph_module._straight.cache_clear()
+
+
 @pytest.fixture(autouse=True)
 def help_without_terminal_codes(monkeypatch: pytest.MonkeyPatch) -> None:
     """Let typer print its help and its errors as plain text, whatever the environment says.

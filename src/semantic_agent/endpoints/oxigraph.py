@@ -24,13 +24,20 @@ workspace's cache, ``.semantic-space/cache/endpoints/<name>/``::
 
 The methods of ``OxigraphDriver`` are the seven actions required by
 ``EndpointDriver`` in ``driver.py``.
+
+**Every request goes straight to this machine, never through a proxy.** The
+server is our own and listens on this machine only. A proxy that is set in
+the shell (the variable ``http_proxy``) would otherwise be sent all of it:
+the ontology, the memory and every query. See ``_straight``.
 """
 
 from __future__ import annotations
 
+import functools
 import http.client
 import json
 import logging
+import os
 import re
 import shutil
 import socket
@@ -514,7 +521,7 @@ class OxigraphDriver:
         started = time.monotonic()
 
         try:
-            with urllib.request.urlopen(request, timeout=_REQUEST_TIMEOUT_S) as response:
+            with _straight().open(request, timeout=_REQUEST_TIMEOUT_S) as response:
                 answer = bytes(response.read())
                 # A request that went well is a detail, unless it was slow.
                 seconds = time.monotonic() - started
@@ -628,11 +635,48 @@ def _port_is_in_use(port: int) -> bool:
     return True
 
 
+# `functools.cache` keeps what the function returns: it runs at the first
+# request of a run, and every later request gets the same opener. So the
+# line for the debug log is written once in a run as well.
+@functools.cache
+def _straight() -> urllib.request.OpenerDirector:
+    """Return what sends a request straight to our server, never through a proxy.
+
+    ``urllib.request.urlopen``, the usual way to send a request, obeys the
+    shell's variable ``http_proxy`` for every address, this machine's own
+    too. Where that variable was set, as it is on many a university's or
+    company's network, each request for our server went to the proxy: the
+    whole ontology, the memory and every query. And a proxy on another
+    machine cannot reach this one's 127.0.0.1, so the server seemed not to
+    answer (``no_proxy=localhost`` does not help either: our address is
+    written 127.0.0.1).
+
+    Our server is on this machine, so there is nothing a proxy is needed
+    for. An "opener" with an empty table of proxies sends each request to
+    the address it names.
+
+    When the variable is set, the debug log is told that it is left aside.
+    The line names the variable and never its value: the address of a proxy
+    can hold a password.
+    """
+
+    for variable, value in os.environ.items():
+        # Python takes the name in capitals, in small letters or mixed.
+        if variable.lower() == "http_proxy" and value:
+            log.debug(
+                "requests to the endpoint go straight to this machine: "
+                "the proxy set with %s is not used for them",
+                variable,
+            )
+            break
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
 def _answers(url: str) -> bool:
     """Return True if ``url`` can be fetched successfully right now."""
 
     try:
-        with urllib.request.urlopen(url, timeout=1.0) as response:
+        with _straight().open(url, timeout=1.0) as response:
             # 200 is the HTTP code for "OK".
             return bool(response.status == 200)
     except OSError:
